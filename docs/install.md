@@ -91,7 +91,19 @@ A public name is never added automatically, since the proxy may be its only rout
 | `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
 
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
-file against `SHA256SUMS`.
+file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
+
+Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
+`DSH_AGENTS_HOME=data/agents`, `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `LOCALAPPDATA=data/localappdata`,
+so the runtime's plugin manager (pnpm) never writes into a separate DeepSeek Harness installation's folders.
+
+These paths differ on purpose from the `paths` block of the harness contract
+(`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
+installer that picks a per-user data directory, while this portable distribution follows the folder layout of
+os-optics-agent#1 (`data/dsh`, `data/agents`), into which the build pre-installs the workbench plugin and the skill.
+The launcher applies the contract's `set`, `unset` and overlay order, not its `paths`; both layouts keep the runtime
+state out of the user's own home folder.
 
 ## Upgrading
 
@@ -118,6 +130,7 @@ See `tools/oso_bundle.py` (every input is pinned in `versions.lock.json`; the bu
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]
+python tools/oso_bundle.py lock-refresh --wheels --kit-wheel <os-optics-kit wheel> --write   # after editing constraints
 python tools/oso_bundle.py build --target linux-x64 [--dev] [--catalog-file FILE | --no-catalog]
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```

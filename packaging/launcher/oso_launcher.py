@@ -10,9 +10,10 @@ os-optics-kit for the Viewer's instance check.
     launch.sh --exit-after-ready                                 start, verify the Viewer and workbench, stop, exit 0
     launch.sh --headless [DSH ARGS...]                           run the headless profile in the workspace
 
-Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, HOME and
-TMPDIR under the data directory, telemetry off, the bundled catalog, no user site, no package index, the merged
-NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are never changed.
+Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, HOME,
+TMPDIR, XDG_*_HOME and (Windows) LOCALAPPDATA under the data directory, telemetry off, the bundled catalog, no user
+site, no package index, the merged NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are
+never changed.
 """
 from __future__ import annotations
 
@@ -41,7 +42,10 @@ WINDOWS_ROOT_MAX = 60
 VIEWER_START_TIMEOUT_S = 120.0
 WORKBENCH_START_TIMEOUT_S = 90.0
 #: Harness launcher contract (os-optics-harness dsh/composition/launcher-environment.json); the build copies the file
-#: to app/composition/ and these defaults are used only when it is missing (unit tests).
+#: to app/composition/ and these defaults are used only when it is missing (unit tests). The launcher applies its
+#: ``set``, ``unset`` and overlays but not its ``paths`` (HOME/.os-optics/runtime of an installer's per-user data
+#: directory): this portable distribution keeps the layout of os-optics-agent#1 (data/dsh, data/agents), where the
+#: build pre-installs the workbench plugin and the skill. See docs/install.md, "Folders".
 DEFAULT_CONTRACT = {
     "set": {"DSH_TELEMETRY_DISABLED": "1", "DSH_TELEMETRY_MODE": "DISABLED"},
     "unset": ["DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL", "DSH_PRODUCT_ANALYTICS_OTLP_URL", "PI_CACHE_RETENTION",
@@ -54,6 +58,9 @@ DEFAULT_CONTRACT = {
 SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "VIRTUAL_ENV",
             "CONDA_PREFIX", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS_OVERRIDE", "DSH_CLIENT_BUILD_PROFILE")
 IDENTITY_PATCH = "os-optics-identity.patch.yml"
+#: Folders of the data directory that every start creates (the child environment points into them).
+PRIVATE_DIRS = ("home", "tmp", "mpl", "pycache", "oso/run", "oso/logs", "dsh", "agents", "xdg/data", "xdg/cache",
+                "xdg/config", "xdg/state", "localappdata")
 
 
 class LaunchError(Exception):
@@ -157,6 +164,11 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "DSH_HOME": str(data / "dsh"),
         "DSH_AGENTS_HOME": str(data / "agents"),
         "TMPDIR": str(data / "tmp"),
+        # the runtime's plugin manager (pnpm) keeps its store, cache and state under these: never the caller's
+        "XDG_DATA_HOME": str(data / "xdg" / "data"),
+        "XDG_CACHE_HOME": str(data / "xdg" / "cache"),
+        "XDG_CONFIG_HOME": str(data / "xdg" / "config"),
+        "XDG_STATE_HOME": str(data / "xdg" / "state"),
         "OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"),
         "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "PYTHONNOUSERSITE": "1",
@@ -176,6 +188,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         env["OS_OPTICS_VERSION"] = version
     if windows:
         env["TEMP"] = env["TMP"] = str(data / "tmp")
+        local = next((k for k in env if k.upper() == "LOCALAPPDATA"), "LOCALAPPDATA")
+        env[local] = str(data / "localappdata")
     else:
         env["no_proxy"] = no_proxy
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
@@ -262,7 +276,7 @@ class Bundle:
                                  lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version)
 
     def prepare_data(self) -> None:
-        for sub in ("home", "tmp", "mpl", "pycache", "oso/run", "oso/logs", "dsh", "agents"):
+        for sub in PRIVATE_DIRS:
             (self.data / sub).mkdir(parents=True, exist_ok=True)
         seed = self.root / "data"
         if self.data.resolve() != seed.resolve() and seed.is_dir():
@@ -407,6 +421,16 @@ def _json_line(line: str):
     return doc if isinstance(doc, dict) else None
 
 
+def _wait_or_stop(child: "Child", predicate, timeout: float):
+    """``child.wait_for``; a child that is still starting when the wait ends (STARTUP_TIMEOUT) is stopped first, so a
+    failed start never leaves a process (in its own session or process group) behind."""
+    try:
+        return child.wait_for(predicate, timeout)
+    except BaseException:
+        child.stop()
+        raise
+
+
 # ------------------------------------------------------------------------------------------------- the Viewer
 
 def viewer_supports_tree(bundle: Bundle, env: dict) -> bool:
@@ -488,7 +512,7 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict)
     argv = bundle.tool("os-optics-kit") + ["view", *viewer_target(bundle, workspace, env), "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
-    record = child.wait_for(_json_line, VIEWER_START_TIMEOUT_S)
+    record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
     if record is None or record.get("error"):
         child.proc.wait(10)
         error = record.get("error") if record else None
@@ -522,7 +546,7 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
             *[arg for patch in patches for arg in ("--patch", str(patch))],
             "--no-open", "--host", LOOPBACK, "--port", str(port)]
     child = Child("workbench", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "workbench.log")
-    url = child.wait_for(lambda line: (m := _URL.search(line)) and m.group(1), WORKBENCH_START_TIMEOUT_S)
+    url = _wait_or_stop(child, lambda line: (m := _URL.search(line)) and m.group(1), WORKBENCH_START_TIMEOUT_S)
     if url is None:
         child.stop()
         busy = any("EADDRINUSE" in line for line in child.stderr + child.lines)
@@ -623,13 +647,19 @@ def _alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-        return str(pid) in out.stdout
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return tasklist_has_pid(out.stdout, pid)
     try:
         os.kill(pid, 0)
     except OSError:
         return False
     return True
+
+
+def tasklist_has_pid(csv_text: str, pid: int) -> bool:
+    """Whether ``tasklist /FO CSV /NH`` output lists ``pid`` (its second column, compared exactly)."""
+    import csv  # noqa: PLC0415
+    return any(len(row) > 1 and row[1].strip() == str(pid) for row in csv.reader(csv_text.splitlines()))
 
 
 def _open(url: str, args: argparse.Namespace) -> None:
@@ -655,19 +685,35 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     return subprocess.run(argv, env=env, cwd=str(workspace), stdin=subprocess.DEVNULL).returncode
 
 
+#: Shipped files under data/ that --check verifies too: the installed workbench plugin code of the runtime's
+#: profiles (pnpm's own bookkeeping files there change on every install and are left out). The rest of data/ is
+#: the user's state (settings, sessions, catalog updates) and is not checked.
+DATA_CODE = re.compile(r"^data/dsh/profiles/[^/]+/node_modules/"
+                       r"(?!\.modules\.yaml$|\.pnpm-workspace-state[^/]*$|\.pnpm/lock\.yaml$)")
+
+
 def check(bundle: Bundle) -> int:
-    """Verify the shipped files against SHA256SUMS (data/ is mutable and skipped) and report the versions."""
+    """Verify the shipped files against SHA256SUMS - the program files, and under data/ the installed plugin code
+    (in the data directory in use, OSO_DATA_DIR included) - and report the versions."""
     import hashlib  # noqa: PLC0415
     sums = bundle.root / "SHA256SUMS"
     problems: list[str] = []
+    checked = {"files": 0, "data_files": 0}
     if not sums.is_file():
         problems.append("SHA256SUMS is missing")
     else:
         for line in sums.read_text(encoding="utf-8").splitlines():
             digest, _, rel = line.partition("  ")
-            if not rel or rel.startswith("data/"):
+            if not rel:
                 continue
-            path = bundle.root / rel
+            if rel.startswith("data/"):
+                if not DATA_CODE.match(rel):
+                    continue
+                path = bundle.data / rel[len("data/"):]
+                checked["data_files"] += 1
+            else:
+                path = bundle.root / rel
+                checked["files"] += 1
             if path.is_symlink():
                 continue
             if not path.is_file():
@@ -680,6 +726,7 @@ def check(bundle: Bundle) -> int:
             if h.hexdigest() != digest:
                 problems.append(f"changed: {rel}")
     print(json.dumps({"product": PRODUCT, "version": bundle.version, "root": str(bundle.root),
+                      "data": str(bundle.data), "checked": checked,
                       "status": "OK" if not problems else "DAMAGED", "problems": problems[:50]}, indent=1))
     return 0 if not problems else 1
 

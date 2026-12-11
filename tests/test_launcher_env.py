@@ -157,7 +157,7 @@ def test_the_sign_in_token_is_redacted_from_logs():
 # ------------------------------------------------------------------------------------------------- the shell launchers
 
 def fake_root(tmp_path, hosts="# comment\n10.9.8.7\ngpu-node # inline\n"):
-    root = tmp_path / "OS Optics root"
+    root = tmp_path / "OS Optics root (1)"  # a browser's second download of the same archive
     (root / "data" / "oso").mkdir(parents=True)
     (root / "data" / "oso" / "lan-model-hosts.txt").write_text(hosts, encoding="utf-8")
     return root
@@ -204,6 +204,20 @@ def test_launch_cmd_merges_no_proxy_and_drops_pythonhome(tmp_path):
     shown = dry_run_output(out.stdout)
     assert shown["NO_PROXY"] == "corp.example,LOCALHOST,127.0.0.1,10.9.8.7,gpu-node,lan-box"
     assert shown["PYTHONHOME"] in ("<unset>", "")
+    assert Path(shown["OSO_ROOT"]) == root
+
+
+def test_launch_cmd_expands_no_path_inside_a_parenthesised_block():
+    """A folder named like "OSO-0.1.0-win-x64 (1)" must not close a ( ... ) block: no %VAR% inside one."""
+    depth, offending = 0, []
+    for number, line in enumerate((LAUNCHER_DIR / "launch.cmd").read_text(encoding="utf-8").splitlines(), 1):
+        code = line.strip()
+        if code.lower().startswith("rem"):
+            continue
+        if depth and "%" in code.replace("%%", ""):
+            offending.append(number)
+        depth += code.count("(") - code.count(")") if not code.lower().startswith("echo") else 0
+    assert offending == [] and depth == 0
 
 
 def test_launch_cmd_has_windows_line_endings_in_the_bundle():

@@ -18,6 +18,12 @@
       "file": "node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js",
       "sha256_before": "dfbc793b4147fd695fdb2a57c0982d73c668e57493f609945d5d04fb36fdd48e",
       "replace": [["const productTitle=`DeepSeek Harness`", "const productTitle=`OS Optics`"]]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
+      "sha256_before": "74b45c32a08a6aa367be684bf89212e0a3b7a2c3de1cc95ccbfe82045533ae31",
+      "note": "Settings -> Models: the runtime's 'DeepSeek Harness 0.2 is still in preview' welcome notice (welcomeTitle and welcomeBody, every locale) is never registered in OS Optics.",
+      "replace": [["if(!(`dshDesktop`in globalThis))ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`", "if(false)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`"]]
     }
   ],
   "icons": {

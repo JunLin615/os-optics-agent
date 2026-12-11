@@ -146,3 +146,14 @@ def test_release_notes_name_every_component():
     for text in ("os-optics (engine) | 0.16.0", "os-optics-lens | 0.2.0", "2026-10-28.1", "@deepseek-ai/dsh 0.2.2-rc.5",
                  "24.24.0", "3.12.16", LOCK["harness"]["commit"][:12], LOCK["builds"]["os-optics-kit"]["commit"][:12]):
         assert text in notes
+
+
+def test_the_runtime_preview_welcome_is_never_shown():
+    """Settings -> Models: the runtime's "DeepSeek Harness 0.2 is still in preview" notice (every locale) is not
+    registered in OS Optics; the edit is hash-guarded like every identity edit."""
+    overlay = json.loads((REPO / LOCK["identity"]["overlay"]).read_text(encoding="utf-8"))
+    edit = next(e for e in overlay["edits"] if e["file"].endswith("dsh-client-ui-settings-models/lib/client.js"))
+    assert len(edit["sha256_before"]) == 64
+    [(old, new)] = edit["replace"]
+    assert "id:`welcome-notice`" in old and "id:`welcome-notice`" in new
+    assert new.startswith("if(false)ctx.slots.inject(`settings.onboarding`")

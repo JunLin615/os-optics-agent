@@ -5,13 +5,15 @@
     python tools/oso_bundle.py build --target T [--sources DIR] [--out DIR] [--version V] [--dev]
                                      [--catalog-file FILE | --no-catalog]
     python tools/oso_bundle.py lock-refresh --build-info FILE [--write]
+    python tools/oso_bundle.py lock-refresh --wheels --kit-wheel WHEEL [--write]
     python tools/oso_bundle.py notes [--build-info FILE]...
 
 Every input is pinned in versions.lock.json (contract C9). The build stops before it writes anything when the lock
 disagrees with the repository (the app lockfile, the Python constraints, the requirements, the identity overlay, a
 --version) and aborts, without producing an archive, when a fetched or built input differs from its pinned SHA-256:
-the Node and Python archives, the git-built os-optics-kit wheel and workbench plugin, the harness composition, the
-installed skill and the catalog release. ``--dev`` allows pins that are still null (their computed values are
+the Node and Python archives, every PyPI wheel (per-target SHA-256 in the file wheels.hashes names, installed with
+pip --require-hashes from PyPI only), the git-built os-optics-kit wheel and workbench plugin, the harness
+composition, the installed skill and the catalog release. ``--dev`` allows pins that are still null (their computed values are
 recorded in build-info.json for ``lock-refresh``) and names the result OSO-<version>-dev-<target>; a release build
 (the default, used on tags) refuses any null pin.
 
@@ -136,8 +138,231 @@ def read_pins(path: Path) -> dict[str, str]:
     for line in path.read_text(encoding="utf-8").splitlines():
         match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;#]+)", line)
         if match:
-            pins[re.sub(r"[._]+", "-", match.group(1).lower())] = match.group(2)
+            pins[canonical_name(match.group(1))] = match.group(2)
     return pins
+
+
+def canonical_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+# ------------------------------------------------------------------------------------------------- wheel hashes
+
+#: Where every Python wheel of the distribution comes from; the build names it explicitly (never PIP_INDEX_URL).
+PYPI_INDEX = "https://pypi.org/simple"
+PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
+WHEEL_HASHES_SCHEMA = "os-optics-agent.wheel-hashes"
+#: The wheel platform tags each target accepts (its oldest supported OS: manylinux_2_28, macOS 13, Windows x64) and
+#: the environment its dependency markers are evaluated in. A build host may accept newer wheels (a macos-14 runner
+#: accepts macosx_14_0, for example); the pinned hashes make pip take the file pinned here.
+WHEEL_TARGETS = {
+    "win-x64": {"platforms": ("win_amd64",),
+                "markers": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt",
+                            "platform_machine": "AMD64"}},
+    "linux-x64": {"glibc": (2, 28), "arch": "x86_64",
+                  "markers": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix",
+                              "platform_machine": "x86_64"}},
+    "darwin-arm64": {"macos": (13, 0), "arch": "arm64",
+                     "markers": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
+                                 "platform_machine": "arm64"}},
+    "darwin-x64": {"macos": (13, 0), "arch": "x86_64",
+                   "markers": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
+                               "platform_machine": "x86_64"}},
+}
+_LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
+
+
+def wheel_file_prefix(name: str, version: str) -> str:
+    return f"{re.sub(r'[-_.]+', '_', name).lower()}-{version}-"
+
+
+def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dict[str, str], *, kit_built: bool,
+                        targets: list[str], all_targets: bool) -> list[str]:
+    """Disagreements between the wheel hash file and the Python pins (constraints and build constraints)."""
+    problems: list[str] = []
+    if doc.get("schema") != WHEEL_HASHES_SCHEMA or doc.get("schema_version") != 1:
+        return [f"wheels.hashes: schema {WHEEL_HASHES_SCHEMA} version 1 expected"]
+    if doc.get("index") != PYPI_INDEX:
+        problems.append(f"wheels.hashes: index must be {PYPI_INDEX}")
+    used: set[str] = set()
+    for section, pins in (("runtime", runtime_pins), ("build", build_pins)):
+        for target in targets:
+            table = (doc.get(section) or {}).get(target) or {}
+            where = f"wheels.hashes {section}.{target}"
+            if not table:
+                if pins:
+                    problems.append(f"{where}: no wheel hashes (run lock-refresh --wheels)")
+                continue
+            for name, entry in table.items():
+                if name != canonical_name(name):
+                    problems.append(f"{where}: {name} is not a normalised name")
+                if name not in pins:
+                    problems.append(f"{where}: {name} is not pinned in the {section} constraints")
+                elif entry.get("version") != pins[name]:
+                    problems.append(f"{where}: {name} {entry.get('version')}, the constraints pin {pins[name]}")
+                if not HEX64.fullmatch(str(entry.get("sha256"))):
+                    problems.append(f"{where}: {name} has no valid SHA-256 ({entry.get('sha256')!r})")
+                file = str(entry.get("file", ""))
+                if not (file.endswith(".whl") and file.lower().startswith(wheel_file_prefix(name, pins.get(name, "")))):
+                    problems.append(f"{where}: {name} names the file {file!r}, not a wheel of {name} {pins.get(name)}")
+            if section == "build" and set(table) != set(pins):
+                problems.append(f"{where}: must hash exactly the build constraints {sorted(pins)}")
+            if section == "runtime":
+                used |= set(table)
+                required = {"os-optics", "os-optics-lens"} | (set() if kit_built else {"os-optics-kit"})
+                for name in sorted(required - set(table)):
+                    problems.append(f"{where}: {name} is missing")
+                if kit_built and "os-optics-kit" in table:
+                    problems.append(f"{where}: os-optics-kit is built from git (builds.os-optics-kit), not hashed here")
+    if all_targets and used and used != set(runtime_pins):
+        problems.append(f"wheels.hashes: constraints pin packages no target installs: {sorted(set(runtime_pins) - used)}")
+    return problems
+
+
+def _packaging_modules():
+    """packaging (markers, requirements, tags, utils), or pip's vendored copy: only lock-refresh --wheels needs it."""
+    try:
+        from packaging import markers, requirements, tags, utils  # noqa: PLC0415
+    except ImportError:
+        from pip._vendor.packaging import markers, requirements, tags, utils  # noqa: PLC0415
+    return markers, requirements, tags, utils
+
+
+def target_wheel_tags(target: str, python_version: str, tags_mod) -> list:
+    """The wheel tags ``target`` accepts, most preferred first (pip's order for that interpreter and platforms)."""
+    spec = WHEEL_TARGETS[target]
+    if "glibc" in spec:
+        platforms = []
+        for minor in range(spec["glibc"][1], 4, -1):
+            platforms.append(f"manylinux_2_{minor}_{spec['arch']}")
+            if minor in _LEGACY_MANYLINUX:
+                platforms.append(f"{_LEGACY_MANYLINUX[minor]}_{spec['arch']}")
+        platforms.append(f"linux_{spec['arch']}")
+    elif "macos" in spec:
+        platforms = list(tags_mod.mac_platforms(spec["macos"], spec["arch"]))
+    else:
+        platforms = list(spec["platforms"])
+    major, minor = (int(x) for x in python_version.split(".")[:2])
+    interpreter = f"cp{major}{minor}"
+    return list(tags_mod.cpython_tags((major, minor), abis=[interpreter], platforms=platforms)) + \
+        list(tags_mod.compatible_tags((major, minor), interpreter, platforms))
+
+
+def marker_environment(target: str, python_version: str) -> dict:
+    short = ".".join(python_version.split(".")[:2])
+    return {"implementation_name": "cpython", "implementation_version": python_version,
+            "platform_python_implementation": "CPython", "python_version": short,
+            "python_full_version": python_version, "platform_release": "", "platform_version": "",
+            **WHEEL_TARGETS[target]["markers"]}
+
+
+def select_wheel(files: list[dict], priority: list, utils_mod) -> dict | None:
+    """The wheel of a release that pip prefers for the tags ``priority`` (None when none fits)."""
+    rank = {tag: index for index, tag in enumerate(priority)}
+    best = None
+    for item in files:
+        if item.get("packagetype") != "bdist_wheel" or item.get("yanked"):
+            continue
+        tags = utils_mod.parse_wheel_filename(item["filename"])[3]
+        score = min((rank[tag] for tag in tags if tag in rank), default=None)
+        if score is not None and (best is None or score < best[0]):
+            best = (score, item)
+    return None if best is None else {"file": best[1]["filename"], "sha256": best[1]["digests"]["sha256"]}
+
+
+def pypi_release(name: str, version: str) -> dict:
+    """PyPI's JSON description of one release: its files (with SHA-256) and its requirements."""
+    with urllib.request.urlopen(PYPI_JSON.format(name=name, version=version), timeout=120) as response:  # noqa: S310
+        return json.loads(response.read().decode("utf-8"))
+
+
+def wheel_requires(path: Path) -> list[str]:
+    """Requires-Dist of a local wheel."""
+    from email.parser import Parser  # noqa: PLC0415
+    with zipfile.ZipFile(path) as zf:
+        meta = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1)
+        return Parser().parsestr(zf.read(meta).decode("utf-8")).get_all("Requires-Dist") or []
+
+
+def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, kit_wheel: Path | None = None,
+                         release=pypi_release) -> dict:
+    """The wheel hash file: for every target, the exact PyPI wheel (file and SHA-256) of every package the target
+    installs, from the dependency closure of os-optics, os-optics-lens and os-optics-kit[extras] at the pinned
+    versions (markers evaluated for the target), and of the build backend."""
+    _markers, requirements_mod, tags_mod, utils_mod = _packaging_modules()
+    wheels, python_version = lock["wheels"], lock["python"]["version"]
+    kit = lock.get("builds", {}).get("os-optics-kit")
+    runtime_pins = read_pins(repo / wheels["constraints"]) | ({} if kit else {"os-optics-kit": wheels["os-optics-kit"]})
+    build_pins = read_pins(repo / kit["build_constraints"]) if kit else {}
+    releases: dict[tuple, dict] = {}
+
+    def described(name: str, version: str) -> dict:
+        if (name, version) not in releases:
+            log(f"PyPI {name} {version}")
+            doc = release(name, version)
+            if canonical_name(doc["info"]["name"]) != name or doc["info"]["version"] != version:
+                raise BuildError(f"PyPI answered {doc['info']['name']} {doc['info']['version']} for {name} {version}")
+            releases[(name, version)] = doc
+        return releases[(name, version)]
+
+    kit_requires: list[str] = []
+    if kit:
+        if kit_wheel is None:
+            raise BuildError("os-optics-kit is built from git: pass --kit-wheel (the wheel of builds.os-optics-kit)")
+        if kit.get("sha256") and sha256_file(kit_wheel) != kit["sha256"]:
+            raise BuildError(f"{kit_wheel} is not the pinned os-optics-kit wheel (builds.os-optics-kit.sha256)")
+        kit_requires = wheel_requires(kit_wheel)
+
+    def requires(name: str) -> list[str]:
+        if kit and name == "os-optics-kit":
+            return kit_requires
+        return described(name, runtime_pins[name])["info"].get("requires_dist") or []
+
+    doc = {"schema": WHEEL_HASHES_SCHEMA, "schema_version": 1,
+           "note": "SHA-256 of every PyPI wheel of the distribution, per target. Generated by `python "
+                   "tools/oso_bundle.py lock-refresh --wheels --kit-wheel <wheel> --write` from PyPI's JSON API and "
+                   "pinned by versions.lock.json wheels.hashes_sha256; the build downloads and installs with pip "
+                   "--require-hashes from these entries only.",
+           "index": PYPI_INDEX, "python": python_version, "runtime": {}, "build": {}}
+    for target in TARGETS:
+        env = marker_environment(target, python_version)
+        priority = target_wheel_tags(target, python_version, tags_mod)
+        wanted: dict[str, set] = {}
+        queue = [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
+                 ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
+        while queue:
+            name, extras = queue.pop(0)
+            if name in wanted and extras <= wanted[name]:
+                continue
+            wanted[name] = wanted.get(name, set()) | set(extras)
+            for text in requires(name):
+                req = requirements_mod.Requirement(text)
+                if req.marker is not None and not any(req.marker.evaluate(env | {"extra": extra})
+                                                      for extra in sorted(wanted[name]) or [""]):
+                    continue
+                dep = canonical_name(req.name)
+                if dep not in runtime_pins:
+                    raise BuildError(f"{dep} (needed by {name} on {target}) is not pinned in {wheels['constraints']}")
+                if not req.specifier.contains(runtime_pins[dep], prereleases=True):
+                    raise BuildError(f"{name} needs {text}; {wheels['constraints']} pins {dep}=={runtime_pins[dep]}")
+                queue.append((dep, frozenset(req.extras)))
+        for section, names, pins in (("runtime", sorted(wanted), runtime_pins), ("build", sorted(build_pins), build_pins)):
+            table = {}
+            for name in names:
+                if section == "runtime" and kit and name == "os-optics-kit":
+                    continue
+                choice = select_wheel(described(name, pins[name])["urls"], priority, utils_mod)
+                if choice is None:
+                    raise BuildError(f"PyPI has no wheel of {name} {pins[name]} for {target}")
+                table[name] = {"version": pins[name], **choice}
+            doc[section][target] = table
+    return doc
+
+
+def hashed_requirements(entries: dict[str, dict], extra: list[str] = ()) -> str:
+    """A pip requirements file in --require-hashes form: name==version --hash=sha256:<digest>, one per entry."""
+    lines = [f"{name}=={entry['version']} --hash=sha256:{entry['sha256']}" for name, entry in sorted(entries.items())]
+    return "".join(f"{line}\n" for line in [*lines, *extra])
 
 
 def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, strict: bool = True,
@@ -234,6 +459,17 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         need(kit.get("sha256"), "builds.os-optics-kit.sha256")
         same_file(kit.get("build_constraints"), kit.get("build_constraints_sha256"), "builds.os-optics-kit.build_constraints")
 
+    # Python wheels: every file is pinned by SHA-256 per target (installed with pip --require-hashes)
+    same_file(wheels.get("hashes"), wheels.get("hashes_sha256"), "wheels.hashes_sha256")
+    with contextlib.suppress(OSError, KeyError, ValueError, TypeError):
+        runtime_pins = read_pins(repo / wheels["constraints"])
+        if kit is None:
+            runtime_pins["os-optics-kit"] = wheels.get("os-optics-kit")
+        build_pins = read_pins(repo / kit["build_constraints"]) if kit else {}
+        hashes_doc = json.loads((repo / wheels["hashes"]).read_text(encoding="utf-8"))
+        problems += wheel_hash_problems(hashes_doc, runtime_pins, build_pins, kit_built=kit is not None,
+                                        targets=targets, all_targets=target is None)
+
     catalog = lock.get("catalog", {})
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.[1-9]\d*", str(catalog.get("release", ""))):
         problems.append(f"catalog.release {catalog.get('release')!r} is not a catalog release label")
@@ -310,6 +546,8 @@ def run(argv: list, *, env: dict | None = None, cwd: Path | None = None, capture
 
 def fetch(url: str, sha256: str | None, dest_dir: Path, name: str) -> Path:
     """Download ``url`` into the cache (once) and verify its pinned SHA-256."""
+    if sha256 is None or not HEX64.fullmatch(str(sha256)):
+        raise BuildError(f"{name} has no pinned SHA-256 in versions.lock.json; nothing was downloaded")
     dest_dir.mkdir(parents=True, exist_ok=True)
     path = dest_dir / name
     if not path.is_file():
@@ -319,8 +557,6 @@ def fetch(url: str, sha256: str | None, dest_dir: Path, name: str) -> Path:
             shutil.copyfileobj(response, out)
         os.replace(tmp, path)
     actual = sha256_file(path)
-    if sha256 is None:
-        raise BuildError(f"{name} has no pinned SHA-256 in versions.lock.json")
     if actual != sha256:
         path.unlink()
         raise BuildError(f"{name}: SHA-256 {actual} differs from the pinned {sha256}; download removed")
@@ -418,11 +654,18 @@ class Runtimes:
         return run([self.node, self.npm_cli, *args], cwd=cwd, env=env, capture=capture)
 
 
+#: pip settings a build keeps from the caller (TLS and proxy plumbing); every other PIP_* is dropped, so that no
+#: index, find-links, constraint or install option of the calling shell reaches the build.
+PIP_KEPT = ("PIP_CERT", "PIP_CLIENT_CERT", "PIP_PROXY", "PIP_TIMEOUT", "PIP_DEFAULT_TIMEOUT", "PIP_RETRIES",
+            "PIP_CACHE_DIR", "PIP_NO_CACHE_DIR")
+
+
 def clean_env() -> dict:
-    """The build's child environment: the caller's, without variables that could redirect the bundled runtimes."""
+    """The build's child environment: the caller's, without variables that could redirect the bundled runtimes or
+    pip's package sources (PIP_INDEX_URL, PIP_EXTRA_INDEX_URL, PIP_FIND_LINKS, ...)."""
     env = {k: v for k, v in os.environ.items() if k.upper() not in (
         "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH",
-        "PIP_REQUIRE_VIRTUALENV", "PIP_USER", "PIP_TARGET", "PIP_PREFIX", "SOURCE_DATE_EPOCH")}
+        "SOURCE_DATE_EPOCH") and not (k.upper().startswith("PIP_") and k.upper() not in PIP_KEPT)}
     env.update({"PYTHONNOUSERSITE": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CONFIG_FILE": os.devnull,
                 "PYTHONUTF8": "1"})
     return env
@@ -493,7 +736,10 @@ def build_kit_wheel(lock: dict, kit: dict, runtimes: "Runtimes", work: Path, des
     run([runtimes.python, "-I", "-m", "venv", venv])
     vpy = venv / ("Scripts/python.exe" if runtimes.windows else "bin/python")
     env = clean_env()
-    run([vpy, "-m", "pip", "install", "-q", "--only-binary=:all:", "-r", REPO / kit["build_constraints"]], env=env)
+    hashed = work / "build-requirements.txt"
+    hashed.write_text(hashed_requirements(wheel_hash_table(lock, "build", runtimes.target)), encoding="utf-8")
+    run([vpy, "-m", "pip", "install", "-q", "--only-binary=:all:", "--require-hashes", "--index-url", PYPI_INDEX,
+         "-r", hashed], env=env)
     wheel_dir = work / "kit-wheel"
     run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=env)
     wheel = next(wheel_dir.glob("*.whl"))
@@ -503,6 +749,27 @@ def build_kit_wheel(lock: dict, kit: dict, runtimes: "Runtimes", work: Path, des
     verify("builds.os-optics-kit.sha256", kit.get("sha256"), record["sha256"], dev)
     shutil.copy2(wheel, dest / wheel.name)
     return record
+
+
+def wheel_hash_table(lock: dict, section: str, target: str, repo: Path = REPO) -> dict[str, dict]:
+    """The pinned wheels (version, file, sha256) of one target, from the file versions.lock.json pins."""
+    path = repo / lock["wheels"]["hashes"]
+    if sha256_file(path) != lock["wheels"].get("hashes_sha256"):
+        raise BuildError(f"{lock['wheels']['hashes']} is not the file versions.lock.json pins (wheels.hashes_sha256)")
+    table = json.loads(path.read_text(encoding="utf-8"))[section].get(target)
+    if not table:
+        raise BuildError(f"{lock['wheels']['hashes']} has no {section} wheels for {target} (lock-refresh --wheels)")
+    return table
+
+
+def verify_wheel_files(folder: Path, expected: dict[str, str]) -> None:
+    """``folder`` holds exactly the wheels ``expected`` names ({file: sha256}), each with its pinned SHA-256."""
+    found = {p.name: sha256_file(p) for p in folder.iterdir() if p.is_file()}
+    extra, missing = sorted(set(found) - set(expected)), sorted(set(expected) - set(found))
+    wrong = sorted(n for n in set(found) & set(expected) if found[n] != expected[n])
+    if extra or missing or wrong:
+        raise BuildError(f"downloaded wheels differ from the pinned hashes: unexpected {extra}, missing {missing}, "
+                         f"SHA-256 mismatch {wrong}")
 
 
 def verify(name: str, pinned: str | None, actual: str, dev: bool) -> None:
@@ -609,6 +876,8 @@ class BundleBuilder:
             self.plugin()
             self.composition_and_launchers()
             self.workspace_and_data()
+            if self.spec["archive"] == "zip":  # a zip holds no links: Windows junctions become real folders
+                self.computed["materialized_links"] = materialize_links(self.stage)
             if self.spec["os"] == "darwin":
                 self.macos_signing()
             self.check_paths()
@@ -632,16 +901,32 @@ class BundleBuilder:
                 f"os-optics-kit[{extras}]=={kit['version']}" if extras else f"os-optics-kit=={kit['version']}"]
         constraints = REPO / self.lock["wheels"]["constraints"]
         find = self.sources_dir / "wheels"
-        self.py(["-m", "pip", "download", "-q", "--only-binary=:all:", "--dest", wheels, "--find-links", find,
-                 "-c", constraints, *reqs])
-        self.py(["-m", "pip", "install", "-q", "--no-index", "--find-links", wheels, "--no-compile",
-                 "--no-warn-script-location", "-c", constraints, *reqs])
+        # every wheel is pinned by SHA-256 for this target: pip takes exactly those files (--require-hashes) from
+        # PyPI (named explicitly) and the build checks each downloaded file again before installing
+        table = wheel_hash_table(self.lock, "runtime", self.target)
+        expected = {entry["file"]: entry["sha256"] for entry in table.values()}
+        extra_lines = []
+        if "os-optics-kit" not in table:  # built from git: its wheel's SHA-256 was verified against the lock
+            kit_wheel = find / self.sources["kit"]["wheel"]
+            kit_sha = sha256_file(kit_wheel)
+            extra_lines.append(f"{reqs[2]} --hash=sha256:{kit_sha}")
+            expected[kit_wheel.name] = kit_sha
+        hashed = self.work / "requirements-hashed.txt"
+        text = hashed_requirements(table, extra_lines)
+        if extras and "os-optics-kit" in table:
+            text = re.sub(r"(?m)^os-optics-kit==", f"os-optics-kit[{extras}]==", text)
+        hashed.write_text(text, encoding="utf-8")
+        self.py(["-m", "pip", "download", "-q", "--only-binary=:all:", "--require-hashes", "--index-url", PYPI_INDEX,
+                 "--dest", wheels, "--find-links", find, "-r", hashed])
+        verify_wheel_files(wheels, expected)
+        self.py(["-m", "pip", "install", "-q", "--no-index", "--require-hashes", "--find-links", wheels,
+                 "--no-compile", "--no-warn-script-location", "-r", hashed])
         out = self.py(["-c", "import json,importlib.metadata as m;print(json.dumps({d.metadata['Name'].lower()"
                              ".replace('_','-'):d.version for d in m.distributions()}))"], capture=True)
         installed = json.loads(out.stdout.strip().splitlines()[-1])
         wanted = read_pins(constraints) | {"os-optics-kit": kit["version"]}
         wrong = {n: (installed.get(n), v) for n, v in wanted.items() if n in installed and installed[n] != v}
-        missing = [n for n in ("os-optics", "os-optics-kit", "os-optics-lens") if n not in installed]
+        missing = [n for n in sorted(set(table) | {"os-optics-kit"}) if n not in installed]
         unconstrained = sorted(set(installed) - set(wanted) - {"pip", "setuptools", "wheel"})
         if wrong or missing or unconstrained:
             raise BuildError(f"installed Python packages differ from the pins: {wrong}; missing {missing}; "
@@ -853,8 +1138,8 @@ class BundleBuilder:
             if path.is_symlink() or not path.is_file():
                 continue
             with open(path, "rb") as handle:
-                magic = handle.read(4)
-            if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xce\xfa\xed\xfe"):
+                head = handle.read(12)
+            if not is_macho(head):
                 continue
             if subprocess.run(["codesign", "--verify", str(path)], capture_output=True).returncode != 0:
                 run(["codesign", "--force", "--sign", "-", path], capture=True)
@@ -918,6 +1203,95 @@ class BundleBuilder:
         return path
 
 
+MACHO_THIN = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")
+MACHO_FAT = (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+#: CPU types a fat Mach-O slice names (x86, x86_64, arm, arm64, arm64_32, ppc, ppc64).
+MACHO_CPU_TYPES = {7, 0x01000007, 12, 0x0100000C, 0x0200000C, 18, 0x01000012}
+
+
+def is_macho(head: bytes) -> bool:
+    """Whether the first 12 bytes of a file are a Mach-O header. 0xCAFEBABE is also the magic of Java class files,
+    whose next 4 bytes are the class version (major 45 or more): a fat Mach-O header has a few slices instead, and its
+    first slice names a known CPU type."""
+    if head[:4] in MACHO_THIN:
+        return True
+    if head[:4] in MACHO_FAT and len(head) >= 12:
+        slices = int.from_bytes(head[4:8], "big")
+        return 0 < slices < 20 and int.from_bytes(head[8:12], "big") in MACHO_CPU_TYPES
+    return False
+
+
+def is_link(path: Path) -> bool:
+    """A symbolic link, or a Windows junction or other directory reparse point (Path.is_symlink() misses those)."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and bool(getattr(st, "st_file_attributes", 0) & 0x400)  # REPARSE_POINT
+
+
+def find_links(root: Path) -> list[Path]:
+    """Every link under ``root`` (outermost only: nothing below a link is visited)."""
+    found, stack = [], [root]
+    while stack:
+        with os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if is_link(path):
+                    found.append(path)
+                elif entry.is_dir(follow_symlinks=False):
+                    stack.append(path)
+    return sorted(found)
+
+
+def _link_target_inside(link: Path, base: Path, rel: str, depth: int = 0) -> Path:
+    """The real path of ``link``; an error when it, or a link reachable through it, leads outside ``base``."""
+    target = Path(os.path.realpath(link))
+    if not target.exists() or not target.is_relative_to(base):
+        raise BuildError(f"{rel} links to {target}, outside the bundle; the archive cannot carry it")
+    if depth > 32:
+        raise BuildError(f"{rel}: links nest more than 32 levels deep (a cycle?)")
+    if target.is_dir():
+        for inner in find_links(target):
+            _link_target_inside(inner, base, rel, depth + 1)
+    return target
+
+
+def materialize_links(root: Path) -> list[str]:
+    """Replace every link under ``root`` (pnpm's junctions on Windows, symbolic links) by a copy of what it points
+    to, so that a zip archive, which holds no links, carries the real tree. A link that leads outside ``root`` is an
+    error (the archive would depend on the build machine). Returns the replaced paths, relative to ``root``."""
+    base = root.resolve()
+    replaced = []
+    for link in find_links(root):
+        rel = link.relative_to(root).as_posix()
+        target = _link_target_inside(link, base, rel)
+        tmp = link.with_name(f".{link.name}.materialize")
+        try:
+            if target.is_dir():
+                shutil.copytree(target, tmp, symlinks=False)
+            else:
+                shutil.copy2(target, tmp)
+        except (OSError, RecursionError, shutil.Error) as exc:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise BuildError(f"{rel}: could not copy its target {target}: {exc}") from exc
+        if os.name == "nt" and os.path.isdir(link):
+            os.rmdir(link)  # removes a junction or directory link, never its target
+        else:
+            os.unlink(link)
+        os.replace(tmp, link)
+        replaced.append(rel)
+    left = find_links(root)
+    if left:
+        raise BuildError(f"links remain after materializing: {[p.relative_to(root).as_posix() for p in left[:5]]}")
+    return replaced
+
+
 def git_head() -> str | None:
     out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True)
     return out.stdout.strip() or None
@@ -966,8 +1340,8 @@ def write_zip(root: Path, path: Path, epoch: int) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for member in sorted(_members(root), key=lambda p: p.relative_to(root).as_posix()):
             rel = f"{root.name}/{member.relative_to(root).as_posix()}"
-            if member.is_symlink():
-                raise BuildError(f"symbolic link in a Windows bundle: {rel}")
+            if is_link(member):
+                raise BuildError(f"link (symbolic link or junction) in a Windows bundle: {rel}")
             if member.is_dir():
                 info = zipfile.ZipInfo(rel + "/", stamp)
                 info.external_attr = (0o40755 << 16) | 0x10
@@ -997,7 +1371,7 @@ def lock_refresh(lock: dict, info: dict) -> dict[str, tuple]:
 
 
 REPO_FILE_PINS = (("dsh.manifest", "dsh.manifest_sha256"), ("dsh.lockfile", "dsh.lockfile_sha256"),
-                  ("wheels.constraints", "wheels.constraints_sha256"),
+                  ("wheels.constraints", "wheels.constraints_sha256"), ("wheels.hashes", "wheels.hashes_sha256"),
                   ("builds.os-optics-kit.build_constraints", "builds.os-optics-kit.build_constraints_sha256"),
                   ("identity.overlay", "identity.overlay_sha256"), ("identity.patch", "identity.patch_sha256"))
 
@@ -1018,6 +1392,24 @@ def repo_file_refresh(lock: dict, repo: Path = REPO) -> dict[str, tuple]:
         if rel and (repo / rel).is_file():
             out[sha_key] = (get_dotted(lock, sha_key), sha256_file(repo / rel))
     return out
+
+
+def refresh_wheel_hashes(lock: dict, kit_wheel: Path | None, *, write: bool, repo: Path = REPO,
+                         release=pypi_release) -> dict:
+    """Regenerate the wheel hash file (and, with ``write``, its pin wheels.hashes_sha256 in the lock)."""
+    doc = compute_wheel_hashes(lock, repo, kit_wheel=kit_wheel, release=release)
+    path = repo / lock["wheels"]["hashes"]
+    old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    for section in ("runtime", "build"):
+        for target, table in doc[section].items():
+            before = (old.get(section) or {}).get(target) or {}
+            changed = sorted(n for n in set(table) | set(before) if table.get(n) != before.get(n))
+            print(f"wheels.hashes {section}.{target}: {len(table)} wheels, "
+                  f"{'unchanged' if not changed else 'changed: ' + ', '.join(changed)}")
+    if write:
+        path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8", newline="\n")
+        lock["wheels"]["hashes_sha256"] = sha256_file(path)
+    return doc
 
 
 def set_dotted(doc: dict, dotted: str, value) -> None:
@@ -1088,6 +1480,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--build-info", type=Path, help="build-info.json of a dev build")
     p.add_argument("--repo-files", action="store_true",
                    help="re-pin the app manifest and lockfile, the constraints and the identity overlay after editing them")
+    p.add_argument("--wheels", action="store_true",
+                   help="regenerate the per-target wheel hashes (wheels.hashes) from PyPI's JSON API")
+    p.add_argument("--kit-wheel", type=Path, help="with --wheels: the os-optics-kit wheel of builds.os-optics-kit")
     p.add_argument("--write", action="store_true")
     p.add_argument("--force", action="store_true", help="also replace pins that are set")
     p = sub.add_parser("notes", help="release notes: the version of every component")
@@ -1107,6 +1502,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "lock-refresh":
             changes = {}
+            if args.wheels:
+                refresh_wheel_hashes(lock, args.kit_wheel, write=args.write)
             if args.build_info:
                 changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
             if args.repo_files:

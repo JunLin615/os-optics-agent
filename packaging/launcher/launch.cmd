@@ -23,32 +23,42 @@ call :oso_np_add 127.0.0.1
 call :oso_np_add localhost
 set "OSO_DATA=%OSO_DATA_DIR%"
 if not defined OSO_DATA set "OSO_DATA=%OSO_ROOT%\data"
-if exist "%OSO_DATA%\oso\lan-model-hosts.txt" (
-    for /f "usebackq eol=# tokens=1 delims=, " %%H in ("%OSO_DATA%\oso\lan-model-hosts.txt") do call :oso_np_add %%H
-)
+if not exist "%OSO_DATA%\oso\lan-model-hosts.txt" goto :oso_hosts_done
+for /f "usebackq eol=# tokens=1 delims=, " %%H in ("%OSO_DATA%\oso\lan-model-hosts.txt") do call :oso_np_add %%H
+:oso_hosts_done
 if defined OSO_LAN_MODEL_HOSTS for %%H in ("%OSO_LAN_MODEL_HOSTS:,=" "%") do call :oso_np_add %%~H
 set "NO_PROXY=%OSO_NP%"
 
-if "%OSO_LAUNCH_DRY_RUN%"=="1" (
-    echo NO_PROXY=%NO_PROXY%
-    if defined PYTHONHOME (echo PYTHONHOME=%PYTHONHOME%) else (echo PYTHONHOME=^<unset^>)
-    echo OSO_ROOT=%OSO_ROOT%
-    exit /b 0
-)
+rem No folder path or NO_PROXY value is expanded inside a parenthesised block below: a folder such as
+rem "OSO-0.1.0-win-x64 (1)" would close the block early. Values are echoed with delayed expansion (!NAME!), which
+rem keeps ( ) & ^ | < > literal.
+if not "%OSO_LAUNCH_DRY_RUN%"=="1" goto :oso_start
+setlocal EnableDelayedExpansion
+echo(NO_PROXY=!NO_PROXY!
+if defined PYTHONHOME goto :oso_dry_home
+echo(PYTHONHOME=^<unset^>
+goto :oso_dry_root
+:oso_dry_home
+echo(PYTHONHOME=!PYTHONHOME!
+:oso_dry_root
+echo(OSO_ROOT=!OSO_ROOT!
+endlocal
+exit /b 0
 
-if not exist "%OSO_ROOT%\runtime\python\python.exe" (
-    echo OS Optics could not start: the bundled Python is missing; extract the whole OS Optics archive again. 1>&2
-    exit /b 3
-)
+:oso_start
+if exist "%OSO_ROOT%\runtime\python\python.exe" goto :oso_run
+echo OS Optics could not start: the bundled Python is missing; extract the whole OS Optics archive again. 1>&2
+exit /b 3
+:oso_run
 "%OSO_ROOT%\runtime\python\python.exe" -I "%OSO_ROOT%\app\launcher\oso_launcher.py" %*
 exit /b %ERRORLEVEL%
 
 :oso_np_add
 if "%~1"=="" goto :eof
-if not defined OSO_NP (
-    set "OSO_NP=%~1"
-    goto :eof
-)
+if defined OSO_NP goto :oso_np_merge
+set "OSO_NP=%~1"
+goto :eof
+:oso_np_merge
 set "OSO_T=,%OSO_NP: =%,"
 call set "OSO_U=%%OSO_T:,%~1,=%%"
 rem substring replacement is case-insensitive: an unchanged string means the entry is new

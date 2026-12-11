@@ -77,7 +77,9 @@
       "image"
     ],
     "constraints": "packaging/constraints.txt",
-    "constraints_sha256": "3e49d422d511f6cc187d8c9453febcfb5ede4172873b8308bf87b2b9ea2c7ac3"
+    "constraints_sha256": "3e49d422d511f6cc187d8c9453febcfb5ede4172873b8308bf87b2b9ea2c7ac3",
+    "hashes": "packaging/wheel-hashes.json",
+    "hashes_sha256": "adb660db31c20a46bd87cf723d896f6985a0ff348efa1e7fa8917ffb9a626783"
   },
   "builds": {
     "os-optics-kit": {
@@ -132,7 +134,7 @@
   },
   "identity": {
     "overlay": "packaging/identity/overlay.json",
-    "overlay_sha256": "1ae1dad1eaf37c3eb94042305f542f9c5718431d50191b68208064078124f841",
+    "overlay_sha256": "ecf0c380fe3b5db7c401163acf700cbbffa2d793f57ee0af797a00d6ed8e95a0",
     "patch": "packaging/identity/os-optics-identity.patch.yml",
     "patch_sha256": "74d1772b42a45cdd33bf6347fca3daf044d17b544b71000f6c26a9cf458b5797"
   }

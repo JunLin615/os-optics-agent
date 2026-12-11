@@ -42,7 +42,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-RELOCATED_NAME = "OS Optics 光学 smoke"
+RELOCATED_NAME = "OS Optics 光学 smoke (1)"
 WINDOWS = sys.platform == "win32"
 
 
