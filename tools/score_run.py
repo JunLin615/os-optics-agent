@@ -36,7 +36,7 @@ def score(task_dir: Path, workspace: Path, variant: str | None = None, trace: Pa
     spec = importlib.util.spec_from_file_location(f"verify_{task['case_id'].replace('-', '_')}", task_dir / "verify.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.verify(workspace, variant, trace)
+    return module.verify(workspace, variant, trace, trace_options)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,13 +57,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "ERROR", "error": "WORKSPACE must be a directory and --task a case directory"}))
         return 4
     task = json.loads((args.task / "task.json").read_text(encoding="utf-8"))
-    options = None
-    if task.get("scorer") == "oseval":
-        variant = task["variants"].get(args.variant or next(iter(task["variants"]))) or {}
-        brief = args.task / variant["brief"] if variant.get("brief") else None
-        options = {"fmt": args.trace_format, "events": args.events,
-                   "brief": brief.read_text(encoding="utf-8") if brief and brief.is_file() else None,
-                   "run_meta": json.loads(args.run_meta.read_text(encoding="utf-8")) if args.run_meta else None}
+    variant = task["variants"].get(args.variant or next(iter(task["variants"]))) or {}
+    brief = args.task / variant["brief"] if variant.get("brief") else None
+    options = {"fmt": args.trace_format, "events": args.events,
+               "brief": brief.read_text(encoding="utf-8") if brief and brief.is_file() else None,
+               "run_meta": json.loads(args.run_meta.read_text(encoding="utf-8")) if args.run_meta else None}
     try:
         result = score(args.task.resolve(), args.workspace.resolve(), args.variant, args.trace, options)
     except ValueError as exc:

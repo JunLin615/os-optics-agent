@@ -4,10 +4,12 @@ The kit ships worked cases (``os_optics_kit/_data/cases/<case>/``: CASE.md, READ
 and skill pages (``os_optics_kit/_data/skills/**.md``) that an agent can read in its workspace. A C2 case must not
 be answerable by copying one of them. Three checks:
 
-- **bench screening** (os-optics-bench ``tools/case_library.py``, ported rule for rule): against every kit case text
+- **bench screening** (the task-text rules of os-optics-bench ``tools/case_library.py``; its answer-key rules need a
+  gold answer, which a workflow case does not have): against every kit case text
   and skill page, a brief whose word 5-grams overlap a document's by 0.72 or more (share of the smaller set) is a
   near duplicate, by 0.78 or more with digits erased a trivial numeric renaming, and a case whose numeric givens (the
-  numbers of its task.json source and requirements, two or more) all appear in one document repeats its givens;
+  numbers of its task.json source and requirements that its brief states, two or more) all appear in one document
+  repeats its givens;
 
 - **text**: the share of a brief's word 8-grams that also appear in a kit case's CASE.md or README.md (the brief
   must not restate a kit case);
@@ -141,7 +143,7 @@ def kit_documents(root: Path) -> dict[str, str]:
 def bench_screen(task: dict[str, Any], text: str, documents: dict[str, str]) -> list[str]:
     """The os-optics-bench leakage screen of one case against the kit documents."""
     problems = []
-    ours = givens(task)
+    ours = givens(task) & numbers_of(text)  # the quantities the brief states, not the scorer's settings
     for name, body in documents.items():
         if BENCH_TOKEN.findall(body.lower()) == BENCH_TOKEN.findall(text.lower()):
             problems.append(f"brief duplicates {name}")

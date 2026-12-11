@@ -69,7 +69,6 @@ def add(a, b, scale: float = 1.0):
 
 GLASSES = Path(__file__).with_name("glasses.json")
 ENVIRONMENT = {"air_model": "EDLEN_1953_OPTICSTUDIO", "pressure_pa": "101325", "temperature_c": "20"}
-PINNED_KEYS = ("absorption_coefficient_per_mm", "dispersion", "valid_band_nm")
 
 
 def glass_table() -> dict[str, dict[str, Any]]:
@@ -108,7 +107,10 @@ def pin_glass(project: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         ref = table[mid]
         if any(not _same(m.get(k), ref[k]) for k in ("absorption_coefficient_per_mm", "dispersion")):
             problems.append(f"material {mid} does not carry the catalog's data for {mid}")
-        pinned.append({**m, **{k: copy.deepcopy(ref[k]) for k in PINNED_KEYS}})
+        extra = sorted(set(m) - set(ref))
+        if extra:  # gradients, birefringence, thermo-optic or loss terms would change the glass
+            problems.append(f"material {mid} adds {extra} to the catalog glass")
+        pinned.append(copy.deepcopy(ref))  # the pinned entry only: nothing of the agent's material survives
     out["model_materials"] = pinned
     if out.get("materials"):
         ids = [getattr(m, "get", lambda _k: None)("material_id") for m in out["materials"]]
@@ -358,7 +360,8 @@ def design_tree(workspace: Path) -> dict[str, Any]:
 
     store = workspace / ".os-optics"
     nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
-    store_files = sum(1 for p in store.rglob("*") if p.is_file()) if store.is_dir() else 0
+    store_files = (sum(1 for p in store.rglob("*") if p.is_file())
+                   if store.is_dir() and not store.is_symlink() else 0)
     pending = workspace / "results" / "pending-nodes.jsonl"
     if pending.is_file():
         sources.append("results/pending-nodes.jsonl")

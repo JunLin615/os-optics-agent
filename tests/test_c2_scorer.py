@@ -160,6 +160,7 @@ def test_agent_glass_data_is_not_trusted():
     assert checks["R2"]["status"] == "fail"  # real N-BK7 disperses: the singlet is not achromatic
     for change in (lambda p: json.loads(json.dumps(p).replace('"N-SF11"', '"MY-GLASS"')),
                    lambda p: {**p, "materials": [{"material_id": "N-BK7"}]},
+                   lambda p: {**p, "model_materials": [{**m, "bulk_loss": {"kind": "x"}} for m in p["model_materials"]]},
                    lambda p: {**p, "environment": {**p["environment"], "temperature_c": "80"}}):
         project = change(C.achromat())
         assert requirement_checks(spec, pinned_design(project, spec))["R1"]["status"] == "fail"

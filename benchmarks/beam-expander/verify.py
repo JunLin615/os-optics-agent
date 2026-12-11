@@ -120,7 +120,10 @@ REQUIRED_TARGET_METRICS = (("waist_radius_x_mm", "waist_radius_y_mm"),
 
 
 # ----------------------------------------------------------------------------------------------- main
-def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, Any]:
+def verify(workspace: Path, variant_name: str, trace: Path | None,
+           trace_options: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``trace_options``: ``audit`` keywords (``fmt``, ``events``, ``run_meta``, ``brief``). Without a ``brief`` the
+    variant's own brief is compared, as the harness does."""
     task = json.loads((HERE / "task.json").read_text(encoding="utf-8"))
     variant = task["variants"][variant_name]
     req = task["requirements"]
@@ -132,7 +135,10 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
     if trace is None or not trace.is_file():
         gates.append(check("zero_blocking_interactions", "unresolved", "no session trace given (--trace)"))
     else:
-        audited = audit(trace)
+        options = dict(trace_options or {})
+        if options.get("brief") is None:
+            options["brief"] = (HERE / variant["brief"]).read_text(encoding="utf-8")
+        audited = audit(trace, **options)
         stats = {"format": audited["format"], **audited["stats"]}
         details["trace"] = stats
         bad = audited["violations"]
@@ -370,12 +376,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("workspace", type=Path)
     parser.add_argument("--variant", default="nominal", choices=("nominal", "infeasible"))
     parser.add_argument("--trace", type=Path)
+    parser.add_argument("--events", type=Path, help="dsh --json stdout events of the run (DSH traces)")
+    parser.add_argument("--run-meta", type=Path, help='process facts {"timed_out": bool, "signal": str|null}')
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     if not args.workspace.is_dir():
         print(json.dumps({"status": "ERROR", "error": f"{args.workspace} is not a directory"}))
         return 4
-    result = verify(args.workspace.resolve(), args.variant, args.trace)
+    meta = json.loads(args.run_meta.read_text(encoding="utf-8")) if args.run_meta else None
+    result = verify(args.workspace.resolve(), args.variant, args.trace, {"events": args.events, "run_meta": meta})
     out = args.out or args.workspace / "results" / "verify.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=1, default=str) + "\n", encoding="utf-8")

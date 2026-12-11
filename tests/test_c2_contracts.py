@@ -172,7 +172,8 @@ def test_bench_screen_finds_renamed_wording_skill_pages_and_repeated_givens(corp
     for name, brief, task in (
             ("renamed", renamed, {}),
             ("skill", skill.read_text(encoding="utf-8"), {}),
-            ("givens", "An original brief with its own words.", {"source": {"values": [float(n) for n in numbers]}})):
+            ("givens", "An original brief with its own words: " + ", ".join(numbers) + ".",
+             {"source": {"values": [float(n) for n in numbers]}})):
         case = tmp_path / name
         case.mkdir()
         (case / "brief.md").write_text(brief, encoding="utf-8")

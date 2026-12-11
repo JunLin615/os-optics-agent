@@ -307,6 +307,16 @@ def audit_bench_log(records: list[dict[str, Any]]) -> tuple[list[str], dict[str,
     return violations, {"turns": len(turns), "final_answers": len(finals), "adapter_failures": len(failures)}
 
 
+def process_facts(run_meta: dict[str, Any] | None) -> list[str]:
+    run_meta = run_meta or {}
+    out = []
+    if run_meta.get("timed_out") or run_meta.get("timedOut"):
+        out.append("the run did not end on its own (killed at the harness timeout)")
+    if run_meta.get("signal"):
+        out.append(f"the run ended by signal {run_meta['signal']}")
+    return out
+
+
 # ----------------------------------------------------------------------------------------------- entry
 def audit(path: Path, *, fmt: str = "auto", brief: str | None = None, events: Path | None = None,
           run_meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -324,10 +334,10 @@ def audit(path: Path, *, fmt: str = "auto", brief: str | None = None, events: Pa
         violations, stats = audit_dsh_events(records)
         if not stats["final"]:
             violations.append("no final event: the run did not report a terminal outcome")
-        if (run_meta or {}).get("timed_out") or (run_meta or {}).get("timedOut"):
-            violations.append("the run did not end on its own (killed at the harness timeout)")
+        violations += process_facts(run_meta)
     elif fmt == "bench-log":
         violations, stats = audit_bench_log(records)
+        violations += process_facts(run_meta)
     else:
         violations, stats, fmt = ["the trace holds no recognizable events"], {}, None
     return {"format": fmt, "ok": not violations, "violations": violations, "stats": stats}

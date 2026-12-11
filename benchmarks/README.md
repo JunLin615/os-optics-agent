@@ -74,6 +74,6 @@ one; the bench format reads os-optics-bench runner logs.
 
 Fails when a brief shares word 8-grams with a kit worked case or a distinctive number with one, or a reference
 prescription shares a value with a kit case's prescription. It also runs the os-optics-bench leakage screen
-(`tools/case_library.py`, rule for rule) against every kit case text and skill page: word 5-gram overlap of 0.72 or
+(the task-text rules of `tools/case_library.py`; its answer-key rules need a gold answer) against every kit case text and skill page: word 5-gram overlap of 0.72 or
 more (0.78 with digits erased) or a document that holds all of a case's numeric givens. CI runs it on every case and on the reference designs
 in `tests/fixtures/c2_designs.py`, which are kept out of `workspace/` and `benchmarks/` so an agent never sees them.

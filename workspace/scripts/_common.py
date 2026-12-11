@@ -132,8 +132,11 @@ STATUS_ORDER = ("ERROR", "FAIL", "OUT_OF_MODEL", "INDETERMINATE", "UNKNOWN", "WA
 
 
 def _worst(values: Iterable[Any]) -> Any:
-    """The worst status among ``values``; a missing or unrecognised status counts as worse than any known one."""
+    """The worst status among ``values``: ERROR, then FAIL, then a missing or unrecognised status, then the rest."""
     values = list(values)
+    for hard in ("ERROR", "FAIL"):
+        if hard in values:
+            return hard
     unknown = [v for v in values if v not in STATUS_ORDER]
     if unknown:
         return unknown[0] if unknown[0] is not None else "UNKNOWN"

@@ -450,7 +450,11 @@ def req_configurations(rid: str, req: dict[str, Any], d: Design) -> dict[str, An
     problems, per = [], {}
     for cid in req["configuration_ids"]:
         configured = doc.configured(cid).model_dump(mode="json", exclude_none=True)
-        cd = pinned_design(configured, d.task)
+        try:
+            cd = pinned_design(configured, d.task)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"{cid}: does not load with the pinned glass data: {type(exc).__name__}"[:200])
+            continue
         if "source" in d.task:
             moved = cd.problems or source_problems(cd.src, d.task["source"])
             if moved:
@@ -561,8 +565,14 @@ def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace:
     details["project"] = rel
 
     reqs = {r["id"]: r for r in task["requirements"]}
+    d = None
     if project is not None:
-        d = pinned_design(project, task)
+        try:
+            d = pinned_design(project, task)
+        except Exception as exc:  # noqa: BLE001 - a Project that only loads with its own glass data is not scored
+            gates.append(check("project_valid", "fail", f"the Project does not load with the pinned glass data: "
+                               f"{type(exc).__name__}: {exc}"[:400], version=VERSION))
+    if d is not None:
         if "source" in task:
             problems = d.problems or source_problems(d.src, task["source"])
             gates.append(check("source_matches_brief", "fail" if problems else "pass", "; ".join(problems) or None,
