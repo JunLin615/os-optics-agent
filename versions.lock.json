@@ -1,0 +1,35 @@
+{
+  "schema": "os-optics-agent.versions-lock",
+  "schema_version": 1,
+  "note": "C9. Pins used by the workspace starter, its CI and the workflow evaluations. Fields set to null are owned by issue #1 (installer) or wait for kit#137; CI tests only the non-null Python pins.",
+  "python": {
+    "requires": ">=3.11",
+    "ci": ["3.12"]
+  },
+  "wheels": {
+    "os-optics": "0.16.0",
+    "os-optics-kit": "0.7.0"
+  },
+  "engine_range": "os-optics>=0.16,<0.17",
+  "catalog": {
+    "release": "2026-10-28.1",
+    "note": "Pinned for catalog-based designs. The beam-expander fixtures are catalog-free and run offline."
+  },
+  "tree_schema": {
+    "schema": "os-optics-kit.tree",
+    "schema_version": 1,
+    "status": "pending kit#137",
+    "cli": "os-optics-kit node"
+  },
+  "skill": {
+    "name": "optical-design",
+    "source": "os-optics-kit 0.7.0 package data",
+    "sha256": null
+  },
+  "dsh": {
+    "package": "@deepseek-ai/dsh",
+    "version": "0.2.2-rc.5"
+  },
+  "node": null,
+  "harness": null
+}

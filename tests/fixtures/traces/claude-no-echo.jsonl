@@ -1,0 +1,8 @@
+{"type": "system", "subtype": "init", "session_id": "s1", "tools": ["Bash", "Read", "Write", "Task"]}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "os-optics doctor"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "{\"status\":\"OK\"}"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t2", "name": "Task", "input": {"prompt": "check the clear apertures"}}]}}
+{"type": "user", "parent_tool_use_id": "t2", "message": {"role": "user", "content": [{"type": "text", "text": "check the clear apertures"}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t2", "content": "both lenses clear at 2x"}]}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Delivered: deliverable/outcome.json"}]}}
+{"type": "result", "subtype": "success", "is_error": false, "permission_denials": []}

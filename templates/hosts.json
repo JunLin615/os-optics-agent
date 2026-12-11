@@ -1,0 +1,11 @@
+{
+  "schema": "os-optics-agent.instruction-hosts",
+  "schema_version": 1,
+  "source": "templates/workspace-instructions.md",
+  "max_lines": 64,
+  "max_bytes": 65535,
+  "outputs": [
+    {"path": "workspace/AGENTS.md", "hosts": ["opencode", "dsh"]},
+    {"path": "workspace/CLAUDE.md", "hosts": ["claude"]}
+  ]
+}

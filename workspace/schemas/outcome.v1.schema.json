@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JunLin615/os-optics-agent/workspace/schemas/outcome.v1.schema.json",
+  "title": "os-optics-agent.outcome v1",
+  "description": "The terminal outcome of one autonomous design session: written by scripts/outcome.py to deliverable/outcome.json.",
+  "type": "object",
+  "required": ["schema", "schema_version", "status", "summary", "project", "runs", "requirements", "assumptions", "nodes", "evidence", "engine", "catalog"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "os-optics-agent.outcome"},
+    "schema_version": {"const": 1},
+    "status": {"enum": ["DELIVERED", "INFEASIBLE", "BLOCKED"]},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "project": {
+      "description": "The delivered or best Project, relative to the workspace, and its engine content hash.",
+      "type": ["object", "null"],
+      "required": ["path", "hash"],
+      "additionalProperties": false,
+      "properties": {"path": {"type": "string"}, "hash": {"type": ["string", "null"]}}
+    },
+    "runs": {
+      "description": "Saved runs that back the requirement values; the first is the run of the delivered Project.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "project_hash", "requirement_outcome"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {"type": "string"},
+          "project_hash": {"type": ["string", "null"]},
+          "result_hash": {"type": ["string", "null"]},
+          "requirement_outcome": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "value", "unit", "assessment", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "target": {"type": ["string", "null"], "description": "The Project target that measures it, when one does."},
+          "value": {"type": ["number", "string", "null"]},
+          "unit": {"type": ["string", "null"]},
+          "assessment": {"enum": ["MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED"]},
+          "reason": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "assumptions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "branch", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": ["string", "null"]},
+          "branch": {"type": ["string", "null"]},
+          "status": {"enum": ["COMMITTED", "PENDING_KIT_NODE"]},
+          "project_hash": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "evidence": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "engine": {
+      "type": "object",
+      "required": ["version", "build_id"],
+      "additionalProperties": false,
+      "properties": {"version": {"type": ["string", "null"]}, "build_id": {"type": ["string", "null"]}}
+    },
+    "catalog": {"type": ["string", "null"]},
+    "blocker": {"type": ["string", "null"], "description": "For BLOCKED: the missing capability."}
+  }
+}

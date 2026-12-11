@@ -1,0 +1,51 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Write",
+      "Edit",
+      "Glob",
+      "Grep",
+      "TodoWrite",
+      "Bash(python:*)",
+      "Bash(python3:*)",
+      "Bash(py:*)",
+      "Bash(os-optics:*)",
+      "Bash(os-optics-kit:*)",
+      "Bash(ls:*)",
+      "Bash(mkdir:*)",
+      "Bash(cp:*)",
+      "Bash(mv:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(cat:*)",
+      "Bash(grep:*)",
+      "Bash(find:*)",
+      "Bash(diff:*)",
+      "Bash(echo:*)",
+      "Bash(sed:*)",
+      "Bash(sort:*)",
+      "Bash(uniq:*)",
+      "Bash(touch:*)",
+      "Bash(pwd)",
+      "Bash(cd:*)",
+      "Bash(jq:*)",
+      "Bash(.venv/bin/python:*)",
+      "Bash(./.venv/bin/python:*)",
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(cmp:*)",
+      "Bash(tree:*)",
+      "Bash(which:*)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(git push:*)",
+      "Bash(pip install:*)",
+      "Bash(python -m pip install:*)"
+    ]
+  }
+}
