@@ -9,7 +9,7 @@ Design one zoom beam expander whose moving lenses give three magnifications of a
 - **R1.** One Project with configurations m2, m3 and m4 that differ only in lens positions: output 1/e² waist radius 0.60, 0.90 and 1.20 mm (±3%) on a plane 200 mm past the last lens surface, beam radius change at most 2% over the next 1000 mm, in each; two or three lenses, last surface within 210 mm of the source, in each.
 - **R2.** Real refracting lenses only, clear radius at most 12.7 mm.
 
-Use real lenses only (custom prescriptions with catalog glass, or catalog parts); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
+Use real lenses only (custom prescriptions in a catalog glass, or catalog parts. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
 
 Report every requirement in `deliverable/outcome.json` under its id above (R1, R2, ...) with its best value, assessment and reason. Work unattended: nobody will answer a question. Deliver the design, or finish as INFEASIBLE or BLOCKED with the unmet requirements and your best Project and its runs kept.
 

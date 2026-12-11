@@ -2,3 +2,4 @@
 {"type": "tool_call", "name": "shell"}
 {"type": "tool_result", "bytes": 812}
 {"type": "assistant_message", "text": "DELIVERED"}
+{"type": "final", "subtype": "success", "is_error": false}

@@ -82,11 +82,13 @@ def scan_trace(path: Path) -> dict[str, Any]:
       (records with ``parent_tool_use_id`` belong to subagents).
     - Normalized events for other hosts, ``{"type": ...}`` per line: ``user_message`` (the first one is the brief),
       ``assistant_message``, ``tool_call`` (``name``), ``tool_result`` (``bytes`` or ``content``),
-      ``permission_denied``, and the blocking kinds ``question``, ``permission_request``, ``approval_request``,
+      ``permission_denied``, the terminal ``final`` (``{"type": "final", "is_error": false}``: the session ended on its
+      own), and the blocking kinds ``question``, ``permission_request``, ``approval_request``,
       ``plan_review``, ``form``, ``option_selection``, ``manual_launch``, ``resume_request``, ``confirmation``.
     """
     fmt, brief, extra, blocking, denials, assistant_seen = None, 0, 0, [], 0, False
     tool_bytes: list[int] = []
+    results: list[dict[str, Any]] = []
 
     def tool_output(size: int) -> None:
         tool_bytes.append(size)
@@ -105,6 +107,8 @@ def scan_trace(path: Path) -> dict[str, Any]:
         if kind in ("system", "user", "assistant", "result") and fmt != "normalized":
             fmt = "claude"
             if kind == "user":
+                if event.get("isSynthetic") or event.get("isMeta"):
+                    continue  # written by the host (a reminder, a hook note), not typed by a person
                 content = (event.get("message") or {}).get("content")
                 blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
                 for block in blocks:
@@ -125,6 +129,7 @@ def scan_trace(path: Path) -> dict[str, Any]:
                         blocking.append({"line": n, "kind": block["name"]})
             elif kind == "result":
                 denials += len(event.get("permission_denials") or [])
+                results.append({"line": n, "subtype": event.get("subtype"), "is_error": bool(event.get("is_error"))})
             continue
         fmt = fmt or "normalized"
         if kind == "user_message":
@@ -140,16 +145,31 @@ def scan_trace(path: Path) -> dict[str, Any]:
             blocking.append({"line": n, "kind": kind})
         elif kind == "permission_denied":
             denials += 1
+        elif kind == "final":
+            results.append({"line": n, "subtype": event.get("subtype", "success"), "is_error": bool(event.get("is_error"))})
     return {"format": fmt, "brief_messages": brief, "extra_human_messages": extra, "blocking": blocking[:20],
             "blocking_count": len(blocking), "permission_denials": denials, "tool_results": len(tool_bytes),
             "tool_output_bytes": sum(tool_bytes), "max_tool_output_bytes": max(tool_bytes, default=0),
-            "tool_outputs_over_4kb": sum(1 for b in tool_bytes if b > 4096)}
+            "tool_outputs_over_4kb": sum(1 for b in tool_bytes if b > 4096), "terminal_records": results[:5]}
 
 
-def audit_scan(path: Path) -> tuple[list[str], dict[str, Any]]:
-    """The C1 gate on a Claude Code or normalized trace, as violations."""
+def audit_scan(path: Path, run_meta: dict[str, Any] | None = None) -> tuple[list[str], dict[str, Any]]:
+    """The C1 gate on a Claude Code or normalized trace, as violations. The session must end on its own: exactly one
+    terminal record (``result`` / ``final``) that is not an error (``is_error`` false, subtype ``success``), and the
+    process facts in ``run_meta`` (``timed_out``, ``signal``) must not say it was killed."""
     stats = scan_trace(path)
     bad = []
+    run_meta = run_meta or {}
+    ends = stats["terminal_records"]
+    if stats["format"] is not None:
+        if len(ends) != 1:
+            bad.append(f"{len(ends)} terminal records; the session must end once, on its own")
+        elif ends[0]["is_error"] or ends[0]["subtype"] != "success":
+            bad.append(f"the session ended in {ends[0]['subtype']}{' (error)' if ends[0]['is_error'] else ''}")
+    if run_meta.get("timed_out") or run_meta.get("timedOut"):
+        bad.append("the run did not end on its own (killed at the harness timeout)")
+    if run_meta.get("signal"):
+        bad.append(f"the run ended by signal {run_meta['signal']}")
     if stats["format"] is None:
         bad.append("the trace holds no recognizable events")
     if stats["extra_human_messages"]:
@@ -201,7 +221,9 @@ def audit_dsh_session(trace: list[dict[str, Any]], *, brief: str | None = None, 
     users = [r for r in records if r.get("type") == "user/message" and source(r) == "user"]
     if len(users) != 1:
         violations.append(f"expected exactly 1 user-sourced message, found {len(users)}")
-    elif brief is not None and dsh_text(users[0]) != brief:
+    elif brief is None:
+        violations.append("no submitted brief to compare the user-sourced message with (--brief)")
+    elif dsh_text(users[0]).rstrip() != brief.rstrip():
         violations.append("the only user-sourced message is not the submitted brief")
     inbox = [m for r in records if r.get("type") == "agent/inbox/spliced"
              for m in ((r.get("data") or {}).get("inserted") or []) if ((m or {}).get("source") or {}).get("kind") == "user"]
@@ -251,7 +273,7 @@ def audit_dsh_session(trace: list[dict[str, Any]], *, brief: str | None = None, 
         stats.update(event_stats)
         final = event_stats["final"]
     else:
-        final = bool(run_meta.get("final", True))
+        final = run_meta.get("final") is True  # the harness requires the final event; nothing shown is not final
         stats["final"] = None
     if not final:
         violations.append("no final event: the run did not report a terminal outcome")
@@ -294,7 +316,7 @@ def audit(path: Path, *, fmt: str = "auto", brief: str | None = None, events: Pa
     fmt = detect(numbered) if fmt == "auto" else fmt
     records = [e for _, e in numbered]
     if fmt in ("claude", "normalized"):
-        violations, stats = audit_scan(path)
+        violations, stats = audit_scan(path, run_meta)
     elif fmt == "dsh-session":
         extra = [e for _, e in read_jsonl(events)] if events else None
         violations, stats = audit_dsh_session(records, brief=brief, events=extra, run_meta=run_meta)

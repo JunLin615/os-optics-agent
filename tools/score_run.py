@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
+from oseval.trace_audit import FORMATS  # noqa: E402
 
 
 def score(task_dir: Path, workspace: Path, variant: str | None = None, trace: Path | None = None,
@@ -44,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--task", type=Path, required=True, help="benchmarks/<case> (holds task.json)")
     parser.add_argument("--variant")
     parser.add_argument("--trace", type=Path)
-    parser.add_argument("--trace-format", default="auto")
+    parser.add_argument("--trace-format", default="auto", choices=("auto",) + FORMATS)
     parser.add_argument("--events", type=Path, help="dsh --json stdout events of the run (DSH traces)")
     parser.add_argument("--run-meta", type=Path, help='process facts {"timed_out": bool, "signal": str|null}')
     parser.add_argument("--out", type=Path)
@@ -78,8 +79,13 @@ def main(argv: list[str] | None = None) -> int:
         facts = json.loads(args.run.read_text(encoding="utf-8"))
         verdict = json.loads(json.dumps(result, default=str))
         brief = args.task / task["variants"][verdict["variant"]]["brief"]
-        for path, doc in ((args.result_record, result_record(verdict, facts)),
-                          (args.run_record, run_record(verdict, facts, brief))):
+        try:
+            docs = ((args.result_record, result_record(verdict, facts)),
+                    (args.run_record, run_record(verdict, facts, brief) if args.run_record else None))
+        except ValueError as exc:
+            print(json.dumps({"status": "ERROR", "error": str(exc)}))
+            return 4
+        for path, doc in docs:
             if path:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")

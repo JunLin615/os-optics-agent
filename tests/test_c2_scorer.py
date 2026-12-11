@@ -13,7 +13,9 @@ from conftest import REPO, TRACES, copy_workspace, run, script, write_project
 
 sys.path.insert(0, str(REPO / "benchmarks"))
 
-from oseval.scorer import Design, requirement_checks, score  # noqa: E402
+from oseval.common import design_tree  # noqa: E402
+from oseval.scorer import Design as C_Design  # noqa: E402
+from oseval.scorer import pinned_design, requirement_checks, score  # noqa: E402
 
 BENCH = REPO / "benchmarks"
 CLEAN = TRACES / "claude-clean.jsonl"
@@ -116,7 +118,7 @@ def test_reference_run_passes(delivered, tmp_path, case):
 def test_broken_design_fails_its_requirement(case):
     make, kind = BROKEN[case]
     spec = task(case)
-    checks = requirement_checks(spec, Design(make(), spec))
+    checks = requirement_checks(spec, pinned_design(make(), spec))
     failed = {r["id"] for r in spec["requirements"] if r["kind"] == kind and checks[r["id"]]["status"] == "fail"}
     assert failed, {rid: (c["status"], c["evidence"]) for rid, c in checks.items()}
 
@@ -135,6 +137,62 @@ def test_claims_are_not_trusted(tmp_path):
     assert result["outcome"] == "FAIL" and result["failure_mode"] == "physics_fail"
     assert found["evidence"] == "fail"
     assert any(found[r["id"]] == "fail" for r in task("fiber-collimator")["requirements"])
+
+
+def fake_glass_singlet() -> dict:
+    """A conic singlet in a dispersionless glass the agent calls N-BK7: an achromat on paper only."""
+    p = C.project([C.model("fake", [51.66, None], [4.0], ["N-BK7"], 8.0, band=(450, 700), conics=[-1.0, None])],
+                  [C.imaging_source(C.F_D_C, 4.0, -20.0), C.lens("L1", "fake", 0.0)], [C.plane("image", 101.6, 30.0)],
+                  [])
+    p["model_materials"][0]["dispersion"] = {"kind": "SELLMEIER", "b": ["1.30", "0", "0"], "c_um2": ["0", "0", "0"]}
+    return p
+
+
+def test_agent_glass_data_is_not_trusted():
+    """The scorer evaluates with its pinned copy of each named glass and fails glass data that is not the catalog's,
+    an unknown glass id, engine-level materials and a changed environment."""
+    spec = task("achromat-doublet")
+    fake = fake_glass_singlet()
+    trusted = requirement_checks(spec, C_Design(fake, spec))  # what trusting the agent's numbers would score
+    assert all(c["status"] == "pass" for c in trusted.values()), trusted
+    checks = requirement_checks(spec, pinned_design(fake, spec))
+    assert checks["R1"]["status"] == "fail" and "catalog's data" in checks["R1"]["evidence"]
+    assert checks["R2"]["status"] == "fail"  # real N-BK7 disperses: the singlet is not achromatic
+    for change in (lambda p: json.loads(json.dumps(p).replace('"N-SF11"', '"MY-GLASS"')),
+                   lambda p: {**p, "materials": [{"material_id": "N-BK7"}]},
+                   lambda p: {**p, "environment": {**p["environment"], "temperature_c": "80"}}):
+        project = change(C.achromat())
+        assert requirement_checks(spec, pinned_design(project, spec))["R1"]["status"] == "fail"
+    assert requirement_checks(spec, pinned_design(C.achromat(), spec))["R1"]["status"] == "pass"
+
+
+def test_stopped_down_lenses_fail_the_clear_aperture_floor():
+    spec = task("aspheric-imager")
+    project = C.aspheric()
+    for m in project["optical_models"]:
+        for surface in m["model"]["surfaces"]:
+            surface["clear_radius_mm"] = "1.0"  # clips the beams to a smaller spot
+    checks = requirement_checks(spec, pinned_design(project, spec))
+    assert checks["R1"]["status"] == "fail" and "clear radii" in checks["R1"]["evidence"]
+
+
+def test_store_files_and_repeated_records_are_not_milestones(delivered, tmp_path):
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered("focus-work-plane"), ws)
+    before = design_tree(ws)
+    for i in range(5):  # any file can be written into a kit store; only os-optics-kit node may read it
+        node = ws / ".os-optics" / "nodes" / f"n{i}.json"
+        node.parent.mkdir(parents=True, exist_ok=True)
+        node.write_text("{}", encoding="utf-8")
+    (ws / ".os-optics" / "refs" / "heads").mkdir(parents=True)
+    (ws / ".os-optics" / "refs" / "heads" / "fake").write_text("n4", encoding="utf-8")
+    pending = ws / "results" / "pending-nodes.jsonl"
+    records = [json.loads(line) for line in pending.read_text(encoding="utf-8").splitlines() if line.strip()]
+    pending.write_text("".join(json.dumps({**r, "branch": f"copy-{i}"}) + "\n" for i, r in enumerate(records * 3)),
+                       encoding="utf-8")
+    after = design_tree(ws)
+    assert (after["nodes"], after["branches"]) == (before["nodes"], before["branches"])
+    assert after["unverified_store_files"] == 6
 
 
 def test_source_must_match_the_brief(tmp_path):

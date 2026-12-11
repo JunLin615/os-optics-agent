@@ -22,12 +22,13 @@
     "max": 20.0
    },
    "clear_radius_mm": {
+    "min": 7.0,
     "max": 12.7
    },
    "aspheric_surfaces": {
     "min": 1
    },
-   "text": "At most two real refracting lenses with at least one aspheric surface (conic or polynomial terms); first to last surface vertex at most 20 mm; clear radius at most 12.7 mm."
+   "text": "At most two real refracting lenses with at least one aspheric surface (conic or polynomial terms); first to last surface vertex at most 20 mm; clear radius 7.0-12.7 mm on every surface (at least 1.4 times the beam radius, so the beams are not clipped)."
   },
   {
    "id": "R2",

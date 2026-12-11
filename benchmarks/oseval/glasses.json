@@ -1,0 +1,174 @@
+{
+  "version": "oseval-glasses/1",
+  "about": "Pinned glass data the C2 scorer evaluates with. A Project's model material is replaced by the entry with its material_id; an id not listed here fails the lens requirement. Copied offline from SCHOTT data-sheet Sellmeier coefficients as shipped in os-optics-kit 0.7.0 worked cases (public optical catalog 2026-10-28.1) and the os-optics 0.16.0 built-in N-BK7.",
+  "glasses": {
+    "N-BK7": {
+      "material_id": "N-BK7",
+      "display_name": "N-BK7",
+      "basis": "Sellmeier dispersion formula of N-BK7 (SCHOTT data sheet)",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "1.03961212",
+          "0.231792344",
+          "1.01046945"
+        ],
+        "c_um2": [
+          "0.00600069867",
+          "0.0200179144",
+          "103.560653"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "2500",
+        "min_nm": "300",
+        "status": "SPECIFIED"
+      }
+    },
+    "N-SF11": {
+      "material_id": "N-SF11",
+      "display_name": "N-SF11",
+      "basis": "Sellmeier dispersion formula of N-SF11 (SCHOTT data sheet)",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "1.73759695",
+          "0.313747346",
+          "1.89878101"
+        ],
+        "c_um2": [
+          "0.013188707",
+          "0.0623068142",
+          "155.23629"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "2500",
+        "min_nm": "370",
+        "status": "SPECIFIED"
+      }
+    },
+    "N-F2": {
+      "material_id": "N-F2",
+      "display_name": "N-F2",
+      "basis": "SCHOTT N-F2 optical glass datasheet",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "1.39757037",
+          "0.159201403",
+          "1.2686543"
+        ],
+        "c_um2": [
+          "0.00995906143",
+          "0.0546931752",
+          "119.248346"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "700",
+        "min_nm": "450",
+        "status": "DESIGN_BASIS"
+      }
+    },
+    "F2": {
+      "material_id": "F2",
+      "display_name": "F2",
+      "basis": "Sellmeier dispersion formula of F2 (SCHOTT); copied from public optical catalog 2026-10-28.1",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "1.34533359",
+          "0.209073176",
+          "0.937357162"
+        ],
+        "c_um2": [
+          "0.00997743871",
+          "0.0470450767",
+          "111.886764"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "2500",
+        "min_nm": "320",
+        "status": "SPECIFIED"
+      }
+    },
+    "CAF2": {
+      "material_id": "CAF2",
+      "display_name": "Calcium fluoride (CaF2)",
+      "basis": "Sellmeier dispersion formula of CAF2; copied from public optical catalog 2026-10-28.1",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "0.5675888",
+          "0.4710914",
+          "3.8484723"
+        ],
+        "c_um2": [
+          "0.00252643",
+          "0.010078333",
+          "1200.556"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "9700",
+        "min_nm": "230",
+        "status": "SPECIFIED"
+      }
+    },
+    "SILICON": {
+      "material_id": "SILICON",
+      "display_name": "Silicon",
+      "basis": "Sellmeier dispersion formula of SILICON; copied from public optical catalog 2026-10-28.1",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "10.6684293",
+          "0.003043475",
+          "1.54133408"
+        ],
+        "c_um2": [
+          "0.0909121907",
+          "1.28766017",
+          "1218816"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "11000",
+        "min_nm": "1360",
+        "status": "SPECIFIED"
+      }
+    },
+    "ZNSE": {
+      "material_id": "ZNSE",
+      "display_name": "Zinc selenide (ZnSe)",
+      "basis": "Sellmeier dispersion formula of ZNSE; copied from public optical catalog 2026-10-28.1",
+      "absorption_coefficient_per_mm": "0",
+      "dispersion": {
+        "b": [
+          "4.2980149",
+          "0.62776557",
+          "2.8955633"
+        ],
+        "c_um2": [
+          "0.036888196",
+          "0.143476258",
+          "2208.49196"
+        ],
+        "kind": "SELLMEIER"
+      },
+      "valid_band_nm": {
+        "max_nm": "18000",
+        "min_nm": "550",
+        "status": "SPECIFIED"
+      }
+    }
+  }
+}

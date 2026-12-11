@@ -1,7 +1,13 @@
 """Non-overlap of the C2 workflow cases with the os-optics-kit worked cases.
 
 The kit ships worked cases (``os_optics_kit/_data/cases/<case>/``: CASE.md, README.md, project.json, expected.json)
-that an agent can read in its workspace. A C2 case must not be answerable by copying one of them. Two checks:
+and skill pages (``os_optics_kit/_data/skills/**.md``) that an agent can read in its workspace. A C2 case must not
+be answerable by copying one of them. Three checks:
+
+- **bench screening** (os-optics-bench ``tools/case_library.py``, ported rule for rule): against every kit case text
+  and skill page, a brief whose word 5-grams overlap a document's by 0.72 or more (share of the smaller set) is a
+  near duplicate, by 0.78 or more with digits erased a trivial numeric renaming, and a case whose numeric givens (the
+  numbers of its task.json source and requirements, two or more) all appear in one document repeats its givens;
 
 - **text**: the share of a brief's word 8-grams that also appear in a kit case's CASE.md or README.md (the brief
   must not restate a kit case);
@@ -27,6 +33,9 @@ NUMBER = re.compile(r"(?<![\w.])[-+]?\d+\.\d+(?:[eE][-+]?\d+)?")
 KIT_TEXT = ("CASE.md", "README.md")
 KIT_NUMBERS = ("project.json", "expected.json", "CASE.md", "README.md")
 NGRAM = 8
+BENCH_TOKEN = re.compile(r"[a-z]+|\d+(?:\.\d+)?", re.I)
+BENCH_NUMBER = re.compile(r"(?<![a-z])\d+(?:\.\d+)?(?:e[+-]?\d+)?", re.I)
+NEAR_DUPLICATE, NUMERIC_RENAMING = 0.72, 0.78
 PRESCRIPTION_KEYS = {"radius_mm", "conic", "aspheric_coefficients", "vertex_z_mm", "position_mm"}
 STANDARD = (404.6561, 435.8343, 479.9914, 486.1327, 546.074, 587.5618, 589.2938, 643.8469, 656.2725, 706.5188,
             852.11, 1013.98, 0.7071067811865476)
@@ -80,6 +89,71 @@ def close(a: float, b: float, rel: float = 1e-4) -> bool:
     return abs(a - b) <= rel * max(abs(a), abs(b))
 
 
+def bench_ngrams(text: str, size: int = 5, *, erase_digits: bool = False) -> set[tuple[str, ...]]:
+    tokens = BENCH_TOKEN.findall(text.lower())
+    if erase_digits:
+        tokens = ["#" if BENCH_NUMBER.fullmatch(t) else t for t in tokens]
+    return set(zip(*(tokens[i:] for i in range(size)))) if len(tokens) >= size else set()
+
+
+def bench_overlap(a: str, b: str, erase_digits: bool = False) -> float:
+    first, second = bench_ngrams(a, erase_digits=erase_digits), bench_ngrams(b, erase_digits=erase_digits)
+    return len(first & second) / min(len(first), len(second)) if first and second else 0.0
+
+
+def numbers_of(text: str) -> set[float]:
+    return {float(t) for t in BENCH_NUMBER.findall(text.lower())}
+
+
+def givens(task: dict[str, Any]) -> set[float]:
+    """The numeric givens of a case: every number of its task.json source and requirements."""
+    found: set[float] = set()
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k != "text":
+                    visit(v)
+        elif isinstance(node, list):
+            for v in node:
+                visit(v)
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            found.add(float(node))
+    visit(task.get("source"))
+    visit(task.get("requirements"))
+    return found
+
+
+def kit_documents(root: Path) -> dict[str, str]:
+    """Every text an agent can read in the kit: each case's CASE.md and README.md, and each skill page."""
+    docs = {}
+    for case in sorted(p for p in root.iterdir() if p.is_dir()):
+        for f in KIT_TEXT:
+            if (case / f).is_file():
+                docs[f"cases/{case.name}/{f}"] = (case / f).read_text(encoding="utf-8", errors="replace")
+    skills = root.parent / "skills"
+    if skills.is_dir():
+        for page in sorted(skills.rglob("*.md")):
+            docs[f"skills/{page.relative_to(skills).as_posix()}"] = page.read_text(encoding="utf-8", errors="replace")
+    return docs
+
+
+def bench_screen(task: dict[str, Any], text: str, documents: dict[str, str]) -> list[str]:
+    """The os-optics-bench leakage screen of one case against the kit documents."""
+    problems = []
+    ours = givens(task)
+    for name, body in documents.items():
+        if BENCH_TOKEN.findall(body.lower()) == BENCH_TOKEN.findall(text.lower()):
+            problems.append(f"brief duplicates {name}")
+        elif bench_overlap(body, text) >= NEAR_DUPLICATE:
+            problems.append(f"brief nearly duplicates the wording of {name}")
+        elif bench_overlap(body, text, erase_digits=True) >= NUMERIC_RENAMING:
+            problems.append(f"brief is a trivial numeric renaming of {name}")
+        if len(ours) >= 2 and ours <= numbers_of(body):
+            problems.append(f"{name} repeats all {len(ours)} numeric givens of the case")
+    return problems
+
+
 def kit_corpus(root: Path) -> dict[str, dict[str, Any]]:
     corpus = {}
     for case in sorted(p for p in root.iterdir() if p.is_dir() and (p / "CASE.md").is_file()):
@@ -90,6 +164,7 @@ def kit_corpus(root: Path) -> dict[str, dict[str, Any]]:
                 numbers |= distinctive((case / f).read_text(encoding="utf-8", errors="replace"))
         corpus[case.name] = {"ngrams": ngrams(text), "numbers": numbers,
                              "prescription": project_prescription(case / "project.json")}
+    corpus["__documents__"] = {"documents": kit_documents(root)}
     return corpus
 
 
@@ -108,7 +183,13 @@ def check_case(task_dir: Path, corpus: dict[str, dict[str, Any]], projects: Iter
     for p in projects:
         ours |= project_prescription(Path(p))
     problems, worst = [], {"text": (0.0, None), "numbers": []}
+    documents = (corpus.get("__documents__") or {}).get("documents") or {}
+    problems += bench_screen(task, text, documents)
+    worst["bench"] = max(((round(bench_overlap(body, text), 4), name) for name, body in documents.items()),
+                         default=(0.0, None))
     for name, kit in corpus.items():
+        if name == "__documents__":
+            continue
         overlap = len(grams & kit["ngrams"]) / len(grams) if grams else 0.0
         if overlap > worst["text"][0]:
             worst["text"] = (round(overlap, 4), name)
@@ -122,6 +203,8 @@ def check_case(task_dir: Path, corpus: dict[str, dict[str, Any]], projects: Iter
                 problems.append(f"{label} shares {len(hits)} distinctive number(s) with kit case {name}: {hits[:5]}")
     return {"case_id": task["case_id"], "ok": not problems, "problems": problems,
             "max_text_overlap": {"share": worst["text"][0], "kit_case": worst["text"][1]},
+            "max_bench_overlap": {"share": worst["bench"][0], "document": worst["bench"][1]},
+            "kit_documents": len(documents),
             "shared_numbers": worst["numbers"]}
 
 
@@ -152,5 +235,5 @@ def main(argv: list[str] | None = None) -> int:
         refs.setdefault(case_id, []).append(Path(path))
     results = [check_case(c, corpus, refs.get(c.name, []), args.max_text_overlap) for c in cases]
     ok = all(r["ok"] for r in results)
-    print(json.dumps({"ok": ok, "kit_cases": len(corpus), "cases": results}, separators=(",", ":")))
+    print(json.dumps({"ok": ok, "kit_cases": len(corpus) - 1, "cases": results}, separators=(",", ":")))
     return 0 if ok else 1

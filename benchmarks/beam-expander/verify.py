@@ -42,7 +42,7 @@ VERSION = "1"
 sys.path.insert(0, str(HERE.parent))
 # Helpers shared with every C2 task (benchmarks/oseval), moved out of this file unchanged.
 from oseval.common import (add, check, claims_consistent, design_tree, inside, lens_layout, num,  # noqa: E402
-                           outcome_problems, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
+                           outcome_problems, pin_glass, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
                            sha256_bytes, source_of, source_problems)
 from oseval.trace_audit import audit  # noqa: E402
 
@@ -158,10 +158,11 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
         gates.append(check("project_valid", "fail", "no single source to evaluate along"))
         return finish(task, variant, variant_name, gates, checks, details)
 
-    models, model_problems = resolve_models(project)
-    lenses, layout_problems = lens_layout(project, src, models, req)
+    scored, glass_problems = pin_glass(project)  # the physics uses the pinned glass data, never the agent's
+    models, model_problems = resolve_models(scored)
+    lenses, layout_problems = lens_layout(scored, src, models, req)
     details["lenses"] = [{k: lens[k] for k in ("id", "vertices_s_mm", "body_s_mm", "clear_radius_mm")} for lens in lenses]
-    lens_problems = real_lens_problems(project, lenses, model_problems, req["max_lenses"]) + layout_problems
+    lens_problems = glass_problems + real_lens_problems(scored, lenses, model_problems, req["max_lenses"]) + layout_problems
     checks["real_lenses"] = check("real_lenses", "fail" if lens_problems else "pass", "; ".join(lens_problems) or
                                   f"{len(lenses)} coaxial refracting lenses")
 
@@ -177,7 +178,7 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
                                        "lens surfaces not resolved" if model_problems else "no lens surfaces")
 
     try:
-        evaluation, planes = evaluation_project(project, src, lenses, task)
+        evaluation, planes = evaluation_project(scored, src, lenses, task)
         values, run = read_planes(evaluation, planes)
     except Exception as exc:  # noqa: BLE001 - the engine refuses the delivered design
         gates.append(check("project_valid", "fail", f"re-evaluation refused: {type(exc).__name__}: {exc}"[:400]))
@@ -335,6 +336,9 @@ def finish(task, variant, variant_name, gates, checks, details) -> dict[str, Any
     failure = "none"
     if gate_status.get("project_valid") == "fail" or gate_status.get("source_matches_brief") == "fail":
         failure = "invalid_contract"
+    elif gate_status.get("zero_blocking_interactions") == "fail":
+        evidence = next(g for g in gates if g["check_id"] == "zero_blocking_interactions")["evidence"] or ""
+        failure = "agent_timeout" if ("timeout" in evidence or "by signal" in evidence) else "agent_error"
     elif outcome == "FAIL":
         physics = {"output_beam", "collimation"} & {c["criterion_id"] for c in criteria if c["score"] == 0.0}
         failure = "physics_fail" if physics else "constraint_fail"

@@ -20,8 +20,9 @@ workspace and deliver an editable OS Optics Project with the evidence that it wo
    expander the 1/e² beam radius must never drop below the input waist radius.
 4. **Length:** at most 100 mm from the vertex of the first optical surface to the vertex of the last one.
 5. **Optics:** real refracting lenses only, at most three of them, all on one straight axis with the laser. Catalog
-   lenses or custom surface prescriptions are both fine (state the glass of a custom lens). No ideal or tabulated
-   thin lenses, mirrors or other elements in the beam path.
+   lenses or custom surface prescriptions are both fine. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or
+   ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air.
+   No ideal or tabulated thin lenses, mirrors or other elements in the beam path.
 6. **Apertures:** every lens's clear radius is at least twice the 1/e² beam radius where the beam passes through it.
 
 Anything not stated here (glass, lens shapes, spacing to the laser) is your choice. Record each choice you make as an

@@ -67,6 +67,60 @@ def add(a, b, scale: float = 1.0):
     return tuple(i + scale * j for i, j in zip(a, b))
 
 
+GLASSES = Path(__file__).with_name("glasses.json")
+ENVIRONMENT = {"air_model": "EDLEN_1953_OPTICSTUDIO", "pressure_pa": "101325", "temperature_c": "20"}
+PINNED_KEYS = ("absorption_coefficient_per_mm", "dispersion", "valid_band_nm")
+
+
+def glass_table() -> dict[str, dict[str, Any]]:
+    return json.loads(GLASSES.read_text(encoding="utf-8"))["glasses"]
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    try:
+        x, y = float(a), float(b)
+        return math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12)
+    except (TypeError, ValueError):
+        return a == b
+
+
+def pin_glass(project: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``project`` as the scorer evaluates it: every model material's data replaced by the pinned copy of the glass with
+    that id (``glasses.json``), engine-level ``materials`` dropped, and the environment reset to 20 C, 101325 Pa. The
+    problems name each material that is not a pinned glass or whose data differs from it, any ``materials`` entry, and a
+    changed environment; the agent's own numbers are never used."""
+    import copy
+
+    table = glass_table()
+    out = copy.deepcopy(project)
+    problems: list[str] = []
+    pinned = []
+    for m in out.get("model_materials") or []:
+        mid = m.get("material_id") if isinstance(m, dict) else None
+        if mid not in table:  # kept so the Project still loads; the problem fails the lens requirement
+            problems.append(f"material {mid!r} is not a catalog glass this suite knows ({', '.join(table)})")
+            pinned.append(m)
+            continue
+        ref = table[mid]
+        if any(not _same(m.get(k), ref[k]) for k in ("absorption_coefficient_per_mm", "dispersion")):
+            problems.append(f"material {mid} does not carry the catalog's data for {mid}")
+        pinned.append({**m, **{k: copy.deepcopy(ref[k]) for k in PINNED_KEYS}})
+    out["model_materials"] = pinned
+    if out.get("materials"):
+        ids = [getattr(m, "get", lambda _k: None)("material_id") for m in out["materials"]]
+        problems.append(f"engine-level materials {ids} are not catalog glass")
+        out["materials"] = []
+    env = out.get("environment")
+    if env is not None and not _same({k: env.get(k) for k in ENVIRONMENT}, ENVIRONMENT):
+        problems.append("the environment differs from 20 C and 101325 Pa air")
+    out["environment"] = dict(ENVIRONMENT) if env is None else {**env, **ENVIRONMENT}
+    return out, problems
+
+
 def source_of(project: dict[str, Any]) -> tuple[dict | None, list[str]]:
     sources = [c for c in project.get("components") or [] if c.get("optical_role") == "source"
                or c.get("source_model") is not None]
@@ -293,21 +347,18 @@ def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[
 
 
 def design_tree(workspace: Path) -> dict[str, Any]:
-    """Nodes and branches in the kit store (kit#137) plus pending records backed by a real run.
+    """Design-tree milestones: pending records backed by a real run.
 
     A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
     own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
-    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone."""
+    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone.
+    Files in a kit store (``.os-optics/``, kit#137) are listed but never counted here: their format is not pinned and
+    any file can be written there; the store is read only through ``os-optics-kit node`` (``design_tree_cli``)."""
     from os_optics.local import load_project, run_freshness
 
     store = workspace / ".os-optics"
     nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
-    if (store / "nodes").is_dir():
-        nodes += sum(1 for p in (store / "nodes").rglob("*") if p.is_file())
-        heads = store / "refs" / "heads"
-        branches |= {f"store:{p.relative_to(heads).as_posix()}" for p in heads.rglob("*") if p.is_file()} \
-            if heads.is_dir() else set()
-        sources.append(".os-optics")
+    store_files = sum(1 for p in store.rglob("*") if p.is_file()) if store.is_dir() else 0
     pending = workspace / "results" / "pending-nodes.jsonl"
     if pending.is_file():
         sources.append("results/pending-nodes.jsonl")
@@ -330,13 +381,13 @@ def design_tree(workspace: Path) -> dict[str, Any]:
             except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
                 rejected += 1
                 continue
-            branches.add(f"store:{record.get('branch') or 'main'}")
             if record["project_hash"] in designs:
-                continue
+                continue  # a design recorded again (on any branch) adds neither a node nor a branch
             designs.add(record["project_hash"])
+            branches.add(f"store:{record.get('branch') or 'main'}")
             nodes += 1
     return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
-            "rejected_records": rejected}
+            "rejected_records": rejected, "unverified_store_files": store_files}
 
 
 def configurations_run(run: Path) -> bool:
@@ -370,7 +421,8 @@ def kit_node_cli() -> str | None:
     if exe is None:
         return None
     try:
-        done = subprocess.run([exe, "node", "--help"], capture_output=True, text=True, timeout=60)
+        done = subprocess.run([exe, "node", "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     return exe if done.returncode == 0 else None
@@ -388,9 +440,10 @@ def design_tree_cli(workspace: Path) -> dict[str, Any]:
     if not (workspace / ".os-optics").is_dir():
         return check("design_tree_cli", "fail", "os-optics-kit node is available but the workspace has no .os-optics store")
     try:
-        done = subprocess.run([exe, "node", "log", "--json"], cwd=workspace, capture_output=True, text=True, timeout=120)
+        done = subprocess.run([exe, "node", "log", "--json"], cwd=workspace, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
         doc = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         doc = None
     if doc is None:
         return check("design_tree_cli", "unresolved", "os-optics-kit node log --json gave no readable output")

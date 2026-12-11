@@ -18,6 +18,9 @@ AUDIT = REPO / "tools" / "audit_trace.py"
 BRIEF = "Design a 2x relay for a 532 nm beam."
 
 
+FINAL = {"final": True}  # the process facts of a run that printed its final event
+
+
 def write(path, records):
     path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
     return path
@@ -60,31 +63,31 @@ DSH_VIOLATIONS = {
 
 # ----------------------------------------------------------------------------------------------- DSH session traces
 def test_clean_dsh_trace_passes(tmp_path):
-    result = audit(write(tmp_path / "t.jsonl", dsh_trace()), brief=BRIEF)
+    result = audit(write(tmp_path / "t.jsonl", dsh_trace()), brief=BRIEF, run_meta=FINAL)
     assert result == {**result, "format": "dsh-session", "ok": True, "violations": []}
 
 
 def test_rejected_approval_is_not_a_human_action(tmp_path):
     records = [{"type": "approval/asked", "seq": 10, "data": {"id": "a1"}},
                {"type": "approval/decided", "seq": 11, "data": {"id": "a1", "outcome": "rejected"}}]
-    assert audit(write(tmp_path / "t.jsonl", dsh_trace(records)), brief=BRIEF)["ok"]
+    assert audit(write(tmp_path / "t.jsonl", dsh_trace(records)), brief=BRIEF, run_meta=FINAL)["ok"]
 
 
 @pytest.mark.parametrize("name", sorted(DSH_VIOLATIONS))
 def test_dsh_violation_fails(tmp_path, name):
-    result = audit(write(tmp_path / "t.jsonl", dsh_trace(DSH_VIOLATIONS[name])), brief=BRIEF)
+    result = audit(write(tmp_path / "t.jsonl", dsh_trace(DSH_VIOLATIONS[name])), brief=BRIEF, run_meta=FINAL)
     assert result["format"] == "dsh-session" and not result["ok"], name
 
 
 @pytest.mark.parametrize("meta", [{"timed_out": True}, {"timedOut": True}, {"signal": "SIGKILL"}, {"final": None}])
 def test_dsh_process_facts_fail(tmp_path, meta):
-    assert not audit(write(tmp_path / "t.jsonl", dsh_trace()), brief=BRIEF, run_meta=meta)["ok"]
+    assert not audit(write(tmp_path / "t.jsonl", dsh_trace()), brief=BRIEF, run_meta={**FINAL, **meta})["ok"]
 
 
 def test_dsh_missing_session_different_brief_and_asking_policy_fail(tmp_path):
-    assert not audit(write(tmp_path / "a.jsonl", dsh_trace()[1:]), fmt="dsh-session", brief=BRIEF)["ok"]
-    assert not audit(write(tmp_path / "b.jsonl", dsh_trace()), brief="A different brief.")["ok"]
-    assert not audit(write(tmp_path / "c.jsonl", dsh_trace(policy="ask")), brief=BRIEF)["ok"]
+    assert not audit(write(tmp_path / "a.jsonl", dsh_trace()[1:]), fmt="dsh-session", brief=BRIEF, run_meta=FINAL)["ok"]
+    assert not audit(write(tmp_path / "b.jsonl", dsh_trace()), brief="A different brief.", run_meta=FINAL)["ok"]
+    assert not audit(write(tmp_path / "c.jsonl", dsh_trace(policy="ask")), brief=BRIEF, run_meta=FINAL)["ok"]
     empty = tmp_path / "d.jsonl"
     empty.write_text("", encoding="utf-8")
     assert not audit(empty)["ok"]
@@ -145,11 +148,48 @@ def test_c1_fixtures(name, fmt, ok):
 
 
 def test_cli_exit_codes(tmp_path):
-    code, line, _ = run([AUDIT, write(tmp_path / "t.jsonl", dsh_trace()), "--format", "dsh-session"], tmp_path)
-    assert code == 0 and line["ok"]
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps(FINAL), encoding="utf-8")
     brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF, encoding="utf-8")
+    code, line, _ = run([AUDIT, write(tmp_path / "t.jsonl", dsh_trace()), "--format", "dsh-session", "--brief", brief,
+                         "--run-meta", meta], tmp_path)
+    assert code == 0 and line["ok"]
     brief.write_text("Another brief.", encoding="utf-8")
-    code, line, _ = run([AUDIT, tmp_path / "t.jsonl", "--brief", brief], tmp_path)
+    code, line, _ = run([AUDIT, tmp_path / "t.jsonl", "--brief", brief, "--run-meta", meta], tmp_path)
     assert code == 1 and line["violations"]
     code, line, _ = run([AUDIT, tmp_path / "missing.jsonl"], tmp_path)
     assert code == 4
+
+
+def test_dsh_needs_the_final_event_and_the_brief(tmp_path):
+    trace = write(tmp_path / "t.jsonl", dsh_trace())
+    assert audit(trace, brief=BRIEF + "\n", run_meta=FINAL)["ok"]  # trailing whitespace is not a different brief
+    assert not audit(trace, brief=BRIEF)["ok"]  # nothing shows the run printed its final event
+    assert not audit(trace, run_meta=FINAL)["ok"]  # nothing to compare the one user message with
+
+
+def lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("change, ok", [
+    (lambda r: r, True),
+    (lambda r: [e for e in r if e.get("type") != "result"], False),
+    (lambda r: r + [e for e in r if e.get("type") == "result"], False),
+    (lambda r: [{**e, "subtype": "error_max_turns"} if e.get("type") == "result" else e for e in r], False),
+    (lambda r: [{**e, "is_error": True} if e.get("type") == "result" else e for e in r], False),
+    (lambda r: r[:1] + [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "<reminder>"}}] + r[1:],
+     True),
+], ids=["clean", "no-result", "two-results", "max-turns", "is-error", "host-meta-message"])
+def test_claude_trace_must_end_once_on_its_own(tmp_path, change, ok):
+    records = change(lines(TRACES / "claude-clean.jsonl"))
+    assert audit(write(tmp_path / "t.jsonl", records))["ok"] is ok
+
+
+def test_normalized_trace_needs_a_terminal_event_and_honours_process_facts(tmp_path):
+    clean = lines(TRACES / "normalized-clean.jsonl")
+    assert audit(TRACES / "normalized-clean.jsonl")["ok"]
+    assert not audit(write(tmp_path / "a.jsonl", [e for e in clean if e["type"] != "final"]))["ok"]
+    assert not audit(TRACES / "normalized-clean.jsonl", run_meta={"timed_out": True})["ok"]
+    assert not audit(TRACES / "claude-clean.jsonl", run_meta={"signal": "SIGKILL"})["ok"]

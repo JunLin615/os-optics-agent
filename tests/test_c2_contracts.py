@@ -29,7 +29,7 @@ RUN_FACTS = {"run_id": "c2-test-1", "execution_class": "dry_run",
                         "scaffold_id": "os_optics_workspace_v1"},
              "agent_identity": {"framework": "pytest", "system_prompt_version": "workspace-v1"},
              "tools_available": ["shell"], "tools_used": ["shell"], "tool_call_count": 4,
-             "tokens": {"input": 10, "output": 5, "total": 15}, "wall_time_seconds": 1.5}
+             "tokens": {"input": 10, "output": 5, "total": 15}, "wall_time_seconds": 1.5, "model_turn_count": 3}
 
 
 def load(path):
@@ -102,6 +102,9 @@ def test_records_validate_against_the_bench_schemas(tmp_path):
     assert record["protocol"]["scientific_payload_sha256"] == hashlib.sha256(
         (BENCH / "focus-work-plane" / "brief.md").read_bytes()).hexdigest()
     assert record["status"] == "failed" and record["failure_class"] == "no_answer"  # no outcome.json was written
+    for key in ("model_turn_count", "wall_time_seconds"):  # unmeasured facts are refused, never recorded as 0
+        with pytest.raises(ValueError):
+            run_record(verdict, {k: v for k, v in RUN_FACTS.items() if k != key}, BENCH / "focus-work-plane" / "brief.md")
 
 
 def test_score_run_writes_the_records(tmp_path):
@@ -158,6 +161,26 @@ def test_overlap_check_finds_a_copied_kit_case(corpus, tmp_path):
     assert not result["ok"]
     assert result["max_text_overlap"]["kit_case"] == "achromatic-imaging"
     assert any(hit["in"] == "reference Project" for hit in result["shared_numbers"])
+
+
+def test_bench_screen_finds_renamed_wording_skill_pages_and_repeated_givens(corpus, tmp_path):
+    kit = kit_cases_dir()
+    readme = (kit / "achromatic-imaging" / "README.md").read_text(encoding="utf-8")
+    renamed = re.sub(r"\d+(?:\.\d+)?", lambda m: str(float(m.group()) + 1.0), readme)
+    skill = next(p for p in sorted((kit.parent / "skills").rglob("*.md")) if len(p.read_text(encoding="utf-8")) > 400)
+    numbers = sorted(set(re.findall(r"(?<![a-z])\d+\.\d+", readme)))[:3]
+    for name, brief, task in (
+            ("renamed", renamed, {}),
+            ("skill", skill.read_text(encoding="utf-8"), {}),
+            ("givens", "An original brief with its own words.", {"source": {"values": [float(n) for n in numbers]}})):
+        case = tmp_path / name
+        case.mkdir()
+        (case / "brief.md").write_text(brief, encoding="utf-8")
+        (case / "task.json").write_text(json.dumps({"case_id": name, "variants": {"nominal": {"brief": "brief.md"}},
+                                                    **task}), encoding="utf-8")
+        result = check_case(case, corpus)
+        assert not result["ok"], name
+    assert len(numbers) >= 2
 
 
 def test_contamination_cli_is_clean():

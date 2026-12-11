@@ -128,12 +128,16 @@ def compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-STATUS_ORDER = ("ERROR", "FAIL", "UNKNOWN", "WARNING", "PASS", "NOT_APPLICABLE")
+STATUS_ORDER = ("ERROR", "FAIL", "OUT_OF_MODEL", "INDETERMINATE", "UNKNOWN", "WARNING", "PASS", "NOT_APPLICABLE")
 
 
 def _worst(values: Iterable[Any]) -> Any:
+    """The worst status among ``values``; a missing or unrecognised status counts as worse than any known one."""
     values = list(values)
-    return next((v for v in STATUS_ORDER if v in values), values[0] if values else None)
+    unknown = [v for v in values if v not in STATUS_ORDER]
+    if unknown:
+        return unknown[0] if unknown[0] is not None else "UNKNOWN"
+    return next((v for v in STATUS_ORDER if v in values), None)
 
 
 def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:

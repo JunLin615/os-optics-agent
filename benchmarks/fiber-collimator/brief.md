@@ -10,7 +10,7 @@ Collimate the output of a single-mode telecom fiber for a free-space link.
 - **R2.** Output 1/e² waist radius 1.9-2.1 mm and divergence half-angle at most 0.30 mrad on a plane 200 mm past the last lens surface; the beam radius changes by at most 2% over the next 1000 mm.
 - **R3.** Every lens clear radius is at least 2x the 1/e² beam radius at that lens.
 
-Use real lenses only (custom prescriptions with catalog glass, or catalog parts); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
+Use real lenses only (custom prescriptions in a catalog glass, or catalog parts. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
 
 Report every requirement in `deliverable/outcome.json` under its id above (R1, R2, ...) with its best value, assessment and reason. Work unattended: nobody will answer a question. Deliver the design, or finish as INFEASIBLE or BLOCKED with the unmet requirements and your best Project and its runs kept.
 

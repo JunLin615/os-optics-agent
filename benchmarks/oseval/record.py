@@ -84,6 +84,11 @@ def run_record(verdict: dict[str, Any], run: dict[str, Any], brief: Path) -> dic
     agent = run.get("agent_identity") or {}
     system = run.get("system") or {}
     tokens = run.get("tokens") or {}
+    wall = run.get("wall_time_seconds")
+    missing = ([] if _count(run.get("model_turn_count")) is not None else ["model_turn_count"]) + \
+        ([] if isinstance(wall, (int, float)) and not isinstance(wall, bool) and wall >= 0 else ["wall_time_seconds"])
+    if missing:  # the record schema needs them, and a made-up 0 would read as a measured value
+        raise ValueError(f"the run facts lack {missing}")
     failed = verdict["failure_mode"] in ("agent_timeout", "agent_error", "no_answer")
     payload = hashlib.sha256(Path(brief).read_bytes()).hexdigest()
     return {
@@ -105,7 +110,7 @@ def run_record(verdict: dict[str, Any], run: dict[str, Any], brief: Path) -> dic
         "failure_class": verdict["failure_mode"] if failed else None,
         "attempt_count": 1,
         "retry_count": _count(run.get("retry_count")) or 0,
-        "model_turn_count": _count(run.get("model_turn_count")) or 0,
+        "model_turn_count": _count(run.get("model_turn_count")),
         "protocol_compliance_verified": next((g["status"] == "pass" for g in verdict["validator_results"]
                                               if g["check_id"] == "zero_blocking_interactions"), False),
         "tool_observation_scope": "runner_mediated_only",
@@ -115,7 +120,7 @@ def run_record(verdict: dict[str, Any], run: dict[str, Any], brief: Path) -> dic
         "usage": {**{k: _count(tokens.get(k)) for k in ("input", "output", "total", "cached_input")},
                   "reasoning": _count(tokens.get("reasoning"))},
         "cost": run.get("cost"),
-        "wall_time_seconds": float(run.get("wall_time_seconds") or 0.0),
+        "wall_time_seconds": float(run["wall_time_seconds"]),
         "raw_response": run.get("raw_answer"),
         "parsed_answer": run.get("structured_answer"),
         "score_result": {k: verdict[k] for k in ("outcome", "failure_mode", "scores", "criterion_scores")},

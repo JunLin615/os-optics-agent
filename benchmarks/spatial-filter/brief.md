@@ -11,7 +11,7 @@ Design a Keplerian spatial filter that expands a HeNe beam three times through a
 - **R3.** Output 1/e² waist radius 1.45-1.55 mm and divergence half-angle at most 0.15 mrad on a plane 200 mm past the last lens surface; beam radius change at most 1% over the next 1000 mm.
 - **R4.** Every lens clear radius is at least 2x the 1/e² beam radius at that lens.
 
-Use real lenses only (custom prescriptions with catalog glass, or catalog parts); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
+Use real lenses only (custom prescriptions in a catalog glass, or catalog parts. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
 
 Report every requirement in `deliverable/outcome.json` under its id above (R1, R2, ...) with its best value, assessment and reason. Work unattended: nobody will answer a question. Deliver the design, or finish as INFEASIBLE or BLOCKED with the unmet requirements and your best Project and its runs kept.
 

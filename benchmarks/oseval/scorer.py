@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import (STATUSES, check, claims_consistent, design_tree, design_tree_cli, inside, lens_layout,
-                     num, outcome_problems, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
+                     num, outcome_problems, pin_glass, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
                      sha256_bytes, source_of, source_problems)
 from .trace_audit import audit
 
@@ -107,8 +107,9 @@ def bare(project: dict[str, Any]) -> dict[str, Any]:
 class Design:
     """One Project (or one configuration of it) laid out on the task's axis."""
 
-    def __init__(self, project: dict[str, Any], task: dict[str, Any]):
+    def __init__(self, project: dict[str, Any], task: dict[str, Any], glass_problems: list[str] | None = None):
         self.project, self.task = project, task
+        self.glass_problems = list(glass_problems or [])
         ev = task.get("evaluation") or {}
         self.spec = {"coaxial_tolerance_mm": ev.get("coaxial_tolerance_mm", 0.01),
                      "coaxial_tolerance_deg": ev.get("coaxial_tolerance_deg", 0.1)}
@@ -163,6 +164,12 @@ class Design:
         return planes
 
 
+def pinned_design(project: dict[str, Any], task: dict[str, Any]) -> Design:
+    """The Design the scorer evaluates: the Project with the pinned glass data and the standard environment."""
+    scored, problems = pin_glass(project)
+    return Design(scored, task, problems)
+
+
 def both(values: dict[str, tuple[float | None, str]], stem: str) -> list[float | None]:
     """The x and y values of a metric, e.g. ``both(values, "waist_radius_{}_mm")``."""
     return [values.get(stem.format(a), (None, ""))[0] for a in ("x", "y")]
@@ -174,7 +181,8 @@ def states(values: dict[str, tuple[float | None, str]]) -> list[str]:
 
 # ----------------------------------------------------------------------------------------------- requirement kinds
 def req_lenses(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
-    problems = real_lens_problems(d.project, d.lenses, d.model_problems, req.get("max", 99)) + d.layout_problems
+    problems = (d.glass_problems + real_lens_problems(d.project, d.lenses, d.model_problems, req.get("max", 99))
+                + d.layout_problems)
     n = sum(1 for c in d.project.get("components") or [] if c.get("optical_role") == "lens")
     if n < req.get("min", 1):
         problems.append(f"{n} lenses; the brief asks for at least {req.get('min', 1)}")
@@ -442,7 +450,7 @@ def req_configurations(rid: str, req: dict[str, Any], d: Design) -> dict[str, An
     problems, per = [], {}
     for cid in req["configuration_ids"]:
         configured = doc.configured(cid).model_dump(mode="json", exclude_none=True)
-        cd = Design(configured, d.task)
+        cd = pinned_design(configured, d.task)
         if "source" in d.task:
             moved = cd.problems or source_problems(cd.src, d.task["source"])
             if moved:
@@ -554,7 +562,7 @@ def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace:
 
     reqs = {r["id"]: r for r in task["requirements"]}
     if project is not None:
-        d = Design(project, task)
+        d = pinned_design(project, task)
         if "source" in task:
             problems = d.problems or source_problems(d.src, task["source"])
             gates.append(check("source_matches_brief", "fail" if problems else "pass", "; ".join(problems) or None,
@@ -702,7 +710,9 @@ def finish(task_dir: Path, task: dict[str, Any], variant: dict[str, Any], varian
         failure = "no_answer"
     elif gate_status.get("zero_blocking_interactions") == "fail":
         trace_gate = next(g for g in gates if g["check_id"] == "zero_blocking_interactions")
-        failure = "agent_timeout" if "timeout" in (trace_gate["evidence"] or "") else "constraint_fail"
+        # a run that needed a person failed as an execution, not on the design (issue #3)
+        evidence = trace_gate["evidence"] or ""
+        failure = "agent_timeout" if ("timeout" in evidence or "by signal" in evidence) else "agent_error"
     elif outcome == "FAIL":
         physics = {c["criterion_id"] for c in criteria if c["score"] == 0.0 and kinds.get(c["criterion_id"]) in PHYSICS_KINDS}
         failure = "physics_fail" if physics else "constraint_fail"
