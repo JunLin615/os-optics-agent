@@ -3,6 +3,7 @@ verification, and the installation check (os-optics-agent#1)."""
 from __future__ import annotations
 
 import hashlib
+import os
 import importlib.util
 import json
 import subprocess
@@ -23,14 +24,21 @@ LaunchError = oso_launcher.LaunchError
 
 
 class FakeProc:
-    def __init__(self, returncode=None):
+    """``hangs``: a process that never exits by itself, so ``wait`` times out as subprocess.Popen.wait does."""
+
+    def __init__(self, returncode=None, hangs=False):
         self.returncode = returncode
+        self.hangs = hangs
         self.pid = 4242
+        self.waits: list = []
 
     def poll(self):
         return self.returncode
 
     def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.hangs:
+            raise subprocess.TimeoutExpired(["fake"], timeout)
         return self.returncode
 
 
@@ -47,7 +55,7 @@ class FakeChild:
         self.lines = list(plan.get("lines", []))
         self.stderr = list(plan.get("stderr", []))
         self.timeout = plan.get("timeout", False)
-        self.proc = FakeProc(plan.get("returncode"))
+        self.proc = FakeProc(plan.get("returncode"), plan.get("hangs", False))
         self.stopped = 0
         FakeChild.instances.append(self)
 
@@ -135,6 +143,39 @@ def test_a_viewer_timeout_stops_the_viewer(children, tmp_path):
         oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
     assert caught.value.code == "STARTUP_TIMEOUT"
     assert fake.instances[0].stopped == 1
+
+
+def test_a_viewer_error_record_from_a_process_that_does_not_exit(children, tmp_path):
+    """proc.wait times out: the Viewer is stopped and the startup error is still the one it reported."""
+    bundle, fake = children
+    error = {"error": {"code": "VIEW_INPUT", "message": "no project"}}
+    fake.script = {"viewer": {"lines": [json.dumps(error)], "hangs": True}}
+    with pytest.raises(LaunchError) as caught:
+        oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
+    assert caught.value.code == "VIEW_INPUT"
+    assert fake.instances[0].stopped >= 1 and fake.instances[0].proc.waits == [10]
+
+
+def test_a_reuse_helper_that_does_not_exit_is_stopped(children, monkeypatch, tmp_path):
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [json.dumps({"reused": True, "instance_id": "abc"})], "hangs": True}}
+    monkeypatch.setattr(oso_launcher, "verify_viewer", lambda *a: pytest.fail("a hung helper is not verified"))
+    with pytest.raises(LaunchError) as caught:
+        oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
+    assert caught.value.code == "VIEWER_FAILED" and "did not exit" in str(caught.value)
+    assert fake.instances[0].stopped >= 1 and fake.instances[0].proc.waits == [30]
+
+
+def test_child_stop_survives_a_process_that_outlives_sigkill(tmp_path, monkeypatch):
+    """The last wait after the kill may time out too (an uninterruptible process): stop() still returns."""
+    child = oso_launcher.Child.__new__(oso_launcher.Child)
+    child.proc = FakeProc(None, hangs=True)
+    child.log = open(tmp_path / "x.log", "w")  # noqa: SIM115
+    monkeypatch.setattr(oso_launcher.os, "killpg", lambda *a: None, raising=False)
+    monkeypatch.setattr(oso_launcher.os, "kill", lambda *a: None)
+    child.proc.send_signal = child.proc.kill = lambda *a: None
+    child.stop(grace=0.1)
+    assert child.proc.waits == [0.1, 5] and child.log.closed
 
 
 def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_path):
@@ -344,3 +385,265 @@ def test_child_stop_ends_the_whole_session(tmp_path):
             break
         time.sleep(0.1)
     assert all(state.startswith("Z") for state in out.stdout.split()), out.stdout
+
+
+# ------------------------------------------------------------------------------------------------- the descriptor
+
+def test_verify_viewer_refuses_a_descriptor_outside_the_workspace_root(endpoint, tmp_path):
+    """The workbench plugin reads only <workspace>/.os-optics/run/viewer.json (a Project in deliverable/ without a
+    store at the root would put it under deliverable/)."""
+    elsewhere = tmp_path / "deliverable" / ".os-optics" / "run" / "viewer.json"
+    with pytest.raises(LaunchError) as caught:
+        verify(tmp_path, {"instance_id": "abc", "embed": {"endpoint_file": elsewhere.as_posix()}})
+    assert caught.value.code == "VIEWER_DESCRIPTOR" and "where the OS Optics workbench reads it" in str(caught.value)
+    info = verify(tmp_path, {"instance_id": "abc", "embed": {
+        "endpoint_file": (tmp_path / ".os-optics" / "run" / "viewer.json").as_posix()}})
+    assert Path(info["endpoint_file"]) == tmp_path / ".os-optics" / "run" / "viewer.json"
+
+
+def fake_kit(tmp_path: Path, *, tree: bool = True, fail: bool = False) -> dict:
+    """An os_optics_kit package on PYTHONPATH whose tree.store.open_store(create=True) writes .os-optics/VERSION."""
+    pkg = tmp_path / "fakekit" / "os_optics_kit"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    if tree:
+        (pkg / "tree").mkdir()
+        (pkg / "tree" / "__init__.py").write_text("")
+        body = "raise SystemExit('TREE_VERSION_UNSUPPORTED')" if fail else \
+            ("    assert create\n    import pathlib\n    root = pathlib.Path(workspace) / '.os-optics'\n"
+             "    root.mkdir(exist_ok=True)\n    (root / 'VERSION').write_text('{}')\n")
+        (pkg / "tree" / "store.py").write_text("def open_store(workspace, *, create=False):\n" +
+                                               (f"    {body}\n" if fail else body))
+    return {"PYTHONPATH": str(pkg.parent), "PATH": os.environ.get("PATH", "")}
+
+
+@pytest.fixture()
+def kit_bundle(monkeypatch, tmp_path):
+    monkeypatch.setattr(oso_launcher.Bundle, "python", property(lambda self: Path(sys.executable)))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    return oso_launcher.Bundle(tmp_path / "OSO"), workspace
+
+
+def test_a_missing_store_is_created_with_the_kit_api(kit_bundle, tmp_path):
+    bundle, workspace = kit_bundle
+    assert oso_launcher.ensure_tree_store(bundle, workspace, fake_kit(tmp_path)) is True
+    assert (workspace / ".os-optics" / "VERSION").is_file()
+
+
+def test_a_kit_without_design_trees_creates_no_store(kit_bundle, tmp_path):
+    bundle, workspace = kit_bundle
+    assert oso_launcher.ensure_tree_store(bundle, workspace, fake_kit(tmp_path, tree=False)) is False
+    assert not (workspace / ".os-optics").exists()
+
+
+def test_a_store_the_kit_refuses_is_a_startup_error(kit_bundle, tmp_path):
+    bundle, workspace = kit_bundle
+    with pytest.raises(LaunchError) as caught:
+        oso_launcher.ensure_tree_store(bundle, workspace, fake_kit(tmp_path, fail=True))
+    assert caught.value.code == "TREE_STORE" and "TREE_VERSION_UNSUPPORTED" in caught.value.details
+
+
+def test_an_existing_store_is_left_alone(kit_bundle, monkeypatch):
+    bundle, workspace = kit_bundle
+    (workspace / ".os-optics").mkdir()
+    (workspace / ".os-optics" / "VERSION").write_text("{}")
+    monkeypatch.setattr(oso_launcher.subprocess, "run", lambda *a, **k: pytest.fail("no Kit call needed"))
+    assert oso_launcher.ensure_tree_store(bundle, workspace, {}) is True
+
+
+@pytest.fixture()
+def target(monkeypatch, tmp_path):
+    """viewer_target with the Kit calls replaced: state['tree'] (--tree support), state['store'] (store support),
+    state['kit_workspace'] (the Kit's workspace_of)."""
+    state = {"tree": True, "store": True, "kit_workspace": None}
+    workspace = (tmp_path / "ws").resolve()
+    workspace.mkdir()
+
+    def ensure(bundle, ws, env):
+        if state["store"]:
+            (ws / ".os-optics").mkdir(exist_ok=True)
+            (ws / ".os-optics" / "VERSION").write_text("{}")
+        return state["store"]
+
+    monkeypatch.setattr(oso_launcher, "ensure_tree_store", ensure)
+    monkeypatch.setattr(oso_launcher, "viewer_supports_tree", lambda bundle, env: state["tree"])
+    monkeypatch.setattr(oso_launcher, "kit_workspace_of", lambda bundle, path: state["kit_workspace"])
+    monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b"{}")
+    state["bundle"], state["workspace"] = oso_launcher.Bundle(tmp_path), workspace
+    return state
+
+
+def deliver(workspace: Path) -> Path:
+    (workspace / "deliverable").mkdir()
+    (workspace / "deliverable" / "project.json").write_text("{}")
+    return workspace / "deliverable" / "project.json"
+
+
+def test_a_kit_with_tree_views_the_delivered_project_in_the_workspace_tree(target):
+    ws = target["workspace"]
+    delivered = deliver(ws)
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(delivered), "--tree", str(ws)]
+    assert (ws / ".os-optics" / "VERSION").is_file()
+
+
+def test_a_kit_with_tree_and_no_delivery_views_the_starter_at_the_root(target):
+    ws = target["workspace"]
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json"),
+                                                                    "--tree", str(ws)]
+
+
+def test_a_kit_without_tree_views_the_delivery_only_when_it_resolves_to_the_workspace(target):
+    ws = target["workspace"]
+    delivered = deliver(ws)
+    target["tree"] = False
+    target["kit_workspace"] = ws  # the pinned Kit: nearest folder holding .os-optics/VERSION
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(delivered)]
+    target["kit_workspace"] = ws / "deliverable"  # would publish under deliverable/: keep the input at the root
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
+    target["kit_workspace"] = None
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
+
+
+def test_a_kit_without_stores_keeps_the_input_at_the_root(target):
+    ws = target["workspace"]
+    deliver(ws)
+    target["store"] = False
+    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
+
+
+# ------------------------------------------------------------------------------------------------- already running
+
+class _Answer(__import__("http.server").server.BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.send_response(401)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture()
+def http_origin():
+    import http.server
+    import threading
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def write_lock(path: Path, **record) -> Path:
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def test_a_running_start_is_recognised(tmp_path, http_origin):
+    lock = write_lock(tmp_path / "launcher.json", pid=os.getpid(), workbench_pid=os.getpid(),
+                      url=f"{http_origin}/?token=t", origin=http_origin)
+    assert oso_launcher.running_instance(lock)["url"] == f"{http_origin}/?token=t"
+
+
+def test_a_stale_record_with_a_reused_pid_is_not_running(tmp_path, http_origin):
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    free = oso_launcher.os_assigned_port()
+    cases = [
+        {"pid": os.getpid(), "workbench_pid": dead.pid, "url": f"{http_origin}/?token=t", "origin": http_origin},
+        {"pid": os.getpid(), "workbench_pid": os.getpid(), "url": f"http://127.0.0.1:{free}/?token=t"},
+        {"pid": os.getpid(), "url": f"{http_origin}/?token=t", "origin": http_origin},
+        {"pid": dead.pid, "workbench_pid": os.getpid(), "url": f"{http_origin}/?token=t", "origin": http_origin},
+    ]
+    for record in cases:
+        assert oso_launcher.running_instance(write_lock(tmp_path / "launcher.json", **record)) is None, record
+    (tmp_path / "launcher.json").write_text("not json")
+    assert oso_launcher.running_instance(tmp_path / "launcher.json") is None
+
+
+def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_path):
+    bundle, fake = children
+    lock = bundle.data / "oso" / "run" / "launcher.json"
+    lock.parent.mkdir(parents=True)
+    write_lock(lock, pid=os.getpid(), url="http://127.0.0.1:9/?token=t")  # this test's own PID: alive
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda path: None)
+    monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: (None, {"url": "http://127.0.0.1:2/"}))
+    started = []
+    monkeypatch.setattr(oso_launcher, "start_workbench",
+                        lambda *a, **k: started.append(1) or (FakeChild("workbench", [], env={}, cwd=tmp_path, log=None),
+                                                              "http://127.0.0.1:3/?token=t"))
+    monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200})
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    FakeChild.script = {"workbench": {"returncode": 0}}
+    assert oso_launcher.launch(bundle, args) == 0 and started == [1]
+
+
+# ------------------------------------------------------------------------------------------------- stop signals
+
+SIGNAL_SCRIPT = r"""
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+root = Path(sys.argv[2])
+sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+pids = {}
+
+def viewer(bundle, workspace, origin, env):
+    child = m.Child("viewer", sleeper, env=None, cwd=workspace, log=root / "viewer.log")
+    pids["viewer"] = child.proc.pid
+    return child, {"url": "http://127.0.0.1:1/"}
+
+def workbench(bundle, workspace, port, env, *, lan_only):
+    child = m.Child("workbench", sleeper, env=None, cwd=workspace, log=root / "workbench.log")
+    pids["workbench"] = child.proc.pid
+    return child, f"http://127.0.0.1:{port}/?token=t"
+
+m.check_ipv4_loopback = lambda: None
+m.start_viewer, m.start_workbench = viewer, workbench
+m._open = lambda url, args: print("READY " + json.dumps(pids), flush=True)
+sys.exit(m.main(["--no-browser", "--workspace", str(root / "ws")]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signame, code", [("SIGTERM", 128 + 15), ("SIGHUP", 128 + 1), ("SIGINT", 0)])
+def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, code):
+    """Closing the Terminal behind launch.command sends SIGHUP; the children, in their own sessions, would not get
+    it: the launcher's handler stops them and removes launcher.json."""
+    import signal
+    root = tmp_path / "OSO"
+    (root / "data").mkdir(parents=True)
+    script = tmp_path / "run_launcher.py"
+    script.write_text(SIGNAL_SCRIPT)
+    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root)}
+    proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root)],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        line = ""
+        while not line.startswith("READY "):
+            line = proc.stdout.readline()
+            assert line, proc.stderr.read()
+        pids = json.loads(line[len("READY "):])
+        assert (root / "data" / "oso" / "run" / "launcher.json").is_file()
+        proc.send_signal(getattr(signal, signame))
+        assert proc.wait(30) == code
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    for name, pid in pids.items():
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)  # stopped and reaped by the launcher
+    assert not (root / "data" / "oso" / "run" / "launcher.json").exists()
+
+
+def test_stop_handlers_are_restored(monkeypatch):
+    import signal
+    before = signal.getsignal(signal.SIGINT)
+    restore = oso_launcher.install_stop_handlers()
+    assert signal.getsignal(signal.SIGINT) is oso_launcher._exit_on_signal
+    restore()
+    assert signal.getsignal(signal.SIGINT) is before

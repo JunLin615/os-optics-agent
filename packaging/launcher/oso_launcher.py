@@ -11,9 +11,9 @@ os-optics-kit for the Viewer's instance check.
     launch.sh --headless [DSH ARGS...]                           run the headless profile in the workspace
 
 Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, HOME,
-TMPDIR, XDG_*_HOME and (Windows) LOCALAPPDATA under the data directory, telemetry off, the bundled catalog, no user
-site, no package index, the merged NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are
-never changed.
+TMPDIR, XDG_*_HOME and (Windows) USERPROFILE, APPDATA and LOCALAPPDATA under the data directory, no inherited DSH_*,
+npm_config_* or PNPM_* variable, telemetry off, the bundled catalog, no user site, no package index, the merged
+NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are never changed.
 """
 from __future__ import annotations
 
@@ -57,10 +57,14 @@ DEFAULT_CONTRACT = {
 #: Variables a caller's shell could use to redirect the bundled runtimes; never inherited by OS Optics children.
 SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "VIRTUAL_ENV",
             "CONDA_PREFIX", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS_OVERRIDE", "DSH_CLIENT_BUILD_PROFILE")
+#: Prefixes of variables through which a separate DeepSeek Harness installation, or the caller's npm and pnpm, could
+#: reach the private runtime and its plugin manager (DSH_PROFILE, npm_config_prefix, PNPM_HOME, ...): every inherited
+#: one is dropped (case-insensitively); the launcher then sets its own DSH_* values.
+SCRUBBED_PREFIXES = ("DSH_", "NPM_CONFIG_", "PNPM_")
 IDENTITY_PATCH = "os-optics-identity.patch.yml"
 #: Folders of the data directory that every start creates (the child environment points into them).
 PRIVATE_DIRS = ("home", "tmp", "mpl", "pycache", "oso/run", "oso/logs", "dsh", "agents", "xdg/data", "xdg/cache",
-                "xdg/config", "xdg/state", "localappdata")
+                "xdg/config", "xdg/state", "localappdata", "appdata")
 
 
 class LaunchError(Exception):
@@ -154,7 +158,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     env = dict(inherited)
     for name in list(env):
         upper = name.upper()
-        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY",):
+        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY",) or \
+                upper.startswith(SCRUBBED_PREFIXES):
             del env[name]
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
@@ -188,8 +193,13 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         env["OS_OPTICS_VERSION"] = version
     if windows:
         env["TEMP"] = env["TMP"] = str(data / "tmp")
-        local = next((k for k in env if k.upper() == "LOCALAPPDATA"), "LOCALAPPDATA")
-        env[local] = str(data / "localappdata")
+        # Node's os.homedir() reads USERPROFILE on Windows (libuv uv_os_homedir; HOME on POSIX, set above), and npm
+        # and pnpm keep their global configuration, prefix, store and cache under APPDATA and LOCALAPPDATA: all of
+        # them point into the data folder, keeping the existing spelling of each name (the environment is
+        # case-insensitive). Windows' own known-folder APIs do not read these variables.
+        for name, sub in (("USERPROFILE", "home"), ("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")):
+            key = next((k for k in env if k.upper() == name), name)
+            env[key] = str(data / sub)
     else:
         env["no_proxy"] = no_proxy
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
@@ -406,7 +416,8 @@ class Child:
                         self.proc.kill()
                     else:
                         os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait(5)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(5)
         self.log.close()
 
 
@@ -433,24 +444,85 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
 
 # ------------------------------------------------------------------------------------------------- the Viewer
 
+#: The Viewer's endpoint descriptor, relative to the workspace: the only place the OS Optics workbench plugin
+#: (os-optics-harness) reads it from.
+DESCRIPTOR_REL = (".os-optics", "run", "viewer.json")
+#: Creates the workspace's design-tree store through the Kit's own API (idempotent; validates an existing VERSION).
+_CREATE_STORE = (
+    "import json, sys\n"
+    "try:\n"
+    "    from os_optics_kit.tree.store import open_store\n"
+    "except ImportError:\n"
+    "    print(json.dumps({'store': None})); sys.exit(0)\n"
+    "open_store(sys.argv[1], create=True)\n"
+    "print(json.dumps({'store': 'ok'}))\n")
+
+
+def descriptor_file(workspace: Path) -> Path:
+    return workspace.joinpath(*DESCRIPTOR_REL)
+
+
 def viewer_supports_tree(bundle: Bundle, env: dict) -> bool:
     out = subprocess.run(bundle.tool("os-optics-kit") + ["view", "--help"], env=env, capture_output=True, text=True,
                          encoding="utf-8", errors="replace", timeout=120)
     return "--tree" in out.stdout
 
 
+def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
+    """Whether the workspace holds a design-tree store (``.os-optics/VERSION``), creating one through the bundled
+    Kit's API when there is none. False only for a Kit without design trees; a store the Kit refuses (another
+    schema version, damaged) is a startup error."""
+    if (workspace / ".os-optics" / "VERSION").is_file():
+        return True
+    argv = [str(bundle.python), "-s", "-P", "-c", _CREATE_STORE, str(workspace)]
+    out = subprocess.run(argv, env=env, cwd=str(workspace), capture_output=True, text=True, encoding="utf-8",
+                         errors="replace", timeout=120)
+    doc = _json_line(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else None
+    if out.returncode != 0 or doc is None:
+        raise LaunchError("TREE_STORE", f"could not create the design-tree store of the workspace {workspace}",
+                          out.stderr[-2000:])
+    return doc.get("store") == "ok" and (workspace / ".os-optics" / "VERSION").is_file()
+
+
+def kit_workspace_of(bundle: Bundle, path: Path) -> Path | None:
+    """The workspace the bundled Kit's Viewer assigns to the input ``path`` (where it publishes its descriptor), or
+    None when this Kit does not say."""
+    sys.path.insert(0, str(_site_packages(bundle)))
+    try:
+        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+    except ImportError:
+        return None
+    finally:
+        sys.path.pop(0)
+    workspace_of = getattr(endpoint, "workspace_of", None)
+    return Path(workspace_of(path)).resolve() if workspace_of is not None else None
+
+
 def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
-    """The Viewer's input. A Kit with the design-tree source (--tree) views the workspace; this pinned Kit (PR #162)
-    has none yet and needs a Project: the delivered one, else a starter Project at the workspace root."""
-    if viewer_supports_tree(bundle, env):
-        return [str(workspace), "--tree"]
+    """The Viewer's input, chosen so that its descriptor is ``<workspace>/.os-optics/run/viewer.json``, the file the
+    workbench plugin reads. The workspace gets a design-tree store first (created with the Kit's API when missing).
+
+    A Kit with the design-tree source views the delivered Project (else a starter Project at the workspace root)
+    with ``--tree <workspace>``, which publishes the descriptor in that workspace. A Kit without ``--tree`` (the
+    pinned PR #162) publishes it in the workspace of its input - the nearest folder holding ``.os-optics/VERSION`` -
+    so the delivered Project is viewed only when the Kit resolves it to the workspace; otherwise the input stays at
+    the workspace root (the starter Project)."""
+    workspace = workspace.resolve()
+    has_store = ensure_tree_store(bundle, workspace, env)
     delivered = workspace / "deliverable" / "project.json"
-    if delivered.is_file():
+    if has_store and viewer_supports_tree(bundle, env):
+        project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
+        return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
+    if delivered.is_file() and kit_workspace_of(bundle, delivered) == workspace:
         return [str(delivered)]
+    return [str(starter_file(bundle, workspace, env))]
+
+
+def starter_file(bundle: Bundle, workspace: Path, env: dict) -> Path:
     start = workspace / ".os-optics-viewer-start.json"
     if not start.is_file():
         start.write_bytes(starter_project(bundle, env))
-    return [str(start)]
+    return start
 
 
 #: A catalog-free Kit case: the Viewer's starter Project must not need the online catalog.
@@ -483,6 +555,10 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
     finally:
         sys.path.pop(0)
     endpoint_file = Path(record.get("embed", {}).get("endpoint_file") or endpoint.default_endpoint_file(workspace))
+    expected = descriptor_file(workspace)
+    if os.path.normcase(str(endpoint_file.resolve())) != os.path.normcase(str(expected.resolve())):
+        raise LaunchError("VIEWER_DESCRIPTOR", f"the Viewer published its descriptor at {endpoint_file}, not at "
+                          f"{expected}, where the OS Optics workbench reads it")
     descriptor = endpoint.read_descriptor(endpoint_file)
     if descriptor is None:
         raise LaunchError("VIEWER_DESCRIPTOR", f"the Viewer published no valid private descriptor at {endpoint_file}")
@@ -498,7 +574,8 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
     if not endpoint.probe(descriptor):
         raise LaunchError("VIEWER_IDENTITY", "the Viewer at the published endpoint failed the instance check")
     return {key: descriptor[key] for key in ("url", "origin", "port", "pid", "instance_id", "kit_version",
-                                             "started_at") if key in descriptor}
+                                             "started_at", "input") if key in descriptor} | \
+        {"endpoint_file": str(expected)}
 
 
 def _site_packages(bundle: Bundle) -> Path:
@@ -508,13 +585,25 @@ def _site_packages(bundle: Bundle) -> Path:
     return found[-1] if found else bundle.root / "runtime" / "python" / "lib"
 
 
+def _wait_exit(child: "Child", timeout: float, message: str, *, raise_error: bool = False) -> None:
+    """Wait for a child that should be exiting. One still running after ``timeout`` is stopped (never left behind),
+    then, with ``raise_error``, reported as VIEWER_FAILED; without it the caller reports its own error."""
+    try:
+        child.proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        child.stop()
+        if raise_error:
+            raise LaunchError("VIEWER_FAILED", f"{message} within {timeout:.0f} s; it was stopped",
+                              "\n".join(child.stderr[-20:])) from None
+
+
 def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict) -> tuple[Child | None, dict]:
     argv = bundle.tool("os-optics-kit") + ["view", *viewer_target(bundle, workspace, env), "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
     record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
     if record is None or record.get("error"):
-        child.proc.wait(10)
+        _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
         error = record.get("error") if record else None
         if error is None:
             error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
@@ -525,7 +614,7 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict)
         raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
                           "\n".join(child.stderr[-20:]))
     if record.get("reused"):
-        child.proc.wait(30)
+        _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
         child.stop()
         return None, verify_viewer(bundle, workspace, parent_origin, record, env) | {"reused": True}
     try:
@@ -577,14 +666,24 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     state_file = bundle.data / "oso" / "state.json"
     lock_file = run_dir / "launcher.json"
     if lock_file.is_file() and not args.exit_after_ready:
-        with contextlib.suppress(OSError, ValueError):
-            running = json.loads(lock_file.read_text(encoding="utf-8"))
-            if _alive(int(running.get("pid", 0))) and running.get("url"):
-                print(f"{PRODUCT} is already running from this folder.")
-                _open(running["url"], args)
-                return 0
+        running = running_instance(lock_file)
+        if running is not None:
+            print(f"{PRODUCT} is already running from this folder.")
+            _open(running["url"], args)
+            return 0
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     viewer = workbench = None
+
+    def stop_children(grace: float = 8.0) -> None:
+        # reads the current viewer and workbench (a restarted Viewer included)
+        for child in (workbench, viewer):
+            if child is not None:
+                child.stop(grace)
+        with contextlib.suppress(OSError, ValueError):
+            if lock_file.is_file() and json.loads(lock_file.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                lock_file.unlink()
+
+    restore_signals = install_stop_handlers(on_console_close=lambda: stop_children(grace=2.0))
     try:
         for attempt in range(3):
             port = choose_port(state_file)
@@ -622,12 +721,115 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
-        for child in (workbench, viewer):
-            if child is not None:
-                child.stop()
-        with contextlib.suppress(OSError):
-            if lock_file.is_file() and json.loads(lock_file.read_text(encoding="utf-8")).get("pid") == os.getpid():
-                lock_file.unlink()
+        ignore_stop_signals()  # a second signal must not interrupt the cleanup
+        try:
+            stop_children()
+        finally:
+            restore_signals()
+
+
+#: Signals that end a start: Ctrl+C, ``kill``, and the hang-up sent when the Terminal window behind launch.sh or
+#: launch.command is closed. The children run in their own sessions (process groups), so they never receive these
+#: themselves; the handlers turn each into SystemExit, and launch()'s cleanup stops them.
+STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
+#: Windows console events that end the process right after the handlers return: close, log off, shut down.
+CONSOLE_CLOSE_EVENTS = (2, 5, 6)
+
+
+def _stop_signals() -> list[int]:
+    return [getattr(signal, name) for name in STOP_SIGNALS if hasattr(signal, name)]
+
+
+def _exit_on_signal(signum, frame) -> None:
+    raise SystemExit(0 if signum == signal.SIGINT else 128 + int(signum))
+
+
+def install_stop_handlers(on_console_close=None):
+    """Install the stop handlers (main thread only); returns a function that restores the previous ones.
+
+    POSIX: SIGINT, SIGTERM and SIGHUP raise SystemExit, so the ``finally`` of launch() stops the children. Windows:
+    SIGINT and SIGBREAK (Ctrl+C, Ctrl+Break) do the same, and a console control handler runs ``on_console_close``
+    synchronously for the close, log-off and shut-down events, after which Windows ends the process without
+    running Python's own cleanup."""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    previous: dict[int, object] = {}
+    for sig in _stop_signals():
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            previous[sig] = signal.signal(sig, _exit_on_signal)
+    console = _console_close_handler(on_console_close) if sys.platform == "win32" and on_console_close else None
+
+    def restore() -> None:
+        for sig, handler in previous.items():
+            with contextlib.suppress(OSError, ValueError, RuntimeError, TypeError):
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+        if console is not None:
+            with contextlib.suppress(Exception):
+                import ctypes  # noqa: PLC0415
+                ctypes.windll.kernel32.SetConsoleCtrlHandler(console, False)
+
+    return restore
+
+
+def ignore_stop_signals() -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in _stop_signals():
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _console_close_handler(on_close):
+    """Register a Windows console control handler for CONSOLE_CLOSE_EVENTS; returns it (kept referenced) or None.
+    Ctrl+C and Ctrl+Break are passed on to Python's own handlers (SIGINT, SIGBREAK)."""
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+        handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    except (ImportError, AttributeError):
+        return None
+
+    def handle(event: int) -> bool:
+        if event not in CONSOLE_CLOSE_EVENTS:
+            return False
+        with contextlib.suppress(BaseException):
+            on_close()
+        return True
+
+    callback = handler_type(handle)
+    if not ctypes.windll.kernel32.SetConsoleCtrlHandler(callback, True):
+        return None
+    return callback
+
+
+def running_instance(lock_file: Path) -> dict | None:
+    """The OS Optics start recorded in launcher.json, if it is still running: its launcher process and its workbench
+    process exist and the workbench origin answers HTTP. A record left by a crash whose process ID was reused by
+    another program is not one."""
+    try:
+        running = json.loads(lock_file.read_text(encoding="utf-8"))
+        pid, workbench_pid = int(running.get("pid", 0)), int(running.get("workbench_pid", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    url = running.get("url")
+    if not isinstance(url, str) or not url or not _alive(pid) or not _alive(workbench_pid):
+        return None
+    origin = running.get("origin") or f"{urlsplit(url).scheme}://{urlsplit(url).netloc}"
+    return running if answers_http(origin) else None
+
+
+def answers_http(origin: str, timeout: float = 5.0) -> bool:
+    """Whether ``origin`` answers an HTTP request directly (never through a proxy); any status counts. The sign-in
+    link is never used here, so its token is not spent."""
+    from urllib.error import HTTPError  # noqa: PLC0415
+    from urllib.request import ProxyHandler, build_opener  # noqa: PLC0415
+    try:
+        with build_opener(ProxyHandler({})).open(origin.rstrip("/") + "/", timeout=timeout):
+            return True
+    except HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def probe_workbench(url: str) -> dict:

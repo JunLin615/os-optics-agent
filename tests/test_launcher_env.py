@@ -114,6 +114,35 @@ def test_redirecting_variables_never_reach_a_child():
     assert "PYTHONHOME" not in env
 
 
+def test_a_separate_dsh_npm_or_pnpm_setup_never_reaches_a_child():
+    """Isolation from a separate DeepSeek Harness install: every inherited DSH_*, npm_config_* / NPM_CONFIG_* and
+    PNPM_* variable is dropped; only the launcher's own DSH_* values are set."""
+    inherited = {"DSH_HOME": "/home/u/.dsh", "DSH_PROFILE": "web", "DSH_AGENTS_HOME": "/home/u/.agents",
+                 "DSH_TELEMETRY_DISABLED": "0", "Dsh_Plugin_Dir": "/x", "npm_config_prefix": "/home/u/.npm-global",
+                 "NPM_CONFIG_USERCONFIG": "/home/u/.npmrc", "npm_config_registry": "https://registry.example",
+                 "PNPM_HOME": "/home/u/.local/share/pnpm", "pnpm_store_dir": "/x", "NODE_ENV": "production",
+                 "PATH": "/usr/bin"}
+    for os_name in ("linux", "darwin", "win32"):
+        env = env_for(inherited, os_name=os_name)
+        dsh = {k: v for k, v in env.items() if k.upper().startswith("DSH_")}
+        assert dsh == {"DSH_HOME": str(DATA / "dsh"), "DSH_AGENTS_HOME": str(DATA / "agents"),
+                       **oso_launcher.DEFAULT_CONTRACT["set"]}, os_name
+        assert not [k for k in env if k.upper().startswith(("NPM_CONFIG_", "PNPM_"))], os_name
+        assert env["NODE_ENV"] == "production"  # unrelated settings are kept
+
+
+def test_windows_home_and_appdata_point_into_data():
+    """Node's os.homedir() reads USERPROFILE on Windows; npm and pnpm keep global state under (LOCAL)APPDATA."""
+    env = env_for({"UserProfile": r"C:\Users\u", "AppData": r"C:\Users\u\AppData\Roaming",
+                   "LOCALAPPDATA": r"C:\Users\u\AppData\Local", "Path": r"C:\Windows"}, os_name="win32")
+    assert env["UserProfile"] == str(DATA / "home") == env["HOME"]
+    assert env["AppData"] == str(DATA / "appdata") and env["LOCALAPPDATA"] == str(DATA / "localappdata")
+    for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        assert len([k for k in env if k.upper() == name]) == 1, name
+    posix = env_for({"HOME": "/home/u", "PATH": "/usr/bin"})
+    assert "USERPROFILE" not in posix and "APPDATA" not in posix and posix["HOME"] == str(DATA / "home")
+
+
 def test_the_linux_runtime_overlay_only_when_present(tmp_path):
     env = oso_launcher.child_environment({"PATH": "/usr/bin"}, root=tmp_path, data=tmp_path / "data", os_name="linux")
     assert "LD_LIBRARY_PATH" not in env
@@ -193,15 +222,33 @@ def test_launch_sh_keeps_wildcards_literal(tmp_path):
     assert dry_run_output(out.stdout)["NO_PROXY"] == "*,127.0.0.1,localhost"
 
 
+#: A folder a user may extract to: spaces, parentheses (a browser's second download) and a CJK segment.
+AWKWARD = ("OS Optics (1)", "光学 设计", "OSO-0.1.0 (x64)")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+def test_launch_sh_runs_from_an_awkward_path(tmp_path):
+    root = fake_root(tmp_path.joinpath(*AWKWARD))
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1", "LANG": "C.UTF-8"}
+    out = subprocess.run(["sh", str(root / "launch.sh")], env=env, capture_output=True, check=True)
+    shown = dry_run_output(out.stdout.decode("utf-8"))
+    assert Path(shown["OSO_ROOT"]) == root.resolve()
+    assert shown["NO_PROXY"] == "127.0.0.1,localhost,10.9.8.7,gpu-node"
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
-def test_launch_cmd_merges_no_proxy_and_drops_pythonhome(tmp_path):
-    root = fake_root(tmp_path)
+@pytest.mark.parametrize("awkward", [False, True], ids=["plain", "spaces-parens-cjk"])
+def test_launch_cmd_merges_no_proxy_and_drops_pythonhome(tmp_path, awkward):
+    root = fake_root(tmp_path.joinpath(*AWKWARD) if awkward else tmp_path)
     shutil.copy2(LAUNCHER_DIR / "launch.cmd", root / "launch.cmd")
     env = dict(os.environ, OSO_LAUNCH_DRY_RUN="1", NO_PROXY="corp.example,LOCALHOST",
                OSO_LAN_MODEL_HOSTS="10.9.8.7,lan-box", PYTHONHOME=r"C:\somewhere")
-    out = subprocess.run(["cmd", "/d", "/c", str(root / "launch.cmd")], env=env, capture_output=True, text=True,
-                         check=True)
-    shown = dry_run_output(out.stdout)
+    # as Explorer starts it: cmd /s /c ""<path>"" keeps a quoted path with ( ) intact; /u writes the echoed values
+    # to the pipe as UTF-16, so a CJK folder name reads back exactly whatever the console code page
+    command = f'cmd /d /u /s /c ""{root / "launch.cmd"}""'
+    out = subprocess.run(command, env=env, capture_output=True, check=True)
+    shown = dry_run_output(out.stdout.decode("utf-16-le"))
     assert shown["NO_PROXY"] == "corp.example,LOCALHOST,127.0.0.1,10.9.8.7,gpu-node,lan-box"
     assert shown["PYTHONHOME"] in ("<unset>", "")
     assert Path(shown["OSO_ROOT"]) == root

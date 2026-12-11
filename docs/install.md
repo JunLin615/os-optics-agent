@@ -95,8 +95,26 @@ file against `SHA256SUMS`, including the installed workbench plugin code under `
 
 Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
 `DSH_AGENTS_HOME=data/agents`, `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
-`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `LOCALAPPDATA=data/localappdata`,
-so the runtime's plugin manager (pnpm) never writes into a separate DeepSeek Harness installation's folders.
+`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `USERPROFILE=data/home`,
+`APPDATA=data/appdata` and `LOCALAPPDATA=data/localappdata`, so the runtime's plugin manager (pnpm) never writes
+into a separate DeepSeek Harness installation's folders. The runtime finds its home folder with Node's
+`os.homedir()`, which reads `HOME` on Linux and macOS and `USERPROFILE` on Windows; npm and pnpm keep their global
+configuration, prefix, store and cache under `APPDATA`/`LOCALAPPDATA` (Windows) or the XDG folders. Windows' own
+known-folder lookups do not read these variables, so the Windows shell and other programs are unaffected.
+
+A separate DSH installation may also be configured through the environment. The launcher therefore drops every
+inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own
+`DSH_HOME`, `DSH_AGENTS_HOME` and telemetry values. Other variables, such as the caller's proxy settings, are kept.
+
+The Viewer publishes its endpoint descriptor at `<workspace>/.os-optics/run/viewer.json`, the only place the workbench
+reads it. The launcher creates a design-tree store (`<workspace>/.os-optics/VERSION`) with the Kit's own API when the
+workspace has none, and starts the Viewer with `--tree <workspace>` when the Kit has it. A Kit without `--tree`
+publishes the descriptor in the nearest folder holding a store, so a delivered `deliverable/project.json` is still
+shown; the launcher checks the descriptor's location on every start.
+
+Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
+Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console
+window do the same.
 
 These paths differ on purpose from the `paths` block of the harness contract
 (`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
@@ -124,6 +142,10 @@ launch.sh --headless [runtime arguments]
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
 ## Building the distribution
+
+The runtime is installed with `npm ci --ignore-scripts`; the build then runs `npm rebuild` for exactly the packages
+that `packaging/app/package.json` allows in `allowScripts` (`name@version: true`). `check-lock` refuses a lockfile
+with an install script that has no `allowScripts` entry, true or false.
 
 See `tools/oso_bundle.py` (every input is pinned in `versions.lock.json`; the build refuses any mismatch) and
 `tools/oso_smoke.py`; `.github/workflows/distribution.yml` builds each target natively and smoke-tests it.

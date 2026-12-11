@@ -5,6 +5,8 @@ import copy
 import json
 import shutil
 import sys
+import types
+from pathlib import Path
 
 import pytest
 
@@ -157,3 +159,68 @@ def test_the_runtime_preview_welcome_is_never_shown():
     [(old, new)] = edit["replace"]
     assert "id:`welcome-notice`" in old and "id:`welcome-notice`" in new
     assert new.startswith("if(false)ctx.slots.inject(`settings.onboarding`")
+
+
+# ------------------------------------------------------------------------------------------------- install scripts
+
+def allowlist(allow, packages):
+    lockfile = {"packages": {"": {}, **{f"node_modules/{k}": v for k, v in packages.items()}}}
+    return oso_bundle.install_script_allowlist({"allowScripts": allow}, lockfile)
+
+
+def test_only_allow_listed_install_scripts_run():
+    packages = {"koffi": {"version": "3.1.1", "hasInstallScript": True},
+                "a/node_modules/protobufjs": {"version": "7.6.6", "hasInstallScript": True},
+                "@scope/native": {"version": "1.0.0", "hasInstallScript": True},
+                "plain": {"version": "1.0.0"}}
+    rebuild, problems = allowlist({"koffi@3.1.1": True, "protobufjs": False, "@scope/native@1.0.0": True}, packages)
+    assert rebuild == ["@scope/native@1.0.0", "koffi@3.1.1"] and problems == []
+
+
+@pytest.mark.parametrize("allow, text", [
+    ({"koffi@3.1.1": True}, "protobufjs@7.6.6 has install scripts and no allowScripts entry"),
+    ({"koffi@3.1.0": True, "protobufjs": False}, "koffi@3.1.1 has install scripts"),
+    ({"koffi": True, "protobufjs": False}, "must name its version"),
+    ({"koffi@3.1.1": True, "protobufjs": False, "left-pad@1.0.0": True}, "does not install with install scripts"),
+])
+def test_the_allow_list_covers_every_scripted_package(allow, text):
+    packages = {"koffi": {"version": "3.1.1", "hasInstallScript": True},
+                "protobufjs": {"version": "7.6.6", "hasInstallScript": True}}
+    assert any(text in p for p in allowlist(allow, packages)[1]), allowlist(allow, packages)
+
+
+def test_the_repository_allow_list_matches_the_lockfile():
+    manifest = json.loads((REPO / LOCK["dsh"]["manifest"]).read_text(encoding="utf-8"))
+    lockfile = json.loads((REPO / LOCK["dsh"]["lockfile"]).read_text(encoding="utf-8"))
+    rebuild, problems = oso_bundle.install_script_allowlist(manifest, lockfile)
+    assert problems == []
+    assert {spec.rsplit("@", 1)[0] for spec in rebuild} == {"@deepseek-ai/dsh-subprocess-local", "koffi", "node-pty"}
+
+
+def test_the_app_is_installed_without_scripts_then_rebuilt_from_the_allow_list(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeRuntimes:
+        node = Path("node")
+
+        def npm(self, args, cwd, env=None, capture=False):
+            calls.append(args)
+
+        def node_env(self, extra=None):
+            return {}
+
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.work, builder.lock, builder.computed = tmp_path / "stage", tmp_path, LOCK, {}
+    builder.stage.mkdir()
+    builder.runtimes = FakeRuntimes()
+    monkeypatch.setattr(oso_bundle, "run", lambda *a, **k: types.SimpleNamespace(stdout=LOCK["dsh"]["version"]))
+    monkeypatch.setattr(builder, "identity_overlay", lambda app: None, raising=False)
+    builder.node_app()
+    assert calls[0][:4] == ["ci", "--omit=dev", "--ignore-scripts", "--no-audit"]
+    assert calls[1][0] == "rebuild" and sorted(calls[1][2:]) == sorted(builder.computed["install_scripts_run"])
+    assert all("@" in spec[1:] for spec in calls[1][2:])
+
+
+def test_build_has_no_unused_version_option():
+    with pytest.raises(SystemExit):
+        oso_bundle.main(["build", "--version", "1.0.0", "--dev"])

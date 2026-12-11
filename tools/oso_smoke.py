@@ -254,9 +254,11 @@ class Smoke:
 
     def check_environment(self) -> None:
         inherited = "corp.example,.intra.example"
+        other = str(self.scratch / "separate-dsh")
         env = self.env({"NO_PROXY": inherited, "PYTHONHOME": str(self.scratch / "bogus-python-home"),
                         "PYTHONPATH": str(self.scratch), "OSO_LAN_MODEL_HOSTS": "10.20.30.40,gpu-node",
-                        "HTTPS_PROXY": "http://127.0.0.1:9"})
+                        "HTTPS_PROXY": "http://127.0.0.1:9", "DSH_HOME": other, "DSH_PROFILE": "web",
+                        "npm_config_prefix": other, "PNPM_HOME": other})
         out = self.run(self.launch("--print-env"), env=env)
         child = _last_json(out.stdout) or {}
         data = (self.root / "data").resolve()
@@ -269,7 +271,8 @@ class Smoke:
                 problems.append(f"NO_PROXY lacks {host}")
         if not WINDOWS and child.get("no_proxy") != child.get("NO_PROXY"):
             problems.append("no_proxy differs from NO_PROXY")
-        for name in ("PYTHONHOME", "PYTHONPATH", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL"):
+        for name in ("PYTHONHOME", "PYTHONPATH", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL", "DSH_PROFILE",
+                     "npm_config_prefix", "PNPM_HOME"):
             if name in child:
                 problems.append(f"{name} is passed to the runtime")
         expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
@@ -308,6 +311,7 @@ class Smoke:
             runs.append(self._launch_once(env, offline=False, proxy=proxy))
         finally:
             proxy.close()
+        runs.append(self._launch_delivered())
         problems = [p for run in runs for p in run["problems"]]
         logs = self.root / "data" / "oso" / "logs"
         self.record("launch", "FAIL" if problems else "PASS", detail=problems or runs[0]["ready"],
@@ -315,9 +319,32 @@ class Smoke:
                     logs={p.name: p.read_text("utf-8", "replace")[-1500:] for p in logs.glob("*.log")} if problems
                     else None)
 
-    def _launch_once(self, env: dict, *, offline: bool, proxy: "RecordingProxy | None") -> dict:
+    def _launch_delivered(self) -> dict:
+        """A workspace with a delivered Project and no design tree yet: the launcher creates the store, and the
+        Viewer's descriptor is at <workspace>/.os-optics/run/viewer.json (where the workbench plugin reads it), not
+        under deliverable/."""
+        workspace = self.scratch / "delivered workspace"
+        (workspace / "deliverable").mkdir(parents=True, exist_ok=True)
+        starter = self.root / "data" / "workspace" / ".os-optics-viewer-start.json"
+        if not starter.is_file():
+            return {"mode": "delivered", "problems": ["delivered: the first start wrote no starter Project"]}
+        shutil.copy2(starter, workspace / "deliverable" / "project.json")
+        run = self._launch_once(self.env(), offline=False, proxy=None, workspace=workspace)
+        run["mode"] = "delivered"
+        viewer = (run["ready"] or {}).get("viewer", {})
+        if run["ready"] is not None:
+            if not (workspace / ".os-optics" / "VERSION").is_file():
+                run["problems"].append("delivered: the workspace has no design-tree store")
+            delivered = (workspace / "deliverable" / "project.json").resolve()
+            if Path(str((viewer.get("input") or {}).get("path", ""))).resolve() != delivered:
+                run["problems"].append(f"delivered: the Viewer shows {viewer.get('input')}, not {delivered}")
+        return run
+
+    def _launch_once(self, env: dict, *, offline: bool, proxy: "RecordingProxy | None",
+                     workspace: Path | None = None) -> dict:
         started = time.monotonic()
-        out = self.run(self.launch("--exit-after-ready"), env=env, timeout=600, offline=offline)
+        args = ("--workspace", str(workspace)) if workspace else ()
+        out = self.run(self.launch(*args, "--exit-after-ready"), env=env, timeout=600, offline=offline)
         seconds = round(time.monotonic() - started, 1)
         ready = None
         for line in out.stdout.splitlines():
@@ -333,6 +360,9 @@ class Smoke:
                 problems.append(f"{mode}: Viewer url {viewer.get('url')!r}")
             if viewer.get("port") == int(ready["origin"].rsplit(":", 1)[1]):
                 problems.append(f"{mode}: the Viewer and the workbench share a port")
+            expected = Path(ready["workspace"]) / ".os-optics" / "run" / "viewer.json"
+            if Path(str(viewer.get("endpoint_file", ""))).resolve() != expected.resolve():
+                problems.append(f"{mode}: the Viewer descriptor is {viewer.get('endpoint_file')!r}, not {expected}")
             http = ready.get("workbench_http", {})
             if http.get("status") != 200 or http.get("title") != "OS Optics":
                 problems.append(f"{mode}: workbench page {http}")

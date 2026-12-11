@@ -365,6 +365,44 @@ def hashed_requirements(entries: dict[str, dict], extra: list[str] = ()) -> str:
     return "".join(f"{line}\n" for line in [*lines, *extra])
 
 
+def install_script_allowlist(manifest: dict, lockfile: dict) -> tuple[list[str], list[str]]:
+    """The packages whose install scripts the build runs, and the problems of the allow-list.
+
+    ``npm ci --ignore-scripts`` installs the app, then ``npm rebuild`` runs the scripts of exactly the packages that
+    the app manifest's ``allowScripts`` names with ``true`` (as ``name@version``). Every package of the lockfile with
+    install scripts (``hasInstallScript``) must have an entry, true or false, so that a new one cannot slip in
+    unreviewed, and an allowed entry must name the version the lockfile resolves."""
+    allow = manifest.get("allowScripts")
+    if not isinstance(allow, dict):
+        return [], ["the app manifest has no allowScripts object (the install-script allow-list)"]
+    scripted: dict[str, set[str]] = {}
+    for key, entry in lockfile.get("packages", {}).items():
+        if key and entry.get("hasInstallScript"):
+            name = key.rsplit("node_modules/", 1)[-1]
+            scripted.setdefault(name, set()).add(str(entry.get("version")))
+
+    def split(spec: str) -> tuple[str, str | None]:
+        at = spec.rfind("@")
+        return (spec[:at], spec[at + 1:]) if at > 0 else (spec, None)
+
+    problems, rebuild = [], []
+    entries = {split(spec): bool(value) for spec, value in allow.items()}
+    for name, versions in sorted(scripted.items()):
+        for version in sorted(versions):
+            decision = entries.get((name, version), entries.get((name, None)))
+            if decision is None:
+                problems.append(f"{name}@{version} has install scripts and no allowScripts entry (true or false)")
+            elif decision:
+                rebuild.append(f"{name}@{version}")
+    for (name, version), allowed in entries.items():
+        if allowed and version is None:
+            problems.append(f"allowScripts entry {name} must name its version ({name}@<version>) to be allowed")
+        elif allowed and version not in scripted.get(name, set()):
+            problems.append(f"allowScripts allows {name}@{version}, which the lockfile does not install with "
+                            "install scripts")
+    return rebuild, problems
+
+
 def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, strict: bool = True,
                version: str | None = None) -> list[str]:
     """Every disagreement between versions.lock.json and the repository (and, when ``strict``, every null pin)."""
@@ -416,6 +454,7 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
             problems.append(f"{dsh['lockfile']} resolves {dsh.get('npm')} to {locked}, the lock pins {dsh.get('version')}")
         if lockfile.get("packages", {}).get("", {}).get("dependencies") != manifest.get("dependencies"):
             problems.append(f"{dsh['lockfile']} was not generated from {dsh['manifest']} (dependencies differ)")
+        problems += [f"{dsh['manifest']}: {p}" for p in install_script_allowlist(manifest, lockfile)[1]]
 
     node, python = lock.get("node", {}), lock.get("python", {})
     if not re.fullmatch(r"24\.\d+\.\d+", str(node.get("version", ""))):
@@ -841,6 +880,27 @@ def crlf(text: str) -> bytes:
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
 
+#: Keys of pnpm's node_modules/.modules.yaml that describe the build machine: its store (pnpm uses the runtime's own
+#: store from now on) and the time of its last prune.
+MODULES_YAML_DROPPED = ("storeDir", "prunedAt")
+
+
+def portable_modules_yaml(text: str) -> str:
+    """pnpm's .modules.yaml without MODULES_YAML_DROPPED. pnpm writes it as JSON (a YAML subset); a YAML form is
+    edited line by line."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict):
+        for key in MODULES_YAML_DROPPED:
+            doc.pop(key, None)
+        return json.dumps(doc, indent=2) + "\n"
+    for key in MODULES_YAML_DROPPED:
+        text = re.sub(rf"(?m)^{key}: .*\n", "", text)
+    return text
+
+
 class BundleBuilder:
     def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str) -> None:
         self.lock, self.target, self.out, self.cache, self.dev = lock, target, out, cache, dev
@@ -1016,7 +1076,15 @@ class BundleBuilder:
         dsh = self.lock["dsh"]
         shutil.copy2(REPO / dsh["manifest"], app / "package.json")
         shutil.copy2(REPO / dsh["lockfile"], app / "package-lock.json")
-        self.runtimes.npm(["ci", "--omit=dev", "--no-audit", "--no-fund"], app)
+        # no install script runs during the install; then only the allow-listed ones (allowScripts), by name@version
+        rebuild, problems = install_script_allowlist(json.loads((app / "package.json").read_text("utf-8")),
+                                                     json.loads((app / "package-lock.json").read_text("utf-8")))
+        if problems:
+            raise BuildError("install-script allow-list: " + "; ".join(problems))
+        self.runtimes.npm(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], app)
+        if rebuild:
+            self.runtimes.npm(["rebuild", "--foreground-scripts", *rebuild], app)
+        self.computed["install_scripts_run"] = rebuild
         bin_js = app / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
         env = self.runtimes.node_env({"DSH_HOME": str(self.work / "probe-dsh-home"), "HOME": str(self.work / "home"),
                                       "DSH_TELEMETRY_DISABLED": "1"})
@@ -1093,10 +1161,9 @@ class BundleBuilder:
             elif path.exists():
                 path.unlink()
         modules = profile_dir / "node_modules" / ".modules.yaml"
-        if modules.is_file():  # the store of the build machine; pnpm uses the runtime's own store from now on
-            text = re.sub(r'(?m)^  "storeDir": "[^"]*",\n', "", modules.read_text(encoding="utf-8"))
-            text = re.sub(r"(?m)^storeDir: .*\n", "", text)
-            modules.write_text(text, encoding="utf-8", newline="")
+        if modules.is_file():
+            modules.write_text(portable_modules_yaml(modules.read_text(encoding="utf-8")), encoding="utf-8",
+                               newline="")
 
     def composition_and_launchers(self) -> None:
         composition = self.stage / "app" / "composition"
@@ -1312,8 +1379,33 @@ def _members(root: Path):
             yield base / name
 
 
+def relative_link(root: Path, link: Path) -> str:
+    """The target of a symbolic link under ``root`` for the archive: only a relative target that stays inside
+    ``root`` (resolved lexically from the link's folder) is accepted; an absolute one or one that climbs out would
+    make the extracted bundle depend on, or point into, the machine it is extracted on."""
+    target = os.readlink(link)
+    rel = link.relative_to(root).as_posix()
+    if os.path.isabs(target) or target.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", target):
+        raise BuildError(f"{rel} is an absolute symbolic link ({target}); the archive carries only relative links")
+    parts = [p for p in link.parent.relative_to(root).as_posix().split("/") if p not in ("", ".")]
+    for part in target.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                raise BuildError(f"{rel} links to {target}, outside the bundle; the archive cannot carry it")
+            parts.pop()
+        else:
+            parts.append(part)
+    # and physically (a folder on the way may itself be a link, so that "x/.." leaves the folder lexically kept)
+    if not Path(os.path.realpath(link)).is_relative_to(root.resolve()):
+        raise BuildError(f"{rel} links to {target}, which resolves outside the bundle")
+    return target
+
+
 def write_tar_gz(root: Path, path: Path, epoch: int) -> None:
-    """A reproducible archive: sorted members, one mtime, no owners, normalised modes, symbolic links kept."""
+    """A reproducible archive: sorted members, one mtime, no owners, normalised modes, symbolic links kept (relative
+    ones inside the bundle only)."""
     prefix = root.name
     with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz, \
             tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
@@ -1323,7 +1415,7 @@ def write_tar_gz(root: Path, path: Path, epoch: int) -> None:
             info.mtime, info.uid, info.gid, info.uname, info.gname = epoch, 0, 0, "", ""
             st = member.lstat()
             if stat.S_ISLNK(st.st_mode):
-                info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(member), 0o777
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, relative_link(root, member), 0o777
                 tar.addfile(info)
             elif stat.S_ISDIR(st.st_mode):
                 info.type, info.mode = tarfile.DIRTYPE, 0o755
@@ -1471,7 +1563,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sources", type=Path)
     p.add_argument("--kit-repo")
     p.add_argument("--harness-repo")
-    p.add_argument("--version")
     p.add_argument("--dev", action="store_true")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--catalog-file", type=Path, help="import the pinned catalog release from this file")
@@ -1520,9 +1611,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("sources", "build"):
             target = getattr(args, "target", None) or host_target()
             strict = not args.dev
-            version = getattr(args, "version", None)
-            problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict,
-                                  version=version)
+            problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict)
             if problems:
                 for problem in problems:
                     print(f"lock: {problem}", file=sys.stderr)

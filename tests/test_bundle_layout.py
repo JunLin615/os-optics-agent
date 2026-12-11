@@ -91,7 +91,8 @@ def test_the_profile_is_made_relocatable(tmp_path):
     (profile / "package.json").write_text(json.dumps({"dependencies": {"@os-optics/dsh-plugin-os-optics": spec}}))
     (profile / "pnpm-lock.yaml").write_text(f"        specifier: {spec}\n")
     (profile / "node_modules" / ".modules.yaml").write_text(
-        '{\n  "nodeLinker": "hoisted",\n  "storeDir": "/build/pnpm-store/v10",\n  "virtualStoreDir": ".pnpm"\n}\n')
+        '{\n  "nodeLinker": "hoisted",\n  "storeDir": "/build/pnpm-store/v10",\n  "virtualStoreDir": ".pnpm",\n'
+        '  "prunedAt": "Fri, 11 Dec 2026 20:57:34 GMT"\n}\n')
     (profile / "node_modules" / ".pnpm-workspace-state-v1.json").write_text("{}")
     builder = object.__new__(oso_bundle.BundleBuilder)
     builder.relocatable_profile(profile, tarball)
@@ -99,7 +100,7 @@ def test_the_profile_is_made_relocatable(tmp_path):
     assert deps["@os-optics/dsh-plugin-os-optics"] == "file:../../../../plugins/dsh-plugin-os-optics-0.1.0.tgz"
     assert str(tmp_path) not in (profile / "pnpm-lock.yaml").read_text()
     modules = (profile / "node_modules" / ".modules.yaml").read_text()
-    assert "storeDir" not in modules and json.loads(modules)["nodeLinker"] == "hoisted"
+    assert "storeDir" not in modules and "prunedAt" not in modules and json.loads(modules)["nodeLinker"] == "hoisted"
     assert not (profile / "node_modules" / ".pnpm-workspace-state-v1.json").exists()
     assert not (profile / ".plugin-manager" / "logs").exists()
 
@@ -132,6 +133,37 @@ def test_tar_archives_are_reproducible(tmp_path):
     assert {m.uid for m in members.values()} == {0} and {m.mtime for m in members.values()} == {1_700_000_000}
     if sys.platform != "win32":
         assert members["OSO-0.1.0-linux-x64/bin/alias"].issym()
+
+
+def test_the_yaml_form_of_modules_yaml_loses_its_build_machine_keys():
+    text = "nodeLinker: hoisted\nprunedAt: Fri, 11 Dec 2026 20:57:34 GMT\nstoreDir: /build/store\nlayoutVersion: 5\n"
+    assert oso_bundle.portable_modules_yaml(text) == "nodeLinker: hoisted\nlayoutVersion: 5\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="tar bundles keep POSIX symbolic links")
+@pytest.mark.parametrize("make, text", [
+    (lambda root: os.symlink("/etc/passwd", root / "bin" / "abs"), "absolute symbolic link"),
+    (lambda root: os.symlink("../../outside", root / "bin" / "up"), "outside the bundle"),
+    # lexically inside, physically outside: a folder on the way is itself a link
+    (lambda root: (os.symlink(".", root / "here"), os.symlink("here/..", root / "x")), "resolves outside the bundle"),
+    (lambda root: (os.symlink("..", root / "bin" / "parent"), os.symlink("parent/..", root / "bin" / "y")),
+     "resolves outside the bundle"),
+])
+def test_tar_archives_refuse_links_that_leave_the_bundle(tmp_path, make, text):
+    root = sample_tree(tmp_path / "OSO-0.1.0-linux-x64")
+    make(root)
+    with pytest.raises(oso_bundle.BuildError) as caught:
+        oso_bundle.write_tar_gz(root, tmp_path / "x.tar.gz", 1_700_000_000)
+    assert text in str(caught.value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="tar bundles keep POSIX symbolic links")
+def test_tar_archives_keep_relative_links_inside_the_bundle(tmp_path):
+    root = sample_tree(tmp_path / "OSO-0.1.0-linux-x64")
+    os.symlink("../data/a.txt", root / "bin" / "a")
+    oso_bundle.write_tar_gz(root, tmp_path / "x.tar.gz", 1_700_000_000)
+    with tarfile.open(tmp_path / "x.tar.gz") as tar:
+        assert tar.getmember("OSO-0.1.0-linux-x64/bin/a").linkname == "../data/a.txt"
 
 
 def test_zip_archives_are_reproducible(tmp_path):
