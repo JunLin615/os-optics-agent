@@ -313,8 +313,11 @@ def outcome_problems(doc: Any, workspace: Path) -> list[str]:
     if doc["status"] == "DELIVERED":
         if not requirements:
             found.append("DELIVERED names no requirement")
-        if open_:
-            found.append("DELIVERED with requirements that are not met: " + ", ".join(str(r.get("id")) for r in open_))
+        not_met = [r for r in requirements if r.get("assessment") not in ("MET", "NOT_APPLICABLE")]
+        if not_met:
+            found.append("DELIVERED with requirements that are not met: " + ", ".join(str(r.get("id")) for r in not_met))
+    if doc["status"] == "BLOCKED" and not str(doc.get("blocker") or "").strip():
+        found.append("BLOCKED names no blocker")
     if doc["status"] == "INFEASIBLE":
         if not open_:
             found.append("INFEASIBLE names no unmet requirement")
@@ -384,14 +387,15 @@ def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[
 
 
 def design_tree(workspace: Path) -> dict[str, Any]:
-    """Nodes and branches in the kit store (kit#137) plus pending records that point at a real saved design.
+    """Nodes and branches in the kit store (kit#137) plus pending records backed by a real run.
 
-    A pending record counts only when its Project file is inside the workspace, still hashes to the recorded
-    hash, and its run (if any) has a manifest; anything else is a line of text, not a milestone."""
-    from os_optics.local import load_project
+    A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
+    own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
+    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone."""
+    from os_optics.local import load_project, run_freshness
 
     store = workspace / ".os-optics"
-    nodes, branches, sources, rejected = 0, set(), [], 0
+    nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
     if (store / "nodes").is_dir():
         nodes += sum(1 for p in (store / "nodes").rglob("*") if p.is_file())
         heads = store / "refs" / "heads"
@@ -404,18 +408,23 @@ def design_tree(workspace: Path) -> dict[str, Any]:
         for line in pending.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 record = json.loads(line)
-                path = inside(workspace, record.get("project"))
-                if path is None or load_project(path).content_hash() != record.get("project_hash"):
-                    raise ValueError("project")
-                if record.get("run") is not None:
-                    run = inside(workspace, record["run"])
-                    if run is None or not (run / "manifest.json").is_file():
-                        raise ValueError("run")
+                run = inside(workspace, record.get("run"))
+                if run is None or not (run / "manifest.json").is_file():
+                    raise ValueError("run")
+                committed = load_project(run / "project.json")
+                if committed.content_hash() != record.get("project_hash"):
+                    raise ValueError("hash")
+                state = run_freshness(committed, str(run), verify=True)
+                if state.get("freshness") != "CURRENT" or not (state.get("integrity") or {}).get("consistent"):
+                    raise ValueError("run")
             except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
                 rejected += 1
                 continue
-            nodes += 1
             branches.add(f"store:{record.get('branch') or 'main'}")
+            if record["project_hash"] in designs:
+                continue
+            designs.add(record["project_hash"])
+            nodes += 1
     return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
             "rejected_records": rejected}
 

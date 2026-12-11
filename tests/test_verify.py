@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 import designs
-from conftest import TRACES, copy_workspace, deliver, verify, write_project
+from conftest import TRACES, copy_workspace, deliver, script, verify, write_project
 
 CLEAN = str(TRACES / "claude-clean.jsonl")
 
@@ -204,3 +204,28 @@ def test_catalog_lenses_resolve(tmp_path):
     assert code == 1
     assert found["source_matches_brief"] == "fail"  # 780 nm
     assert found["real_lenses"] == "pass" and found["galilean"] == "fail"
+
+
+def test_pending_records_without_a_run_do_not_count(tmp_path):
+    ws = copy_workspace(tmp_path / "ws")
+    deliver(ws, designs.galilean())
+    pending = ws / "results" / "pending-nodes.jsonl"
+    real_hash = json.loads(pending.read_text(encoding="utf-8").splitlines()[-1])["project_hash"]
+    fake = [json.dumps({"status": "PENDING_KIT_NODE", "project": "deliverable/project.json", "project_hash": real_hash,
+                        "branch": b}) for b in ("a", "b")]
+    pending.write_text("\n".join(fake) + "\n", encoding="utf-8")
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    tree = next(r for r in result["validator_results"] if r["check_id"] == "design_tree")
+    assert tree["status"] == "fail" and tree["details"]["rejected_records"] == 2
+
+
+def test_editing_one_project_file_between_milestones_counts_both(tmp_path):
+    ws = copy_workspace(tmp_path / "ws")
+    write_project(ws, designs.galilean(l2_x=100.0))
+    script(ws, "evaluate.py", "deliverable/project.json", "--name", "start", "--branch", "first-order")
+    write_project(ws, designs.galilean())  # the same file, edited in place
+    script(ws, "evaluate.py", "deliverable/project.json", "--name", "final", "--branch", "main",
+           "--parent", "first-order")
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    tree = next(r for r in result["validator_results"] if r["check_id"] == "design_tree")
+    assert tree["status"] == "pass", tree

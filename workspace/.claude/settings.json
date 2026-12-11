@@ -22,7 +22,21 @@
       "Bash(cat:*)",
       "Bash(grep:*)",
       "Bash(find:*)",
-      "Bash(diff:*)"
+      "Bash(diff:*)",
+      "Bash(echo:*)",
+      "Bash(sed:*)",
+      "Bash(sort:*)",
+      "Bash(uniq:*)",
+      "Bash(touch:*)",
+      "Bash(pwd)",
+      "Bash(cd:*)",
+      "Bash(jq:*)",
+      "Bash(.venv/bin/python:*)",
+      "Bash(./.venv/bin/python:*)",
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(cmp:*)",
+      "Bash(tree:*)",
+      "Bash(which:*)"
     ],
     "deny": [
       "WebFetch",

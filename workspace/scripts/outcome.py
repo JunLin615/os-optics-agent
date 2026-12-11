@@ -80,7 +80,7 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
     reqs = [r for r in reqs if isinstance(r, dict)]
     if status == "DELIVERED":
         project = doc["project"] if isinstance(doc["project"], dict) else {}
-        if not project.get("path") or not resolve(project["path"]).is_file():
+        if not confined(project.get("path")) or not resolve(project["path"]).is_file():
             found.append("DELIVERED needs the delivered Project file")
         elif not runs:
             found.append("DELIVERED needs a run of the delivered Project")
@@ -98,7 +98,7 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
         if not unmet:
             found.append("INFEASIBLE names no UNMET or INDETERMINATE requirement")
         found += [f"requirement {r.get('id')}: give the reason it cannot be met" for r in unmet
-                  if not (r.get("reason") or "").strip()]
+                  if not str(r.get("reason") or "").strip()]
     elif status == "BLOCKED" and not str(doc.get("blocker") or "").strip():
         found.append("BLOCKED needs --blocker naming the missing capability")
     return found
@@ -149,6 +149,8 @@ def write(args: argparse.Namespace) -> int:
             item = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ScriptError("REQUIREMENT_INVALID", f"--requirement is not JSON: {exc}") from exc
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise ScriptError("REQUIREMENT_INVALID", "--requirement takes a JSON object with a string id")
         item.setdefault("value", None)
         item.setdefault("unit", None)
         item.setdefault("reason", reasons.pop(item.get("id"), None))

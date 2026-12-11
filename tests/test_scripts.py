@@ -147,3 +147,26 @@ def test_post_into_an_existing_empty_folder(workspace):
     (workspace / "results" / "post" / "p").mkdir(parents=True)
     code, out, text = script(workspace, "post.py", "results/runs/p", "--no-snapshot")
     assert code in (0, 1) and out["status"] in ("DONE", "PARTIAL"), text
+
+
+def test_outcome_tolerates_bad_values(delivered, tmp_path):
+    import shutil
+
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered, ws)
+    code, out, _ = script(ws, "outcome.py", "write", "--status", "BLOCKED", "--summary", "x", "--blocker", "y",
+                          "--requirement", "[1]", "--out", "results/o.json")
+    assert code == 4 and out["error"]["code"] == "REQUIREMENT_INVALID"
+    path = ws / "deliverable" / "outcome.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["status"] = "INFEASIBLE"
+    doc["requirements"] = [{"id": "output_waist", "assessment": "UNMET", "reason": 5}]
+    doc["project"]["path"] = 5
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    code, out, _ = script(ws, "outcome.py", "check")
+    assert code in (0, 1) and out["status"] in ("VALID", "INVALID")
+    doc["status"] = "DELIVERED"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    code, out, _ = script(ws, "outcome.py", "check")
+    assert code == 1 and out["status"] == "INVALID"
+
