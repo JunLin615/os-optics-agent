@@ -198,7 +198,9 @@ def test_catalog_lenses_resolve(tmp_path):
     if not case.is_file():
         pytest.skip("kit case data not installed")
     ws = copy_workspace(tmp_path / "ws")
-    (ws / "deliverable" / "project.json").write_text(case.read_text(encoding="utf-8"), encoding="utf-8")
+    project = json.loads(case.read_text(encoding="utf-8"))
+    project["environment"]["pressure_pa"] = "101325"  # the brief's air (the kit case is in vacuum)
+    (ws / "deliverable" / "project.json").write_text(json.dumps(project), encoding="utf-8")
     code, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
     found = statuses(result)
     assert code == 1

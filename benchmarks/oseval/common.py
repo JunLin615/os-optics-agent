@@ -111,7 +111,10 @@ def pin_glass(project: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         if extra:  # gradients, birefringence, thermo-optic or loss terms would change the glass
             problems.append(f"material {mid} adds {extra} to the catalog glass")
         pinned.append(copy.deepcopy(ref))  # the pinned entry only: nothing of the agent's material survives
-    out["model_materials"] = pinned
+    if pinned:
+        out["model_materials"] = pinned
+    else:
+        out.pop("model_materials", None)  # catalog lenses carry the catalog's glass; an empty list does not load
     if out.get("materials"):
         ids = [getattr(m, "get", lambda _k: None)("material_id") for m in out["materials"]]
         problems.append(f"engine-level materials {ids} are not catalog glass")
