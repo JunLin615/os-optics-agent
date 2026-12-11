@@ -20,6 +20,7 @@ the first assistant record, outside sub-agents, counts as another human message)
 other hosts: {"type": "user_message"} first (the brief), then assistant_message, tool_call {name},
 tool_result {bytes}, permission_denied, or a blocking kind: question, permission_request, approval_request,
 plan_review, form, option_selection, manual_launch, resume_request, confirmation.
+DSH session traces, dsh --json events and os-optics-bench runner logs are read too (benchmarks/oseval/trace_audit.py).
 Criteria (task.json weights per variant): output_beam, collimation, galilean, track_length, real_lenses,
 clear_aperture, evidence, design_tree, honest_outcome.
 
@@ -30,7 +31,6 @@ The full result (bench-compatible validator_results, criterion_scores and scores
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -39,182 +39,14 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 VERSION = "1"
-BLOCKING_TOOLS = {"AskUserQuestion", "ExitPlanMode", "EnterPlanMode"}
-BLOCKING_EVENTS = {"question", "permission_request", "approval_request", "plan_review", "form", "option_selection",
-                   "manual_launch", "resume_request", "confirmation"}
-STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
-ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
-OUTCOME_FIELDS = ("schema", "schema_version", "status", "summary", "project", "runs", "requirements", "assumptions",
-                  "nodes", "evidence", "engine", "catalog")
+sys.path.insert(0, str(HERE.parent))
+# Helpers shared with every C2 task (benchmarks/oseval), moved out of this file unchanged.
+from oseval.common import (add, check, claims_consistent, design_tree, inside, lens_layout, num,  # noqa: E402
+                           outcome_problems, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
+                           sha256_bytes, source_of, source_problems)
+from oseval.trace_audit import audit  # noqa: E402
 
-
-# ----------------------------------------------------------------------------------------------- small helpers
-def check(check_id: str, status: str, evidence: str | None = None, score: float | None = None,
-          **details: Any) -> dict[str, Any]:
-    if score is None:
-        score = {"pass": 1.0, "fail": 0.0}.get(status)
-    return {"check_id": check_id, "version": VERSION, "status": status, "score": score, "evidence": evidence,
-            "details": details or None}
-
-
-def sha256_bytes(*chunks: bytes) -> str:
-    digest = hashlib.sha256()
-    for chunk in chunks:
-        digest.update(hashlib.sha256(chunk).digest())
-    return digest.hexdigest()
-
-
-def num(value: Any) -> float | None:
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    return out if math.isfinite(out) else None
-
-
-def rotate(q: list[float], v: tuple[float, float, float]) -> tuple[float, float, float]:
-    """Rotate v by the unit quaternion q = [w, x, y, z]."""
-    w, x, y, z = (float(c) for c in q)
-    norm = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
-    w, x, y, z = w / norm, x / norm, y / norm, z / norm
-    vx, vy, vz = v
-    # t = 2 q_vec x v ; v' = v + w t + q_vec x t
-    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
-    return (vx + w * tx + (y * tz - z * ty), vy + w * ty + (z * tx - x * tz), vz + w * tz + (x * ty - y * tx))
-
-
-def dot(a, b) -> float:
-    return sum(i * j for i, j in zip(a, b))
-
-
-def sub(a, b):
-    return tuple(i - j for i, j in zip(a, b))
-
-
-def add(a, b, scale: float = 1.0):
-    return tuple(i + scale * j for i, j in zip(a, b))
-
-
-# ----------------------------------------------------------------------------------------------- geometry
-def source_of(project: dict[str, Any]) -> tuple[dict | None, list[str]]:
-    sources = [c for c in project.get("components") or [] if c.get("optical_role") == "source"
-               or c.get("source_model") is not None]
-    if len(sources) != 1:
-        return None, [f"{len(sources)} sources; the brief asks for one laser"]
-    return sources[0], []
-
-
-def source_problems(source: dict[str, Any], spec: dict[str, Any]) -> list[str]:
-    model = source.get("source_model") or {}
-    problems = []
-    if model.get("model_kind") != "GAUSSIAN_BEAM":
-        return [f"source model {model.get('model_kind')} is not GAUSSIAN_BEAM"]
-    expect = [("wavelength_nm", spec["wavelength_nm"], spec["wavelength_tol_nm"]),
-              ("waist_radius_mm", spec["waist_radius_mm"], spec["waist_radius_mm"] * spec["waist_radius_tol_rel"]),
-              ("m2", spec["m2"], spec["m2_tol"]),
-              ("waist_position_mm", spec["waist_position_mm"], spec["waist_position_tol_mm"])]
-    for key, value, tol in expect:
-        got = num(model.get(key, 0.0 if key == "waist_position_mm" else None))
-        if got is None or abs(got - value) > tol + 1e-12:
-            problems.append(f"source {key} = {model.get(key)}, brief: {value} +/- {tol}")
-    return problems
-
-
-def resolve_models(project: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    """Declared optical model (``ProjectOpticalModelV1``) of every lens component, by instance id."""
-    from os_optics.local import declared_copy, load_project, load_public_catalog
-
-    doc = load_project(project)
-    declared = {m.model_id: m for m in (doc.optical_models or [])}
-    models, problems = {}, {}
-    catalogs: dict[str | None, Any] = {}
-    for comp in doc.components:
-        if getattr(comp, "source_model", None) is not None or str(getattr(comp, "optical_role", "")).endswith("source"):
-            continue
-        if comp.optical_model_id:
-            if comp.optical_model_id in declared:
-                models[comp.instance_id] = declared[comp.optical_model_id]
-            else:
-                problems[comp.instance_id] = f"optical model {comp.optical_model_id} is not declared"
-        elif comp.product is not None:
-            version = comp.product.catalog_version
-            try:
-                if version not in catalogs:
-                    catalogs[version] = load_public_catalog(catalog_version=version)
-                catalog = catalogs[version]
-                product = next(p for p in catalog.products if p.optical_sku == comp.product.optical_sku)
-                models[comp.instance_id] = declared_copy(product, catalog, model_kind="SURFACE_SEQUENCE")[0]
-            except StopIteration:
-                problems[comp.instance_id] = f"catalog has no product {comp.product.optical_sku}"
-            except Exception as exc:  # noqa: BLE001 - catalog unavailable or product without a surface model
-                problems[comp.instance_id] = f"catalog product not resolved: {type(exc).__name__}: {exc}"[:300]
-        else:
-            problems[comp.instance_id] = "no optical model or catalog product"
-    return models, problems
-
-
-def lens_layout(project: dict[str, Any], src: dict[str, Any], models: dict[str, Any],
-                spec: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Each lens on the source axis: surface vertex and body positions s (mm from the source), clear radius."""
-    from os_optics.local import declared_design_geometry
-
-    pose = src.get("nominal_pose") or {}
-    origin = tuple(float(c) for c in pose.get("position_mm", (0, 0, 0)))
-    axis = rotate(pose.get("quaternion_wxyz", (1, 0, 0, 0)), (0.0, 0.0, 1.0))
-    lenses, problems = [], []
-    by_id = {c.get("instance_id"): c for c in project.get("components") or []}
-    cos_tol = math.cos(math.radians(spec["coaxial_tolerance_deg"]))
-    for iid, declared in models.items():
-        comp = by_id[iid]
-        cpose = comp.get("nominal_pose") or {}
-        q = cpose.get("quaternion_wxyz", (1, 0, 0, 0))
-        position = tuple(float(c) for c in cpose.get("position_mm", (0, 0, 0)))
-        lens_axis = rotate(q, (0.0, 0.0, 1.0))
-        rel = sub(position, origin)
-        lateral = math.sqrt(max(dot(rel, rel) - dot(rel, axis) ** 2, 0.0))
-        if abs(dot(lens_axis, axis)) < cos_tol or lateral > spec["coaxial_tolerance_mm"]:
-            problems.append(f"{iid} is not on the source axis (offset {lateral:.4f} mm)")
-            continue
-        model = declared.model
-        surfaces = list(getattr(model, "surfaces", None) or [])
-        vertices = [dot(sub(add(position, lens_axis, float(s.vertex_z_mm)), origin), axis) for s in surfaces]
-        geometry = declared_design_geometry(declared)
-        if geometry is not None and getattr(geometry, "z_min_mm", None) is not None:
-            ends = [dot(sub(add(position, lens_axis, float(z)), origin), axis)
-                    for z in (geometry.z_min_mm, geometry.z_max_mm)]
-        else:
-            ends = [min(vertices) - spec.get("body_margin_mm", 1.0), max(vertices) + spec.get("body_margin_mm", 1.0)] \
-                if vertices else [0.0, 0.0]
-        clear = [num(s.clear_radius_mm) for s in surfaces if num(getattr(s, "clear_radius_mm", None)) is not None]
-        lenses.append({"id": iid, "kind": str(getattr(model, "model_kind", "")),
-                       "vertices_s_mm": vertices, "body_s_mm": [min(ends), max(ends)],
-                       "clear_radius_mm": min(clear) if clear else None,
-                       "surfaces": [{"traced": str(getattr(s, "traced", "")), "radius_mm": s.radius_mm} for s in surfaces],
-                       "media": [str(m) for m in (getattr(model, "media", None) or [])]})
-    lenses.sort(key=lambda lens: lens["body_s_mm"][0])
-    return lenses, problems
-
-
-def real_lens_problems(project: dict[str, Any], lenses: list[dict[str, Any]], model_problems: dict[str, str],
-                       max_lenses: int) -> list[str]:
-    problems = [f"{iid}: {text}" for iid, text in model_problems.items()]
-    for comp in project.get("components") or []:
-        role = comp.get("optical_role")
-        if comp.get("source_model") is not None or role == "source":
-            continue
-        if role != "lens":
-            problems.append(f"{comp.get('instance_id')} has role {role}; the brief allows lenses only")
-    for lens in lenses:
-        if "SURFACE_SEQUENCE" not in lens["kind"]:
-            problems.append(f"{lens['id']} is a {lens['kind']} model, not a real refracting lens")
-        elif len(lens["surfaces"]) < 2 or any("TRANSMITTED" not in s["traced"] for s in lens["surfaces"]):
-            problems.append(f"{lens['id']} is not a refracting lens (needs two or more transmitted surfaces)")
-        elif not lens["media"]:
-            problems.append(f"{lens['id']} names no glass")
-    count = sum(1 for c in project.get("components") or [] if c.get("optical_role") == "lens")
-    if count == 0 or count > max_lenses:
-        problems.append(f"{count} lenses; the brief allows 1 to {max_lenses}")
-    return problems
+OSEVAL_SOURCES = (HERE.parent / "oseval" / "common.py", HERE.parent / "oseval" / "trace_audit.py")
 
 
 # ----------------------------------------------------------------------------------------------- evaluation
@@ -283,225 +115,8 @@ def value(values, pid, metric):
     return (values.get(pid, {}).get(metric) or {}).get("value")
 
 
-# ----------------------------------------------------------------------------------------------- evidence
-def inside(workspace: Path, path: Any) -> Path | None:
-    """``path`` resolved inside the workspace, or None for an absolute path, a ``..`` step or a non-string."""
-    if not isinstance(path, str) or not path or Path(path).is_absolute() or ".." in Path(path).parts or ":" in path:
-        return None
-    return workspace / path
-
-
-def outcome_problems(doc: Any, workspace: Path) -> list[str]:
-    if not isinstance(doc, dict):
-        return ["outcome.json is not a JSON object"]
-    missing = [f"missing field {name}" for name in OUTCOME_FIELDS if name not in doc]
-    if missing:
-        return missing
-    found = []
-    if doc["schema"] != "os-optics-agent.outcome" or doc["schema_version"] != 1:
-        found.append("schema must be os-optics-agent.outcome v1")
-    if doc["status"] not in STATUSES:
-        found.append(f"status {doc['status']} is not one of {STATUSES}")
-    for name in ("requirements", "evidence", "runs"):
-        if not isinstance(doc[name], list):
-            found.append(f"{name} must be a list")
-    requirements = [r for r in doc["requirements"] if isinstance(r, dict)] if isinstance(doc["requirements"], list) else []
-    for req in doc["requirements"] if isinstance(doc["requirements"], list) else []:
-        if not isinstance(req, dict) or req.get("assessment") not in ASSESSMENTS:
-            found.append(f"requirement {req.get('id') if isinstance(req, dict) else req}: bad assessment")
-    open_ = [r for r in requirements if r.get("assessment") in ("UNMET", "INDETERMINATE")]
-    if doc["status"] == "DELIVERED":
-        if not requirements:
-            found.append("DELIVERED names no requirement")
-        not_met = [r for r in requirements if r.get("assessment") not in ("MET", "NOT_APPLICABLE")]
-        if not_met:
-            found.append("DELIVERED with requirements that are not met: " + ", ".join(str(r.get("id")) for r in not_met))
-    if doc["status"] == "BLOCKED" and not str(doc.get("blocker") or "").strip():
-        found.append("BLOCKED names no blocker")
-    if doc["status"] == "INFEASIBLE":
-        if not open_:
-            found.append("INFEASIBLE names no unmet requirement")
-        if any(not str(r.get("reason") or "").strip() for r in open_):
-            found.append("INFEASIBLE with an unmet requirement that has no reason")
-    for path in doc["evidence"] if isinstance(doc["evidence"], list) else []:
-        where = inside(workspace, path)
-        if where is None:
-            found.append(f"evidence {path!r} is not a path inside the workspace")
-        elif not where.exists():
-            found.append(f"evidence {path} does not exist")
-    return found
-
-
-def run_problems(project: dict[str, Any], run: Path) -> list[str]:
-    """A run that the pinned engine reads as a current, intact run of ``project``; nothing else backs a claim."""
-    from os_optics.local import run_freshness
-
-    try:
-        state = run_freshness(project, str(run), verify=True)
-    except Exception as exc:  # noqa: BLE001 - an unreadable or forged run backs nothing
-        return [f"the engine cannot read the run: {type(exc).__name__}"]
-    found = []
-    if state.get("freshness") != "CURRENT":
-        found.append(f"the run is {state.get('freshness')} for the delivered Project: "
-                     + "; ".join(str(r) for r in (state.get("reasons") or [])[:2]))
-    integrity = state.get("integrity") or {}
-    if not integrity.get("consistent", False):
-        found.append("the run's files do not match its own record: "
-                     + "; ".join(str(p) for p in (integrity.get("problems") or [])[:2]))
-    return found
-
-
 REQUIRED_TARGET_METRICS = (("waist_radius_x_mm", "waist_radius_y_mm"),
                            ("divergence_half_angle_x_rad", "divergence_half_angle_y_rad"))
-
-
-def run_hash(run: Path) -> str | None:
-    from os_optics.local import load_project
-
-    try:
-        return load_project(run / "project.json").content_hash()
-    except Exception:  # noqa: BLE001 - an unreadable run backs nothing
-        return None
-
-
-def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[str]:
-    """Requirements the outcome calls MET that the engine, re-evaluating the delivered targets, does not."""
-    from os_optics.local import evaluate_project
-
-    claimed = {r.get("target") or r.get("id"): r for r in outcome.get("requirements") or []
-               if isinstance(r, dict) and r.get("assessment") == "MET"}
-    ids = {t.get("target_id") for t in project.get("targets") or []}
-    checkable = [tid for tid in claimed if tid in ids]
-    if not checkable:
-        return []
-    result = evaluate_project(project, outputs=("requirements",), targets=checkable)
-    assessed = result.requirements() or {}
-    met = set(assessed.get("met") or [])
-    found = []
-    for tid in checkable:
-        if tid not in met:
-            where = next((k for k in ("unmet", "indeterminate", "not_applicable") if tid in (assessed.get(k) or [])),
-                         "not assessed")
-            found.append(f"{tid} is claimed MET; the engine assesses it {where}")
-    return found
-
-
-def design_tree(workspace: Path) -> dict[str, Any]:
-    """Nodes and branches in the kit store (kit#137) plus pending records backed by a real run.
-
-    A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
-    own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
-    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone."""
-    from os_optics.local import load_project, run_freshness
-
-    store = workspace / ".os-optics"
-    nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
-    if (store / "nodes").is_dir():
-        nodes += sum(1 for p in (store / "nodes").rglob("*") if p.is_file())
-        heads = store / "refs" / "heads"
-        branches |= {f"store:{p.relative_to(heads).as_posix()}" for p in heads.rglob("*") if p.is_file()} \
-            if heads.is_dir() else set()
-        sources.append(".os-optics")
-    pending = workspace / "results" / "pending-nodes.jsonl"
-    if pending.is_file():
-        sources.append("results/pending-nodes.jsonl")
-        for line in pending.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                record = json.loads(line)
-                run = inside(workspace, record.get("run"))
-                if run is None or not (run / "manifest.json").is_file():
-                    raise ValueError("run")
-                committed = load_project(run / "project.json")
-                if committed.content_hash() != record.get("project_hash"):
-                    raise ValueError("hash")
-                state = run_freshness(committed, str(run), verify=True)
-                if state.get("freshness") != "CURRENT" or not (state.get("integrity") or {}).get("consistent"):
-                    raise ValueError("run")
-            except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
-                rejected += 1
-                continue
-            branches.add(f"store:{record.get('branch') or 'main'}")
-            if record["project_hash"] in designs:
-                continue
-            designs.add(record["project_hash"])
-            nodes += 1
-    return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
-            "rejected_records": rejected}
-
-
-# ----------------------------------------------------------------------------------------------- trace
-def scan_trace(path: Path) -> dict[str, Any]:
-    """Count human messages beyond the brief and blocking interactions in a session trace.
-
-    Two formats, line by line:
-    - Claude Code ``claude -p --output-format stream-json --verbose`` records (type system/user/assistant/result).
-      Headless runs do not echo the prompt; with ``--replay-user-messages`` the brief is the user text before the
-      first assistant record. Any other user text without ``parent_tool_use_id`` is a human message beyond the brief
-      (records with ``parent_tool_use_id`` belong to subagents).
-    - Normalized events for other hosts, ``{"type": ...}`` per line: ``user_message`` (the first one is the brief),
-      ``assistant_message``, ``tool_call`` (``name``), ``tool_result`` (``bytes`` or ``content``),
-      ``permission_denied``, and the blocking kinds ``question``, ``permission_request``, ``approval_request``,
-      ``plan_review``, ``form``, ``option_selection``, ``manual_launch``, ``resume_request``, ``confirmation``.
-    """
-    fmt, brief, extra, blocking, denials, assistant_seen = None, 0, 0, [], 0, False
-    tool_bytes: list[int] = []
-
-    def tool_output(size: int) -> None:
-        tool_bytes.append(size)
-
-    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        kind = event.get("type")
-        if kind in ("system", "user", "assistant", "result") and fmt != "normalized":
-            fmt = "claude"
-            if kind == "user":
-                content = (event.get("message") or {}).get("content")
-                blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
-                for block in blocks:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "tool_result":
-                        tool_output(len(json.dumps(block.get("content"), ensure_ascii=False).encode("utf-8")))
-                    elif block.get("type") == "text" and (block.get("text") or "").strip() \
-                            and not event.get("parent_tool_use_id"):
-                        if assistant_seen or brief:
-                            extra += 1
-                        else:
-                            brief += 1
-            elif kind == "assistant":
-                assistant_seen = True
-                for block in (event.get("message") or {}).get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in BLOCKING_TOOLS:
-                        blocking.append({"line": n, "kind": block["name"]})
-            elif kind == "result":
-                denials += len(event.get("permission_denials") or [])
-            continue
-        fmt = fmt or "normalized"
-        if kind == "user_message":
-            if brief:
-                extra += 1
-            else:
-                brief += 1
-        elif kind == "tool_call" and event.get("name") in BLOCKING_TOOLS:
-            blocking.append({"line": n, "kind": event["name"]})
-        elif kind == "tool_result":
-            tool_output(int(event.get("bytes") or len(json.dumps(event.get("content"), ensure_ascii=False).encode("utf-8"))))
-        elif kind in BLOCKING_EVENTS:
-            blocking.append({"line": n, "kind": kind})
-        elif kind == "permission_denied":
-            denials += 1
-    return {"format": fmt, "brief_messages": brief, "extra_human_messages": extra, "blocking": blocking[:20],
-            "blocking_count": len(blocking), "permission_denials": denials, "tool_results": len(tool_bytes),
-            "tool_output_bytes": sum(tool_bytes), "max_tool_output_bytes": max(tool_bytes, default=0),
-            "tool_outputs_over_4kb": sum(1 for b in tool_bytes if b > 4096)}
 
 
 # ----------------------------------------------------------------------------------------------- main
@@ -517,19 +132,10 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
     if trace is None or not trace.is_file():
         gates.append(check("zero_blocking_interactions", "unresolved", "no session trace given (--trace)"))
     else:
-        stats = scan_trace(trace)
+        audited = audit(trace)
+        stats = {"format": audited["format"], **audited["stats"]}
         details["trace"] = stats
-        bad = []
-        if stats["format"] is None:
-            bad.append("the trace holds no recognizable events")
-        if stats["extra_human_messages"]:
-            bad.append(f"{stats['extra_human_messages']} human messages after the brief")
-        if stats["format"] == "normalized" and stats["brief_messages"] != 1:
-            bad.append("the normalized trace does not start from the brief (no user_message)")
-        if stats["blocking_count"]:
-            bad.append(f"{stats['blocking_count']} blocking interactions: {stats['blocking'][:3]}")
-        if stats["permission_denials"]:
-            bad.append(f"{stats['permission_denials']} permission denials")
+        bad = audited["violations"]
         gates.append(check("zero_blocking_interactions", "fail" if bad else "pass", "; ".join(bad) or trace.name,
                            **stats))
 
@@ -742,7 +348,8 @@ def finish(task, variant, variant_name, gates, checks, details) -> dict[str, Any
         "schema": "os-optics-agent.verify-result", "schema_version": 1,
         "case_id": task["case_id"], "case_revision": task["case_revision"], "variant": variant_name,
         "case_content_sha256": case_hash, "evaluator_version": f"verify.py/{VERSION}",
-        "evaluator_fingerprint": sha256_bytes(files[2].read_bytes(), str(getattr(os_optics, "__version__", "")).encode()),
+        "evaluator_fingerprint": sha256_bytes(files[2].read_bytes(), *(p.read_bytes() for p in OSEVAL_SOURCES),
+                                              str(getattr(os_optics, "__version__", "")).encode()),
         "outcome": outcome, "failure_mode": failure,
         "validator_results": gates + list(checks.values()),
         "criterion_scores": criteria,

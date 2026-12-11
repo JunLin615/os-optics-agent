@@ -1,0 +1,88 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "focus-work-plane",
+ "case_revision": "1",
+ "title": "Focus a 532 nm beam on a work plane",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "source",
+ "source": {
+  "wavelength_nm": 532.0,
+  "wavelength_tol_nm": 0.5,
+  "waist_radius_mm": 1.0,
+  "waist_radius_tol_rel": 0.01,
+  "m2": 1.0,
+  "m2_tol": 0.05,
+  "waist_position_mm": 0.0,
+  "waist_position_tol_mm": 0.01
+ },
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 1,
+   "max": 2,
+   "clear_radius_mm": {
+    "max": 6.35
+   },
+   "text": "One or two real refracting lenses on the source axis, clear radius at most 6.35 mm."
+  },
+  {
+   "id": "R2",
+   "kind": "gaussian_focus",
+   "plane_s_mm": 150.0,
+   "waist_radius_mm": {
+    "max": 0.012
+   },
+   "waist_offset_mm": {
+    "max": 0.5
+   },
+   "working_distance_mm": {
+    "min": 50.0
+   },
+   "text": "A focused 1/e² waist radius of at most 12 µm, located within ±0.5 mm of the work plane 150 mm from the source; at least 50 mm between the last lens surface and the work plane."
+  },
+  {
+   "id": "R3",
+   "kind": "clear_aperture",
+   "ratio_min": 2.0,
+   "text": "Every lens clear radius is at least 2x the 1/e² beam radius at that lens."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "waist_radius_x_mm",
+    "waist_radius_y_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.1,
+    "R2": 0.4,
+    "R3": 0.1,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid",
+  "source_matches_brief"
+ ]
+}

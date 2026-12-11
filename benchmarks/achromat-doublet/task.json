@@ -1,0 +1,85 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "achromat-doublet",
+ "case_revision": "1",
+ "title": "Visible achromatic doublet, f = 100 mm",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "x",
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 1,
+   "max": 2,
+   "first_vertex_mm": {
+    "min": 0.0
+   },
+   "vertex_span_mm": {
+    "max": 15.0
+   },
+   "clear_radius_mm": {
+    "max": 12.7
+   },
+   "text": "At most two real refracting lens components (a cemented doublet counts as one); first to last surface vertex at most 15 mm; clear radius at most 12.7 mm."
+  },
+  {
+   "id": "R2",
+   "kind": "imaging",
+   "image_observation": "image",
+   "wavelengths_nm": [
+    486.1327,
+    587.5618,
+    656.2725
+   ],
+   "fields_deg": [
+    0.0,
+    1.0
+   ],
+   "entrance_beam_radius_mm": 4.0,
+   "source_gap_mm": 20.0,
+   "spot_rms_um": {
+    "max": 5.0
+   },
+   "efl_mm": {
+    "min": 98.5,
+    "max": 101.5
+   },
+   "efl_wavelength_nm": 587.5618,
+   "text": "Collimated beams of 4.0 mm 1/e² radius at 0° and 1° field, at the F, d and C lines (486.1327, 587.5618, 656.2725 nm): RMS spot radius at most 5 µm on the image plane for every field and line; focal length 98.5-101.5 mm from the 1° image height at the d line."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "spot_rms_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.15,
+    "R2": 0.45,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid"
+ ]
+}

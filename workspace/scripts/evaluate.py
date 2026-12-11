@@ -5,7 +5,8 @@
 
 Runs ``os-optics project run P.json --out-dir results/runs/NAME`` (its stdout goes to results/runs/NAME.log), reads
 the run with ``os-optics-kit summary`` and commits the Project with ``os-optics-kit node commit --run``. Without
-the kit's ``node`` command the commit is recorded in results/pending-nodes.jsonl. Prints one JSON line.
+the kit's ``node`` command the commit is recorded in results/pending-nodes.jsonl. A Project with configurations is
+summarized per configuration (targets read ``<configuration>/<target>``). Prints one JSON line.
 Exit: 0 every target met (or none declared), 1 a target unmet or undecided, 4 refused input or failed run.
 """
 from __future__ import annotations

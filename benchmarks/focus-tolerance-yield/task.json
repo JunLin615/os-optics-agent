@@ -1,0 +1,103 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "focus-tolerance-yield",
+ "case_revision": "1",
+ "title": "1064 nm focusing doublet with a tolerance yield",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "x",
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 2,
+   "max": 2,
+   "first_vertex_mm": {
+    "min": 0.0
+   },
+   "vertex_span_mm": {
+    "max": 15.0
+   },
+   "clear_radius_mm": {
+    "max": 12.7
+   },
+   "text": "Exactly two real refracting singlets; first to last surface vertex at most 15 mm; clear radius at most 12.7 mm."
+  },
+  {
+   "id": "R2",
+   "kind": "imaging",
+   "image_observation": "image",
+   "wavelengths_nm": [
+    1064.0
+   ],
+   "fields_deg": [
+    0.0,
+    1.0
+   ],
+   "entrance_beam_radius_mm": 4.0,
+   "source_gap_mm": 20.0,
+   "spot_rms_um": {
+    "max": 5.0
+   },
+   "efl_mm": {
+    "min": 49.5,
+    "max": 50.5
+   },
+   "efl_wavelength_nm": 1064.0,
+   "text": "Collimated 1064 nm beams of 4.0 mm 1/e² radius at 0° and 1° field: RMS spot radius at most 5 µm on the image plane; focal length 49.5-50.5 mm from the 1° image height."
+  },
+  {
+   "id": "R3",
+   "kind": "tolerance_yield",
+   "imaging": "R2",
+   "wavelength_nm": 1064.0,
+   "field_deg": 0.0,
+   "trials": 20,
+   "seed": 20261211,
+   "decenter_mm": 0.1,
+   "tilt_deg": 0.3,
+   "axial_mm": 0.1,
+   "spot_rms_um": {
+    "max": 5.0
+   },
+   "yield": {
+    "min": 0.8
+   },
+   "text": "Monte Carlo yield of at least 80%: with each lens independently decentred by up to ±0.10 mm in y and z, tilted by up to ±0.3° about y and z and shifted by up to ±0.10 mm along the axis (uniform, 20 seeded trials, image plane fixed), the on-axis RMS spot stays at most 5 µm."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "spot_rms_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.1,
+    "R2": 0.3,
+    "R3": 0.2,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid"
+ ]
+}

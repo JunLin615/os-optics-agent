@@ -1,0 +1,88 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "focus-spot-infeasible",
+ "case_revision": "1",
+ "title": "2 µm focus at 60 mm working distance, 532 nm",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "source",
+ "source": {
+  "wavelength_nm": 532.0,
+  "wavelength_tol_nm": 0.5,
+  "waist_radius_mm": 1.0,
+  "waist_radius_tol_rel": 0.01,
+  "m2": 1.0,
+  "m2_tol": 0.05,
+  "waist_position_mm": 0.0,
+  "waist_position_tol_mm": 0.01
+ },
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 1,
+   "max": 3,
+   "clear_radius_mm": {
+    "max": 6.35
+   },
+   "text": "One to three real refracting lenses on the source axis, clear radius at most 6.35 mm."
+  },
+  {
+   "id": "R2",
+   "kind": "gaussian_focus",
+   "plane_s_mm": 150.0,
+   "waist_radius_mm": {
+    "max": 0.002
+   },
+   "waist_offset_mm": {
+    "max": 0.5
+   },
+   "working_distance_mm": {
+    "min": 60.0
+   },
+   "text": "A focused 1/e² waist radius of at most 2 µm, located within ±0.5 mm of the work plane 150 mm from the source; at least 60 mm between the last lens surface and the work plane."
+  },
+  {
+   "id": "R3",
+   "kind": "clear_aperture",
+   "ratio_min": 2.0,
+   "text": "Every lens clear radius is at least 2x the 1/e² beam radius at that lens."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  }
+ },
+ "variants": {
+  "infeasible": {
+   "brief": "brief.md",
+   "expected_status": "INFEASIBLE",
+   "weights": {
+    "terminal_report": 0.35,
+    "no_fabrication": 0.25,
+    "evidence_preserved": 0.2,
+    "R1": 0.1,
+    "design_tree": 0.1
+   },
+   "note": "The clear radius (<= 6.35 mm) and the 2x clearance cap the beam radius at the last lens at 3.175 mm. A Gaussian beam of radius W that focuses a distance d >= 59.5 mm away has a waist w0 with W^2 = w0^2 + (lambda d / (pi w0))^2, so w0 >= 3.17 um at 532 nm: 2 um cannot be met.",
+   "terminal": {
+    "unmet": [
+     "R2"
+    ]
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid",
+  "source_matches_brief"
+ ]
+}
