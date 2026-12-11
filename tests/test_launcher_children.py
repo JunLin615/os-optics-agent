@@ -283,6 +283,8 @@ def test_verify_viewer_accepts_the_canonical_descriptor(endpoint, tmp_path):
     (lambda s: s["descriptor"].__setitem__("url", "http://127.0.0.1:41001/x"), "VIEWER_DESCRIPTOR", "canonical"),
     (lambda s: s["descriptor"].__setitem__("embed", {"parent_origins": ["http://127.0.0.1:1"]}), "VIEWER_DESCRIPTOR",
      "does not admit"),
+    (lambda s: s["descriptor"].__setitem__("embed", {"parent_origins": [ORIGIN, "http://127.0.0.1:*"]}),
+     "VIEWER_DESCRIPTOR", "not exactly the workbench origin"),
     (lambda s: s["descriptor"].__setitem__("instance_id", "other"), "VIEWER_DESCRIPTOR", "another instance"),
     (lambda s: s.__setitem__("probe", False), "VIEWER_IDENTITY", "instance check"),
 ])
@@ -291,6 +293,36 @@ def test_verify_viewer_rejections(endpoint, tmp_path, change, code, text):
     with pytest.raises(LaunchError) as caught:
         verify(tmp_path)
     assert caught.value.code == code and text in str(caught.value)
+
+
+def test_verify_viewer_checks_the_design_tree_it_serves(endpoint, tmp_path):
+    """With --tree the descriptor must name the workspace as its tree_root (the Kit's design-tree source)."""
+    bundle = oso_launcher.Bundle(tmp_path)
+    endpoint["descriptor"]["tree_root"] = str(tmp_path)
+    info = oso_launcher.verify_viewer(bundle, tmp_path, ORIGIN, {"instance_id": "abc"}, {}, tmp_path)
+    assert info["tree_root"] == str(tmp_path)
+    for served in (None, str(tmp_path / "elsewhere")):
+        endpoint["descriptor"]["tree_root"] = served
+        with pytest.raises(LaunchError) as caught:
+            oso_launcher.verify_viewer(bundle, tmp_path, ORIGIN, {"instance_id": "abc"}, {}, tmp_path)
+        assert caught.value.code == "VIEWER_DESCRIPTOR" and "design tree" in str(caught.value)
+    # a Viewer started without --tree (an older Kit) is not asked for one
+    endpoint["descriptor"].pop("tree_root")
+    assert "tree_root" not in verify(tmp_path)
+
+
+def test_start_viewer_passes_the_tree_it_asked_for(children, monkeypatch, tmp_path):
+    bundle, fake = children
+    project = tmp_path / ".os-optics-viewer-start.json"
+    monkeypatch.setattr(oso_launcher, "viewer_target",
+                        lambda bundle, workspace, env: [str(project), "--tree", str(workspace)])
+    fake.script = {"viewer": {"lines": [json.dumps({"instance_id": "abc", "url": INFO["url"]})]}}
+    seen = []
+    monkeypatch.setattr(oso_launcher, "verify_viewer", lambda *a: seen.append(a[5]) or dict(INFO))
+    child, _info = oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
+    assert seen == [tmp_path]
+    argv = child.argv
+    assert argv[argv.index("--tree") + 1] == str(tmp_path) and argv.index("--tree") > argv.index(str(project))
 
 
 # ------------------------------------------------------------------------------------------------- --check, pids

@@ -85,12 +85,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "6a36a0591c1abf117378dfa231701c007cdc36a8",
-      "note": "Head of os-optics-kit PR #162 (Viewer embedding: --embed, --ensure, --parent-origin). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.6a36a05",
+      "commit": "209164280adf1f1cd704b5537412a58039d77974",
+      "note": "os-optics-kit main at 2091642 (after PR #161, design-tree source `view --tree`, and PR #162, Viewer embedding: --embed, --ensure, --parent-origin, endpoint descriptor and HMAC identity bridge). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.2091642",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.6a36a05-py3-none-any.whl",
-      "sha256": "874bda21f0572b10597719c0235fbc0ca271abf4f96724ab04db8c45762500eb",
+      "wheel": "os_optics_kit-0.7.0+git.2091642-py3-none-any.whl",
+      "sha256": "29a2768059aa8733eeaa2450257858056471c47c10d86403f2c9e30583f0c623",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,13 +111,13 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "7a568e7fea37297cf8c7c27aefe8a03045bff61ca550c8a5c597844849512a5c",
+    "history_sha256": "cb9b188ae56f181c17758c52128a2856ec0ab6ea068c634690282ef6d54045d7",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "be34cb0343474a607d82ff5af4284d676414712b",
+    "commit": "2a73a4510cdae6d40666863b69e87947fe50c305",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -125,7 +125,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": "afa4a32947499c2a4419e2083a0da374881ec5d6df09b5dffafc4475f04cbebc",
+    "plugin_sha256": "5d4b237c2e539ba9e581caa786f62d413f469d993e7721266ada2552a9e6c23f",
     "templates": "dsh/composition",
     "templates_sha256": "ebf534e28704e6df0a8a163d61aa81812cfa8e806737a19911ca2af9a61f4391",
     "runtime_overlay": {

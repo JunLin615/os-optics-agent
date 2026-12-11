@@ -17,6 +17,12 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
   launch         launcher start in smoke mode, network disabled where the OS allows: the Viewer binds 127.0.0.1 and
                  publishes its descriptor, passes the HMAC instance check, the workbench serves "OS Optics", and no
                  loopback request went through the (recording) HTTP proxy
+  viewer-embed   a running start (no --exit-after-ready): the descriptor at <workspace>/.os-optics/run/viewer.json
+                 serves the workspace's design tree (--tree), admits exactly the workbench origin; the Viewer page
+                 carries the embed bridge and frame-ancestors for that origin; /api/embed/proof answers the workbench
+                 bridge v1 challenge (HMAC-SHA-256 over ["os-optics.viewer-auth.v1", nonce, instance_id, origin],
+                 checked here as os-optics-harness's workbench checks it) and refuses cross-site requests and other
+                 instances; the tree API answers; a stop signal retracts the descriptor
   tool-roundtrip the headless profile, with a loopback stub model, calls a tool and returns its result to the model
 
 Standard library only. Exit status 0 when nothing failed.
@@ -24,11 +30,17 @@ Standard library only. Exit status 0 when nothing failed.
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
+import hashlib
+import hmac
+import http.client
 import http.server
 import json
 import os
 import platform
 import re
+import signal
 import shutil
 import socket
 import socketserver
@@ -363,6 +375,10 @@ class Smoke:
             expected = Path(ready["workspace"]) / ".os-optics" / "run" / "viewer.json"
             if Path(str(viewer.get("endpoint_file", ""))).resolve() != expected.resolve():
                 problems.append(f"{mode}: the Viewer descriptor is {viewer.get('endpoint_file')!r}, not {expected}")
+            if self.kit_has_tree() and (not viewer.get("tree_root") or
+                                        Path(viewer["tree_root"]).resolve() != Path(ready["workspace"]).resolve()):
+                problems.append(f"{mode}: the Viewer serves the design tree {viewer.get('tree_root')!r}, not the "
+                                f"workspace {ready['workspace']} (view --tree)")
             http = ready.get("workbench_http", {})
             if http.get("status") != 200 or http.get("title") != "OS Optics":
                 problems.append(f"{mode}: workbench page {http}")
@@ -371,6 +387,147 @@ class Smoke:
         if loopback:
             problems.append(f"{mode}: loopback requests went through the proxy: {loopback[:3]}")
         return {"mode": mode, "seconds": seconds, "ready": ready, "proxied": seen[:20], "problems": problems}
+
+    def kit_has_tree(self) -> bool:
+        """Whether the bundled Kit's Viewer has the design-tree source (``view --tree``, os-optics-kit#161)."""
+        if not hasattr(self, "_kit_tree"):
+            out = self.run(self.bin("os-optics-kit") + ["view", "--help"], offline=True)
+            self._kit_tree = out.returncode == 0 and "--tree" in out.stdout
+        return self._kit_tree
+
+    def check_viewer_embed(self) -> None:
+        """A running start, checked from outside as the workbench plugin sees it, then stopped with a signal."""
+        workspace = self.scratch / "embed workspace"
+        workspace.mkdir()
+        lock_file = self.root / "data" / "oso" / "run" / "launcher.json"
+        with contextlib.suppress(FileNotFoundError):
+            lock_file.unlink()  # left by nothing but a crashed earlier start
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
+        proc = subprocess.Popen([str(a) for a in self.launch("--workspace", str(workspace), "--no-browser")],
+                                env=self.env(), cwd=str(self.scratch), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                errors="replace", creationflags=flags)
+        output: list[str] = []
+        threading.Thread(target=lambda: output.extend(proc.stdout), daemon=True).start()
+        problems: list[str] = []
+        evidence: dict = {}
+        try:
+            ready = None
+            deadline = time.monotonic() + 600
+            while time.monotonic() < deadline and proc.poll() is None:
+                with contextlib.suppress(OSError, ValueError):
+                    doc = json.loads(lock_file.read_text(encoding="utf-8"))
+                    if Path(doc.get("workspace", "")).resolve() == workspace.resolve():
+                        ready = doc
+                        break
+                time.sleep(0.5)
+            if ready is None:
+                problems.append(f"the launcher did not start (exit {proc.poll()}): {''.join(output)[-2000:]}")
+            else:
+                evidence, found = self._embed_checks(ready, workspace)
+                problems += found
+        finally:
+            stopped = self._stop_launcher(proc)
+        if not stopped:
+            problems.append("the launcher did not stop within 60 s of its stop signal")
+        elif ready is not None:
+            descriptor = workspace / ".os-optics" / "run" / "viewer.json"
+            if descriptor.exists():
+                problems.append("the stopped Viewer did not retract its descriptor")
+            if lock_file.exists():
+                problems.append("the stopped launcher left data/oso/run/launcher.json")
+            pid = (ready.get("viewer") or {}).get("pid")
+            if pid and _pid_alive(int(pid)):
+                problems.append(f"the Viewer (pid {pid}) outlived the launcher")
+        self.record("viewer-embed", "FAIL" if problems else "PASS", detail=problems or evidence)
+
+    def _stop_launcher(self, proc: subprocess.Popen) -> bool:
+        if proc.poll() is None:
+            proc.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM)
+        try:
+            proc.wait(60)
+            return True
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+            return False
+
+    def _embed_checks(self, ready: dict, workspace: Path) -> tuple[dict, list[str]]:
+        problems: list[str] = []
+        origin = ready["origin"]
+        file = workspace / ".os-optics" / "run" / "viewer.json"
+        try:
+            descriptor = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return {}, [f"no descriptor at {file}: {exc}"]
+        if not WINDOWS and file.stat().st_mode & 0o777 != 0o600:
+            problems.append(f"the descriptor has mode {oct(file.stat().st_mode & 0o777)}, not 0600")
+        if (descriptor.get("schema"), descriptor.get("schema_version")) != ("os-optics-kit.viewer-endpoint", 1):
+            problems.append(f"descriptor schema {descriptor.get('schema')!r} {descriptor.get('schema_version')!r}")
+        port = descriptor.get("port")
+        viewer_origin = f"http://127.0.0.1:{port}"
+        if descriptor.get("url") != viewer_origin + "/" or descriptor.get("origin") != viewer_origin or \
+                descriptor.get("url") != (ready.get("viewer") or {}).get("url"):
+            problems.append(f"descriptor url {descriptor.get('url')!r}, launcher {ready.get('viewer')}")
+        if (descriptor.get("embed") or {}).get("parent_origins") != [origin]:
+            problems.append(f"the Viewer admits {(descriptor.get('embed') or {}).get('parent_origins')}, not exactly "
+                            f"the workbench origin {origin}")
+        if self.kit_has_tree() and (not descriptor.get("tree_root") or
+                                    Path(descriptor["tree_root"]).resolve() != workspace.resolve()):
+            problems.append(f"the descriptor's tree_root is {descriptor.get('tree_root')!r}, not {workspace}")
+        instance = descriptor.get("instance_id", "")
+        try:
+            secret = _b64u_decode(descriptor.get("secret", ""))
+        except ValueError:
+            return {}, problems + ["the descriptor's secret is not unpadded base64url"]
+        if not isinstance(port, int):
+            return {}, problems + [f"descriptor port {port!r}"]
+
+        status, headers, body = _get(port, "/")
+        csp = headers.get("content-security-policy", "")
+        ancestors = next((d.strip() for d in csp.split(";") if d.strip().startswith("frame-ancestors")), "")
+        if status != 200 or ancestors != f"frame-ancestors 'self' {origin}" or "x-frame-options" in headers:
+            problems.append(f"Viewer page {status}: {ancestors!r}, X-Frame-Options {headers.get('x-frame-options')!r}")
+        if b"embed-bridge" not in body:
+            problems.append("the Viewer page does not load the embed bridge")
+        status, _h, body = _get(port, "/api/embed/config")
+        config = _json_or_none(body) or {}
+        if status != 200 or config.get("instance_id") != instance or config.get("origin") != viewer_origin or \
+                config.get("parent_origins") != [origin]:
+            problems.append(f"/api/embed/config {status} {config}")
+
+        def proof(nonce: str, instance_id: str = instance, site: str = "same-origin") -> tuple[int, dict]:
+            query = f"/api/embed/proof?nonce={nonce}&instance_id={instance_id}"
+            st, _hd, data = _get(port, query, {"Sec-Fetch-Site": site, "Referer": viewer_origin + "/"})
+            return st, _json_or_none(data) or {}
+
+        nonce = _b64u(os.urandom(32))
+        status, answer = proof(nonce)
+        expected = _bridge_proof(secret, nonce, instance, viewer_origin)
+        verified = status == 200 and hmac.compare_digest(str(answer.get("proof")), expected)
+        if status != 200 or answer.get("v") != 1 or answer.get("nonce") != nonce or \
+                answer.get("instance_id") != instance or not hmac.compare_digest(str(answer.get("proof")), expected):
+            problems.append(f"the bridge proof does not verify: {status} {answer}")
+        for label, other in (("the workbench origin", _bridge_proof(secret, nonce, instance, origin)),
+                             ("another nonce", _bridge_proof(secret, _b64u(os.urandom(32)), instance, viewer_origin))):
+            if hmac.compare_digest(str(answer.get("proof")), other):
+                problems.append(f"the proof also verifies for {label}")
+        refusals = {"cross-site": proof(_b64u(os.urandom(32)), site="cross-site")[0],
+                    "other instance": proof(_b64u(os.urandom(32)), "f" * 32)[0],
+                    "bad nonce": proof("too-short")[0]}
+        if refusals != {"cross-site": 403, "other instance": 409, "bad nonce": 400}:
+            problems.append(f"proof refusals {refusals}")
+        status, _h, body = _get(port, "/api/tree/state")
+        tree = _json_or_none(body)
+        if self.kit_has_tree() and (status != 200 or not isinstance(tree, dict)):
+            problems.append(f"/api/tree/state {status} {body[:300]!r}")
+        workbench = _open_workbench(ready["url"])
+        if workbench.get("status") != 200 or workbench.get("title") != "OS Optics":
+            problems.append(f"workbench page {workbench}")
+        evidence = {"origin": origin, "viewer": viewer_origin, "tree_root": descriptor.get("tree_root"),
+                    "frame_ancestors": ancestors, "proof_verified": verified,
+                    "refusals": refusals, "tree_state": status}
+        return evidence, problems
 
     def check_tool_roundtrip(self) -> None:
         nonce = uuid.uuid4().hex
@@ -561,6 +718,72 @@ class RecordingProxy:
         self.server.server_close()
 
 
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(text: str) -> bytes:
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        raise ValueError("not unpadded base64url")
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _bridge_proof(secret: bytes, nonce: str, instance_id: str, origin: str) -> str:
+    """The workbench bridge v1 proof (os-optics-harness dsh-plugin-os-optics README, os-optics-kit embed_auth):
+    HMAC-SHA-256 keyed with the descriptor's secret over the UTF-8 compact JSON array
+    ["os-optics.viewer-auth.v1", nonce, instance_id, viewer origin], unpadded base64url."""
+    message = json.dumps(["os-optics.viewer-auth.v1", nonce, instance_id, origin], ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    return _b64u(hmac.new(secret, message, hashlib.sha256).digest())
+
+
+def _get(port: int, path: str, headers: dict | None = None) -> tuple[int, dict, bytes]:
+    """A direct GET on 127.0.0.1 (never through a proxy); (0, {}, b"") when nothing answers."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+        resp = conn.getresponse()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read(4 << 20)
+    except (OSError, http.client.HTTPException):
+        return 0, {}, b""
+    finally:
+        conn.close()
+
+
+def _open_workbench(url: str) -> dict:
+    """The workbench page through its sign-in link (a session cookie, then a redirect), never through a proxy."""
+    from http.cookiejar import CookieJar  # noqa: PLC0415
+    from urllib.request import HTTPCookieProcessor, ProxyHandler, build_opener  # noqa: PLC0415
+    if not re.fullmatch(r"http://127\.0\.0\.1:\d+/.*", url):
+        return {"status": None, "error": "not a loopback address"}
+    try:
+        with build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar())).open(url, timeout=30) as response:
+            title = re.search(r"<title>([^<]*)</title>", response.read(1 << 20).decode("utf-8", "replace"))
+            return {"status": response.status, "title": title.group(1) if title else None}
+    except OSError as exc:
+        return {"status": None, "error": str(exc)}
+
+
+def _json_or_none(data: bytes):
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    if WINDOWS:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        return f'"{pid}"' in out.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _last_json(text: str):
     """The last JSON document of a program's output (a single line, or the whole text)."""
     with_braces = text.strip()
@@ -588,7 +811,7 @@ def unpack(archive: Path, work: Path) -> Path:
 
 
 CHECKS = ("integrity", "versions", "python-stack", "node-native", "catalog", "kit-case", "lens", "environment",
-          "launch", "tool-roundtrip")
+          "launch", "viewer-embed", "tool-roundtrip")
 
 
 def main(argv: list[str] | None = None) -> int:

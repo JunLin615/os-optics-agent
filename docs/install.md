@@ -110,7 +110,12 @@ The Viewer publishes its endpoint descriptor at `<workspace>/.os-optics/run/view
 reads it. The launcher creates a design-tree store (`<workspace>/.os-optics/VERSION`) with the Kit's own API when the
 workspace has none, and starts the Viewer with `--tree <workspace>` when the Kit has it. A Kit without `--tree`
 publishes the descriptor in the nearest folder holding a store, so a delivered `deliverable/project.json` is still
-shown; the launcher checks the descriptor's location on every start.
+shown; the launcher checks the descriptor's location on every start. It passes the workbench's exact origin
+(`--parent-origin http://127.0.0.1:<port>`, never a `:*` wildcard) and refuses a Viewer whose descriptor admits any
+other origin, serves another design tree than the workspace's (`tree_root`, with `--tree`), or fails the Kit's
+authenticated (HMAC) health check. The workbench then verifies the Viewer page itself with the bridge v1 challenge
+(`/api/embed/proof`) before it shows or messages it; the smoke test's `viewer-embed` check exercises that route on a
+running start.
 
 Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
 Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console

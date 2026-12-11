@@ -503,10 +503,11 @@ def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
     workbench plugin reads. The workspace gets a design-tree store first (created with the Kit's API when missing).
 
     A Kit with the design-tree source views the delivered Project (else a starter Project at the workspace root)
-    with ``--tree <workspace>``, which publishes the descriptor in that workspace. A Kit without ``--tree`` (the
-    pinned PR #162) publishes it in the workspace of its input - the nearest folder holding ``.os-optics/VERSION`` -
-    so the delivered Project is viewed only when the Kit resolves it to the workspace; otherwise the input stays at
-    the workspace root (the starter Project)."""
+    with ``--tree <workspace>`` (os-optics-kit#161, the pinned Kit), which publishes the descriptor in that workspace
+    and records it as the descriptor's ``tree_root``. An older Kit without ``--tree`` (os-optics-kit#162 alone)
+    publishes it in the workspace of its input - the nearest folder holding ``.os-optics/VERSION`` - so the delivered
+    Project is viewed only when the Kit resolves it to the workspace; otherwise the input stays at the workspace root
+    (the starter Project)."""
     workspace = workspace.resolve()
     has_store = ensure_tree_store(bundle, workspace, env)
     delivered = workspace / "deliverable" / "project.json"
@@ -546,9 +547,11 @@ def starter_project(bundle: Bundle, env: dict) -> bytes:
     return out.stdout
 
 
-def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: dict, env: dict) -> dict:
-    """Kit instance verification: the descriptor is a private canonical http://127.0.0.1:<port>/ endpoint for this
-    workbench origin, and its Viewer answers the authenticated (HMAC) health check."""
+def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: dict, env: dict,
+                  tree_root: Path | None = None) -> dict:
+    """Kit instance verification: the descriptor is a private canonical http://127.0.0.1:<port>/ endpoint that
+    admits exactly this workbench origin (never a ``:*`` wildcard), serves the design tree ``tree_root`` when the
+    Viewer was started with ``--tree``, and its Viewer answers the authenticated (HMAC) health check."""
     sys.path.insert(0, str(_site_packages(bundle)))
     try:
         from os_optics_kit.viewer import endpoint  # noqa: PLC0415
@@ -569,12 +572,21 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
     origins = (descriptor.get("embed") or {}).get("parent_origins") or []
     if parent_origin not in origins:
         raise LaunchError("VIEWER_DESCRIPTOR", f"the Viewer does not admit the workbench origin {parent_origin}")
+    if origins != [parent_origin]:
+        raise LaunchError("VIEWER_DESCRIPTOR", f"the Viewer admits {origins}, not exactly the workbench origin "
+                          f"{parent_origin}")
+    if tree_root is not None:
+        served = descriptor.get("tree_root")
+        if not served or os.path.normcase(str(Path(served).resolve())) != \
+                os.path.normcase(str(Path(tree_root).resolve())):
+            raise LaunchError("VIEWER_DESCRIPTOR", f"the Viewer serves the design tree {served!r}, not the "
+                              f"workspace's {tree_root}")
     if record.get("instance_id") and record.get("instance_id") != descriptor.get("instance_id"):
         raise LaunchError("VIEWER_DESCRIPTOR", "the Viewer descriptor names another instance than the one started")
     if not endpoint.probe(descriptor):
         raise LaunchError("VIEWER_IDENTITY", "the Viewer at the published endpoint failed the instance check")
     return {key: descriptor[key] for key in ("url", "origin", "port", "pid", "instance_id", "kit_version",
-                                             "started_at", "input") if key in descriptor} | \
+                                             "started_at", "input", "tree_root") if key in descriptor} | \
         {"endpoint_file": str(expected)}
 
 
@@ -598,7 +610,9 @@ def _wait_exit(child: "Child", timeout: float, message: str, *, raise_error: boo
 
 
 def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict) -> tuple[Child | None, dict]:
-    argv = bundle.tool("os-optics-kit") + ["view", *viewer_target(bundle, workspace, env), "--live", "--embed",
+    target = viewer_target(bundle, workspace, env)
+    tree_root = Path(target[target.index("--tree") + 1]) if "--tree" in target else None
+    argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
     record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
@@ -616,9 +630,9 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict)
     if record.get("reused"):
         _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
         child.stop()
-        return None, verify_viewer(bundle, workspace, parent_origin, record, env) | {"reused": True}
+        return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
     try:
-        return child, verify_viewer(bundle, workspace, parent_origin, record, env) | {"reused": False}
+        return child, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": False}
     except LaunchError:
         child.stop()
         raise
