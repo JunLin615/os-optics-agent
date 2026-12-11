@@ -90,8 +90,8 @@ jobs:
           - target: win-x64
             runner: windows-latest
           - target: darwin-arm64
-            runner: macos-14
-          # macos-13 (Intel) runners are retired; macos-15-intel is the remaining Intel image. The bundle itself
+            runner: macos-15
+          # macos-13 (Intel) and macos-14 runner images are retired; macos-15 (arm64) and macos-15-intel remain. The bundle itself
           # targets macOS 13.5 (Node 24 and python-build-standalone minimums).
           - target: darwin-x64
             runner: macos-15-intel
@@ -160,7 +160,7 @@ jobs:
             runner: windows-latest
           - name: darwin-arm64
             target: darwin-arm64
-            runner: macos-14
+            runner: macos-15
           - name: darwin-x64
             target: darwin-x64
             runner: macos-15-intel
