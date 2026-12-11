@@ -1028,11 +1028,11 @@ class BundleBuilder:
                 moved.append(entry.name)
         rel = os.path.relpath(short, site).replace(os.sep, "/")
         (site / SHORT_LIB_PTH).write_text(rel + "\n", encoding="utf-8", newline="\n")
-        out = self.py(["-c", "import json,importlib.metadata as m,os_optics_lens as l;"
-                             "print(json.dumps([m.version('os-optics-lens'),l.__file__]))"], capture=True)
-        version, where = json.loads(out.stdout.strip().splitlines()[-1])
-        if Path(where).resolve().parent.parent != short.resolve():
-            raise BuildError(f"os_optics_lens still imports from {where}, not {SHORT_LIB}")
+        out = self.py(["-c", "import json,importlib.metadata as m,os_optics_lens as l;d=m.distribution('os-optics-lens');"
+                             "print(json.dumps([d.version,l.__file__,str(d.locate_file(''))]))"], capture=True)
+        version, where, metadata = json.loads(out.stdout.strip().splitlines()[-1])
+        if Path(where).resolve().parent.parent != short.resolve() or Path(metadata).resolve() != short.resolve():
+            raise BuildError(f"os-optics-lens still loads from {where} (metadata {metadata}), not {SHORT_LIB}")
         self.computed["short_lib"] = {"path": SHORT_LIB, "pth": rel, "moved": sorted(moved), "os-optics-lens": version}
 
     def relocatable_scripts(self) -> None:
@@ -1257,9 +1257,11 @@ class BundleBuilder:
         rels = [p.relative_to(self.stage).as_posix() for p in self.stage.rglob("*")]
         deepest = max(rels, key=len, default="")
         self.computed["max_relative_path"] = len(deepest)
-        if self.windows and len(deepest) > WINDOWS_MAX_RELATIVE:
-            raise BuildError(f"a path inside the bundle is {len(deepest)} characters ({deepest}); with a 60-character "
-                             f"root it would exceed Windows MAX_PATH (limit {WINDOWS_MAX_RELATIVE})")
+        over = sorted((r for r in rels if len(r) > WINDOWS_MAX_RELATIVE), key=len, reverse=True)
+        if self.windows and over:
+            raise BuildError(f"{len(over)} paths inside the bundle are longer than {WINDOWS_MAX_RELATIVE} characters, "
+                             f"the most a 60-character root leaves under Windows MAX_PATH; the deepest "
+                             f"({len(deepest)}): {'; '.join(over[:3])}")
 
     def build_path_leaks(self) -> list[str]:
         """Files of the runtime data and the Python environment that still name the build folder."""
