@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: workspace/requirements.txt
+      - name: Install the pinned engine and kit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r workspace/requirements.txt pytest jsonschema
+      - name: Instructions are generated from one source and within limits
+        run: python tools/render_instructions.py --check
+      - name: Engine and kit
+        run: |
+          os-optics --version
+          os-optics-kit --help
+      - name: Tests (starter scripts, schemas, verifier)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m pytest -q -p no:cacheprovider

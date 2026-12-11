@@ -1,0 +1,15 @@
+# Bulky engine outputs: a saved run keeps its manifest, project.json and summaries; rerun a Project to get the rest.
+results/**/ray_data.json
+results/**/simulation_result.json
+results/**/optical_scene.glb
+results/**/*.log
+results/sweeps/*/samples/
+__pycache__/
+.venv/
+
+# Design tree (os-optics-kit node, kit#137): objects/, nodes/ and refs/ are tracked; these stay local.
+.os-optics/tmp/
+.os-optics/lock
+.os-optics/events.jsonl
+# Uncomment to keep artifact bytes (pictures, tables) out of git as well:
+# .os-optics/artifacts/

@@ -1,0 +1,5 @@
+{"type": "user_message", "text": "brief"}
+{"type": "tool_call", "name": "shell"}
+{"type": "approval_request", "text": "Run the optimizer?"}
+{"type": "tool_result", "bytes": 812}
+{"type": "assistant_message", "text": "DELIVERED"}

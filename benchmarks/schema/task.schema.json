@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JunLin615/os-optics-agent/benchmarks/schema/task.schema.json",
+  "title": "os-optics-agent.task v1",
+  "description": "A workflow evaluation case: the briefs given to the agent, the limits its verifier checks and the criterion weights of each variant.",
+  "type": "object",
+  "required": ["schema", "schema_version", "case_id", "case_revision", "title", "pins", "workspace_template", "variants", "gates"],
+  "properties": {
+    "schema": {"const": "os-optics-agent.task"},
+    "schema_version": {"const": 1},
+    "case_id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "case_revision": {"type": "string"},
+    "title": {"type": "string"},
+    "description": {"type": "string"},
+    "pins": {"type": "string"},
+    "workspace_template": {"type": "string"},
+    "source": {"type": "object"},
+    "requirements": {"type": "object"},
+    "evaluation": {"type": "object"},
+    "variants": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["brief", "expected_status", "weights"],
+        "properties": {
+          "brief": {"type": "string"},
+          "expected_status": {"enum": ["DELIVERED", "INFEASIBLE", "BLOCKED"]},
+          "weights": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "gates": {"type": "array", "items": {"type": "string"}}
+  }
+}

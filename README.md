@@ -10,6 +10,16 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 - [Workspace starter](https://github.com/JunLin615/os-optics-agent/issues/2) and [workflow evaluations](https://github.com/JunLin615/os-optics-agent/issues/3)
 - [v1 roadmap](https://github.com/JunLin615/os-optics-agent/issues/4) and [parallel Harness development brief](https://github.com/JunLin615/os-optics-harness/blob/main/docs/v1-development-brief.md)
 
+## Layout
+
+| Path | What it holds |
+| --- | --- |
+| `workspace/` | the starter workspace an agent works in: `AGENTS.md`, `CLAUDE.md`, helper scripts, outcome schema |
+| `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check |
+| `benchmarks/` | workflow evaluation cases, each with briefs, `task.json` and a deterministic `verify.py` |
+| `versions.lock.json` | the engine, kit, catalog and host versions the starter and its CI are tested against |
+| `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
+
 The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).
 
 ---

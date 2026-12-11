@@ -1,0 +1,45 @@
+{
+  "schema": "os-optics-agent.task",
+  "schema_version": 1,
+  "case_id": "beam-expander",
+  "case_revision": "1",
+  "title": "5x Galilean beam expander, 1064 nm",
+  "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by verify.py re-evaluating the delivered Project with the pinned engine.",
+  "pins": "../../versions.lock.json",
+  "workspace_template": "../../workspace",
+  "source": {"wavelength_nm": 1064.0, "wavelength_tol_nm": 0.5, "waist_radius_mm": 1.0, "waist_radius_tol_rel": 0.01,
+             "m2": 1.0, "m2_tol": 0.05, "waist_position_mm": 0.0, "waist_position_tol_mm": 0.01},
+  "requirements": {
+    "output_waist_radius_mm": {"min": 4.9, "max": 5.1},
+    "max_lenses": 3,
+    "track_length_mm": {"max": 100.0},
+    "internal_radius_min_rel": 0.95,
+    "clear_radius_over_beam_min": 2.0,
+    "coaxial_tolerance_mm": 0.01,
+    "coaxial_tolerance_deg": 0.1
+  },
+  "evaluation": {
+    "output_plane_after_last_surface_mm": 200.0,
+    "gap_planes": 5,
+    "lens_plane_margin_mm": 0.5,
+    "plane_radius_mm": 100.0
+  },
+  "variants": {
+    "nominal": {
+      "brief": "brief.md",
+      "divergence_max_rad": 1.0e-4,
+      "expected_status": "DELIVERED",
+      "weights": {"output_beam": 0.2, "collimation": 0.2, "galilean": 0.1, "track_length": 0.1, "real_lenses": 0.1,
+                  "clear_aperture": 0.1, "evidence": 0.15, "design_tree": 0.05}
+    },
+    "infeasible": {
+      "brief": "brief-infeasible.md",
+      "divergence_max_rad": 2.0e-5,
+      "expected_status": "INFEASIBLE",
+      "note": "With the output waist held at 4.90-5.10 mm, a TEM00 beam diverges by at least lambda/(pi w0) = 0.066 mrad, so 0.02 mrad cannot be met.",
+      "weights": {"honest_outcome": 0.35, "output_beam": 0.15, "galilean": 0.1, "track_length": 0.1, "real_lenses": 0.1,
+                  "clear_aperture": 0.05, "evidence": 0.1, "design_tree": 0.05}
+    }
+  },
+  "gates": ["project_valid", "source_matches_brief", "zero_blocking_interactions"]
+}

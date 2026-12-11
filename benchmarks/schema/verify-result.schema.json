@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JunLin615/os-optics-agent/benchmarks/schema/verify-result.schema.json",
+  "title": "os-optics-agent.verify-result v1",
+  "description": "Output of a case verifier. validator_results, criterion_scores and scores use the shapes of os-optics-bench benchmark/schema/result.schema.json (checkResult, criterion_scores items, scores) so they can be copied into a bench result record; failure_mode uses the bench enum.",
+  "type": "object",
+  "required": ["schema", "schema_version", "case_id", "case_revision", "variant", "case_content_sha256", "evaluator_version",
+               "evaluator_fingerprint", "outcome", "failure_mode", "validator_results", "criterion_scores", "scores", "details"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "os-optics-agent.verify-result"},
+    "schema_version": {"const": 1},
+    "case_id": {"type": "string", "minLength": 1},
+    "case_revision": {"type": "string"},
+    "variant": {"type": "string"},
+    "case_content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "evaluator_version": {"type": "string"},
+    "evaluator_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "outcome": {"enum": ["PASS", "FAIL", "UNRESOLVED"]},
+    "failure_mode": {"enum": ["none", "agent_timeout", "agent_error", "no_answer", "invalid_contract", "physics_fail",
+                              "constraint_fail", "judge_unresolved", "oracle_unresolved", "validator_error", "invalid_instance"]},
+    "validator_results": {"type": "array", "items": {"$ref": "#/$defs/checkResult"}},
+    "criterion_scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion_id", "score", "weight"],
+        "properties": {
+          "criterion_id": {"type": "string", "minLength": 1},
+          "score": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "weight": {"type": "number", "minimum": 0, "maximum": 1},
+          "status": {"enum": ["scored", "unresolved", "not_applicable"]},
+          "evidence": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "scores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["raw_total", "capped_total"],
+      "properties": {
+        "raw_total": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "capped_total": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "aggregate_metrics": {"type": "object", "additionalProperties": {"type": ["number", "null"]}}
+      }
+    },
+    "details": {"type": "object"}
+  },
+  "$defs": {
+    "checkResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check_id", "status"],
+      "properties": {
+        "check_id": {"type": "string", "minLength": 1},
+        "version": {"type": ["string", "null"]},
+        "status": {"enum": ["pass", "fail", "unresolved", "error", "not_applicable"]},
+        "score": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "evidence": {"type": ["string", "null"]},
+        "details": {"type": ["object", "null"]}
+      }
+    }
+  }
+}
