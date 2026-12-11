@@ -126,7 +126,8 @@ def test_tar_archives_are_reproducible(tmp_path):
     with tarfile.open(first) as tar:
         members = {m.name: m for m in tar.getmembers()}
     assert list(members) == sorted(members)
-    assert members["OSO-0.1.0-linux-x64/bin/tool"].mode == 0o755
+    if sys.platform != "win32":  # tar bundles are built natively on POSIX hosts; Windows has no execute bit
+        assert members["OSO-0.1.0-linux-x64/bin/tool"].mode == 0o755
     assert members["OSO-0.1.0-linux-x64/z.txt"].mode == 0o644
     assert {m.uid for m in members.values()} == {0} and {m.mtime for m in members.values()} == {1_700_000_000}
     if sys.platform != "win32":
