@@ -59,13 +59,19 @@ TARGETS = {
 DEFERRED_TARGETS = {"linux-arm64": "Linux aarch64 / Kylin / UOS is deferred after v1 (E1, os-optics-harness#3)"}
 #: Windows MAX_PATH is 260; with a bundle root of at most 60 characters a relative path may use the rest.
 WINDOWS_MAX_RELATIVE = 260 - 60 - 2
+#: Distributions whose data paths are too deep for that budget under site-packages (os-optics-lens's corpus records
+#: are named after full lens names). They move, with their .dist-info, to runtime/pylib, which a .pth file in
+#: site-packages puts on sys.path; on every target, so the POSIX builds exercise the same layout as Windows.
+SHORT_LIB_DISTRIBUTIONS = {"os-optics-lens": ("os_optics_lens",)}
+SHORT_LIB = "runtime/pylib"
+SHORT_LIB_PTH = "oso-pylib.pth"
 TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
 PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/{python}\" \"$0\" \"$@\"\n' '''\n"
 
 
 #: The distribution layout (issue #1): paths every bundle holds, relative to OSO-<version>-<target>/.
 LAYOUT_COMMON = (
-    "runtime/node", "runtime/python", "app/package.json", "app/package-lock.json", "app/node_modules",
+    "runtime/node", "runtime/python", SHORT_LIB, "app/package.json", "app/package-lock.json", "app/node_modules",
     "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
     "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
     "data/dsh/profiles/web/package.json", "data/agents/skills/optical-design/SKILL.md", "data/opensci/catalog",
@@ -994,6 +1000,40 @@ class BundleBuilder:
         self.computed["python_packages"] = dict(sorted(installed.items()))
         self.computed["wheels"] = {p.name: sha256_file(p) for p in sorted(wheels.iterdir())}
         self.relocatable_scripts()
+        self.short_lib()
+
+    def site_packages(self) -> Path:
+        python_dir = self.stage / "runtime" / "python"
+        if self.windows:
+            return python_dir / "Lib" / "site-packages"
+        version = ".".join(self.lock["python"]["version"].split(".")[:2])
+        return python_dir / "lib" / f"python{version}" / "site-packages"
+
+    def short_lib(self) -> None:
+        """Move SHORT_LIB_DISTRIBUTIONS out of site-packages into runtime/pylib (a shorter prefix by 19 characters on
+        Windows) and add it to sys.path with a relative .pth line, so the bundle stays inside WINDOWS_MAX_RELATIVE.
+        The interpreter is never started with -S, so site.py reads the .pth file on every launch."""
+        site = self.site_packages()
+        short = self.stage / SHORT_LIB
+        short.mkdir(parents=True, exist_ok=True)
+        moved = []
+        for dist, packages in SHORT_LIB_DISTRIBUTIONS.items():
+            stem = dist.replace("-", "_")
+            infos = [p for p in site.glob(f"{stem}-*.dist-info") if p.is_dir()]
+            entries = [site / name for name in packages] + infos
+            if len(infos) != 1 or not all(e.is_dir() for e in entries):
+                raise BuildError(f"{dist}: expected {', '.join(packages)} and one .dist-info in site-packages")
+            for entry in entries:
+                shutil.move(str(entry), str(short / entry.name))
+                moved.append(entry.name)
+        rel = os.path.relpath(short, site).replace(os.sep, "/")
+        (site / SHORT_LIB_PTH).write_text(rel + "\n", encoding="utf-8", newline="\n")
+        out = self.py(["-c", "import json,importlib.metadata as m,os_optics_lens as l;"
+                             "print(json.dumps([m.version('os-optics-lens'),l.__file__]))"], capture=True)
+        version, where = json.loads(out.stdout.strip().splitlines()[-1])
+        if Path(where).resolve().parent.parent != short.resolve():
+            raise BuildError(f"os_optics_lens still imports from {where}, not {SHORT_LIB}")
+        self.computed["short_lib"] = {"path": SHORT_LIB, "pth": rel, "moved": sorted(moved), "os-optics-lens": version}
 
     def relocatable_scripts(self) -> None:
         """pip writes absolute interpreter paths into console scripts; make them relative (POSIX) or drop them
@@ -1214,11 +1254,12 @@ class BundleBuilder:
         self.computed["adhoc_signed"] = signed
 
     def check_paths(self) -> None:
-        longest = max((len(p.relative_to(self.stage).as_posix()) for p in self.stage.rglob("*")), default=0)
-        self.computed["max_relative_path"] = longest
-        if self.windows and longest > WINDOWS_MAX_RELATIVE:
-            raise BuildError(f"a path inside the bundle is {longest} characters; with a 60-character root it would "
-                             f"exceed Windows MAX_PATH (limit {WINDOWS_MAX_RELATIVE})")
+        rels = [p.relative_to(self.stage).as_posix() for p in self.stage.rglob("*")]
+        deepest = max(rels, key=len, default="")
+        self.computed["max_relative_path"] = len(deepest)
+        if self.windows and len(deepest) > WINDOWS_MAX_RELATIVE:
+            raise BuildError(f"a path inside the bundle is {len(deepest)} characters ({deepest}); with a 60-character "
+                             f"root it would exceed Windows MAX_PATH (limit {WINDOWS_MAX_RELATIVE})")
 
     def build_path_leaks(self) -> list[str]:
         """Files of the runtime data and the Python environment that still name the build folder."""

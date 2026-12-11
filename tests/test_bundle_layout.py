@@ -197,3 +197,20 @@ def test_pins_files_parse():
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"
     assert "os-optics-kit" not in pins
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_deep_distributions_move_to_the_short_lib(tmp_path, windows):
+    """os-optics-lens's corpus paths do not fit under site-packages within the Windows budget (os-optics-agent#1):
+    the build moves it to runtime/pylib, which a relative .pth line in site-packages puts back on sys.path."""
+    assert oso_bundle.SHORT_LIB in oso_bundle.LAYOUT_COMMON
+    stage = tmp_path / "OSO"
+    site = stage / ("runtime/python/Lib/site-packages" if windows else "runtime/python/lib/python3.12/site-packages")
+    site.mkdir(parents=True)
+    rel = os.path.relpath(stage / oso_bundle.SHORT_LIB, site).replace(os.sep, "/")
+    assert os.path.normpath(os.path.join(site, rel)) == os.path.normpath(stage / oso_bundle.SHORT_LIB)
+    # a lens record path as the corpus names it: too long under site-packages on Windows, inside the budget here
+    record = ("os_optics_lens/_data/corpus/records/flaresim-fujifilm-x/flaresim-fujifilm-x-fujifilm-fujinon-xf50-140mm"
+              "-f2-8-r-lm-ois-wr-with-fujifilm-fujinon-xf1-4x-tc-wr/project.json")
+    assert len(f"runtime/python/Lib/site-packages/{record}") > oso_bundle.WINDOWS_MAX_RELATIVE
+    assert len(f"{oso_bundle.SHORT_LIB}/{record}") <= oso_bundle.WINDOWS_MAX_RELATIVE
