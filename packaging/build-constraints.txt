@@ -1,0 +1,8 @@
+# Build backend of the git-built wheels (os-optics-kit): installed into a private build venv,
+# then the wheel is built with --no-build-isolation so the wheel bytes stay reproducible.
+hatchling==1.33.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+tomlkit==0.15.3
+trove-classifiers==2026.9.21.13

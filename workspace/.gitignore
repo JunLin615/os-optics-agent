@@ -13,3 +13,6 @@ __pycache__/
 .os-optics/events.jsonl
 # Uncomment to keep artifact bytes (pictures, tables) out of git as well:
 # .os-optics/artifacts/
+# The Viewer's private endpoint (secret) and the OS Optics launcher's starter Project for the Viewer.
+.os-optics/run/
+.os-optics-viewer-start.json

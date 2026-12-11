@@ -1,0 +1,36 @@
+{
+  "schema": "os-optics-agent.identity-overlay",
+  "schema_version": 1,
+  "note": "Build-time OS Optics identity edits of the pinned runtime's shipped web client. Each file must have sha256_before exactly (else the build stops: the runtime changed) and each 'old' text must occur exactly once.",
+  "dsh_version": "0.2.2-rc.5",
+  "edits": [
+    {
+      "file": "node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html",
+      "sha256_before": "271698ef62d4cc9a10a5f0aa28d0f4f6cd5e16fe04734908c3eab477a8da0ec1",
+      "replace": [["<title>DeepSeek Harness</title>", "<title>OS Optics</title>"]]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-web-frontend/dist/manifest.webmanifest",
+      "sha256_before": "0684508930a5e3b36e43afc1dc89252a95893a3d66cdfaccb453cc675012715b",
+      "replace": [["\"name\": \"DeepSeek Harness\"", "\"name\": \"OS Optics\""], ["\"short_name\": \"DSH\"", "\"short_name\": \"OS Optics\""]]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js",
+      "sha256_before": "dfbc793b4147fd695fdb2a57c0982d73c668e57493f609945d5d04fb36fdd48e",
+      "replace": [["const productTitle=`DeepSeek Harness`", "const productTitle=`OS Optics`"]]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
+      "sha256_before": "74b45c32a08a6aa367be684bf89212e0a3b7a2c3de1cc95ccbfe82045533ae31",
+      "note": "Settings -> Models: the runtime's 'DeepSeek Harness 0.2 is still in preview' welcome notice (welcomeTitle and welcomeBody, every locale) is never registered in OS Optics.",
+      "replace": [["if(!(`dshDesktop`in globalThis))ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`", "if(false)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`"]]
+    }
+  ],
+  "icons": {
+    "source": "plugin:icon.svg",
+    "replace": [
+      "node_modules/@deepseek-ai/dsh-web-frontend/dist/favicon.svg",
+      "node_modules/@deepseek-ai/dsh-web-frontend/dist/favicon-dark.svg"
+    ]
+  }
+}

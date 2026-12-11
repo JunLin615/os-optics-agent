@@ -1,20 +1,107 @@
 {
   "schema": "os-optics-agent.versions-lock",
-  "schema_version": 1,
-  "note": "C9. Pins used by the workspace starter, its CI and the workflow evaluations. Fields set to null are owned by issue #1 (installer) or wait for kit#137; CI tests only the non-null Python pins.",
+  "schema_version": 2,
+  "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`.",
+  "product": {
+    "name": "OS Optics",
+    "version": "0.1.0",
+    "archive_name": "OSO-{version}-{target}",
+    "targets": [
+      "win-x64",
+      "linux-x64",
+      "darwin-arm64",
+      "darwin-x64"
+    ],
+    "deferred_targets": {
+      "linux-arm64": "Linux aarch64 (Kylin, UOS): E1, after v1"
+    },
+    "minimum": {
+      "win-x64": "Windows 10 or 11, x64",
+      "linux-x64": "x86_64, glibc 2.28",
+      "darwin-arm64": "macOS 13.5, Apple silicon",
+      "darwin-x64": "macOS 13.5, Intel"
+    }
+  },
   "python": {
     "requires": ">=3.11",
-    "ci": ["3.12"]
+    "ci": [
+      "3.12"
+    ],
+    "version": "3.12.16",
+    "pbs_release": "20261211",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/cpython-{version}%2B{release}-{triple}-install_only.tar.gz",
+    "triples": {
+      "win-x64": "x86_64-pc-windows-msvc",
+      "linux-x64": "x86_64-unknown-linux-gnu",
+      "darwin-arm64": "aarch64-apple-darwin",
+      "darwin-x64": "x86_64-apple-darwin"
+    },
+    "sha256": {
+      "win-x64": "f9dad5bbd14035202bf9598e2032ac15d3036b6ab3e1acaaa13d3f9986168b82",
+      "linux-x64": "cd959f38722c05b785b263c2514ef9fae32ee0f216de415986e673d6af73dda7",
+      "darwin-arm64": "d23c2f686408b109ed02e3ad3aa23cbd7dcc2da2cc98b52a7992f1b368a74d97",
+      "darwin-x64": "d642d077d284f2cb95c9ddef23f186257f3383ea6a8d249c54cb4129f6f0a88e"
+    }
+  },
+  "node": {
+    "version": "24.24.0",
+    "url": "https://nodejs.org/dist/v{version}/{archive}",
+    "archives": {
+      "win-x64": "node-v24.24.0-win-x64.zip",
+      "linux-x64": "node-v24.24.0-linux-x64.tar.gz",
+      "darwin-arm64": "node-v24.24.0-darwin-arm64.tar.gz",
+      "darwin-x64": "node-v24.24.0-darwin-x64.tar.gz"
+    },
+    "sha256": {
+      "win-x64": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+      "linux-x64": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+      "darwin-arm64": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+      "darwin-x64": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
+    }
+  },
+  "dsh": {
+    "package": "@deepseek-ai/dsh",
+    "npm": "@deepseek-ai/dsh",
+    "version": "0.2.2-rc.5",
+    "manifest": "packaging/app/package.json",
+    "manifest_sha256": "9378b6236947793c7c5beea3460bf9a6b13ab80c87cab944e7ff8e39352d7135",
+    "lockfile": "packaging/app/package-lock.json",
+    "lockfile_sha256": "77163e8c58b2a395c650b57f5f10a05378972e5c140effacbce3e4da083c28ca"
   },
   "wheels": {
     "os-optics": "0.16.0",
-    "os-optics-kit": "0.7.0"
+    "os-optics-kit": "0.7.0",
+    "os-optics-lens": "0.2.0",
+    "kit_extras": [
+      "plot",
+      "image"
+    ],
+    "constraints": "packaging/constraints.txt",
+    "constraints_sha256": "3e49d422d511f6cc187d8c9453febcfb5ede4172873b8308bf87b2b9ea2c7ac3",
+    "hashes": "packaging/wheel-hashes.json",
+    "hashes_sha256": "adb660db31c20a46bd87cf723d896f6985a0ff348efa1e7fa8917ffb9a626783"
+  },
+  "builds": {
+    "os-optics-kit": {
+      "source": "git",
+      "repo": "https://github.com/JunLin615/os-optics-kit.git",
+      "commit": "209164280adf1f1cd704b5537412a58039d77974",
+      "note": "os-optics-kit main at 2091642 (after PR #161, design-tree source `view --tree`, and PR #162, Viewer embedding: --embed, --ensure, --parent-origin, endpoint descriptor and HMAC identity bridge). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.2091642",
+      "version_file": "tools/os_optics_kit/_version.py",
+      "wheel": "os_optics_kit-0.7.0+git.2091642-py3-none-any.whl",
+      "sha256": "29a2768059aa8733eeaa2450257858056471c47c10d86403f2c9e30583f0c623",
+      "build_constraints": "packaging/build-constraints.txt",
+      "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
+    }
   },
   "engine_range": "os-optics>=0.16,<0.17",
   "catalog": {
     "release": "2026-10-28.1",
-    "note": "Pinned for catalog-based designs. The beam-expander fixtures are catalog-free and run offline."
+    "sha256": null,
+    "note": "Pre-synced into data/opensci/catalog of the distribution (SHA-256 of releases/<release>.json). The beam-expander fixtures are catalog-free and run offline."
   },
+  "tree_schema_version": 1,
   "tree_schema": {
     "schema": "os-optics-kit.tree",
     "schema_version": 1,
@@ -23,13 +110,32 @@
   },
   "skill": {
     "name": "optical-design",
-    "source": "os-optics-kit 0.7.0 package data",
-    "sha256": null
+    "source": "os-optics-kit package data (os-optics-kit skills install)",
+    "history_sha256": "cb9b188ae56f181c17758c52128a2856ec0ab6ea068c634690282ef6d54045d7",
+    "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
-  "dsh": {
-    "package": "@deepseek-ai/dsh",
-    "version": "0.2.2-rc.5"
+  "harness": {
+    "source": "git",
+    "repo": "https://github.com/JunLin615/os-optics-harness.git",
+    "commit": "2a73a4510cdae6d40666863b69e87947fe50c305",
+    "profile": "web",
+    "plugin": {
+      "npm": "@os-optics/dsh-plugin-os-optics",
+      "version": "0.1.0",
+      "package_dir": "packages/dsh-plugin-os-optics",
+      "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
+    },
+    "plugin_sha256": "5d4b237c2e539ba9e581caa786f62d413f469d993e7721266ada2552a9e6c23f",
+    "templates": "dsh/composition",
+    "templates_sha256": "ebf534e28704e6df0a8a163d61aa81812cfa8e806737a19911ca2af9a61f4391",
+    "runtime_overlay": {
+      "linux-arm64": null
+    }
   },
-  "node": null,
-  "harness": null
+  "identity": {
+    "overlay": "packaging/identity/overlay.json",
+    "overlay_sha256": "ecf0c380fe3b5db7c401163acf700cbbffa2d793f57ee0af797a00d6ed8e95a0",
+    "patch": "packaging/identity/os-optics-identity.patch.yml",
+    "patch_sha256": "74d1772b42a45cdd33bf6347fca3daf044d17b544b71000f6c26a9cf458b5797"
+  }
 }

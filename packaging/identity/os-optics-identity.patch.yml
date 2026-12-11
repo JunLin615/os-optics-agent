@@ -1,0 +1,12 @@
+# OS Optics identity overlay for the web and desktop profiles.
+#
+# Applied by the OS Optics launcher as the last `--patch` overlay, after the harness composition
+# (os-optics.patch.yml, os-optics-gui.patch.yml and, for LAN-only deployments, the lan-only overlays).
+# Pinned runtime: @deepseek-ai/dsh 0.2.2-rc.5.
+#
+# The runtime's official brand row draws the DeepSeek Harness sidebar artwork and the home-page whale.
+# OS Optics leaves it out; the workbench plugin (@os-optics/dsh-plugin-os-optics) is the OS Optics surface,
+# and the build's identity overlay (packaging/identity/overlay.json) sets the page title and web manifest.
+- id: ui-brand-official
+  name: '@deepseek-ai/dsh-client-ui-brand-official'
+  disabled: true

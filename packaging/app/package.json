@@ -1,0 +1,20 @@
+{
+  "name": "os-optics-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OS Optics standalone distribution: the private pinned runtime the launcher starts.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "pnpm": "10.34.10"
+  },
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "allowScripts": {
+    "@deepseek-ai/dsh-subprocess-local@0.2.2-rc.5": true,
+    "koffi@3.1.1": true,
+    "node-pty@1.2.0-beta.15": true,
+    "protobufjs": false
+  }
+}

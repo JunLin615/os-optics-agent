@@ -1,0 +1,163 @@
+# Installing OS Optics (standalone distribution)
+
+OS Optics ships as one folder per platform, `OSO-<version>-<target>`, with everything it needs inside: a private
+Node.js and Python, the bundled runtime, the optical engine, the design tools and Viewer, starting prescriptions,
+the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
+downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
+
+| Archive | Platform | Minimum |
+| --- | --- | --- |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or 11 |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04 or newer) |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 |
+
+Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
+extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell).
+
+## Requirements on every platform
+
+- **IPv4 loopback.** The workbench and the Viewer listen on `127.0.0.1` only. A machine where `127.0.0.1` is
+  unavailable (IPv6-only loopback, a firewall that blocks loopback) cannot run the v1 workbench: the launcher stops
+  with `IPV4_LOOPBACK_UNAVAILABLE` or an `EMBED_*` error naming the problem.
+- **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Linux and macOS
+  the Viewer keeps its private endpoint in the workspace and refuses to start (`EMBED_ENDPOINT_UNPROTECTED`) when a
+  parent folder belongs to another user or is writable by others without the sticky bit.
+- **A model.** Add a provider, an API key or a LAN model endpoint in the workbench under **Settings -> Models**.
+
+## Windows
+
+1. Extract the `.zip` to a short path such as `C:\OSO\`. The folder path must stay **at most 60 characters**
+   (the runtime's files reach about 200 characters below it and Windows limits paths to 260), unless long paths
+   are enabled (`LongPathsEnabled`, set by an administrator). The launcher refuses a longer path with
+   `WINDOWS_PATH_TOO_LONG`. Use Windows' own extractor or 7-Zip; some tools stop at long paths silently.
+2. Double-click `launch.cmd`. A console window shows the progress; the workbench opens in your browser.
+3. SmartScreen may warn about `launch.cmd` from the internet: choose **More info -> Run anyway**, or unblock the
+   archive first (right-click the `.zip` -> **Properties** -> **Unblock**) before extracting.
+
+## Linux
+
+```sh
+tar -xzf OSO-<version>-linux-x64.tar.gz
+./OSO-<version>-linux-x64/launch.sh
+```
+
+`launch.sh` checks the glibc version first and stops on anything older than 2.28 (CentOS 7 class systems are not
+supported). Headless servers: add `--no-browser` and open the printed address through an SSH tunnel
+(`ssh -L <port>:127.0.0.1:<port> host`); the full sign-in link is in `data/oso/run/launcher.json`.
+
+## macOS and Gatekeeper
+
+```sh
+tar -xzf OSO-<version>-darwin-arm64.tar.gz     # or open the archive in Finder
+open OSO-<version>-darwin-arm64/launch.command
+```
+
+The distribution is not notarized. Gatekeeper treats a downloaded archive as quarantined:
+
+- Extracting with `tar` in Terminal does not quarantine the files; opening `launch.command` from Finder may still
+  ask for confirmation. If macOS says it "cannot be opened because the developer cannot be verified", Control-click
+  (or right-click) `launch.command`, choose **Open**, then **Open** again. On macOS 15 and later, allow it in
+  **System Settings -> Privacy & Security -> Open Anyway**.
+- On its first start `launch.command` removes the quarantine attribute from its own folder
+  (`xattr -dr com.apple.quarantine`), so the bundled runtime's binaries are not stopped one by one. Every binary the
+  build modified is ad-hoc signed; the others keep their vendors' signatures.
+
+## Proxies and LAN models
+
+OS Optics keeps your proxy settings for internet destinations and never changes the calling shell or the system
+settings. For its own processes it adds, after the entries you already have in `NO_PROXY`/`no_proxy`:
+
+- `127.0.0.1` and `localhost` (the Viewer and the workbench must never go through a proxy), and
+- the LAN model hosts: private addresses and non-public names (`gpu-node`, `*.local`, `*.lan`, `*.internal`) of
+  custom endpoints saved in **Settings -> Models**, one host per line in `data/oso/lan-model-hosts.txt`, and
+  `OSO_LAN_MODEL_HOSTS=host1,host2`.
+
+A public name is never added automatically, since the proxy may be its only route: list it in
+`lan-model-hosts.txt` if it must bypass the proxy. Restart OS Optics after changing the list.
+
+## Folders
+
+| Path | What it holds |
+| --- | --- |
+| `launch.cmd`, `launch.sh`, `launch.command` | the launcher of the platform |
+| `runtime/` | the private Node.js and Python |
+| `app/` | the runtime (`node_modules`), its OS Optics composition and the launcher |
+| `bin/` | `os-optics`, `os-optics-kit`, `os-optics-lens` with the bundled Python (for a terminal) |
+| `plugins/` | the OS Optics workbench plugin |
+| `wheels/` | the Python packages of this release, for offline repairs |
+| `workspace/` | the starter workspace; the first start copies it to `data/workspace` |
+| `data/` | everything that changes: settings, keys, sessions, catalog, skill, logs (`data/oso/logs`) |
+| `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
+
+Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
+file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
+
+Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
+`DSH_AGENTS_HOME=data/agents`, `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `USERPROFILE=data/home`,
+`APPDATA=data/appdata` and `LOCALAPPDATA=data/localappdata`, so the runtime's plugin manager (pnpm) never writes
+into a separate DeepSeek Harness installation's folders. The runtime finds its home folder with Node's
+`os.homedir()`, which reads `HOME` on Linux and macOS and `USERPROFILE` on Windows; npm and pnpm keep their global
+configuration, prefix, store and cache under `APPDATA`/`LOCALAPPDATA` (Windows) or the XDG folders. Windows' own
+known-folder lookups do not read these variables, so the Windows shell and other programs are unaffected.
+
+A separate DSH installation may also be configured through the environment. The launcher therefore drops every
+inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own
+`DSH_HOME`, `DSH_AGENTS_HOME` and telemetry values. Other variables, such as the caller's proxy settings, are kept.
+
+The Viewer publishes its endpoint descriptor at `<workspace>/.os-optics/run/viewer.json`, the only place the workbench
+reads it. The launcher creates a design-tree store (`<workspace>/.os-optics/VERSION`) with the Kit's own API when the
+workspace has none, and starts the Viewer with `--tree <workspace>` when the Kit has it. A Kit without `--tree`
+publishes the descriptor in the nearest folder holding a store, so a delivered `deliverable/project.json` is still
+shown; the launcher checks the descriptor's location on every start. It passes the workbench's exact origin
+(`--parent-origin http://127.0.0.1:<port>`, never a `:*` wildcard) and refuses a Viewer whose descriptor admits any
+other origin, serves another design tree than the workspace's (`tree_root`, with `--tree`), or fails the Kit's
+authenticated (HMAC) health check. The workbench then verifies the Viewer page itself with the bridge v1 challenge
+(`/api/embed/proof`) before it shows or messages it; the smoke test's `viewer-embed` check exercises that route on a
+running start.
+
+Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
+Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console
+window do the same.
+
+These paths differ on purpose from the `paths` block of the harness contract
+(`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
+installer that picks a per-user data directory, while this portable distribution follows the folder layout of
+os-optics-agent#1 (`data/dsh`, `data/agents`), into which the build pre-installs the workbench plugin and the skill.
+The launcher applies the contract's `set`, `unset` and overlay order, not its `paths`; both layouts keep the runtime
+state out of the user's own home folder.
+
+## Upgrading
+
+Extract the new version beside the old one, then copy these from the old `data/` folder into the new one before the
+first start: `dsh/.credentials.yaml`, `dsh/.env`, `dsh/profiles/web/cordis.patch.yml` (your Models settings),
+`dsh/sessions/`, `dsh/storages/`, `oso/lan-model-hosts.txt` and `workspace/`. Keep the new version's `dsh/profiles/web/package.json`
+and `node_modules`. Delete the old folder once the new one works.
+
+## Start options
+
+```
+launch.sh [--workspace DIR] [--no-browser] [--lan-only]
+launch.sh --check | --print-env | --exit-after-ready
+launch.sh --headless [runtime arguments]
+```
+
+`--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
+Viewer and the workbench, verifies both and exits; the release smoke test uses it.
+
+## Building the distribution
+
+The runtime is installed with `npm ci --ignore-scripts`; the build then runs `npm rebuild` for exactly the packages
+that `packaging/app/package.json` allows in `allowScripts` (`name@version: true`). `check-lock` refuses a lockfile
+with an install script that has no `allowScripts` entry, true or false.
+
+See `tools/oso_bundle.py` (every input is pinned in `versions.lock.json`; the build refuses any mismatch) and
+`tools/oso_smoke.py`; `.github/workflows/distribution.yml` builds each target natively and smoke-tests it.
+
+```sh
+python tools/oso_bundle.py check-lock [--strict]
+python tools/oso_bundle.py lock-refresh --wheels --kit-wheel <os-optics-kit wheel> --write   # after editing constraints
+python tools/oso_bundle.py build --target linux-x64 [--dev] [--catalog-file FILE | --no-catalog]
+python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
+```

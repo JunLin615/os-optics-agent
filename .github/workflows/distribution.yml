@@ -1,0 +1,274 @@
+# The standalone OS Optics distribution OSO-<version>-<target> (issue #1).
+#
+# Builds every target natively, smoke-tests each archive offline on a clean runner, and uploads the archives as
+# workflow artifacts. On a version tag it may also create a DRAFT GitHub release with the archives, a combined
+# SHA256SUMS of the archives and the versions.lock.json attached; it never publishes one (a person reviews the draft
+# and publishes it by hand). Every action is pinned by commit SHA (the tag it was resolved from is in the comment).
+#
+#   workflow_dispatch  a dev build (OSO-<version>-dev-<target>) by default; null pins in versions.lock.json are
+#                      allowed and their computed values are in each build-info.json (lock-refresh fills them)
+#   tag v<version>     a release build: every pin must be set and match, and <version> must be product.version
+name: distribution
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_grade:
+        description: "Release build: refuse any null pin (otherwise a dev build)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribution-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+  # dev unless this is a tag or the dispatcher asked for a release-grade build
+  OSO_DEV_FLAG: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.release_grade) && ' ' || '--dev' }}
+
+jobs:
+  lock:
+    name: Lock check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: "3.12"
+      - name: versions.lock.json agrees with the repository
+        run: python tools/oso_bundle.py check-lock
+      - name: Release builds pin everything, and the tag is product.version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_grade
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            python tools/oso_bundle.py check-lock --strict --version "$GITHUB_REF_NAME"
+          else
+            python tools/oso_bundle.py check-lock --strict
+          fi
+
+  sources:
+    name: Sources (kit wheel, workbench plugin, composition)
+    needs: lock
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0 (tag v4)
+        with:
+          path: build/cache/downloads
+          key: oso-downloads-sources-${{ hashFiles('versions.lock.json') }}
+      - name: Build from the pinned commits
+        run: python tools/oso_bundle.py sources --out build/sources $OSO_DEV_FLAG
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        with:
+          name: oso-sources
+          path: build/sources
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: sources
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win-x64
+            runner: windows-latest
+          - target: darwin-arm64
+            runner: macos-14
+          # macos-13 (Intel) runners are retired; macos-15-intel is the remaining Intel image. The bundle itself
+          # targets macOS 13.5 (Node 24 and python-build-standalone minimums).
+          - target: darwin-x64
+            runner: macos-15-intel
+          # glibc 2.28 floor: build inside manylinux_2_28 so nothing links against a newer glibc.
+          - target: linux-x64
+            runner: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - name: Python for the build script
+        if: matrix.container == ''
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: "3.12"
+      - name: Python for the build script (manylinux)
+        if: matrix.container != ''
+        run: |
+          echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
+          # the archive timestamp comes from the last commit; the container user does not own the checkout
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          name: oso-sources
+          path: build/sources
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0 (tag v4)
+        with:
+          path: |
+            build/cache/downloads
+            build/cache/npm
+          key: oso-cache-${{ matrix.target }}-${{ hashFiles('versions.lock.json') }}
+      - name: Build
+        run: python tools/oso_bundle.py build --target ${{ matrix.target }} --sources build/sources --out dist $OSO_DEV_FLAG
+      - name: Components
+        run: python tools/oso_bundle.py notes --build-info dist/*.build-info.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        with:
+          name: oso-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/*.build-info.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  smoke:
+    name: Smoke ${{ matrix.name }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: win-x64
+            target: win-x64
+            runner: windows-latest
+          - name: darwin-arm64
+            target: darwin-arm64
+            runner: macos-14
+          - name: darwin-x64
+            target: darwin-x64
+            runner: macos-15-intel
+          # Ubuntu 22.04 allows unprivileged user namespaces: the launch and tool checks run with the network off.
+          - name: linux-x64
+            target: linux-x64
+            runner: ubuntu-22.04
+            offline: require
+          # The glibc 2.28 floor (RHEL 8 family).
+          - name: linux-x64 (glibc 2.28)
+            target: linux-x64
+            runner: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Python for the smoke script
+        if: matrix.container == ''
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: "3.12"
+      - name: Python for the smoke script (manylinux)
+        if: matrix.container != ''
+        run: echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          name: oso-${{ matrix.target }}
+          path: dist
+      - name: Archive checksum
+        run: |
+          cd dist
+          for f in *.sha256; do
+            if command -v sha256sum >/dev/null; then sha256sum -c "$f"; else shasum -a 256 -c "$f"; fi
+          done
+      - name: Smoke test (offline where the runner allows)
+        run: |
+          work="${RUNNER_TEMP}/s"; mkdir -p "$work"
+          archive=$(ls dist/*.zip dist/*.tar.gz 2>/dev/null | head -1)
+          python tools/oso_smoke.py --archive "$archive" --work "$work" --offline "${{ matrix.offline || 'auto' }}" \
+            --report "smoke-${{ matrix.target }}.json"
+      - name: Smoke report
+        if: always()
+        run: |
+          python - "smoke-${{ matrix.target }}.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, sys
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"### Smoke {doc['bundle']} (network disabled: {doc['network_disabled']})\n")
+          print("| Check | Status |\n| --- | --- |")
+          for r in doc["results"]:
+              print(f"| {r['check']} | {r['status']} |")
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        if: always()
+        with:
+          name: smoke-${{ strategy.job-index }}-${{ matrix.target }}
+          path: smoke-*.json
+          if-no-files-found: warn
+
+  draft-release:
+    # Only on a version tag, after every smoke test passed. Creates a DRAFT; never publishes.
+    name: Draft release (never published)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          pattern: oso-*-*
+          path: dist
+          merge-multiple: true
+      - name: Release notes (the version of every component)
+        run: python tools/oso_bundle.py notes $(for f in dist/*.build-info.json; do printf -- '--build-info %s ' "$f"; done) > notes.md
+      - name: Combined SHA256SUMS and the lock of this release
+        run: |
+          # every archive was built from this tag's versions.lock.json
+          lock_sha=$(sha256sum versions.lock.json | cut -d' ' -f1)
+          for f in dist/*.build-info.json; do
+            test "$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["lock_sha256"])' "$f")" = "$lock_sha" \
+              || { echo "$f was built from another versions.lock.json" >&2; exit 1; }
+          done
+          cp versions.lock.json dist/versions.lock.json
+          cd dist
+          cat *.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq "$(find . -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)"
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          files=(dist/*.zip dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS dist/versions.lock.json)
+          if gh release view "$tag" --json isDraft --jq .isDraft >/dev/null 2>&1; then
+            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "release $tag is already published; this workflow never changes a published release" >&2
+              exit 1
+            fi
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --draft --verify-tag --title "OS Optics ${tag#v}" --notes-file notes.md
+          fi
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = "true"
