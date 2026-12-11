@@ -203,14 +203,19 @@ jobs:
       - name: Smoke test (offline where the runner allows)
         run: |
           work="${RUNNER_TEMP}/s"; mkdir -p "$work"
-          archive=$(ls dist/*.zip dist/*.tar.gz 2>/dev/null | head -1)
+          # (an unmatched glob makes ls exit 2, which pipefail turns into a silent step failure)
+          archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
+          test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
           python tools/oso_smoke.py --archive "$archive" --work "$work" --offline "${{ matrix.offline || 'auto' }}" \
             --report "smoke-${{ matrix.target }}.json"
       - name: Smoke report
         if: always()
         run: |
           python - "smoke-${{ matrix.target }}.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          import json, sys
+          import json, os, sys
+          if not os.path.exists(sys.argv[1]):
+              print(f"### Smoke: no report ({sys.argv[1]} was not written; see the smoke step's log)")
+              sys.exit(0)
           doc = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"### Smoke {doc['bundle']} (network disabled: {doc['network_disabled']})\n")
           print("| Check | Status |\n| --- | --- |")
