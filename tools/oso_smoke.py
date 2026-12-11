@@ -1,0 +1,602 @@
+"""Offline smoke test of a built OS Optics distribution: the clean-machine checks that can run unattended.
+
+    python tools/oso_smoke.py (--archive OSO-...tar.gz|zip | --bundle DIR) [--work DIR] [--report FILE]
+                              [--offline auto|require|off] [--skip CHECK]...
+
+The archive is extracted (or the folder copied) under a path with a space and Chinese characters, so every check
+also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKIP with its evidence:
+
+  integrity      the launcher's --check: every shipped file matches SHA256SUMS
+  versions       os-optics, os-optics-kit and os-optics-lens via bin/, Node.js, the runtime (dsh --version), Python
+  python-stack   the scientific stack and native modules import offline; NumPy's BLAS solves a system
+  node-native    the runtime's native modules load (node-pty, koffi, sharp) and ripgrep runs
+  catalog        the pre-synced catalog verifies offline at the pinned release (SKIP in a dev build without one)
+  kit-case       a Kit case runs with the bundled engine and renders an HTML page (render --html-only)
+  lens           os-optics-lens hands off a native Project that the engine checks
+  environment    the launcher's child environment: private DSH_HOME, telemetry off, no PYTHONHOME, NO_PROXY merged
+  launch         launcher start in smoke mode, network disabled where the OS allows: the Viewer binds 127.0.0.1 and
+                 publishes its descriptor, passes the HMAC instance check, the workbench serves "OS Optics", and no
+                 loopback request went through the (recording) HTTP proxy
+  tool-roundtrip the headless profile, with a loopback stub model, calls a tool and returns its result to the model
+
+Standard library only. Exit status 0 when nothing failed.
+"""
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+from pathlib import Path
+
+RELOCATED_NAME = "OS Optics 光学 smoke"
+WINDOWS = sys.platform == "win32"
+
+
+class Smoke:
+    def __init__(self, root: Path, offline: str) -> None:
+        self.root = root
+        self.offline = offline
+        self.results: list[dict] = []
+        self.lock = json.loads((root / "versions.lock.json").read_text(encoding="utf-8"))
+        self.info = json.loads((root / "build-info.json").read_text(encoding="utf-8"))
+        self.python = root / "runtime" / "python" / ("python.exe" if WINDOWS else "bin/python3")
+        self.node = root / "runtime" / "node" / ("node.exe" if WINDOWS else "bin/node")
+        self.dsh = root / "app" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+        self.launcher = root / ("launch.cmd" if WINDOWS else "launch.command" if sys.platform == "darwin"
+                                else "launch.sh")
+        self.scratch = Path(tempfile.mkdtemp(prefix="oso-smoke-"))
+        self.netns = self._netns_prefix()
+
+    # ---------------------------------------------------------------------------------------------- plumbing
+
+    def record(self, name: str, status: str, **evidence) -> None:
+        self.results.append({"check": name, "status": status, **evidence})
+        detail = evidence.get("detail") or evidence.get("error") or ""
+        print(f"[smoke] {status:4} {name} {str(detail)[:300]}", flush=True)
+
+    def env(self, extra: dict | None = None) -> dict:
+        """A plain user environment: nothing from a developer's Python or Node may leak in."""
+        keep = ("PATH", "SystemRoot", "SYSTEMROOT", "ComSpec", "PATHEXT", "WINDIR", "LANG", "LC_ALL", "TERM",
+                "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH", "USER",
+                "LOGNAME", "TZ", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS")
+        env = {k: v for k, v in os.environ.items() if k in keep}
+        env["HOME"] = str(self.scratch / "user-home")
+        (self.scratch / "user-home").mkdir(exist_ok=True)
+        if not WINDOWS:
+            env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        env.update(extra or {})
+        return env
+
+    def run(self, argv: list, *, env: dict | None = None, cwd: Path | None = None, timeout: float = 600,
+            offline: bool = False) -> subprocess.CompletedProcess:
+        argv = [str(a) for a in argv]
+        if offline and self.netns:
+            argv = self.netns + argv
+        return subprocess.run(argv, env=env or self.env(), cwd=str(cwd or self.scratch), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+
+    def bin(self, name: str) -> list[str]:
+        path = self.root / "bin" / (f"{name}.cmd" if WINDOWS else name)
+        return ["cmd", "/d", "/c", str(path)] if WINDOWS else [str(path)]
+
+    def launch(self, *args: str) -> list[str]:
+        return ["cmd", "/d", "/c", str(self.launcher), *args] if WINDOWS else [str(self.launcher), *args]
+
+    def _netns_prefix(self) -> list[str] | None:
+        """A command prefix that runs a program with no network but loopback (a Linux user and network namespace,
+        whose loopback interface is brought up before the program starts)."""
+        if self.offline == "off" or not sys.platform.startswith("linux") or not shutil.which("unshare"):
+            return None
+        prefix = ["unshare", "-rn", sys.executable, "-I", "-c", LOOPBACK_UP]
+        probe = subprocess.run(prefix + [sys.executable, "-I", "-c",
+                                         "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); "
+                                         "c = socket.create_connection(s.getsockname(), timeout=5); print('ok')"],
+                               capture_output=True, text=True)
+        return prefix if probe.returncode == 0 and probe.stdout.strip() == "ok" else None
+
+    # ---------------------------------------------------------------------------------------------- checks
+
+    def check_integrity(self) -> None:
+        out = self.run(self.launch("--check"), offline=True)
+        doc = _last_json(out.stdout)
+        ok = out.returncode == 0 and doc and doc.get("status") == "OK"
+        self.record("integrity", "PASS" if ok else "FAIL", detail=(doc or {}).get("problems") or out.stderr[-500:])
+
+    def check_versions(self) -> None:
+        found, wrong = {}, {}
+        expect = {"os-optics": self.lock["wheels"]["os-optics"],
+                  "os-optics-kit": (self.lock.get("builds", {}).get("os-optics-kit") or {}).get("version")
+                  or self.lock["wheels"]["os-optics-kit"]}
+        for name, wanted in expect.items():
+            out = self.run(self.bin(name) + ["--version"], offline=True)
+            text = (out.stdout + out.stderr).strip()
+            found[name] = text
+            if out.returncode != 0 or wanted.split("+")[0] not in text:
+                wrong[name] = text
+        out = self.run([self.python, "-I", "-c", "import importlib.metadata as m;print(m.version('os-optics-lens'))"])
+        found["os-optics-lens"] = out.stdout.strip()
+        if found["os-optics-lens"] != self.lock["wheels"]["os-optics-lens"]:
+            wrong["os-optics-lens"] = found["os-optics-lens"]
+        out = self.run([self.python, "-I", "-c", "import platform;print(platform.python_version())"])
+        found["python"] = out.stdout.strip()
+        if found["python"] != self.lock["python"]["version"]:
+            wrong["python"] = found["python"]
+        out = self.run([self.node, "-v"])
+        found["node"] = out.stdout.strip()
+        if found["node"] != f"v{self.lock['node']['version']}":
+            wrong["node"] = found["node"]
+        env = self.env({"DSH_HOME": str(self.scratch / "dsh-version"), "DSH_TELEMETRY_DISABLED": "1"})
+        out = self.run([self.node, self.dsh, "--version"], env=env, offline=True)
+        found["dsh"] = out.stdout.strip()
+        if found["dsh"] != self.lock["dsh"]["version"]:
+            wrong["dsh"] = found["dsh"] + out.stderr[-300:]
+        self.record("versions", "FAIL" if wrong else "PASS", detail=wrong or found, versions=found)
+
+    def check_python_stack(self) -> None:
+        code = (
+            "import json, numpy, scipy, scipy.linalg, matplotlib, shapely, pydantic, pydantic_core, PIL, "
+            "contourpy, kiwisolver, fontTools, ezdxf, OCP, os_optics, os_optics_kit, os_optics_lens\n"
+            "import matplotlib.pyplot as plt\n"
+            "from shapely.geometry import Point\n"
+            "a = numpy.random.default_rng(1).random((300, 300)) + 300 * numpy.eye(300)\n"
+            "x = numpy.linalg.solve(a, numpy.ones(300))\n"
+            "assert numpy.allclose(a @ x, 1)\n"
+            "assert abs(Point(0, 0).buffer(1).area - 3.1416) < 0.01\n"
+            "fig = plt.figure(); plt.plot([0, 1]); fig.savefig(__import__('io').BytesIO(), format='png')\n"
+            "cfg = numpy.show_config(mode='dicts') if hasattr(numpy, 'show_config') else {}\n"
+            "blas = (cfg.get('Build Dependencies', {}).get('blas', {}) or {}).get('name')\n"
+            "print(json.dumps({'numpy': numpy.__version__, 'scipy': scipy.__version__, 'blas': blas, "
+            "'matplotlib_backend': matplotlib.get_backend()}))\n")
+        out = self.run([self.python, "-I", "-c", code], env=self.env({"MPLBACKEND": "Agg",
+                                                                       "MPLCONFIGDIR": str(self.scratch / "mpl")}),
+                       offline=True)
+        doc = _last_json(out.stdout)
+        self.record("python-stack", "PASS" if out.returncode == 0 and doc else "FAIL",
+                    detail=doc or out.stderr[-1500:])
+
+    def check_node_native(self) -> None:
+        app = self.root / "app"
+        code = (
+            "const out = {};\n"
+            "for (const name of ['node-pty', 'koffi', 'sharp']) {\n"
+            "  try { require(require.resolve(name, { paths: [process.argv[1]] })); out[name] = 'loaded' }\n"
+            "  catch (e) { out[name] = 'ERROR ' + e.message.split('\\n')[0] }\n"
+            "}\n"
+            "try { out.rg = require(require.resolve('@vscode/ripgrep', { paths: [process.argv[1]] })).rgPath }\n"
+            "catch (e) { out.rg = 'ERROR ' + e.message.split('\\n')[0] }\n"
+            "console.log(JSON.stringify(out))\n")
+        out = self.run([self.node, "-e", code, app / "node_modules" / "@deepseek-ai" / "dsh"], offline=True)
+        doc = _last_json(out.stdout) or {}
+        problems = {k: v for k, v in doc.items() if str(v).startswith("ERROR")}
+        rg = doc.get("rg")
+        if rg and not str(rg).startswith("ERROR"):
+            ver = self.run([rg, "--version"])
+            doc["rg_version"] = ver.stdout.splitlines()[0] if ver.returncode == 0 else f"ERROR {ver.stderr[-200:]}"
+            if ver.returncode != 0:
+                problems["rg"] = doc["rg_version"]
+        status = "PASS" if doc and not problems else "FAIL"
+        self.record("node-native", status, detail=problems or doc or out.stderr[-800:])
+
+    def check_catalog(self) -> None:
+        store = self.root / "data" / "opensci" / "catalog"
+        release = self.lock["catalog"]["release"]
+        if not (store / "releases" / f"{release}.json").is_file():
+            if self.info.get("release_grade"):
+                self.record("catalog", "FAIL", detail=f"a release build lacks catalog release {release}")
+            else:
+                self.record("catalog", "SKIP", detail="dev build without a pre-synced catalog")
+            return
+        env = self.env({"OPENSCI_CATALOG_DIR": str(self._copy_data_tree("opensci")), "OPENSCI_CATALOG_CHECK_INTERVAL": "0"})
+        out = self.run(self.bin("os-optics") + ["catalog", "verify"], env=env, offline=True)
+        status = self.run(self.bin("os-optics") + ["catalog", "status"], env=env, offline=True)
+        ok = out.returncode == 0 and release in status.stdout
+        self.record("catalog", "PASS" if ok else "FAIL", detail=(out.stdout + out.stderr)[-800:])
+
+    def _copy_data_tree(self, name: str) -> Path:
+        dest = self.scratch / "catalog-copy"
+        if not dest.exists():
+            shutil.copytree(self.root / "data" / name / "catalog", dest)
+        return dest
+
+    def check_kit_case(self) -> None:
+        work = self.scratch / "kit case"
+        work.mkdir()
+        env = self.env({"MPLCONFIGDIR": str(self.scratch / "mpl")})
+        steps = [
+            self.bin("os-optics-kit") + ["cases", "copy", "ideal-lens-focus", "--dest", work],
+            self.bin("os-optics") + ["project", "run", work / "ideal-lens-focus" / "project.json", "--out-dir",
+                                     work / "run"],
+            self.bin("os-optics-kit") + ["summary", work / "run"],
+            self.bin("os-optics-kit") + ["render", work / "run", "--out", work / "render", "--camera", "86,8",
+                                         "--html-only"],
+        ]
+        for argv in steps:
+            out = self.run(argv, env=env, offline=True)
+            if out.returncode != 0:
+                self.record("kit-case", "FAIL", detail=f"{' '.join(map(str, argv[-6:]))}: {(out.stdout + out.stderr)[-1200:]}")
+                return
+        pages = sorted(p.name for p in (work / "render").rglob("*.html"))
+        self.record("kit-case", "PASS" if pages else "FAIL", detail={"case": "ideal-lens-focus", "html": pages[:5]})
+
+    def check_lens(self) -> None:
+        work = self.scratch / "lens"
+        work.mkdir()
+        out = self.run(self.bin("os-optics-lens") + ["search", "--mode", "starting_point", "--limit", "1"], offline=True)
+        doc = _last_json(out.stdout)
+        try:
+            record_id = doc["result"]["candidates"][0]["record_id"]
+        except (TypeError, KeyError, IndexError):
+            self.record("lens", "FAIL", detail=(out.stdout + out.stderr)[-800:])
+            return
+        out = self.run(self.bin("os-optics-lens") + ["project", record_id, "--out", work / "project.json"],
+                       offline=True)
+        if out.returncode != 0:
+            self.record("lens", "FAIL", detail=(out.stdout + out.stderr)[-800:])
+            return
+        check = self.run(self.bin("os-optics") + ["project", "check", work / "project.json"], offline=True)
+        self.record("lens", "PASS" if check.returncode == 0 else "FAIL",
+                    detail={"record": record_id, "check": (check.stdout + check.stderr)[-600:]})
+
+    def check_environment(self) -> None:
+        inherited = "corp.example,.intra.example"
+        env = self.env({"NO_PROXY": inherited, "PYTHONHOME": str(self.scratch / "bogus-python-home"),
+                        "PYTHONPATH": str(self.scratch), "OSO_LAN_MODEL_HOSTS": "10.20.30.40,gpu-node",
+                        "HTTPS_PROXY": "http://127.0.0.1:9"})
+        out = self.run(self.launch("--print-env"), env=env)
+        child = _last_json(out.stdout) or {}
+        data = (self.root / "data").resolve()
+        problems = []
+        no_proxy = child.get("NO_PROXY", "").split(",")
+        if no_proxy[:2] != ["corp.example", ".intra.example"]:
+            problems.append(f"NO_PROXY does not keep the inherited entries first: {child.get('NO_PROXY')}")
+        for host in ("127.0.0.1", "localhost", "10.20.30.40", "gpu-node"):
+            if host not in no_proxy:
+                problems.append(f"NO_PROXY lacks {host}")
+        if not WINDOWS and child.get("no_proxy") != child.get("NO_PROXY"):
+            problems.append("no_proxy differs from NO_PROXY")
+        for name in ("PYTHONHOME", "PYTHONPATH", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL"):
+            if name in child:
+                problems.append(f"{name} is passed to the runtime")
+        expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
+                  "OS_OPTICS_PRODUCT": "OS Optics"}
+        problems += [f"{k}={child.get(k)!r}, expected {v!r}" for k, v in expect.items() if child.get(k) != v]
+        for name in ("DSH_HOME", "DSH_AGENTS_HOME", "MPLCONFIGDIR", "OPENSCI_CATALOG_DIR", "HOME"):
+            if not child.get(name) or not Path(child[name]).resolve().is_relative_to(data):
+                problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
+        if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
+            problems.append(f"PIP_FIND_LINKS={child.get('PIP_FIND_LINKS')!r}")
+        # the shell launchers merge NO_PROXY the same way before Python starts
+        dry = self.run(self.launch(), env=env | {"OSO_LAUNCH_DRY_RUN": "1"})
+        shell = dict(line.split("=", 1) for line in dry.stdout.splitlines() if "=" in line)
+        if shell.get("NO_PROXY", "").split(",")[:4] != ["corp.example", ".intra.example", "127.0.0.1", "localhost"]:
+            problems.append(f"the shell launcher's NO_PROXY is {shell.get('NO_PROXY')!r}")
+        if shell.get("PYTHONHOME") not in ("<unset>", ""):
+            problems.append(f"the shell launcher keeps PYTHONHOME={shell.get('PYTHONHOME')!r}")
+        self.record("environment", "FAIL" if problems or out.returncode != 0 else "PASS",
+                    detail=problems or {k: child.get(k) for k in ("NO_PROXY", "DSH_HOME", "OPENSCI_CATALOG_DIR")})
+
+    def check_launch(self) -> None:
+        """Two starts: with the network disabled (where the OS allows), then online through a recording proxy."""
+        offline = bool(self.netns)
+        if self.offline == "require" and not offline:
+            self.record("launch", "FAIL", detail="--offline require, but this machine cannot disable the network")
+            return
+        runs = []
+        if offline:
+            dead = "http://127.0.0.1:9"
+            runs.append(self._launch_once(self.env({"HTTP_PROXY": dead, "HTTPS_PROXY": dead, "NO_PROXY": "corp.example"}),
+                                          offline=True, proxy=None))
+        proxy = RecordingProxy()
+        try:
+            env = self.env({"HTTP_PROXY": proxy.url, "HTTPS_PROXY": proxy.url, "http_proxy": proxy.url,
+                            "https_proxy": proxy.url, "ALL_PROXY": proxy.url, "NO_PROXY": "corp.example"})
+            runs.append(self._launch_once(env, offline=False, proxy=proxy))
+        finally:
+            proxy.close()
+        problems = [p for run in runs for p in run["problems"]]
+        logs = self.root / "data" / "oso" / "logs"
+        self.record("launch", "FAIL" if problems else "PASS", detail=problems or runs[0]["ready"],
+                    network_disabled=offline, runs=runs,
+                    logs={p.name: p.read_text("utf-8", "replace")[-1500:] for p in logs.glob("*.log")} if problems
+                    else None)
+
+    def _launch_once(self, env: dict, *, offline: bool, proxy: "RecordingProxy | None") -> dict:
+        started = time.monotonic()
+        out = self.run(self.launch("--exit-after-ready"), env=env, timeout=600, offline=offline)
+        seconds = round(time.monotonic() - started, 1)
+        ready = None
+        for line in out.stdout.splitlines():
+            if line.startswith("OSO_READY "):
+                ready = json.loads(line[len("OSO_READY "):])
+        mode = "offline" if offline else "proxied"
+        problems = []
+        if out.returncode != 0 or ready is None:
+            problems.append(f"{mode}: exit {out.returncode}: {(out.stdout + out.stderr)[-2000:]}")
+        else:
+            viewer = ready.get("viewer", {})
+            if not re.fullmatch(r"http://127\.0\.0\.1:\d+/", str(viewer.get("url"))):
+                problems.append(f"{mode}: Viewer url {viewer.get('url')!r}")
+            if viewer.get("port") == int(ready["origin"].rsplit(":", 1)[1]):
+                problems.append(f"{mode}: the Viewer and the workbench share a port")
+            http = ready.get("workbench_http", {})
+            if http.get("status") != 200 or http.get("title") != "OS Optics":
+                problems.append(f"{mode}: workbench page {http}")
+        seen = list(proxy.requests) if proxy else []
+        loopback = [r for r in seen if re.search(r"(127\.0\.0\.1|localhost|\[::1\])", r)]
+        if loopback:
+            problems.append(f"{mode}: loopback requests went through the proxy: {loopback[:3]}")
+        return {"mode": mode, "seconds": seconds, "ready": ready, "proxied": seen[:20], "problems": problems}
+
+    def check_tool_roundtrip(self) -> None:
+        nonce = uuid.uuid4().hex
+        workspace = self.scratch / "round trip workspace"
+        workspace.mkdir()
+        (workspace / "design-notes.txt").write_text(f"smoke nonce {nonce}\n", encoding="utf-8")
+        stub = StubModel(nonce)
+        data = self.root / "data"
+        profile = data / "dsh" / "profiles" / "headless"
+        profile.mkdir(parents=True, exist_ok=True)
+        layer = profile / "cordis.patch.yml"
+        previous = layer.read_text(encoding="utf-8") if layer.is_file() else None
+        dotenv = data / "dsh" / ".env"
+        previous_env = dotenv.read_text(encoding="utf-8") if dotenv.is_file() else ""
+        layer.write_text(STUB_PROVIDER.format(base_url=stub.base_url), encoding="utf-8")
+        dotenv.write_text(previous_env + "OSO_SMOKE_STUB_KEY=smoke-key\n", encoding="utf-8")
+        try:
+            out = self.run(self.launch("--workspace", workspace, "--headless", "--json",
+                                       "Read design-notes.txt and report the nonce it holds."), timeout=300)
+        finally:
+            stub.close()
+            if previous is None:
+                layer.unlink()
+            else:
+                layer.write_text(previous, encoding="utf-8")
+            dotenv.write_text(previous_env, encoding="utf-8")
+        events = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
+        kinds = [e.get("type") for e in events]
+        call = next((e for e in events if e.get("type") == "tool_call"), {})
+        result = next((e for e in events if e.get("type") == "tool_result"), {})
+        final = next((e for e in events if e.get("type") == "final"), {})
+        problems = list(stub.violations)
+        if out.returncode != 0:
+            problems.append(f"exit {out.returncode}: {out.stderr[-1500:]}")
+        if call.get("tool") != "read" or result.get("status") != "completed" or nonce not in str(result.get("result")):
+            problems.append(f"tool call/result {call} {str(result)[:400]}")
+        if stub.agent_requests < 2 or not stub.saw_result:
+            problems.append(f"the tool result did not reach the model (agent requests {stub.agent_requests})")
+        if final.get("text") != STUB_FINAL:
+            problems.append(f"final {final}")
+        self.record("tool-roundtrip", "FAIL" if problems else "PASS",
+                    detail=problems or {"events": kinds, "agent_requests": stub.agent_requests})
+
+
+# ------------------------------------------------------------------------------------------------- helpers
+
+LOOPBACK_UP = (
+    "import fcntl, os, socket, struct, sys\n"
+    "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    "req = struct.pack('16sh', b'lo', 0)\n"
+    "flags = struct.unpack('16sh', fcntl.ioctl(s, 0x8913, req))[1]\n"
+    "fcntl.ioctl(s, 0x8914, struct.pack('16sh', b'lo', flags | 1))\n"
+    "os.execvp(sys.argv[1], sys.argv[1:])\n")
+STUB_FINAL = "TERMINAL: smoke round trip complete."
+STUB_PROVIDER = """# OS Optics smoke test only: a loopback stub model (tools/oso_smoke.py), removed after the test.
+- id: llm-pi-ai
+  config:
+    providers:
+      oso-smoke-stub:
+        displayName: OS Optics smoke stub
+        api: openai-completions
+        baseURL: {base_url}
+        apiKeyEnv: OSO_SMOKE_STUB_KEY
+        cacheRetention: none
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: smoke-model
+            name: Smoke stub
+            contextWindow: 32768
+            maxTokens: 4096
+            input: [text]
+- id: agent-default-model
+  config:
+    provider: oso-smoke-stub
+    model: smoke-model
+"""
+
+
+class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class StubModel:
+    """A scripted OpenAI-compatible (Chat Completions, SSE) model on 127.0.0.1: one `read` tool call, then text."""
+
+    def __init__(self, nonce: str) -> None:
+        self.nonce, self.agent_requests, self.saw_result, self.violations = nonce, 0, False, []
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D401
+                pass
+
+            def do_GET(self):  # noqa: N802
+                self._json(200, {"object": "list", "data": [{"id": "smoke-model", "object": "model"}]})
+
+            def do_POST(self):  # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+                if not self.path.endswith("/chat/completions"):
+                    owner.violations.append(f"unexpected {self.path}")
+                    return self._json(404, {"error": {"message": "not served"}})
+                if not body.get("tools"):
+                    return self._stream(body, text="OS Optics smoke session")
+                owner.agent_requests += 1
+                if owner.agent_requests == 1:
+                    names = [t.get("function", {}).get("name") for t in body["tools"]]
+                    if "read" not in names:
+                        owner.violations.append(f"no read tool offered: {names}")
+                    return self._stream(body, call={"id": "call_oso_smoke", "name": "read",
+                                                    "arguments": json.dumps({"file_path": "design-notes.txt"})})
+                tool = [m for m in body.get("messages", []) if m.get("role") == "tool"]
+                owner.saw_result = any(owner.nonce in json.dumps(m.get("content")) for m in tool)
+                return self._stream(body, text=STUB_FINAL)
+
+            def _json(self, status, payload):
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _stream(self, body, text=None, call=None):
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("cache-control", "no-cache")
+                self.end_headers()
+
+                def chunk(delta, finish=None, usage=None):
+                    doc = {"id": "chatcmpl-oso-smoke", "object": "chat.completion.chunk", "created": 1,
+                           "model": body.get("model", "smoke-model"),
+                           "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                    if usage:
+                        doc["usage"] = usage
+                    self.wfile.write(f"data: {json.dumps(doc)}\n\n".encode())
+
+                if call:
+                    chunk({"role": "assistant", "content": None, "tool_calls": [
+                        {"index": 0, "id": call["id"], "type": "function",
+                         "function": {"name": call["name"], "arguments": ""}}]})
+                    chunk({"tool_calls": [{"index": 0, "function": {"arguments": call["arguments"]}}]})
+                    finish = "tool_calls"
+                else:
+                    chunk({"role": "assistant", "content": text})
+                    finish = "stop"
+                chunk({}, finish, {"prompt_tokens": 64, "completion_tokens": 8, "total_tokens": 72})
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        self.server = _Server(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class RecordingProxy:
+    """An HTTP(S) proxy that only records what was sent to it and refuses everything (502)."""
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _refuse(self):
+                owner.requests.append(f"{self.command} {self.path}")
+                self.send_response(502)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = do_PUT = do_HEAD = do_CONNECT = do_OPTIONS = _refuse  # noqa: N815
+
+        self.server = _Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _last_json(text: str):
+    """The last JSON document of a program's output (a single line, or the whole text)."""
+    with_braces = text.strip()
+    for candidate in [with_braces] + list(reversed(text.splitlines())):
+        candidate = candidate.strip()
+        if candidate.startswith("{"):
+            try:
+                return json.loads(candidate)
+            except ValueError:
+                continue
+    return None
+
+
+def unpack(archive: Path, work: Path) -> Path:
+    dest = work / RELOCATED_NAME
+    dest.mkdir(parents=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(dest)
+    else:
+        with tarfile.open(archive) as tf:
+            tf.extractall(dest, filter="tar")  # keeps modes and the runtime's symbolic links
+    (top,) = list(dest.iterdir())
+    return top
+
+
+CHECKS = ("integrity", "versions", "python-stack", "node-native", "catalog", "kit-case", "lens", "environment",
+          "launch", "tool-roundtrip")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="oso_smoke", description=__doc__.split("\n")[0])
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--archive", type=Path)
+    source.add_argument("--bundle", type=Path, help="a built bundle folder (copied before the checks)")
+    parser.add_argument("--work", type=Path, help="where to unpack (default: a new temporary folder)")
+    parser.add_argument("--report", type=Path, help="write the results as JSON")
+    parser.add_argument("--offline", choices=("auto", "require", "off"), default="auto")
+    parser.add_argument("--skip", action="append", default=[], choices=CHECKS)
+    args = parser.parse_args(argv)
+    work = Path(tempfile.mkdtemp(prefix="oso-smoke-", dir=args.work)) if args.work else Path(tempfile.mkdtemp(prefix="oso-smoke-"))
+    if args.archive:
+        root = unpack(args.archive.resolve(), work)
+    else:
+        root = work / RELOCATED_NAME / args.bundle.name
+        shutil.copytree(args.bundle, root, symlinks=True)
+    print(f"[smoke] bundle at {root}", flush=True)
+    smoke = Smoke(root, args.offline)
+    print(f"[smoke] network disabled for the offline checks: {bool(smoke.netns)}", flush=True)
+    for name in CHECKS:
+        if name in args.skip:
+            smoke.record(name, "SKIP", detail="--skip")
+            continue
+        try:
+            getattr(smoke, "check_" + name.replace("-", "_"))()
+        except Exception as exc:  # noqa: BLE001 - one broken check must not hide the others
+            smoke.record(name, "FAIL", error=f"{type(exc).__name__}: {exc}")
+    report = {"bundle": root.name, "target": smoke.info.get("target"), "release_grade": smoke.info.get("release_grade"),
+              "host": {"platform": sys.platform, "machine": platform.machine(), "release": platform.release()},
+              "network_disabled": bool(smoke.netns), "results": smoke.results}
+    if args.report:
+        args.report.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    failed = [r["check"] for r in smoke.results if r["status"] == "FAIL"]
+    print(f"[smoke] {'FAILED: ' + ', '.join(failed) if failed else 'all checks passed'}", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

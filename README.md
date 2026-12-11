@@ -4,6 +4,14 @@ OS Optics is a standalone optical design agent. This repository owns its custome
 
 Connect a supported third-party API or local/LAN model through OS Optics settings. Once a model is configured or provisioned, submit an optical design brief and review the delivered project and evidence or a terminal outcome explaining the blocker. A running task requires zero human input between submission and delivery.
 
+## Install
+
+Download the archive for your platform, extract it to a folder you own and start `launch.cmd` (Windows),
+`launch.sh` (Linux) or `launch.command` (macOS). Windows: keep the folder path at most 60 characters (for example
+`C:\OSO\`) unless long paths are enabled. Linux needs glibc 2.28 or newer. macOS needs 13.5 or newer; the first
+start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
+(`127.0.0.1`). Details, proxies and LAN models, upgrades and the folder layout: [docs/install.md](docs/install.md).
+
 ## Development
 
 - [Independent installation and release](https://github.com/JunLin615/os-optics-agent/issues/1)
@@ -17,7 +25,8 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 | `workspace/` | the starter workspace an agent works in: `AGENTS.md`, `CLAUDE.md`, helper scripts, outcome schema |
 | `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check; `tools/score_run.py`, `audit_trace.py` and `check_contamination.py` |
 | `benchmarks/` | workflow evaluation cases (briefs and `task.json`), the deterministic scorers, the trace auditor and the bench record writer; see [`benchmarks/README.md`](benchmarks/README.md) |
-| `versions.lock.json` | the engine, kit, catalog and host versions the starter and its CI are tested against |
+| `versions.lock.json` | every pinned input: the engine, kit, lens, catalog, runtime, Node.js, Python and harness versions and hashes (C9) |
+| `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build and its offline smoke test ([docs/install.md](docs/install.md)) |
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 
 The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).

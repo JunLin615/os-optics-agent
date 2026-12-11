@@ -1,0 +1,166 @@
+"""The distribution layout, the relocatable wrappers and the reproducible archives (issue #1)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tarfile
+import zipfile
+
+import pytest
+
+from conftest import REPO
+
+sys.path.insert(0, str(REPO / "tools"))
+import oso_bundle  # noqa: E402
+
+LOCK = oso_bundle.load_lock()
+
+
+def fake_bundle(root, target):
+    """The skeleton of a complete bundle: every path of the layout, empty."""
+    windows = target == "win-x64"
+    for rel in oso_bundle.LAYOUT_COMMON:
+        path = root / rel
+        if "." in path.name and not rel.endswith(("node_modules", "catalog")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+        else:
+            path.mkdir(parents=True, exist_ok=True)
+    for name in oso_bundle.TARGETS[target]["launchers"]:
+        (root / name).write_text("x", encoding="utf-8")
+    (root / "bin").mkdir(exist_ok=True)
+    for name in oso_bundle.TOOLS:
+        (root / "bin" / (f"{name}.cmd" if windows else name)).write_text("x", encoding="utf-8")
+    (root / "plugins").mkdir(exist_ok=True)
+    (root / "plugins" / f"dsh-plugin-os-optics-{LOCK['harness']['plugin']['version']}.tgz").write_bytes(b"x")
+    for rel in (["runtime/node/node.exe", "runtime/python/python.exe"] if windows
+                else ["runtime/node/bin/node", "runtime/python/bin/python3"]):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"x")
+    return root
+
+
+@pytest.mark.parametrize("target", sorted(oso_bundle.TARGETS))
+def test_the_issue_layout_is_checked(tmp_path, target):
+    root = fake_bundle(tmp_path / f"OSO-0.1.0-{target}", target)
+    version = LOCK["harness"]["plugin"]["version"]
+    assert oso_bundle.layout_problems(root, target, version) == []
+    (root / "data" / "dsh" / ".env").unlink()
+    (root / "launch.sh" if target == "win-x64" else root / "launch.cmd").write_text("x", encoding="utf-8")
+    found = oso_bundle.layout_problems(root, target, version)
+    assert "missing data/dsh/.env" in found
+    assert any("does not belong" in p for p in found)
+
+
+def test_each_target_ships_its_own_launcher_and_archive():
+    assert oso_bundle.TARGETS["win-x64"]["launchers"] == ("launch.cmd",)
+    assert oso_bundle.TARGETS["linux-x64"]["launchers"] == ("launch.sh",)
+    assert oso_bundle.TARGETS["darwin-arm64"]["launchers"] == ("launch.command",)
+    assert oso_bundle.TARGETS["darwin-x64"]["launchers"] == ("launch.command",)
+    assert oso_bundle.TARGETS["win-x64"]["archive"] == "zip"
+    assert {spec["archive"] for name, spec in oso_bundle.TARGETS.items() if name != "win-x64"} == {"tar.gz"}
+
+
+def test_the_bin_wrappers_are_relocatable():
+    posix = oso_bundle.POSIX_WRAPPER.format(name="os-optics", module="os_optics")
+    assert "unset PYTHONHOME PYTHONPATH" in posix
+    assert '"$root/runtime/python/bin/python3" -s -P -m os_optics "$@"' in posix
+    windows = oso_bundle.WINDOWS_WRAPPER.format(name="os-optics", module="os_optics")
+    assert '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m os_optics %*' in windows
+    assert 'set "PYTHONHOME="' in windows
+    assert oso_bundle.crlf(windows).count(b"\r\n") == windows.count("\n")
+    assert b"\r\r\n" not in oso_bundle.crlf(windows)
+    assert "/home" not in posix and "C:\\" not in windows
+
+
+def test_pip_launchers_get_the_relocatable_trampoline():
+    line = oso_bundle.PBS_TRAMPOLINE.format(python="python3.12")
+    assert line.startswith("#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/python3.12\"")
+
+
+def test_the_profile_is_made_relocatable(tmp_path):
+    root = tmp_path / "OSO"
+    profile = root / "data" / "dsh" / "profiles" / "web"
+    (profile / "node_modules" / ".pnpm").mkdir(parents=True)
+    (profile / ".plugin-manager" / "logs").mkdir(parents=True)
+    tarball = root / "plugins" / "dsh-plugin-os-optics-0.1.0.tgz"
+    tarball.parent.mkdir(parents=True)
+    tarball.write_bytes(b"x")
+    spec = f"file:{tarball.as_posix()}"
+    (profile / "package.json").write_text(json.dumps({"dependencies": {"@os-optics/dsh-plugin-os-optics": spec}}))
+    (profile / "pnpm-lock.yaml").write_text(f"        specifier: {spec}\n")
+    (profile / "node_modules" / ".modules.yaml").write_text(
+        '{\n  "nodeLinker": "hoisted",\n  "storeDir": "/build/pnpm-store/v10",\n  "virtualStoreDir": ".pnpm"\n}\n')
+    (profile / "node_modules" / ".pnpm-workspace-state-v1.json").write_text("{}")
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.relocatable_profile(profile, tarball)
+    deps = json.loads((profile / "package.json").read_text())["dependencies"]
+    assert deps["@os-optics/dsh-plugin-os-optics"] == "file:../../../../plugins/dsh-plugin-os-optics-0.1.0.tgz"
+    assert str(tmp_path) not in (profile / "pnpm-lock.yaml").read_text()
+    modules = (profile / "node_modules" / ".modules.yaml").read_text()
+    assert "storeDir" not in modules and json.loads(modules)["nodeLinker"] == "hoisted"
+    assert not (profile / "node_modules" / ".pnpm-workspace-state-v1.json").exists()
+    assert not (profile / ".plugin-manager" / "logs").exists()
+
+
+def sample_tree(root):
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(root / "bin" / "tool", 0o775)
+    (root / "data").mkdir()
+    (root / "data" / "a.txt").write_text("a", encoding="utf-8")
+    (root / "z.txt").write_text("z", encoding="utf-8")
+    if sys.platform != "win32":
+        os.symlink("tool", root / "bin" / "alias")
+    return root
+
+
+def test_tar_archives_are_reproducible(tmp_path):
+    root = sample_tree(tmp_path / "OSO-0.1.0-linux-x64")
+    first, second = tmp_path / "1.tar.gz", tmp_path / "2.tar.gz"
+    oso_bundle.write_tar_gz(root, first, 1_700_000_000)
+    os.utime(root / "z.txt", (1, 1))  # a different file time must not change the archive
+    oso_bundle.write_tar_gz(root, second, 1_700_000_000)
+    assert first.read_bytes() == second.read_bytes()
+    with tarfile.open(first) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    assert list(members) == sorted(members)
+    assert members["OSO-0.1.0-linux-x64/bin/tool"].mode == 0o755
+    assert members["OSO-0.1.0-linux-x64/z.txt"].mode == 0o644
+    assert {m.uid for m in members.values()} == {0} and {m.mtime for m in members.values()} == {1_700_000_000}
+    if sys.platform != "win32":
+        assert members["OSO-0.1.0-linux-x64/bin/alias"].issym()
+
+
+def test_zip_archives_are_reproducible(tmp_path):
+    root = tmp_path / "OSO-0.1.0-win-x64"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "os-optics.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    (root / "launch.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    first, second = tmp_path / "1.zip", tmp_path / "2.zip"
+    oso_bundle.write_zip(root, first, 1_700_000_000)
+    os.utime(root / "launch.cmd", (1, 1))
+    oso_bundle.write_zip(root, second, 1_700_000_000)
+    assert first.read_bytes() == second.read_bytes()
+    with zipfile.ZipFile(first) as zf:
+        names = zf.namelist()
+    assert names == sorted(names) and "OSO-0.1.0-win-x64/launch.cmd" in names
+
+
+def test_tree_digest_is_order_and_time_independent(tmp_path):
+    a = sample_tree(tmp_path / "a")
+    digest = oso_bundle.tree_digest(a)
+    os.utime(a / "z.txt", (5, 5))
+    assert oso_bundle.tree_digest(a) == digest
+    (a / "z.txt").write_text("changed", encoding="utf-8")
+    assert oso_bundle.tree_digest(a) != digest
+
+
+def test_pins_files_parse():
+    pins = oso_bundle.read_pins(REPO / "packaging" / "constraints.txt")
+    assert pins["os-optics"] == "0.16.0" and pins["os-optics-lens"] == "0.2.0"
+    lines = [line for line in (REPO / "packaging" / "constraints.txt").read_text().splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    assert len(pins) == len(lines), "every constraint is an exact == pin"
+    assert "os-optics-kit" not in pins

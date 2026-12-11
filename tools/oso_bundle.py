@@ -1,0 +1,1161 @@
+"""Build the standalone OS Optics distribution OSO-<version>-<target> (os-optics-agent#1, B2).
+
+    python tools/oso_bundle.py check-lock [--target T] [--strict] [--version V]
+    python tools/oso_bundle.py sources --out DIR [--kit-repo URL|PATH] [--harness-repo URL|PATH] [--dev]
+    python tools/oso_bundle.py build --target T [--sources DIR] [--out DIR] [--version V] [--dev]
+                                     [--catalog-file FILE | --no-catalog]
+    python tools/oso_bundle.py lock-refresh --build-info FILE [--write]
+    python tools/oso_bundle.py notes [--build-info FILE]...
+
+Every input is pinned in versions.lock.json (contract C9). The build stops before it writes anything when the lock
+disagrees with the repository (the app lockfile, the Python constraints, the requirements, the identity overlay, a
+--version) and aborts, without producing an archive, when a fetched or built input differs from its pinned SHA-256:
+the Node and Python archives, the git-built os-optics-kit wheel and workbench plugin, the harness composition, the
+installed skill and the catalog release. ``--dev`` allows pins that are still null (their computed values are
+recorded in build-info.json for ``lock-refresh``) and names the result OSO-<version>-dev-<target>; a release build
+(the default, used on tags) refuses any null pin.
+
+Build each target on its own platform (natively): node_modules and site-packages hold per-platform binaries and are
+never copied between platforms. Only the platform-independent sources (the kit wheel, the plugin tarball and the
+harness composition) may be prepared once with ``sources`` and shared.
+
+Standard library only; runs on Python 3.11+.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+LOCK_FILE = REPO / "versions.lock.json"
+PACKAGING = REPO / "packaging"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+HEX40 = re.compile(r"[0-9a-f]{40}")
+TARGETS = {
+    "win-x64": {"os": "win32", "machines": ("amd64", "x86_64"), "archive": "zip", "launchers": ("launch.cmd",)},
+    "linux-x64": {"os": "linux", "machines": ("x86_64",), "archive": "tar.gz", "launchers": ("launch.sh",)},
+    "darwin-arm64": {"os": "darwin", "machines": ("arm64",), "archive": "tar.gz", "launchers": ("launch.command",)},
+    "darwin-x64": {"os": "darwin", "machines": ("x86_64",), "archive": "tar.gz", "launchers": ("launch.command",)},
+}
+DEFERRED_TARGETS = {"linux-arm64": "Linux aarch64 / Kylin / UOS is deferred after v1 (E1, os-optics-harness#3)"}
+#: Windows MAX_PATH is 260; with a bundle root of at most 60 characters a relative path may use the rest.
+WINDOWS_MAX_RELATIVE = 260 - 60 - 2
+TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
+PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/{python}\" \"$0\" \"$@\"\n' '''\n"
+
+
+#: The distribution layout (issue #1): paths every bundle holds, relative to OSO-<version>-<target>/.
+LAYOUT_COMMON = (
+    "runtime/node", "runtime/python", "app/package.json", "app/package-lock.json", "app/node_modules",
+    "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
+    "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
+    "data/dsh/profiles/web/package.json", "data/agents/skills/optical-design/SKILL.md", "data/opensci/catalog",
+    "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS", "versions.lock.json",
+    "build-info.json",
+)
+
+
+def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
+    """Paths of the issue's layout that a bundle lacks (an empty list for a complete bundle)."""
+    windows = TARGETS[target]["os"] == "win32"
+    wanted = list(LAYOUT_COMMON) + list(TARGETS[target]["launchers"])
+    wanted += [f"bin/{name}{'.cmd' if windows else ''}" for name in TOOLS]
+    wanted += [f"plugins/dsh-plugin-os-optics-{plugin_version}.tgz"]
+    wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
+        ["runtime/node/bin/node", "runtime/python/bin/python3"]
+    problems = [f"missing {rel}" for rel in wanted if not (stage / rel).exists()]
+    others = sorted(set(TARGETS) - {target})
+    for name in ("launch.cmd", "launch.sh", "launch.command"):
+        if name not in TARGETS[target]["launchers"] and (stage / name).exists():
+            problems.append(f"{name} does not belong in a {target} bundle (other targets: {', '.join(others)})")
+    return problems
+
+
+class BuildError(Exception):
+    pass
+
+
+def log(message: str) -> None:
+    print(f"[oso-bundle] {message}", flush=True)
+
+
+# ------------------------------------------------------------------------------------------------- hashing
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def tree_listing(root: Path) -> list[tuple[str, str]]:
+    """(relative POSIX path, sha256 or 'link:<target>') of every file and symbolic link under ``root``, sorted."""
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+            path = Path(dirpath) / name
+            rel = path.relative_to(root).as_posix()
+            entries.append((rel, f"link:{os.readlink(path)}" if path.is_symlink() else sha256_file(path)))
+    return sorted(entries)
+
+
+def tree_digest(root: Path) -> str:
+    """SHA-256 of a directory: of the lines '<sha256>  <relative path>' of its files, sorted by path."""
+    text = "".join(f"{digest}  {rel}\n" for rel, digest in tree_listing(root))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------- the lock
+
+def load_lock(path: Path = LOCK_FILE) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_pins(path: Path) -> dict[str, str]:
+    """name==version lines of a requirements or constraints file (names normalised to lower case with dashes)."""
+    pins = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([^\s;#]+)", line)
+        if match:
+            pins[re.sub(r"[._]+", "-", match.group(1).lower())] = match.group(2)
+    return pins
+
+
+def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, strict: bool = True,
+               version: str | None = None) -> list[str]:
+    """Every disagreement between versions.lock.json and the repository (and, when ``strict``, every null pin)."""
+    problems: list[str] = []
+
+    def need(value, where: str, pattern: re.Pattern | None = HEX64) -> None:
+        if value is None:
+            if strict:
+                problems.append(f"{where} is not pinned (null); a release build needs it")
+        elif pattern is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+            problems.append(f"{where} is not a valid digest: {value!r}")
+
+    def same_file(rel: str | None, digest, where: str) -> None:
+        if not rel:
+            problems.append(f"{where}: no file named")
+            return
+        path = repo / rel
+        if not path.is_file():
+            problems.append(f"{where}: {rel} does not exist")
+        elif digest != sha256_file(path):
+            problems.append(f"{where}: {rel} has SHA-256 {sha256_file(path)}, the lock pins {digest}")
+
+    if lock.get("schema") != "os-optics-agent.versions-lock" or lock.get("schema_version") != 2:
+        problems.append("versions.lock.json: schema os-optics-agent.versions-lock version 2 expected")
+    product = lock.get("product", {})
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", str(product.get("version", ""))):
+        problems.append(f"product.version {product.get('version')!r} is not a version")
+    if version is not None and version.lstrip("v") != product.get("version"):
+        problems.append(f"the requested version {version} differs from product.version {product.get('version')}")
+    if sorted(product.get("targets", [])) != sorted(TARGETS):
+        problems.append(f"product.targets must be {sorted(TARGETS)}")
+    targets = [target] if target else list(TARGETS)
+    for name in targets:
+        if name not in TARGETS:
+            problems.append(f"unknown target {name}" + (f": {DEFERRED_TARGETS[name]}" if name in DEFERRED_TARGETS else ""))
+    targets = [t for t in targets if t in TARGETS]
+
+    # DSH: the app manifest and lockfile are the ones pinned, and both name the pinned runtime
+    dsh = lock.get("dsh", {})
+    same_file(dsh.get("manifest"), dsh.get("manifest_sha256"), "dsh.manifest_sha256")
+    same_file(dsh.get("lockfile"), dsh.get("lockfile_sha256"), "dsh.lockfile_sha256")
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        manifest = json.loads((repo / dsh["manifest"]).read_text(encoding="utf-8"))
+        if manifest.get("dependencies", {}).get(dsh.get("npm")) != dsh.get("version"):
+            problems.append(f"{dsh['manifest']} does not depend on {dsh.get('npm')}@{dsh.get('version')} exactly")
+        lockfile = json.loads((repo / dsh["lockfile"]).read_text(encoding="utf-8"))
+        locked = lockfile.get("packages", {}).get(f"node_modules/{dsh.get('npm')}", {}).get("version")
+        if locked != dsh.get("version"):
+            problems.append(f"{dsh['lockfile']} resolves {dsh.get('npm')} to {locked}, the lock pins {dsh.get('version')}")
+        if lockfile.get("packages", {}).get("", {}).get("dependencies") != manifest.get("dependencies"):
+            problems.append(f"{dsh['lockfile']} was not generated from {dsh['manifest']} (dependencies differ)")
+
+    node, python = lock.get("node", {}), lock.get("python", {})
+    if not re.fullmatch(r"24\.\d+\.\d+", str(node.get("version", ""))):
+        problems.append(f"node.version {node.get('version')!r} is not a Node 24 release")
+    if not re.fullmatch(r"3\.12\.\d+", str(python.get("version", ""))) or not python.get("pbs_release"):
+        problems.append("python.version (3.12.x) and python.pbs_release are required")
+    for name in targets:
+        need(node.get("sha256", {}).get(name), f"node.sha256.{name}")
+        need(python.get("sha256", {}).get(name), f"python.sha256.{name}")
+        if not node.get("archives", {}).get(name, "").startswith(f"node-v{node.get('version')}-"):
+            problems.append(f"node.archives.{name} does not name a node-v{node.get('version')} archive")
+        if not python.get("triples", {}).get(name):
+            problems.append(f"python.triples.{name} is missing")
+
+    # Python packages: the lock, the constraints file and the starter's requirements agree
+    wheels = lock.get("wheels", {})
+    same_file(wheels.get("constraints"), wheels.get("constraints_sha256"), "wheels.constraints_sha256")
+    with contextlib.suppress(OSError, KeyError):
+        constraints = read_pins(repo / wheels["constraints"])
+        for name in ("os-optics", "os-optics-lens"):
+            if constraints.get(name) != wheels.get(name):
+                problems.append(f"{wheels['constraints']} pins {name}=={constraints.get(name)}, the lock {wheels.get(name)}")
+        if "os-optics-kit" in constraints:
+            problems.append(f"{wheels['constraints']} must not pin os-optics-kit (builds.os-optics-kit does)")
+    requirements = repo / "workspace" / "requirements.txt"
+    if requirements.is_file():
+        for name, pinned in read_pins(requirements).items():
+            if wheels.get(name) != pinned:
+                problems.append(f"workspace/requirements.txt pins {name}=={pinned}, the lock {wheels.get(name)}")
+    engine = re.fullmatch(r"os-optics>=(\d+)\.(\d+),<(\d+)\.(\d+)", str(lock.get("engine_range", "")))
+    pinned_engine = tuple(int(x) for x in str(wheels.get("os-optics", "0.0")).split(".")[:2])
+    if not engine or not (tuple(map(int, engine.group(1, 2))) <= pinned_engine < tuple(map(int, engine.group(3, 4)))):
+        problems.append(f"os-optics {wheels.get('os-optics')} is outside engine_range {lock.get('engine_range')!r}")
+    kit = lock.get("builds", {}).get("os-optics-kit")
+    if kit is not None:
+        if kit.get("source") != "git" or not HEX40.fullmatch(str(kit.get("commit", ""))):
+            problems.append("builds.os-optics-kit needs source git and a 40-digit commit")
+        if not str(kit.get("version", "")).startswith(f"{wheels.get('os-optics-kit')}+"):
+            problems.append(f"builds.os-optics-kit.version {kit.get('version')!r} is not a local build of "
+                            f"os-optics-kit {wheels.get('os-optics-kit')}")
+        need(kit.get("sha256"), "builds.os-optics-kit.sha256")
+        same_file(kit.get("build_constraints"), kit.get("build_constraints_sha256"), "builds.os-optics-kit.build_constraints")
+
+    catalog = lock.get("catalog", {})
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.[1-9]\d*", str(catalog.get("release", ""))):
+        problems.append(f"catalog.release {catalog.get('release')!r} is not a catalog release label")
+    need(catalog.get("sha256"), "catalog.sha256")
+    if lock.get("tree_schema_version") != 1:
+        problems.append("tree_schema_version must be 1")
+
+    harness = lock.get("harness", {})
+    if harness.get("source") == "git" and not HEX40.fullmatch(str(harness.get("commit", ""))):
+        problems.append("harness.commit must be a 40-digit commit")
+    need(harness.get("plugin_sha256"), "harness.plugin_sha256")
+    need(harness.get("templates_sha256"), "harness.templates_sha256")
+    for name in targets:
+        if name.startswith("linux") and name != "linux-x64":
+            need(harness.get("runtime_overlay", {}).get(name), f"harness.runtime_overlay.{name}")
+
+    skill = lock.get("skill", {})
+    if skill.get("name") != "optical-design":
+        problems.append("skill.name must be optical-design")
+    need(skill.get("history_sha256"), "skill.history_sha256")
+
+    identity = lock.get("identity", {})
+    same_file(identity.get("overlay"), identity.get("overlay_sha256"), "identity.overlay_sha256")
+    same_file(identity.get("patch"), identity.get("patch_sha256"), "identity.patch_sha256")
+    with contextlib.suppress(OSError, KeyError, ValueError):
+        overlay = json.loads((repo / identity["overlay"]).read_text(encoding="utf-8"))
+        if overlay.get("dsh_version") != dsh.get("version"):
+            problems.append(f"{identity['overlay']} is for dsh {overlay.get('dsh_version')}, the lock pins {dsh.get('version')}")
+    for rel in ("packaging/launcher/oso_launcher.py", "packaging/launcher/launch.sh", "packaging/launcher/launch.cmd"):
+        if not (repo / rel).is_file():
+            problems.append(f"{rel} is missing")
+    return problems
+
+
+def unpinned(lock: dict, target: str) -> list[str]:
+    """The pins a --dev build may leave null."""
+    return [p.split(" is not pinned")[0] for p in check_lock(lock, target=target, strict=True)
+            if "is not pinned" in p]
+
+
+# ------------------------------------------------------------------------------------------------- host and fetch
+
+def host_target() -> str | None:
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        return "win-x64" if machine in ("amd64", "x86_64") else None
+    if sys.platform == "darwin":
+        return "darwin-arm64" if machine == "arm64" else "darwin-x64" if machine == "x86_64" else None
+    if sys.platform.startswith("linux"):
+        return {"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(machine)
+    return None
+
+
+def glibc_version() -> tuple[int, int] | None:
+    libc, ver = platform.libc_ver()
+    if libc != "glibc" or not ver:
+        return None
+    major, minor = (ver.split(".") + ["0"])[:2]
+    return int(major), int(minor)
+
+
+def run(argv: list, *, env: dict | None = None, cwd: Path | None = None, capture: bool = False,
+        timeout: float = 3600) -> subprocess.CompletedProcess:
+    shown = " ".join(str(a) for a in argv)
+    log(f"$ {shown[:400]}")
+    proc = subprocess.run([str(a) for a in argv], env=env, cwd=str(cwd) if cwd else None, timeout=timeout,
+                          capture_output=capture, text=capture, encoding="utf-8" if capture else None,
+                          errors="replace" if capture else None)
+    if proc.returncode != 0:
+        detail = (proc.stdout or "")[-3000:] + (proc.stderr or "")[-3000:] if capture else ""
+        raise BuildError(f"command failed ({proc.returncode}): {shown[:400]}\n{detail}")
+    return proc
+
+
+def fetch(url: str, sha256: str | None, dest_dir: Path, name: str) -> Path:
+    """Download ``url`` into the cache (once) and verify its pinned SHA-256."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    path = dest_dir / name
+    if not path.is_file():
+        log(f"download {url}")
+        tmp = path.with_name(path.name + ".part")
+        with urllib.request.urlopen(url, timeout=600) as response, open(tmp, "wb") as out:  # noqa: S310
+            shutil.copyfileobj(response, out)
+        os.replace(tmp, path)
+    actual = sha256_file(path)
+    if sha256 is None:
+        raise BuildError(f"{name} has no pinned SHA-256 in versions.lock.json")
+    if actual != sha256:
+        path.unlink()
+        raise BuildError(f"{name}: SHA-256 {actual} differs from the pinned {sha256}; download removed")
+    return path
+
+
+def extract_single_root(archive: Path, dest: Path) -> None:
+    """Extract an archive with one top folder so that the folder's contents become ``dest``."""
+    tmp = Path(tempfile.mkdtemp(dir=dest.parent, prefix=".extract-"))
+    try:
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                for info in zf.infolist():
+                    target = (tmp / info.filename).resolve()
+                    if not str(target).startswith(str(tmp.resolve())):
+                        raise BuildError(f"{archive.name}: unsafe member {info.filename}")
+                zf.extractall(tmp)
+        else:
+            with tarfile.open(archive) as tf:
+                tf.extractall(tmp, filter="data")
+        tops = list(tmp.iterdir())
+        if len(tops) != 1 or not tops[0].is_dir():
+            raise BuildError(f"{archive.name}: expected one top folder, found {[t.name for t in tops]}")
+        if dest.exists():
+            shutil.rmtree(dest)
+        tops[0].rename(dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
+    """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``, LF line endings."""
+    mirror = cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", repo_url.rstrip("/").rsplit("/", 1)[-1]).strip("-")
+    if not (mirror / "HEAD").is_file():
+        mirror.mkdir(parents=True, exist_ok=True)
+        run(["git", "init", "-q", "--bare", mirror])
+    have = subprocess.run(["git", "-C", str(mirror), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+    if have.returncode != 0:
+        fetched = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", "--depth", "1", repo_url, commit])
+        if fetched.returncode != 0:
+            run(["git", "-C", mirror, "fetch", "-q", repo_url, commit])
+    dest.mkdir(parents=True, exist_ok=True)
+    data = subprocess.run(["git", "-C", str(mirror), "-c", "core.autocrlf=false", "archive", "--format=tar", commit],
+                          capture_output=True, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+        tf.extractall(dest, filter="data")
+
+
+# ------------------------------------------------------------------------------------------------- runtimes
+
+class Runtimes:
+    """The pinned Node and Python of one target, extracted into ``base`` (runtime/node, runtime/python)."""
+
+    def __init__(self, lock: dict, target: str, base: Path, cache: Path) -> None:
+        self.lock, self.target, self.base, self.cache = lock, target, base, cache
+        self.windows = TARGETS[target]["os"] == "win32"
+
+    def install(self) -> None:
+        node = self.lock["node"]
+        archive = node["archives"][self.target]
+        path = fetch(node["url"].format(version=node["version"], archive=archive), node["sha256"][self.target],
+                     self.cache / "downloads", archive)
+        (self.base).mkdir(parents=True, exist_ok=True)
+        extract_single_root(path, self.base / "node")
+        py = self.lock["python"]
+        name = f"cpython-{py['version']}+{py['pbs_release']}-{py['triples'][self.target]}-install_only.tar.gz"
+        url = py["url"].format(release=py["pbs_release"], version=py["version"], triple=py["triples"][self.target])
+        path = fetch(url, py["sha256"][self.target], self.cache / "downloads", name)
+        extract_single_root(path, self.base / "python")
+
+    @property
+    def node(self) -> Path:
+        return self.base / "node" / ("node.exe" if self.windows else "bin/node")
+
+    @property
+    def npm_cli(self) -> Path:
+        lib = self.base / "node" / ("node_modules" if self.windows else "lib/node_modules")
+        return lib / "npm" / "bin" / "npm-cli.js"
+
+    @property
+    def python(self) -> Path:
+        return self.base / "python" / ("python.exe" if self.windows else "bin/python3")
+
+    def node_env(self, extra: dict | None = None) -> dict:
+        env = clean_env()
+        env["PATH"] = os.pathsep.join([str(self.node.parent), env.get("PATH", "")])
+        env.update({"npm_config_cache": str(self.cache / "npm"), "npm_config_update_notifier": "false",
+                    "npm_config_fund": "false", "npm_config_audit": "false"})
+        env.update(extra or {})
+        return env
+
+    def npm(self, args: list, cwd: Path, env: dict | None = None, capture: bool = False):
+        env = env or self.node_env()
+        env["npm_execpath"] = str(self.npm_cli)
+        return run([self.node, self.npm_cli, *args], cwd=cwd, env=env, capture=capture)
+
+
+def clean_env() -> dict:
+    """The build's child environment: the caller's, without variables that could redirect the bundled runtimes."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in (
+        "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH",
+        "PIP_REQUIRE_VIRTUALENV", "PIP_USER", "PIP_TARGET", "PIP_PREFIX", "SOURCE_DATE_EPOCH")}
+    env.update({"PYTHONNOUSERSITE": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CONFIG_FILE": os.devnull,
+                "PYTHONUTF8": "1"})
+    return env
+
+
+# ------------------------------------------------------------------------------------------------- sources
+
+def build_sources(lock: dict, out: Path, cache: Path, *, kit_repo: str | None, harness_repo: str | None,
+                  dev: bool) -> dict:
+    """The platform-independent inputs: the os-optics-kit wheel and the workbench plugin built from their pinned
+    commits, and the harness composition. Verified against the lock (null pins only with ``dev``)."""
+    out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="oso-sources-", dir=cache))
+    record: dict = {"schema": "os-optics-agent.bundle-sources", "schema_version": 1}
+    try:
+        host = host_target()
+        if host not in TARGETS:
+            raise BuildError(f"this host ({sys.platform} {platform.machine()}) cannot build the sources")
+        runtimes = Runtimes(lock, host, work / "runtime", cache)
+        runtimes.install()
+
+        kit = lock.get("builds", {}).get("os-optics-kit")
+        (out / "wheels").mkdir(exist_ok=True)
+        if kit is None:  # a published os-optics-kit: nothing to build, pip takes it from PyPI
+            record["kit"] = None
+        else:
+            record["kit"] = build_kit_wheel(lock, kit, runtimes, work, out / "wheels", cache, kit_repo, dev)
+
+        harness = lock["harness"]
+        hsrc = work / "harness"
+        git_export(harness_repo or harness["repo"], harness["commit"], hsrc, cache)
+        plugin_dir = hsrc / harness["plugin"]["package_dir"]
+        runtimes.npm(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], plugin_dir)
+        runtimes.npm(["run", "build"], plugin_dir)
+        packed = runtimes.npm(["run", "--silent", "pack:plugin"], plugin_dir, capture=True)
+        tarball = Path(packed.stdout.strip().splitlines()[-1])
+        if tarball.name != harness["plugin"]["tarball"]:
+            raise BuildError(f"the harness plugin packed as {tarball.name}, the lock names {harness['plugin']['tarball']}")
+        record["harness"] = {"commit": harness["commit"], "plugin_tarball": tarball.name,
+                             "plugin_sha256": sha256_file(tarball),
+                             "templates_sha256": tree_digest(hsrc / harness["templates"])}
+        verify("harness.plugin_sha256", harness.get("plugin_sha256"), record["harness"]["plugin_sha256"], dev)
+        verify("harness.templates_sha256", harness.get("templates_sha256"), record["harness"]["templates_sha256"], dev)
+        (out / "plugins").mkdir(exist_ok=True)
+        shutil.copy2(tarball, out / "plugins" / tarball.name)
+        if (out / "composition").exists():
+            shutil.rmtree(out / "composition")
+        shutil.copytree(hsrc / harness["templates"], out / "composition")
+        (out / "sources.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        return record
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def build_kit_wheel(lock: dict, kit: dict, runtimes: "Runtimes", work: Path, dest: Path, cache: Path,
+                    kit_repo: str | None, dev: bool) -> dict:
+    """Build the os-optics-kit wheel from its pinned commit, with a local version naming the commit."""
+    src = work / "kit"
+    git_export(kit_repo or kit["repo"], kit["commit"], src, cache)
+    version_file = src / kit["version_file"]
+    text = version_file.read_text(encoding="utf-8")
+    base = lock["wheels"]["os-optics-kit"]
+    if f'__version__ = "{base}"' not in text:
+        raise BuildError(f"{kit['version_file']} at {kit['commit'][:12]} is not version {base}")
+    version_file.write_text(text.replace(f'__version__ = "{base}"', f'__version__ = "{kit["version"]}"'),
+                            encoding="utf-8")
+    venv = work / "build-venv"
+    run([runtimes.python, "-I", "-m", "venv", venv])
+    vpy = venv / ("Scripts/python.exe" if runtimes.windows else "bin/python")
+    env = clean_env()
+    run([vpy, "-m", "pip", "install", "-q", "--only-binary=:all:", "-r", REPO / kit["build_constraints"]], env=env)
+    wheel_dir = work / "kit-wheel"
+    run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=env)
+    wheel = next(wheel_dir.glob("*.whl"))
+    if wheel.name != kit["wheel"]:
+        raise BuildError(f"the kit build produced {wheel.name}, the lock names {kit['wheel']}")
+    record = {"commit": kit["commit"], "wheel": wheel.name, "sha256": sha256_file(wheel)}
+    verify("builds.os-optics-kit.sha256", kit.get("sha256"), record["sha256"], dev)
+    shutil.copy2(wheel, dest / wheel.name)
+    return record
+
+
+def verify(name: str, pinned: str | None, actual: str, dev: bool) -> None:
+    if pinned is None:
+        if not dev:
+            raise BuildError(f"{name} is not pinned; computed {actual}")
+        log(f"UNPINNED {name}: computed {actual} (dev build)")
+    elif pinned != actual:
+        raise BuildError(f"{name}: computed {actual}, the lock pins {pinned}")
+
+
+def load_sources(path: Path, lock: dict, dev: bool) -> dict:
+    record = json.loads((path / "sources.json").read_text(encoding="utf-8"))
+    kit, harness = lock.get("builds", {}).get("os-optics-kit"), lock["harness"]
+    if (kit or {}).get("commit") != (record["kit"] or {}).get("commit") or record["harness"]["commit"] != harness["commit"]:
+        raise BuildError(f"{path} was prepared from other commits than the lock names")
+    if kit is not None:
+        verify("builds.os-optics-kit.sha256", kit.get("sha256"),
+               sha256_file(path / "wheels" / record["kit"]["wheel"]), dev)
+    verify("harness.plugin_sha256", harness.get("plugin_sha256"),
+           sha256_file(path / "plugins" / record["harness"]["plugin_tarball"]), dev)
+    verify("harness.templates_sha256", harness.get("templates_sha256"), tree_digest(path / "composition"), dev)
+    return record
+
+
+# ------------------------------------------------------------------------------------------------- the bundle
+
+POSIX_WRAPPER = """#!/bin/sh
+# OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
+# folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings) unless they are set.
+unset PYTHONHOME PYTHONPATH
+self=$(realpath -- "$0" 2>/dev/null || printf '%s' "$0")
+root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd -P)
+data=${{OS_OPTICS_DATA:-$root/data}}
+export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
+export OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-0}}"
+export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
+exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"
+"""
+WINDOWS_WRAPPER = """@echo off
+rem OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
+rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings) unless they are set.
+setlocal
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "OSO_BIN_ROOT=%~dp0.."
+set "OSO_BIN_DATA=%OS_OPTICS_DATA%"
+if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
+if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
+if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+if not defined MPLBACKEND set "MPLBACKEND=Agg"
+if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
+set "PYTHONNOUSERSITE=1"
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*
+exit /b %ERRORLEVEL%
+"""
+DOTENV = """# OS Optics runtime environment file ($DSH_HOME/.env of the private runtime).
+# Prefer Settings -> Models in the OS Optics workbench to add a provider, an API key or a LAN endpoint.
+# Provider API keys for the headless profile may be set here, one NAME=value per line.
+# DSH_* variables are not read from this file; the OS Optics launcher sets them.
+"""
+LAN_HOSTS = """# LAN model hosts that must bypass an HTTP(S) proxy, one per line (for example 10.0.0.12 or gpu-node-1).
+# The launchers add them, with 127.0.0.1 and localhost, to NO_PROXY for OS Optics only. Private addresses and
+# non-public names of custom endpoints set in Settings -> Models are added automatically.
+"""
+
+
+def crlf(text: str) -> bytes:
+    return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+
+class BundleBuilder:
+    def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str) -> None:
+        self.lock, self.target, self.out, self.cache, self.dev = lock, target, out, cache, dev
+        self.version = version
+        self.spec = TARGETS[target]
+        self.windows = self.spec["os"] == "win32"
+        self.name = f"OSO-{version}{'-dev' if dev else ''}-{target}"
+        self.stage = out / self.name
+        self.runtimes = Runtimes(lock, target, self.stage / "runtime", cache)
+        self.computed: dict = {}
+        self.work = Path(tempfile.mkdtemp(prefix="oso-build-", dir=cache))
+
+    # -- steps
+
+    def build(self, sources: Path | None, *, catalog_file: Path | None, no_catalog: bool,
+              kit_repo: str | None, harness_repo: str | None) -> Path:
+        try:
+            if self.stage.exists():
+                shutil.rmtree(self.stage)
+            self.stage.mkdir(parents=True)
+            if sources is None:
+                sources = self.work / "sources"
+                build_sources(self.lock, sources, self.cache, kit_repo=kit_repo, harness_repo=harness_repo,
+                              dev=self.dev)
+            self.sources = load_sources(sources, self.lock, self.dev)
+            self.sources_dir = sources
+            self.runtimes.install()
+            self.python_packages()
+            self.wrappers()
+            self.catalog(catalog_file, no_catalog)
+            self.skill()
+            self.node_app()
+            self.plugin()
+            self.composition_and_launchers()
+            self.workspace_and_data()
+            if self.spec["os"] == "darwin":
+                self.macos_signing()
+            self.check_paths()
+            self.write_records()
+            problems = layout_problems(self.stage, self.target, self.lock["harness"]["plugin"]["version"])
+            if problems:
+                raise BuildError("the bundle does not have the distribution layout: " + "; ".join(problems))
+            return self.archive()
+        finally:
+            shutil.rmtree(self.work, ignore_errors=True)
+
+    def py(self, args: list, *, env: dict | None = None, capture: bool = False):
+        return run([self.runtimes.python, "-I", *args], env=env or clean_env(), capture=capture)
+
+    def python_packages(self) -> None:
+        wheels = self.stage / "wheels"
+        wheels.mkdir()
+        kit = self.lock.get("builds", {}).get("os-optics-kit") or {"version": self.lock["wheels"]["os-optics-kit"]}
+        extras = ",".join(self.lock["wheels"].get("kit_extras", []))
+        reqs = [f"os-optics=={self.lock['wheels']['os-optics']}", f"os-optics-lens=={self.lock['wheels']['os-optics-lens']}",
+                f"os-optics-kit[{extras}]=={kit['version']}" if extras else f"os-optics-kit=={kit['version']}"]
+        constraints = REPO / self.lock["wheels"]["constraints"]
+        find = self.sources_dir / "wheels"
+        self.py(["-m", "pip", "download", "-q", "--only-binary=:all:", "--dest", wheels, "--find-links", find,
+                 "-c", constraints, *reqs])
+        self.py(["-m", "pip", "install", "-q", "--no-index", "--find-links", wheels, "--no-compile",
+                 "--no-warn-script-location", "-c", constraints, *reqs])
+        out = self.py(["-c", "import json,importlib.metadata as m;print(json.dumps({d.metadata['Name'].lower()"
+                             ".replace('_','-'):d.version for d in m.distributions()}))"], capture=True)
+        installed = json.loads(out.stdout.strip().splitlines()[-1])
+        wanted = read_pins(constraints) | {"os-optics-kit": kit["version"]}
+        wrong = {n: (installed.get(n), v) for n, v in wanted.items() if n in installed and installed[n] != v}
+        missing = [n for n in ("os-optics", "os-optics-kit", "os-optics-lens") if n not in installed]
+        unconstrained = sorted(set(installed) - set(wanted) - {"pip", "setuptools", "wheel"})
+        if wrong or missing or unconstrained:
+            raise BuildError(f"installed Python packages differ from the pins: {wrong}; missing {missing}; "
+                             f"not in {self.lock['wheels']['constraints']}: {unconstrained}")
+        self.computed["python_packages"] = dict(sorted(installed.items()))
+        self.computed["wheels"] = {p.name: sha256_file(p) for p in sorted(wheels.iterdir())}
+        self.relocatable_scripts()
+
+    def relocatable_scripts(self) -> None:
+        """pip writes absolute interpreter paths into console scripts; make them relative (POSIX) or drop them
+        (Windows .exe launchers) - bin/ holds the supported wrappers."""
+        python_dir = self.stage / "runtime" / "python"
+        if self.windows:
+            for exe in (python_dir / "Scripts").glob("*.exe"):
+                if not exe.name.lower().startswith("pip"):
+                    exe.unlink()
+            return
+        absolute = str(python_dir)
+        version = ".".join(self.lock["python"]["version"].split(".")[:2])
+        for script in (python_dir / "bin").iterdir():
+            if script.is_symlink() or not script.is_file():
+                continue
+            head = script.read_bytes()[:512]
+            if head.startswith(b"#!") and absolute.encode() in head.split(b"\n", 1)[0]:
+                body = script.read_bytes().split(b"\n", 1)[1]
+                script.write_bytes(PBS_TRAMPOLINE.format(python=f"python{version}").encode() + body)
+
+    def wrappers(self) -> None:
+        bin_dir = self.stage / "bin"
+        bin_dir.mkdir()
+        for name, module in TOOLS.items():
+            if self.windows:
+                (bin_dir / f"{name}.cmd").write_bytes(crlf(WINDOWS_WRAPPER.format(name=name, module=module)))
+            else:
+                path = bin_dir / name
+                path.write_text(POSIX_WRAPPER.format(name=name, module=module), encoding="utf-8", newline="\n")
+                path.chmod(0o755)
+
+    def tool_env(self) -> dict:
+        env = clean_env()
+        data = self.stage / "data"
+        env.update({"OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"), "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
+                    "MPLBACKEND": "Agg", "MPLCONFIGDIR": str(self.work / "mpl"),
+                    "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(self.work / "home")})
+        (self.work / "home").mkdir(exist_ok=True)
+        return env
+
+    def tool(self, name: str, args: list, capture: bool = False):
+        return run([self.runtimes.python, "-s", "-P", "-m", TOOLS[name], *args], env=self.tool_env(),
+                   capture=capture)
+
+    def catalog(self, catalog_file: Path | None, no_catalog: bool) -> None:
+        store = self.stage / "data" / "opensci" / "catalog"
+        store.mkdir(parents=True)
+        release = self.lock["catalog"]["release"]
+        if no_catalog:
+            if not self.dev:
+                raise BuildError("--no-catalog is for dev builds only")
+            log("catalog SKIPPED (dev build): the bundle has no pre-synced catalog")
+            self.computed["catalog_sha256"] = None
+            return
+        if catalog_file is not None:
+            self.tool("os-optics", ["catalog", "import", catalog_file])
+        else:
+            self.tool("os-optics", ["catalog", "sync", "--release", release])
+        released = store / "releases" / f"{release}.json"
+        if not released.is_file():
+            raise BuildError(f"the catalog store has no release {release}")
+        self.computed["catalog_sha256"] = sha256_file(released)
+        verify("catalog.sha256", self.lock["catalog"].get("sha256"), self.computed["catalog_sha256"], self.dev)
+        self.tool("os-optics", ["catalog", "use", release])
+        self.tool("os-optics", ["catalog", "verify"])
+
+    def skill(self) -> None:
+        dest = self.stage / "data" / "agents" / "skills"
+        self.tool("os-optics-kit", ["skills", "install", "--dest", dest], capture=True)
+        skill_dir = dest / self.lock["skill"]["name"]
+        if not (skill_dir / "SKILL.md").is_file():
+            raise BuildError(f"skills install wrote no {self.lock['skill']['name']}/SKILL.md")
+        self.computed["skill_history_sha256"] = tree_digest(skill_dir)
+        verify("skill.history_sha256", self.lock["skill"].get("history_sha256"),
+               self.computed["skill_history_sha256"], self.dev)
+
+    def node_app(self) -> None:
+        app = self.stage / "app"
+        app.mkdir()
+        dsh = self.lock["dsh"]
+        shutil.copy2(REPO / dsh["manifest"], app / "package.json")
+        shutil.copy2(REPO / dsh["lockfile"], app / "package-lock.json")
+        self.runtimes.npm(["ci", "--omit=dev", "--no-audit", "--no-fund"], app)
+        bin_js = app / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+        env = self.runtimes.node_env({"DSH_HOME": str(self.work / "probe-dsh-home"), "HOME": str(self.work / "home"),
+                                      "DSH_TELEMETRY_DISABLED": "1"})
+        out = run([self.runtimes.node, bin_js, "--version"], env=env, capture=True).stdout.strip()
+        if out != dsh["version"]:
+            raise BuildError(f"dsh --version is {out!r}, the lock pins {dsh['version']}")
+        self.computed["node_version"] = run([self.runtimes.node, "-v"], capture=True).stdout.strip()
+        self.identity_overlay(app)
+
+    def identity_overlay(self, app: Path) -> None:
+        overlay = json.loads((REPO / self.lock["identity"]["overlay"]).read_text(encoding="utf-8"))
+        for edit in overlay["edits"]:
+            path = app / edit["file"]
+            if sha256_file(path) != edit["sha256_before"]:
+                raise BuildError(f"identity overlay: {edit['file']} is not the file the overlay was written for")
+            text = path.read_text(encoding="utf-8")
+            for old, new in edit["replace"]:
+                if text.count(old) != 1:
+                    raise BuildError(f"identity overlay: {old!r} occurs {text.count(old)} times in {edit['file']}")
+                text = text.replace(old, new)
+            path.write_text(text, encoding="utf-8", newline="")
+        icon_source = overlay.get("icons", {}).get("source", "")
+        if icon_source.startswith("plugin:"):
+            tarball = self.sources_dir / "plugins" / self.sources["harness"]["plugin_tarball"]
+            with tarfile.open(tarball) as tf:
+                icon = tf.extractfile(f"package/{icon_source.split(':', 1)[1]}").read()
+            for rel in overlay["icons"]["replace"]:
+                (app / rel).write_bytes(icon)
+
+    def plugin(self) -> None:
+        harness = self.lock["harness"]
+        plugins = self.stage / "plugins"
+        plugins.mkdir()
+        name = f"dsh-plugin-os-optics-{harness['plugin']['version']}.tgz"
+        shutil.copy2(self.sources_dir / "plugins" / self.sources["harness"]["plugin_tarball"], plugins / name)
+        data = self.stage / "data"
+        app_bin = self.stage / "app" / "node_modules" / ".bin"
+        tmp = self.work / "plugin-add"
+        env = self.runtimes.node_env({
+            "DSH_HOME": str(data / "dsh"), "DSH_AGENTS_HOME": str(data / "agents"), "HOME": str(tmp / "home"),
+            "TMPDIR": str(tmp / "tmp"), "TEMP": str(tmp / "tmp"), "TMP": str(tmp / "tmp"),
+            "DSH_TELEMETRY_DISABLED": "1", "npm_config_store_dir": str(tmp / "pnpm-store"),
+            "XDG_DATA_HOME": str(tmp / "xdg/data"), "XDG_CACHE_HOME": str(tmp / "xdg/cache"),
+            "XDG_CONFIG_HOME": str(tmp / "xdg/config"), "XDG_STATE_HOME": str(tmp / "xdg/state"),
+            "LOCALAPPDATA": str(tmp / "localappdata")})
+        env["PATH"] = os.pathsep.join([str(self.runtimes.node.parent), str(app_bin), env["PATH"]])
+        for sub in ("home", "tmp", "localappdata"):
+            (tmp / sub).mkdir(parents=True, exist_ok=True)
+        bin_js = self.stage / "app" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+        run([self.runtimes.node, bin_js, "plugin", "--profile", harness["profile"], "add", plugins / name], env=env,
+            cwd=tmp)
+        profile_dir = data / "dsh" / "profiles" / harness["profile"]
+        profile = json.loads((profile_dir / "package.json").read_text("utf-8"))
+        if harness["plugin"]["npm"] not in profile.get("dsh", {}).get("profile", {}).get("bundles", []):
+            raise BuildError(f"the plugin was not registered in the {harness['profile']} profile")
+        self.relocatable_profile(profile_dir, plugins / name)
+
+    def relocatable_profile(self, profile_dir: Path, tarball: Path) -> None:
+        """pnpm records the plugin tarball by absolute path: make it relative to the profile (the tarball stays at
+        plugins/ of the bundle), and drop the build machine's pnpm state and logs."""
+        relative = os.path.relpath(tarball, profile_dir).replace(os.sep, "/")
+        absolute = [str(tarball), tarball.as_posix()]
+        for rel in ("package.json", "pnpm-lock.yaml", "node_modules/.pnpm/lock.yaml"):
+            path = profile_dir / rel
+            if path.is_file():
+                text = path.read_text(encoding="utf-8")
+                for form in absolute:
+                    text = text.replace(f"file:{form}", f"file:{relative}")
+                path.write_text(text, encoding="utf-8", newline="")
+        for rel in ("node_modules/.pnpm-workspace-state-v1.json", ".plugin-manager/logs"):
+            path = profile_dir / rel
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+        modules = profile_dir / "node_modules" / ".modules.yaml"
+        if modules.is_file():  # the store of the build machine; pnpm uses the runtime's own store from now on
+            text = re.sub(r'(?m)^  "storeDir": "[^"]*",\n', "", modules.read_text(encoding="utf-8"))
+            text = re.sub(r"(?m)^storeDir: .*\n", "", text)
+            modules.write_text(text, encoding="utf-8", newline="")
+
+    def composition_and_launchers(self) -> None:
+        composition = self.stage / "app" / "composition"
+        shutil.copytree(self.sources_dir / "composition", composition)
+        shutil.copy2(REPO / self.lock["identity"]["patch"], composition / "os-optics-identity.patch.yml")
+        launcher = self.stage / "app" / "launcher"
+        launcher.mkdir(parents=True)
+        shutil.copy2(PACKAGING / "launcher" / "oso_launcher.py", launcher / "oso_launcher.py")
+        for name in self.spec["launchers"]:
+            if name == "launch.cmd":
+                (self.stage / name).write_bytes(crlf((PACKAGING / "launcher" / "launch.cmd").read_text("utf-8")))
+            else:
+                path = self.stage / name
+                shutil.copy2(PACKAGING / "launcher" / "launch.sh", path)
+                path.chmod(0o755)
+
+    def workspace_and_data(self) -> None:
+        shutil.copytree(REPO / "workspace", self.stage / "workspace",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "runs"))
+        data = self.stage / "data"
+        (data / "dsh").mkdir(parents=True, exist_ok=True)
+        (data / "dsh" / ".env").write_text(DOTENV, encoding="utf-8")
+        (data / "mpl").mkdir(exist_ok=True)
+        (data / "oso").mkdir(exist_ok=True)
+        (data / "oso" / "lan-model-hosts.txt").write_text(LAN_HOSTS, encoding="utf-8")
+        shutil.copy2(LOCK_FILE, self.stage / "versions.lock.json")
+        self.remove_pycache()
+
+    def remove_pycache(self) -> None:
+        for cache_dir in list(self.stage.rglob("__pycache__")):
+            if "node_modules" not in cache_dir.parts:
+                shutil.rmtree(cache_dir, ignore_errors=True)
+
+    def macos_signing(self) -> None:
+        """Clear quarantine and ad-hoc sign every Mach-O whose signature does not verify (edited or unsigned)."""
+        run(["xattr", "-cr", self.stage])
+        signed = []
+        for path in self.stage.rglob("*"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            with open(path, "rb") as handle:
+                magic = handle.read(4)
+            if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xce\xfa\xed\xfe"):
+                continue
+            if subprocess.run(["codesign", "--verify", str(path)], capture_output=True).returncode != 0:
+                run(["codesign", "--force", "--sign", "-", path], capture=True)
+                signed.append(path.relative_to(self.stage).as_posix())
+        self.computed["adhoc_signed"] = signed
+
+    def check_paths(self) -> None:
+        longest = max((len(p.relative_to(self.stage).as_posix()) for p in self.stage.rglob("*")), default=0)
+        self.computed["max_relative_path"] = longest
+        if self.windows and longest > WINDOWS_MAX_RELATIVE:
+            raise BuildError(f"a path inside the bundle is {longest} characters; with a 60-character root it would "
+                             f"exceed Windows MAX_PATH (limit {WINDOWS_MAX_RELATIVE})")
+
+    def build_path_leaks(self) -> list[str]:
+        """Files of the runtime data and the Python environment that still name the build folder."""
+        needles = [str(self.stage).encode(), str(self.cache).encode()]
+        leaks = []
+        for top in ("data", "bin", "app/composition", "app/launcher", "runtime/python/bin", "runtime/python/Scripts"):
+            base = self.stage / top
+            if not base.exists():
+                continue
+            for path in base.rglob("*"):
+                if path.is_file() and not path.is_symlink() and path.stat().st_size < 8 << 20:
+                    blob = path.read_bytes()
+                    if any(n in blob for n in needles):
+                        leaks.append(path.relative_to(self.stage).as_posix())
+        return sorted(leaks)
+
+    def write_records(self) -> None:
+        self.computed["build_path_leaks"] = self.build_path_leaks()
+        if self.computed["build_path_leaks"]:
+            log(f"WARNING: files still name the build folder: {self.computed['build_path_leaks'][:10]}")
+        info = {
+            "schema": "os-optics-agent.build-info", "schema_version": 1,
+            "product": "OS Optics", "name": self.name, "version": self.version, "target": self.target,
+            "release_grade": not self.dev, "unpinned": unpinned(self.lock, self.target) if self.dev else [],
+            "lock_sha256": sha256_file(LOCK_FILE), "agent_commit": git_head(),
+            "host": {"platform": sys.platform, "machine": platform.machine(),
+                     "glibc": ".".join(map(str, glibc_version())) if glibc_version() else None},
+            "sources": self.sources, "computed": self.computed,
+        }
+        (self.stage / "build-info.json").write_text(json.dumps(info, indent=1, sort_keys=True) + "\n", "utf-8")
+        lines = [f"{digest}  {rel}\n" for rel, digest in tree_listing(self.stage)
+                 if not digest.startswith("link:") and rel != "SHA256SUMS"]
+        (self.stage / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
+        self.info = info
+
+    def archive(self) -> Path:
+        epoch = source_date_epoch()
+        if self.spec["archive"] == "zip":
+            path = self.out / f"{self.name}.zip"
+            write_zip(self.stage, path, epoch)
+        else:
+            path = self.out / f"{self.name}.tar.gz"
+            write_tar_gz(self.stage, path, epoch)
+        digest = sha256_file(path)
+        (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+        (self.out / f"{self.name}.build-info.json").write_text(json.dumps(self.info, indent=1, sort_keys=True) + "\n",
+                                                                 encoding="utf-8")
+        log(f"wrote {path} ({path.stat().st_size / 1e6:.0f} MB, sha256 {digest})")
+        return path
+
+
+def git_head() -> str | None:
+    out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return out.stdout.strip() or None
+
+
+def source_date_epoch() -> int:
+    if os.environ.get("SOURCE_DATE_EPOCH"):
+        return int(os.environ["SOURCE_DATE_EPOCH"])
+    out = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%ct"], capture_output=True, text=True)
+    return int(out.stdout.strip() or 315532800)
+
+
+def _members(root: Path):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        base = Path(dirpath)
+        for name in sorted(dirnames + filenames):
+            yield base / name
+
+
+def write_tar_gz(root: Path, path: Path, epoch: int) -> None:
+    """A reproducible archive: sorted members, one mtime, no owners, normalised modes, symbolic links kept."""
+    prefix = root.name
+    with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz, \
+            tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for member in [root] + sorted(_members(root), key=lambda p: p.relative_to(root).as_posix()):
+            rel = prefix if member == root else f"{prefix}/{member.relative_to(root).as_posix()}"
+            info = tarfile.TarInfo(rel)
+            info.mtime, info.uid, info.gid, info.uname, info.gname = epoch, 0, 0, "", ""
+            st = member.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(member), 0o777
+                tar.addfile(info)
+            elif stat.S_ISDIR(st.st_mode):
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            else:
+                info.size = st.st_size
+                info.mode = 0o755 if st.st_mode & 0o111 else 0o644
+                with open(member, "rb") as handle:
+                    tar.addfile(info, handle)
+
+
+def write_zip(root: Path, path: Path, epoch: int) -> None:
+    stamp = time.gmtime(max(epoch, 315532800))[:6]
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for member in sorted(_members(root), key=lambda p: p.relative_to(root).as_posix()):
+            rel = f"{root.name}/{member.relative_to(root).as_posix()}"
+            if member.is_symlink():
+                raise BuildError(f"symbolic link in a Windows bundle: {rel}")
+            if member.is_dir():
+                info = zipfile.ZipInfo(rel + "/", stamp)
+                info.external_attr = (0o40755 << 16) | 0x10
+                zf.writestr(info, b"")
+            else:
+                info = zipfile.ZipInfo(rel, stamp)
+                info.external_attr = 0o100644 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(member, "rb") as src, zf.open(info, "w") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+
+
+# ------------------------------------------------------------------------------------------------- lock refresh
+
+def lock_refresh(lock: dict, info: dict) -> dict[str, tuple]:
+    """Lock fields a dev build computed: {dotted name: (pinned, computed)}."""
+    computed, sources = info["computed"], info["sources"]
+    pairs = {
+        "builds.os-optics-kit.sha256": ((lock.get("builds", {}).get("os-optics-kit") or {}).get("sha256"),
+                                        (sources.get("kit") or {}).get("sha256")),
+        "harness.plugin_sha256": (lock["harness"].get("plugin_sha256"), sources["harness"]["plugin_sha256"]),
+        "harness.templates_sha256": (lock["harness"].get("templates_sha256"), sources["harness"]["templates_sha256"]),
+        "skill.history_sha256": (lock["skill"].get("history_sha256"), computed.get("skill_history_sha256")),
+        "catalog.sha256": (lock["catalog"].get("sha256"), computed.get("catalog_sha256")),
+    }
+    return {k: v for k, v in pairs.items() if v[1] is not None}
+
+
+REPO_FILE_PINS = (("dsh.manifest", "dsh.manifest_sha256"), ("dsh.lockfile", "dsh.lockfile_sha256"),
+                  ("wheels.constraints", "wheels.constraints_sha256"),
+                  ("builds.os-optics-kit.build_constraints", "builds.os-optics-kit.build_constraints_sha256"),
+                  ("identity.overlay", "identity.overlay_sha256"), ("identity.patch", "identity.patch_sha256"))
+
+
+def get_dotted(doc: dict, dotted: str):
+    for key in dotted.split("."):
+        if not isinstance(doc, dict) or key not in doc or doc[key] is None:
+            return None
+        doc = doc[key]
+    return doc
+
+
+def repo_file_refresh(lock: dict, repo: Path = REPO) -> dict[str, tuple]:
+    """The SHA-256 pins of files in this repository: {dotted name: (pinned, actual)}."""
+    out = {}
+    for file_key, sha_key in REPO_FILE_PINS:
+        rel = get_dotted(lock, file_key)
+        if rel and (repo / rel).is_file():
+            out[sha_key] = (get_dotted(lock, sha_key), sha256_file(repo / rel))
+    return out
+
+
+def set_dotted(doc: dict, dotted: str, value) -> None:
+    keys = dotted.split(".")
+    for key in keys[:-1]:
+        doc = doc[key]
+    doc[keys[-1]] = value
+
+
+def release_notes(lock: dict, infos: list[dict]) -> str:
+    kit, harness = lock.get("builds", {}).get("os-optics-kit"), lock["harness"]
+    kit_row = (f"{kit['version']} (built from {kit['repo'].removesuffix('.git')} @ {kit['commit'][:12]})" if kit
+               else lock["wheels"]["os-optics-kit"])
+    rows = [
+        ("OS Optics", lock["product"]["version"]),
+        ("os-optics (engine)", lock["wheels"]["os-optics"]),
+        ("os-optics-kit", kit_row),
+        ("os-optics-lens", lock["wheels"]["os-optics-lens"]),
+        ("Catalog release", lock["catalog"]["release"]),
+        ("Design tree schema", str(lock["tree_schema_version"])),
+        ("Workbench plugin", f"{harness['plugin']['npm']} {harness['plugin']['version']} "
+                             f"(os-optics-harness @ {harness['commit'][:12]})"),
+        ("Skill", f"{lock['skill']['name']} (from os-optics-kit)"),
+        ("Runtime", f"{lock['dsh']['npm']} {lock['dsh']['version']} (private)"),
+        ("Node.js", lock["node"]["version"]),
+        ("Python", f"{lock['python']['version']} (python-build-standalone {lock['python']['pbs_release']})"),
+    ]
+    text = "## Components\n\n| Component | Version |\n| --- | --- |\n" + "".join(f"| {a} | {b} |\n" for a, b in rows)
+    if infos:
+        text += "\n## Archives\n\n| Target | Archive | Python packages |\n| --- | --- | --- |\n"
+        for info in infos:
+            pkgs = ", ".join(f"{k} {v}" for k, v in info["computed"].get("python_packages", {}).items()
+                             if k in ("numpy", "scipy", "matplotlib", "shapely", "cadquery-ocp-novtk", "pydantic"))
+            text += f"| {info['target']} | {info['name']} | {pkgs} |\n"
+    text += ("\nMinimum platforms: Windows 10/11 x64; Linux x86_64 with glibc 2.28; macOS 13.5 (Apple silicon or "
+             "Intel). IPv4 loopback (127.0.0.1) is required. Linux aarch64 (Kylin, UOS) is deferred.\n")
+    return text
+
+
+# ------------------------------------------------------------------------------------------------- CLI
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="oso_bundle", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("check-lock", help="check versions.lock.json against the repository")
+    p.add_argument("--target")
+    p.add_argument("--strict", action="store_true", help="also refuse null pins (release builds)")
+    p.add_argument("--version")
+    p = sub.add_parser("sources", help="build the platform-independent inputs (kit wheel, plugin, composition)")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--cache", type=Path, default=REPO / "build" / "cache")
+    p.add_argument("--kit-repo")
+    p.add_argument("--harness-repo")
+    p.add_argument("--dev", action="store_true")
+    p = sub.add_parser("build", help="build the bundle of one target on that target")
+    p.add_argument("--target", default=host_target())
+    p.add_argument("--out", type=Path, default=REPO / "dist")
+    p.add_argument("--cache", type=Path, default=REPO / "build" / "cache")
+    p.add_argument("--sources", type=Path)
+    p.add_argument("--kit-repo")
+    p.add_argument("--harness-repo")
+    p.add_argument("--version")
+    p.add_argument("--dev", action="store_true")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--catalog-file", type=Path, help="import the pinned catalog release from this file")
+    group.add_argument("--no-catalog", action="store_true", help="dev only: ship no pre-synced catalog")
+    p = sub.add_parser("lock-refresh", help="show (or --write) the pins a dev build computed")
+    p.add_argument("--build-info", type=Path, help="build-info.json of a dev build")
+    p.add_argument("--repo-files", action="store_true",
+                   help="re-pin the app manifest and lockfile, the constraints and the identity overlay after editing them")
+    p.add_argument("--write", action="store_true")
+    p.add_argument("--force", action="store_true", help="also replace pins that are set")
+    p = sub.add_parser("notes", help="release notes: the version of every component")
+    p.add_argument("--build-info", type=Path, action="append", default=[])
+    args = parser.parse_args(argv)
+    lock = load_lock()
+    try:
+        if args.command == "check-lock":
+            problems = check_lock(lock, target=args.target, strict=args.strict, version=args.version)
+            for problem in problems:
+                print(f"lock: {problem}")
+            print("versions.lock.json: OK" if not problems else f"versions.lock.json: {len(problems)} problem(s)")
+            return 1 if problems else 0
+        if args.command == "notes":
+            infos = [json.loads(p.read_text(encoding="utf-8")) for p in args.build_info]
+            print(release_notes(lock, infos))
+            return 0
+        if args.command == "lock-refresh":
+            changes = {}
+            if args.build_info:
+                changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
+            if args.repo_files:
+                changes.update(repo_file_refresh(lock))
+                args.force = True
+            for name, (pinned, computed) in changes.items():
+                state = "same" if pinned == computed else "UNPINNED" if pinned is None else "DIFFERS"
+                print(f"{name}: {state} (lock {pinned}, build {computed})")
+                if args.write and pinned != computed and (pinned is None or args.force):
+                    set_dotted(lock, name, computed)
+            if args.write:
+                LOCK_FILE.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            return 0
+        if args.command in ("sources", "build"):
+            target = getattr(args, "target", None) or host_target()
+            strict = not args.dev
+            version = getattr(args, "version", None)
+            problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict,
+                                  version=version)
+            if problems:
+                for problem in problems:
+                    print(f"lock: {problem}", file=sys.stderr)
+                raise BuildError("versions.lock.json does not match; nothing was built")
+            args.cache.mkdir(parents=True, exist_ok=True)
+            if args.command == "sources":
+                record = build_sources(lock, args.out, args.cache.resolve(), kit_repo=args.kit_repo,
+                                       harness_repo=args.harness_repo, dev=args.dev)
+                print(json.dumps(record, indent=1))
+                return 0
+            if target != host_target():
+                raise BuildError(f"build {target} natively: this host is {host_target()} (node_modules and "
+                                 "site-packages are per-platform and are never copied between platforms)")
+            if TARGETS[target]["os"] == "linux":
+                libc = glibc_version()
+                if libc is None or libc < (2, 28):
+                    raise BuildError(f"Linux builds need glibc 2.28 or newer (found {libc})")
+                if libc > (2, 28):
+                    log(f"note: glibc {libc[0]}.{libc[1]} host; release builds run in manylinux_2_28")
+            args.out.mkdir(parents=True, exist_ok=True)
+            builder = BundleBuilder(lock, target, args.out.resolve(), args.cache.resolve(), dev=args.dev,
+                                    version=lock["product"]["version"])
+            builder.build(args.sources.resolve() if args.sources else None, catalog_file=args.catalog_file,
+                          no_catalog=args.no_catalog, kit_repo=args.kit_repo, harness_repo=args.harness_repo)
+            return 0
+    except BuildError as exc:
+        print(f"oso_bundle: {exc}", file=sys.stderr)
+        return 2
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

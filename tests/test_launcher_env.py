@@ -1,0 +1,212 @@
+"""The OS Optics launchers' child environment: private runtime paths, no PYTHONHOME, the merged proxy bypass list."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import REPO
+
+LAUNCHER_DIR = REPO / "packaging" / "launcher"
+spec = importlib.util.spec_from_file_location("oso_launcher", LAUNCHER_DIR / "oso_launcher.py")
+oso_launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(oso_launcher)
+
+ROOT = Path("/opt/OSO-0.1.0-linux-x64")
+DATA = ROOT / "data"
+
+
+def env_for(inherited, os_name="linux", lan_hosts=()):
+    return oso_launcher.child_environment(inherited, root=ROOT, data=DATA, os_name=os_name, lan_hosts=list(lan_hosts),
+                                          version="0.1.0")
+
+
+# ------------------------------------------------------------------------------------------------- NO_PROXY
+
+def test_inherited_entries_come_first_then_loopback_then_lan_hosts():
+    merged = oso_launcher.merge_no_proxy(["corp.example, .intra.example", None], ["10.0.0.12", "gpu-node"])
+    assert merged == "corp.example,.intra.example,127.0.0.1,localhost,10.0.0.12,gpu-node"
+
+
+def test_duplicates_are_dropped_case_insensitively():
+    merged = oso_launcher.merge_no_proxy(["LOCALHOST,a.example", "a.EXAMPLE,b.example"], ["localhost", "B.example"])
+    assert merged == "LOCALHOST,a.example,b.example,127.0.0.1"
+
+
+def test_an_empty_environment_still_bypasses_loopback():
+    assert oso_launcher.merge_no_proxy([None, ""]) == "127.0.0.1,localhost"
+    assert oso_launcher.merge_no_proxy(["*"]) == "*,127.0.0.1,localhost"
+
+
+@pytest.mark.parametrize("host, lan", [
+    ("10.1.2.3", True), ("192.168.0.5", True), ("172.16.9.9", True), ("127.0.0.1", True), ("[::1]", True),
+    ("fe80::1", True), ("gpu-node", True), ("box.local", True), ("vllm.lan", True), ("x.internal", True),
+    ("8.8.8.8", False), ("api.deepseek.com", False), ("example.org", False), ("", False),
+])
+def test_only_non_public_hosts_are_bypassed_automatically(host, lan):
+    assert oso_launcher.is_lan_host(host) is lan
+
+
+def test_model_hosts_come_from_the_models_page_layer():
+    layer = """- id: llm-pi-ai
+  config:
+    providers:
+      lan-vllm:
+        baseURL: http://10.20.30.40:8000/v1
+      cloud:
+        baseURL: 'https://api.example.com/v1'
+      ollama:
+        baseUrl: "http://gpu-box:11434/v1"  # comment
+"""
+    assert oso_launcher.configured_model_hosts([layer]) == ["10.20.30.40", "gpu-box"]
+
+
+def test_the_host_list_file_format():
+    text = "# LAN hosts\n10.0.0.1\n gpu-a, gpu-b  # two on a line\n\n"
+    assert oso_launcher.read_host_list(text) == ["10.0.0.1", "gpu-a", "gpu-b"]
+
+
+def test_posix_children_get_both_spellings():
+    env = env_for({"no_proxy": "corp.example", "HTTPS_PROXY": "http://proxy:3128"}, lan_hosts=["10.0.0.9"])
+    assert env["NO_PROXY"] == env["no_proxy"] == "corp.example,127.0.0.1,localhost,10.0.0.9"
+    assert env["HTTPS_PROXY"] == "http://proxy:3128"  # other destinations keep the caller's proxy
+
+
+def test_windows_children_get_one_case_insensitive_entry():
+    env = env_for({"No_Proxy": "corp.example", "Path": r"C:\Windows"}, os_name="win32")
+    assert [k for k in env if k.upper() == "NO_PROXY"] == ["NO_PROXY"]
+    assert env["NO_PROXY"] == "corp.example,127.0.0.1,localhost"
+    assert env["Path"].endswith(r"C:\Windows") and "PATH" not in env
+    assert env["TEMP"] == env["TMP"] == str(DATA / "tmp")
+
+
+# ------------------------------------------------------------------------------------------------- the rest
+
+def test_private_runtime_paths_and_settings():
+    env = env_for({"HOME": "/home/u", "PATH": "/usr/bin"})
+    assert env["DSH_HOME"] == str(DATA / "dsh")
+    assert env["DSH_AGENTS_HOME"] == str(DATA / "agents")
+    assert env["HOME"] == str(DATA / "home") and env["TMPDIR"] == str(DATA / "tmp")
+    assert env["DSH_TELEMETRY_DISABLED"] == "1"
+    assert env["OPENSCI_CATALOG_DIR"] == str(DATA / "opensci" / "catalog")
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+    assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_NO_INDEX"] == "1"
+    assert env["PIP_FIND_LINKS"] == str(ROOT / "wheels")
+    assert env["MPLBACKEND"] == "Agg" and env["MPLCONFIGDIR"] == str(DATA / "mpl")
+    assert env["OS_OPTICS_PRODUCT"] == "OS Optics" and env["OS_OPTICS_VERSION"] == "0.1.0"
+    path = env["PATH"].split(os.pathsep)
+    assert path[0] == str(ROOT / "bin") and path[-1] == "/usr/bin"
+
+
+def test_redirecting_variables_never_reach_a_child():
+    inherited = {name: "x" for name in oso_launcher.SCRUBBED} | {
+        "DSH_PERMISSION_MODE": "ask", "DSH_TELEMETRY_OTLP_URL": "http://collector", "XDG_RUNTIME_DIR": "/run/u",
+        "PI_CACHE_RETENTION": "long", "PATH": "/usr/bin"}
+    env = env_for(inherited)
+    for name in [*oso_launcher.SCRUBBED, "DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL", "XDG_RUNTIME_DIR",
+                 "PI_CACHE_RETENTION"]:
+        assert name not in env, name
+    assert "PYTHONHOME" not in env
+
+
+def test_the_linux_runtime_overlay_only_when_present(tmp_path):
+    env = oso_launcher.child_environment({"PATH": "/usr/bin"}, root=tmp_path, data=tmp_path / "data", os_name="linux")
+    assert "LD_LIBRARY_PATH" not in env
+    (tmp_path / "runtime" / "lib").mkdir(parents=True)
+    (tmp_path / "runtime" / "lib" / "libx.so").write_bytes(b"")
+    env = oso_launcher.child_environment({"PATH": "/usr/bin", "LD_LIBRARY_PATH": "/opt/lib"}, root=tmp_path,
+                                         data=tmp_path / "data", os_name="linux")
+    assert env["LD_LIBRARY_PATH"] == os.pathsep.join([str(tmp_path / "runtime" / "lib"), "/opt/lib"])
+
+
+def test_overlays_follow_the_harness_contract(tmp_path):
+    contract = oso_launcher.DEFAULT_CONTRACT
+    web = oso_launcher.overlay_files(tmp_path, contract, profile="web", lan_only=True)
+    assert [p.name for p in web] == ["os-optics.patch.yml", "os-optics-gui.patch.yml", "lan-only.patch.yml",
+                                     "lan-only-gui.patch.yml", "os-optics-identity.patch.yml"]
+    headless = oso_launcher.overlay_files(tmp_path, contract, profile="headless", lan_only=False)
+    assert [p.name for p in headless] == ["os-optics.patch.yml"]
+
+
+def test_the_harness_contract_file_matches_the_defaults_when_present():
+    built = REPO / "build" / "sources" / "composition" / "launcher-environment.json"
+    if not built.is_file():
+        pytest.skip("no prepared sources in build/sources")
+    import json
+    contract = json.loads(built.read_text(encoding="utf-8"))
+    assert contract["set"]["DSH_TELEMETRY_DISABLED"] == "1"
+
+
+def test_windows_root_length():
+    assert oso_launcher.windows_root_problem(Path("C:/OSO/OSO-0.1.0-win-x64"), False) is None
+    long_root = Path("C:/Users/someone/Downloads/" + "x" * 40 + "/OSO-0.1.0-win-x64")
+    assert "LongPathsEnabled" in oso_launcher.windows_root_problem(long_root, False)
+    assert oso_launcher.windows_root_problem(long_root, True) is None
+
+
+def test_the_sign_in_token_is_redacted_from_logs():
+    line = "dsh web: http://127.0.0.1:4000/?token=abc123SECRET&x=1"
+    assert oso_launcher.redact_token(line) == "dsh web: http://127.0.0.1:4000/?token=<redacted>&x=1"
+
+
+# ------------------------------------------------------------------------------------------------- the shell launchers
+
+def fake_root(tmp_path, hosts="# comment\n10.9.8.7\ngpu-node # inline\n"):
+    root = tmp_path / "OS Optics root"
+    (root / "data" / "oso").mkdir(parents=True)
+    (root / "data" / "oso" / "lan-model-hosts.txt").write_text(hosts, encoding="utf-8")
+    return root
+
+
+def dry_run_output(out: str) -> dict:
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+def test_launch_sh_merges_no_proxy_and_drops_pythonhome(tmp_path):
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1",
+           "NO_PROXY": "corp.example,LOCALHOST", "no_proxy": "corp.example,.intra.example",
+           "OSO_LAN_MODEL_HOSTS": "10.9.8.7,lan-box", "PYTHONHOME": "/somewhere", "PYTHONPATH": "/elsewhere"}
+    out = subprocess.run(["sh", str(root / "launch.sh")], env=env, capture_output=True, text=True, check=True)
+    shown = dry_run_output(out.stdout)
+    expected = "corp.example,LOCALHOST,.intra.example,127.0.0.1,10.9.8.7,gpu-node,lan-box"
+    assert shown["NO_PROXY"] == shown["no_proxy"] == expected
+    assert shown["PYTHONHOME"] == "<unset>"
+    assert Path(shown["OSO_ROOT"]) == root.resolve()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+def test_launch_sh_keeps_wildcards_literal(tmp_path):
+    root = fake_root(tmp_path, hosts="")
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    (root / "a-file-that-a-glob-would-match").write_text("x")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1", "NO_PROXY": "*"}
+    out = subprocess.run(["sh", str(root / "launch.sh")], env=env, capture_output=True, text=True, check=True,
+                         cwd=root)
+    assert dry_run_output(out.stdout)["NO_PROXY"] == "*,127.0.0.1,localhost"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_launch_cmd_merges_no_proxy_and_drops_pythonhome(tmp_path):
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.cmd", root / "launch.cmd")
+    env = dict(os.environ, OSO_LAUNCH_DRY_RUN="1", NO_PROXY="corp.example,LOCALHOST",
+               OSO_LAN_MODEL_HOSTS="10.9.8.7,lan-box", PYTHONHOME=r"C:\somewhere")
+    out = subprocess.run(["cmd", "/d", "/c", str(root / "launch.cmd")], env=env, capture_output=True, text=True,
+                         check=True)
+    shown = dry_run_output(out.stdout)
+    assert shown["NO_PROXY"] == "corp.example,LOCALHOST,127.0.0.1,10.9.8.7,gpu-node,lan-box"
+    assert shown["PYTHONHOME"] in ("<unset>", "")
+
+
+def test_launch_cmd_has_windows_line_endings_in_the_bundle():
+    text = (LAUNCHER_DIR / "launch.cmd").read_bytes()
+    assert b"OSO_LAUNCH_DRY_RUN" in text
+    assert "*.cmd text eol=crlf" in (REPO / ".gitattributes").read_text(encoding="utf-8")
