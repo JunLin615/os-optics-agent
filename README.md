@@ -1,14 +1,17 @@
 # os-optics-agent
 
-**Placeholder.** This name is reserved; nothing is published here yet.
+OS Optics is a standalone optical design agent. This repository owns its customer distribution, installer and launcher, workspace starter and workflow evaluations. The distribution bundles a private, pinned runtime and coexists with a separate DeepSeek Harness installation.
 
-OS Optics is the OpenSci optical engine. Its code, tools and cases live in two repositories:
+Connect a supported third-party API or local/LAN model through OS Optics settings. Once a model is configured or provisioned, submit an optical design brief and review the delivered project and evidence or a terminal outcome explaining the blocker. A running task requires zero human input between submission and delivery.
 
-- [os-optics](https://github.com/JunLin615/os-optics) — the engine (MIT): native optical model, ray tracing, evaluation
-- [os-optics-kit](https://github.com/JunLin615/os-optics-kit) — tools, engine-reproducible cases and vendor-neutral agent skills (MIT)
+## Development
 
-Until this repository has content, issues, discussions and releases belong to the two repositories above.
+- [Independent installation and release](https://github.com/JunLin615/os-optics-agent/issues/1)
+- [Workspace starter](https://github.com/JunLin615/os-optics-agent/issues/2) and [workflow evaluations](https://github.com/JunLin615/os-optics-agent/issues/3)
+- [v1 roadmap](https://github.com/JunLin615/os-optics-agent/issues/4) and [parallel Harness development brief](https://github.com/JunLin615/os-optics-harness/blob/main/docs/v1-development-brief.md)
+
+The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).
 
 ---
 
-占位仓库：名称已保留，暂无内容。引擎与工具见上方两个仓库。
+本仓负责 OS Optics 光学智能体的独立安装与发布、工作区模板和工作流评测。用户配置模型后提交设计需求，任务自主运行至结果交付。
