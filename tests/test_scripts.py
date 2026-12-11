@@ -118,3 +118,32 @@ def test_outcome_check_catches_a_stale_run(delivered, tmp_path):
     code, out, _ = script(ws, "outcome.py", "check")
     assert code == 1 and out["status"] == "INVALID"
     assert any("changed after" in problem for problem in out["problems"])
+
+
+def test_outcome_refuses_a_reason_without_an_id(workspace):
+    code, out, _ = script(workspace, "outcome.py", "write", "--status", "BLOCKED", "--summary", "x",
+                          "--blocker", "no engine", "--reason", "no equals sign here")
+    assert code == 4 and out["error"]["code"] == "BAD_ARGUMENT"
+
+
+def test_outcome_check_rejects_evidence_outside_the_workspace(delivered, tmp_path):
+    import shutil
+
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered, ws)
+    path = ws / "deliverable" / "outcome.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["evidence"].append("../outside.json")
+    doc["assumptions"] = "not a list"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    code, out, _ = script(ws, "outcome.py", "check")
+    assert code == 1 and out["status"] == "INVALID"
+    assert any("inside the workspace" in p for p in out["problems"]) and any("must be a list" in p for p in out["problems"])
+
+
+def test_post_into_an_existing_empty_folder(workspace):
+    write_project(workspace, designs.galilean(), "results/p.json")
+    script(workspace, "evaluate.py", "results/p.json", "--no-commit")
+    (workspace / "results" / "post" / "p").mkdir(parents=True)
+    code, out, text = script(workspace, "post.py", "results/runs/p", "--no-snapshot")
+    assert code in (0, 1) and out["status"] in ("DONE", "PARTIAL"), text

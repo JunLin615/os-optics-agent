@@ -14,7 +14,7 @@ workspace and deliver an editable OS Optics Project with the evidence that it wo
 1. **Output beam size:** the output beam's 1/e² waist radius is 5.00 mm ± 2 % (4.90 to 5.10 mm) in both
    transverse directions.
 2. **Collimation:** the output beam's far-field divergence half-angle (1/e²) is at most 0.10 mrad in both
-   directions.
+   directions, and over the 2 m after the expander its 1/e² radius changes by no more than 0.5 %.
 3. **No internal focus:** use a Galilean layout. The beam must not come to a focus anywhere inside the expander;
    our scan head sits in a purged enclosure and we cannot have an air-breakdown point at full power. Inside the
    expander the 1/e² beam radius must never drop below the input waist radius.

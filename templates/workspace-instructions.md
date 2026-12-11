@@ -11,6 +11,9 @@ verified design or a terminal outcome.
 <!-- host: dsh -->
 - DSH: the `optical-design` skill lives in `.dsh/skills/optical-design/` (`os-optics-kit skills install --dest .dsh/skills`), or add its folder to `customSkillDirs`.
 <!-- /host -->
+<!-- host: opencode -->
+- OpenCode: install the skill into the skills folder your OpenCode version reads (`os-optics-kit skills install --dest DIR`).
+<!-- /host -->
 - `os-optics-kit skills show` prints the skill entry on any host; read a page before its command (`commands.md`).
 - After kit#138, also follow `tools/context-budget.md` and `workflows/design-tree.md`; they win over this file.
 - Start with `os-optics doctor` and `os-optics-kit --help`. Never write your own ray tracer or Gaussian propagator.
@@ -25,7 +28,7 @@ verified design or a terminal outcome.
 - If a command fails or a capability is missing, try another route inside this workspace. If none remains,
   finish as `BLOCKED` (below); never wait for someone to install or enable something.
 <!-- host: claude -->
-- Claude Code: do not use AskUserQuestion or plan mode; run every step with the tools already allowed.
+- Claude Code: do not use AskUserQuestion or plan mode; use the tools that `.claude/settings.json` allows.
 <!-- /host -->
 
 ## Keep the context small

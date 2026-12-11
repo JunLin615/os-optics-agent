@@ -39,6 +39,12 @@ def resolve(path: str | Path) -> Path:
     return path if path.is_absolute() else WORKSPACE / path
 
 
+def confined(path: Any) -> bool:
+    """True for a relative path that stays inside the workspace (the verifier reads nothing else)."""
+    return isinstance(path, str) and bool(path) and not Path(path).is_absolute() and ".." not in Path(path).parts \
+        and ":" not in path
+
+
 def problems_of(doc: dict[str, Any]) -> list[str]:
     """Structural and consistency problems of an outcome document (empty when it holds together)."""
     found = [f"missing field {name}" for name in FIELDS if name not in doc]
@@ -51,21 +57,29 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
         found.append(f"status must be one of {STATUSES}")
     if not isinstance(doc["summary"], str) or not doc["summary"].strip():
         found.append("summary is empty")
+    for name in ("requirements", "runs", "evidence", "assumptions", "nodes"):
+        if not isinstance(doc[name], list):
+            found.append(f"{name} must be a list")
     reqs = doc["requirements"] if isinstance(doc["requirements"], list) else []
     for req in reqs:
         if not isinstance(req, dict) or not req.get("id"):
             found.append("requirement without an id")
         elif req.get("assessment") not in ASSESSMENTS:
             found.append(f"requirement {req['id']}: assessment must be one of {ASSESSMENTS}")
-    for path in doc["evidence"]:
-        if not resolve(path).exists():
+    for path in doc["evidence"] if isinstance(doc["evidence"], list) else []:
+        if not confined(path):
+            found.append(f"evidence {path!r}: give a path inside the workspace, relative to it")
+        elif not resolve(path).exists():
             found.append(f"evidence {path} does not exist")
-    runs = doc["runs"] if isinstance(doc["runs"], list) else []
+    runs = [r for r in doc["runs"] if isinstance(r, dict)] if isinstance(doc["runs"], list) else []
+    if isinstance(doc["runs"], list) and len(runs) != len(doc["runs"]):
+        found.append("each run must be an object")
     for run in runs:
-        if not (resolve(run.get("path", "")) / "manifest.json").is_file():
+        if not confined(run.get("path")) or not (resolve(run["path"]) / "manifest.json").is_file():
             found.append(f"run {run.get('path')} is not a saved run")
+    reqs = [r for r in reqs if isinstance(r, dict)]
     if status == "DELIVERED":
-        project = doc["project"] or {}
+        project = doc["project"] if isinstance(doc["project"], dict) else {}
         if not project.get("path") or not resolve(project["path"]).is_file():
             found.append("DELIVERED needs the delivered Project file")
         elif not runs:
@@ -85,7 +99,7 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
             found.append("INFEASIBLE names no UNMET or INDETERMINATE requirement")
         found += [f"requirement {r.get('id')}: give the reason it cannot be met" for r in unmet
                   if not (r.get("reason") or "").strip()]
-    elif status == "BLOCKED" and not (doc.get("blocker") or "").strip():
+    elif status == "BLOCKED" and not str(doc.get("blocker") or "").strip():
         found.append("BLOCKED needs --blocker naming the missing capability")
     return found
 
@@ -120,6 +134,9 @@ def write(args: argparse.Namespace) -> int:
         record, summary = run_record(resolve(run).resolve())
         runs.append(record)
         summaries.append(summary)
+    malformed = [item for item in args.reason if "=" not in item or not item.split("=", 1)[0].strip()]
+    if malformed:
+        raise ScriptError("BAD_ARGUMENT", f"--reason takes ID=TEXT; got {malformed[0]!r}")
     reasons = dict(item.split("=", 1) for item in args.reason)
     requirements = []
     if summaries:

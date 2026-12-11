@@ -171,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         check = run_project(best_project, run_dir)
     except ScriptError as exc:
         return fail(exc)
+    except Exception as exc:  # noqa: BLE001 - anything unexpected is still one JSON line, not a traceback
+        return fail(ScriptError("UNEXPECTED", f"{type(exc).__name__}: {exc}"[:400]))
     payload = {"status": "DONE", "out": rel(out), "best": {k: round(v, 9) for k, v in best_x.items()},
                "merit": best["merit"], "feasible": feasible, "evaluations": best["evaluations"],
                "stages": [{"stage": s["stage"], "merit": s["merit_after"]} for s in stages],

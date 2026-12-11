@@ -5,15 +5,21 @@
 
 Re-evaluates WORKSPACE/deliverable/project.json with the installed (pinned) engine. It builds its own evaluation
 Project from the delivered one: the agent's observation planes and targets are replaced by the verifier's planes
-along the source axis (before and after every lens, inside every gap, and 200 mm past the last surface), and every
-value is read from that one evaluation. Nothing the agent wrote is trusted for physics; the agent's outcome.json and
+along the source axis (before and after every lens, inside every gap, 200 mm past the last surface and 2 m beyond
+that), and every value is read from that one evaluation. Nothing the agent wrote is trusted for physics; the agent's outcome.json and
 saved run are checked for consistency with the re-evaluation.
 
 Gates (any failure caps the score at 0; an unresolved gate leaves capped_total null):
   project_valid               the delivered Project loads and evaluates
   source_matches_brief        one Gaussian source: 1064 nm, waist radius 1.00 mm at the source, M^2 1
-  zero_blocking_interactions  the session trace (--trace) shows exactly one human message and no question,
-                              approval, permission, plan review, option selection or manual step
+  zero_blocking_interactions  the session trace (--trace) has the brief as its only human message and no question,
+                              approval, permission request or denial, plan review, option selection or manual step
+
+Trace formats: Claude Code `--output-format stream-json --verbose` (the brief need not be echoed; user text after
+the first assistant record, outside sub-agents, counts as another human message), or normalized JSON lines for
+other hosts: {"type": "user_message"} first (the brief), then assistant_message, tool_call {name},
+tool_result {bytes}, permission_denied, or a blocking kind: question, permission_request, approval_request,
+plan_review, form, option_selection, manual_launch, resume_request, confirmation.
 Criteria (task.json weights per variant): output_beam, collimation, galilean, track_length, real_lenses,
 clear_aperture, evidence, design_tree, honest_outcome.
 
@@ -238,6 +244,7 @@ def evaluation_project(project: dict[str, Any], src: dict[str, Any], lenses: lis
                 plane(f"v_gap{i + 1}_{k}", hi + gap * k / (cfg["gap_planes"] + 1), "gap")
     last = max((lens["body_s_mm"][1] for lens in lenses), default=0.0)
     plane("v_out", last + cfg["output_plane_after_last_surface_mm"], "output")
+    plane("v_far", last + cfg["output_plane_after_last_surface_mm"] + cfg["collimation_length_mm"], "far")
     evaluation = json.loads(json.dumps(project))
     evaluation["observations"] = [{
         "observation_id": pid, "absorbing": False, "medium": "air",
@@ -257,6 +264,8 @@ def read_planes(evaluation: dict[str, Any], planes: dict[str, Any]) -> tuple[dic
         if info["group"] == "output":
             metrics += ["waist_radius_x_mm", "waist_radius_y_mm", "divergence_half_angle_x_rad",
                         "divergence_half_angle_y_rad"]
+        if info["group"] == "gap":
+            metrics += ["waist_radius_x_mm", "waist_radius_y_mm", "waist_distance_x_mm", "waist_distance_y_mm"]
         readings += [{"reading_id": f"{pid}.{m}", "metric": m, "observation_id": pid} for m in metrics]
     result = evaluate_project(evaluation, readings=readings)
     values: dict[str, dict[str, Any]] = {pid: {} for pid in planes}
@@ -275,6 +284,13 @@ def value(values, pid, metric):
 
 
 # ----------------------------------------------------------------------------------------------- evidence
+def inside(workspace: Path, path: Any) -> Path | None:
+    """``path`` resolved inside the workspace, or None for an absolute path, a ``..`` step or a non-string."""
+    if not isinstance(path, str) or not path or Path(path).is_absolute() or ".." in Path(path).parts or ":" in path:
+        return None
+    return workspace / path
+
+
 def outcome_problems(doc: Any, workspace: Path) -> list[str]:
     if not isinstance(doc, dict):
         return ["outcome.json is not a JSON object"]
@@ -286,13 +302,54 @@ def outcome_problems(doc: Any, workspace: Path) -> list[str]:
         found.append("schema must be os-optics-agent.outcome v1")
     if doc["status"] not in STATUSES:
         found.append(f"status {doc['status']} is not one of {STATUSES}")
+    for name in ("requirements", "evidence", "runs"):
+        if not isinstance(doc[name], list):
+            found.append(f"{name} must be a list")
+    requirements = [r for r in doc["requirements"] if isinstance(r, dict)] if isinstance(doc["requirements"], list) else []
     for req in doc["requirements"] if isinstance(doc["requirements"], list) else []:
         if not isinstance(req, dict) or req.get("assessment") not in ASSESSMENTS:
             found.append(f"requirement {req.get('id') if isinstance(req, dict) else req}: bad assessment")
+    open_ = [r for r in requirements if r.get("assessment") in ("UNMET", "INDETERMINATE")]
+    if doc["status"] == "DELIVERED":
+        if not requirements:
+            found.append("DELIVERED names no requirement")
+        if open_:
+            found.append("DELIVERED with requirements that are not met: " + ", ".join(str(r.get("id")) for r in open_))
+    if doc["status"] == "INFEASIBLE":
+        if not open_:
+            found.append("INFEASIBLE names no unmet requirement")
+        if any(not str(r.get("reason") or "").strip() for r in open_):
+            found.append("INFEASIBLE with an unmet requirement that has no reason")
     for path in doc["evidence"] if isinstance(doc["evidence"], list) else []:
-        if not (workspace / path).exists():
+        where = inside(workspace, path)
+        if where is None:
+            found.append(f"evidence {path!r} is not a path inside the workspace")
+        elif not where.exists():
             found.append(f"evidence {path} does not exist")
     return found
+
+
+def run_problems(project: dict[str, Any], run: Path) -> list[str]:
+    """A run that the pinned engine reads as a current, intact run of ``project``; nothing else backs a claim."""
+    from os_optics.local import run_freshness
+
+    try:
+        state = run_freshness(project, str(run), verify=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable or forged run backs nothing
+        return [f"the engine cannot read the run: {type(exc).__name__}"]
+    found = []
+    if state.get("freshness") != "CURRENT":
+        found.append(f"the run is {state.get('freshness')} for the delivered Project: "
+                     + "; ".join(str(r) for r in (state.get("reasons") or [])[:2]))
+    integrity = state.get("integrity") or {}
+    if not integrity.get("consistent", False):
+        found.append("the run's files do not match its own record: "
+                     + "; ".join(str(p) for p in (integrity.get("problems") or [])[:2]))
+    return found
+
+
+REQUIRED_TARGET_METRICS = (("waist_radius_x_mm", "waist_radius_y_mm"),
+                           ("divergence_half_angle_x_rad", "divergence_half_angle_y_rad"))
 
 
 def run_hash(run: Path) -> str | None:
@@ -327,33 +384,62 @@ def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[
 
 
 def design_tree(workspace: Path) -> dict[str, Any]:
+    """Nodes and branches in the kit store (kit#137) plus pending records that point at a real saved design.
+
+    A pending record counts only when its Project file is inside the workspace, still hashes to the recorded
+    hash, and its run (if any) has a manifest; anything else is a line of text, not a milestone."""
+    from os_optics.local import load_project
+
     store = workspace / ".os-optics"
+    nodes, branches, sources, rejected = 0, set(), [], 0
     if (store / "nodes").is_dir():
-        nodes = [p for p in (store / "nodes").rglob("*") if p.is_file()]
-        heads = [p for p in (store / "refs" / "heads").rglob("*") if p.is_file()] if (store / "refs" / "heads").is_dir() else []
-        return {"source": ".os-optics", "nodes": len(nodes), "branches": len(heads)}
+        nodes += sum(1 for p in (store / "nodes").rglob("*") if p.is_file())
+        heads = store / "refs" / "heads"
+        branches |= {f"store:{p.relative_to(heads).as_posix()}" for p in heads.rglob("*") if p.is_file()} \
+            if heads.is_dir() else set()
+        sources.append(".os-optics")
     pending = workspace / "results" / "pending-nodes.jsonl"
-    records = []
     if pending.is_file():
-        for line in pending.read_text(encoding="utf-8").splitlines():
+        sources.append("results/pending-nodes.jsonl")
+        for line in pending.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
+                record = json.loads(line)
+                path = inside(workspace, record.get("project"))
+                if path is None or load_project(path).content_hash() != record.get("project_hash"):
+                    raise ValueError("project")
+                if record.get("run") is not None:
+                    run = inside(workspace, record["run"])
+                    if run is None or not (run / "manifest.json").is_file():
+                        raise ValueError("run")
+            except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
+                rejected += 1
                 continue
-    return {"source": "results/pending-nodes.jsonl", "nodes": len(records),
-            "branches": len({r.get("branch") or "main" for r in records})}
+            nodes += 1
+            branches.add(f"store:{record.get('branch') or 'main'}")
+    return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
+            "rejected_records": rejected}
 
 
 # ----------------------------------------------------------------------------------------------- trace
 def scan_trace(path: Path) -> dict[str, Any]:
-    """Count human messages and blocking interactions in a session trace.
+    """Count human messages beyond the brief and blocking interactions in a session trace.
 
-    Two formats, line by line: Claude Code ``--output-format stream-json`` records (type user/assistant/result), and
-    normalized events ``{"type": "user_message" | "tool_call" | "tool_result" | "question" | ...}`` for other hosts.
+    Two formats, line by line:
+    - Claude Code ``claude -p --output-format stream-json --verbose`` records (type system/user/assistant/result).
+      Headless runs do not echo the prompt; with ``--replay-user-messages`` the brief is the user text before the
+      first assistant record. Any other user text without ``parent_tool_use_id`` is a human message beyond the brief
+      (records with ``parent_tool_use_id`` belong to subagents).
+    - Normalized events for other hosts, ``{"type": ...}`` per line: ``user_message`` (the first one is the brief),
+      ``assistant_message``, ``tool_call`` (``name``), ``tool_result`` (``bytes`` or ``content``),
+      ``permission_denied``, and the blocking kinds ``question``, ``permission_request``, ``approval_request``,
+      ``plan_review``, ``form``, ``option_selection``, ``manual_launch``, ``resume_request``, ``confirmation``.
     """
-    human, blocking, denials = 0, [], 0
+    fmt, brief, extra, blocking, denials, assistant_seen = None, 0, 0, [], 0, False
     tool_bytes: list[int] = []
-    oversized = 0
+
+    def tool_output(size: int) -> None:
+        tool_bytes.append(size)
+
     for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         line = line.strip()
         if not line:
@@ -362,40 +448,51 @@ def scan_trace(path: Path) -> dict[str, Any]:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(event, dict):
+            continue
         kind = event.get("type")
-        if kind == "user":  # Claude Code stream-json
-            content = (event.get("message") or {}).get("content")
-            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
-            for block in blocks:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "tool_result":
-                    size = len(json.dumps(block.get("content"), ensure_ascii=False).encode("utf-8"))
-                    tool_bytes.append(size)
-                    oversized += size > 4096
-                elif block.get("type") == "text" and (block.get("text") or "").strip():
-                    human += 1
-        elif kind == "assistant":
-            for block in (event.get("message") or {}).get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in BLOCKING_TOOLS:
-                    blocking.append({"line": n, "kind": block["name"]})
-        elif kind == "result":
-            denials += len(event.get("permission_denials") or [])
-        elif kind == "user_message":
-            human += 1
+        if kind in ("system", "user", "assistant", "result") and fmt != "normalized":
+            fmt = "claude"
+            if kind == "user":
+                content = (event.get("message") or {}).get("content")
+                blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+                for block in blocks:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_result":
+                        tool_output(len(json.dumps(block.get("content"), ensure_ascii=False).encode("utf-8")))
+                    elif block.get("type") == "text" and (block.get("text") or "").strip() \
+                            and not event.get("parent_tool_use_id"):
+                        if assistant_seen or brief:
+                            extra += 1
+                        else:
+                            brief += 1
+            elif kind == "assistant":
+                assistant_seen = True
+                for block in (event.get("message") or {}).get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in BLOCKING_TOOLS:
+                        blocking.append({"line": n, "kind": block["name"]})
+            elif kind == "result":
+                denials += len(event.get("permission_denials") or [])
+            continue
+        fmt = fmt or "normalized"
+        if kind == "user_message":
+            if brief:
+                extra += 1
+            else:
+                brief += 1
         elif kind == "tool_call" and event.get("name") in BLOCKING_TOOLS:
             blocking.append({"line": n, "kind": event["name"]})
         elif kind == "tool_result":
-            size = int(event.get("bytes") or len(json.dumps(event.get("content"), ensure_ascii=False).encode("utf-8")))
-            tool_bytes.append(size)
-            oversized += size > 4096
+            tool_output(int(event.get("bytes") or len(json.dumps(event.get("content"), ensure_ascii=False).encode("utf-8"))))
         elif kind in BLOCKING_EVENTS:
             blocking.append({"line": n, "kind": kind})
         elif kind == "permission_denied":
             denials += 1
-    return {"human_messages": human, "blocking": blocking[:20], "blocking_count": len(blocking),
-            "permission_denials": denials, "tool_results": len(tool_bytes), "tool_output_bytes": sum(tool_bytes),
-            "max_tool_output_bytes": max(tool_bytes, default=0), "tool_outputs_over_4kb": oversized}
+    return {"format": fmt, "brief_messages": brief, "extra_human_messages": extra, "blocking": blocking[:20],
+            "blocking_count": len(blocking), "permission_denials": denials, "tool_results": len(tool_bytes),
+            "tool_output_bytes": sum(tool_bytes), "max_tool_output_bytes": max(tool_bytes, default=0),
+            "tool_outputs_over_4kb": sum(1 for b in tool_bytes if b > 4096)}
 
 
 # ----------------------------------------------------------------------------------------------- main
@@ -414,8 +511,12 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
         stats = scan_trace(trace)
         details["trace"] = stats
         bad = []
-        if stats["human_messages"] != 1:
-            bad.append(f"{stats['human_messages']} human messages (expected exactly the brief)")
+        if stats["format"] is None:
+            bad.append("the trace holds no recognizable events")
+        if stats["extra_human_messages"]:
+            bad.append(f"{stats['extra_human_messages']} human messages after the brief")
+        if stats["format"] == "normalized" and stats["brief_messages"] != 1:
+            bad.append("the normalized trace does not start from the brief (no user_message)")
         if stats["blocking_count"]:
             bad.append(f"{stats['blocking_count']} blocking interactions: {stats['blocking'][:3]}")
         if stats["permission_denials"]:
@@ -481,24 +582,44 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
                                   waist_radius_mm=waists)
     limit = variant["divergence_max_rad"]
     divergence = [value(values, "v_out", m) for m in ("divergence_half_angle_x_rad", "divergence_half_angle_y_rad")]
+    growth = []
+    for axis_name in ("x", "y"):
+        near, far = value(values, "v_out", f"beam_radius_{axis_name}_mm"), value(values, "v_far", f"beam_radius_{axis_name}_mm")
+        growth.append(None if not near or far is None else far / near - 1.0)
+    max_growth = req["collimation_radius_change_max_rel"]
     collimated = all(d is not None and d <= limit for d in divergence)
-    checks["collimation"] = check("collimation", "pass" if collimated else "fail",
-                                  f"divergence half-angle x {divergence[0]}, y {divergence[1]} rad (max {limit})",
-                                  divergence_rad=divergence)
+    steady = all(g is not None and abs(g) <= max_growth for g in growth)
+    checks["collimation"] = check("collimation", "pass" if collimated and steady else "fail",
+                                  f"divergence half-angle x {divergence[0]}, y {divergence[1]} rad (max {limit}); "
+                                  f"beam radius change over {task['evaluation']['collimation_length_mm']:g} mm "
+                                  f"{growth} (max +/-{max_growth})", divergence_rad=divergence, radius_change_rel=growth)
 
-    # -- no internal focus
-    gap_radii = [value(values, pid, m) for pid, info in planes.items() if info["group"] == "gap"
-                 for m in ("beam_radius_x_mm", "beam_radius_y_mm")]
+    # -- no internal focus: the beam radius on every plane inside the expander, and the waist of the beam in each
+    #    gap when that waist lies inside the gap (a Gaussian beam is narrowest there, wherever the planes fall)
+    interior = [pid for pid, info in planes.items() if info["group"] == "gap" or (info["group"] == "lens" and not (
+        info["lens"] == lenses[0]["id"] and pid.endswith("_in")) and not (info["lens"] == lenses[-1]["id"]
+                                                                         and pid.endswith("_out")))] if lenses else []
+    radii = [value(values, pid, f"beam_radius_{a}_mm") for pid in interior for a in ("x", "y")]
+    waists = []
+    for i in range(len(lenses) - 1):
+        lo, hi = lenses[i]["body_s_mm"][1], lenses[i + 1]["body_s_mm"][0]
+        for pid, info in planes.items():
+            if info["group"] == "gap" and pid.startswith(f"v_gap{i + 1}_"):
+                for a in ("x", "y"):
+                    w, dist = value(values, pid, f"waist_radius_{a}_mm"), value(values, pid, f"waist_distance_{a}_mm")
+                    if w is not None and dist is not None and lo <= info["s_mm"] - dist <= hi:
+                        waists.append(w)
     floor = req["internal_radius_min_rel"] * task["source"]["waist_radius_mm"]
     if len(lenses) < 2:
         checks["galilean"] = check("galilean", "fail", "fewer than two lenses: no expander")
-    elif any(r is None for r in gap_radii):
+    elif any(r is None for r in radii):
         checks["galilean"] = check("galilean", "fail", "beam radius inside the expander is not a usable value")
     else:
-        smallest = min(gap_radii)
+        smallest = min(radii + waists)
         checks["galilean"] = check("galilean", "pass" if smallest >= floor else "fail",
-                                   f"smallest 1/e2 radius between the lenses {smallest:.4f} mm (min {floor})",
-                                   min_internal_radius_mm=smallest)
+                                   f"smallest 1/e2 radius inside the expander {smallest:.4f} mm (min {floor})"
+                                   + (f"; a waist lies between the lenses" if waists else ""),
+                                   min_internal_radius_mm=smallest, internal_waists_mm=waists)
 
     # -- clear apertures
     ratios, bad = {}, []
@@ -529,11 +650,17 @@ def verify(workspace: Path, variant_name: str, trace: Path | None) -> dict[str, 
         problems = outcome_problems(outcome, workspace)
     if outcome is not None and not problems:
         runs = outcome.get("runs") or []
-        first = workspace / runs[0]["path"] if runs and isinstance(runs[0], dict) and runs[0].get("path") else None
+        first = inside(workspace, runs[0].get("path")) if runs and isinstance(runs[0], dict) else None
         if first is None or not (first / "manifest.json").is_file():
             problems.append("outcome names no saved run of the delivered Project")
         elif run_hash(first) != delivered_hash:
             problems.append(f"run {runs[0]['path']} is not a run of the delivered Project (content hashes differ)")
+        else:
+            problems += run_problems(project, first)
+        declared = {t.get("metric") for t in project.get("targets") or [] if isinstance(t, dict)}
+        for group in REQUIRED_TARGET_METRICS:
+            if not declared & set(group):
+                problems.append(f"the delivered Project declares no target on {' or '.join(group)}")
         if (outcome.get("project") or {}).get("hash") not in (None, delivered_hash):
             problems.append("outcome.project.hash is not the delivered Project's")
         if outcome["status"] == "DELIVERED" and not physics_ok:
@@ -613,7 +740,7 @@ def finish(task, variant, variant_name, gates, checks, details) -> dict[str, Any
         "scores": {"raw_total": raw, "capped_total": capped,
                    "aggregate_metrics": {k: details.get("trace", {}).get(k) for k in
                                          ("tool_output_bytes", "max_tool_output_bytes", "tool_outputs_over_4kb",
-                                          "human_messages")}},
+                                          "extra_human_messages")}},
         "details": details,
     }
 

@@ -41,3 +41,11 @@ def test_drift_is_detected(tmp_path):
     agents.write_text(agents.read_text(encoding="utf-8") + "\nhand edit\n", encoding="utf-8")
     code, payload, _ = run([copy / "tools" / "render_instructions.py", "--check"], copy)
     assert code == 1 and payload["status"] == "FAIL"
+
+
+def test_claude_settings_allow_the_work_and_nothing_broad():
+    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    allow = settings["permissions"]["allow"]
+    assert {"Bash(os-optics:*)", "Bash(os-optics-kit:*)", "Bash(python:*)", "Read", "Write", "Edit"} <= set(allow)
+    assert "Bash" not in allow and "Bash(*)" not in allow
+    assert ".claude/settings.json" in (REPO / "workspace" / "CLAUDE.md").read_text(encoding="utf-8")

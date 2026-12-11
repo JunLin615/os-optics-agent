@@ -82,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
         entry = {"path": output["path"], "lines": text.count("\n"), "bytes": len(text.encode("utf-8"))}
         problems = limits(text, config)
         if args.check:
-            current = target.read_bytes().decode("utf-8") if target.exists() else None
+            # a Windows checkout may turn LF into CRLF; .gitattributes pins LF, and the comparison ignores it either way
+            current = target.read_bytes().decode("utf-8").replace("\r\n", "\n") if target.exists() else None
             if current != text:
                 problems.append("drifted from the source (run tools/render_instructions.py)")
         else:

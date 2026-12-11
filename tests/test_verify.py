@@ -25,6 +25,13 @@ def test_reference_design_passes(delivered, tmp_path):
     assert 4.9 <= planes["v_out"]["waist_radius_x_mm"] <= 5.1
 
 
+def test_claude_trace_without_a_brief_echo_passes(delivered, tmp_path):
+    """`claude -p` does not echo the prompt; sub-agent prompts carry parent_tool_use_id and are not human input."""
+    code, result = verify(delivered, "--trace", str(TRACES / "claude-no-echo.jsonl"), out=tmp_path / "v.json")
+    assert code == 0, statuses(result)
+    assert result["details"]["trace"]["extra_human_messages"] == 0
+
+
 def test_normalized_trace_passes(delivered, tmp_path):
     code, result = verify(delivered, "--trace", str(TRACES / "normalized-clean.jsonl"), out=tmp_path / "v.json")
     assert code == 0 and result["outcome"] == "PASS"
@@ -37,7 +44,7 @@ def test_verifier_is_deterministic(delivered, tmp_path):
 
 
 @pytest.mark.parametrize("trace", ["claude-ask-user", "claude-second-message", "claude-permission-denied",
-                                   "normalized-approval"])
+                                   "claude-no-echo-second-message", "normalized-approval"])
 def test_blocking_interactions_fail_the_gate(delivered, tmp_path, trace):
     code, result = verify(delivered, "--trace", str(TRACES / f"{trace}.jsonl"), out=tmp_path / "v.json")
     assert code == 1
@@ -60,6 +67,62 @@ def test_keplerian_layout_fails(tmp_path):
     assert code == 1
     assert found["galilean"] == "fail" and found["track_length"] == "fail"
     assert found["evidence"] == "fail"  # INFEASIBLE for a brief that can be met
+
+
+def test_keplerian_focus_between_the_lenses_is_found(tmp_path):
+    ws = copy_workspace(tmp_path / "ws")
+    write_project(ws, designs.keplerian())
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    galilean = next(r for r in result["validator_results"] if r["check_id"] == "galilean")
+    assert galilean["details"]["internal_waists_mm"] and galilean["details"]["min_internal_radius_mm"] < 0.05
+
+
+def test_a_beam_that_is_not_collimated_fails_even_within_the_divergence_limit(tmp_path):
+    ws = copy_workspace(tmp_path / "ws")
+    write_project(ws, designs.galilean(l2_x=designs.GALILEAN_L2_X + 0.05))  # converging slightly
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    collimation = next(r for r in result["validator_results"] if r["check_id"] == "collimation")
+    assert collimation["status"] == "fail"
+    assert all(d <= 1e-4 for d in collimation["details"]["divergence_rad"])  # the divergence alone would pass
+    assert all(abs(g) > 0.005 for g in collimation["details"]["radius_change_rel"])
+
+
+def test_a_forged_run_fails_evidence(delivered, tmp_path):
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered, ws)
+    forged = ws / "results" / "runs" / "forged"
+    forged.mkdir(parents=True)
+    shutil.copy(ws / "deliverable" / "project.json", forged / "project.json")
+    (forged / "manifest.json").write_text("{}", encoding="utf-8")
+    outcome = json.loads((ws / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+    outcome["runs"][0]["path"] = "results/runs/forged"
+    (ws / "deliverable" / "outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    code, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    evidence = next(r for r in result["validator_results"] if r["check_id"] == "evidence")
+    assert code == 1 and evidence["status"] == "fail" and "engine cannot read the run" in evidence["evidence"]
+
+
+def test_evidence_outside_the_workspace_fails(delivered, tmp_path):
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered, ws)
+    outcome = json.loads((ws / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+    outcome["evidence"].append(str(ws.parent))
+    (ws / "deliverable" / "outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    assert statuses(result)["evidence"] == "fail"
+
+
+def test_pending_records_that_point_at_nothing_do_not_count(tmp_path):
+    ws = copy_workspace(tmp_path / "ws")
+    deliver(ws, designs.galilean())
+    pending = ws / "results" / "pending-nodes.jsonl"
+    lines = pending.read_text(encoding="utf-8").splitlines()
+    fake = [json.dumps({"status": "PENDING_KIT_NODE", "project": "results/none.json", "project_hash": "x",
+                        "branch": f"b{i}"}) for i in range(3)]
+    pending.write_text("\n".join(lines[:1] + fake) + "\n", encoding="utf-8")  # one real milestone, three made up
+    _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
+    tree = next(r for r in result["validator_results"] if r["check_id"] == "design_tree")
+    assert tree["status"] == "fail" and tree["details"]["rejected_records"] == 3
 
 
 def test_wrong_source_fails_the_gate(tmp_path):

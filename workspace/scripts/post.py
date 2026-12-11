@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         if not (run / "manifest.json").is_file():
             raise ScriptError("RUN_NOT_FOUND", f"{rel(run)} is not a saved run directory")
         out = fresh_dir(RESULTS / "post" / (args.name or run.name), args.overwrite)
-        out.mkdir(parents=True)
+        out.mkdir(parents=True, exist_ok=True)
         code, summary, _ = kit("summary", run, log=out / "summary.log")
         if not isinstance(summary, dict):
             raise ScriptError("SUMMARY_FAILED", "os-optics-kit summary failed", log=rel(out / "summary.log"))

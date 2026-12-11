@@ -20,7 +20,7 @@ verified design or a terminal outcome.
 - Where the brief leaves a choice open, pick a reasonable value, record it as an assumption and go on.
 - If a command fails or a capability is missing, try another route inside this workspace. If none remains,
   finish as `BLOCKED` (below); never wait for someone to install or enable something.
-- Claude Code: do not use AskUserQuestion or plan mode; run every step with the tools already allowed.
+- Claude Code: do not use AskUserQuestion or plan mode; use the tools that `.claude/settings.json` allows.
 
 ## Keep the context small
 - Keep each command's output under about 4 KB. Send bulky output to a file:

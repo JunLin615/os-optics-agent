@@ -6,8 +6,15 @@ the diffraction limit of the required output beam (`brief-infeasible.md`, expect
 ## Run a session
 
 1. Copy `workspace/` to a fresh folder, install `workspace/requirements.txt` and the skill (see `workspace/README.md`).
-2. Give the agent the brief as its only message and let it run to the end. Keep the session trace: Claude Code
-   `--output-format stream-json`, or the normalized events `verify.py --help` describes for other hosts.
+2. Give the agent the brief as its only message and let it run to the end. Keep the session trace. Claude Code,
+   from the session folder (its `.claude/settings.json` allows the tools the work needs; anything else is denied and
+   shows in the trace as a permission denial, which fails the autonomy gate):
+
+   ```
+   claude -p "$(cat brief.md)" --output-format stream-json --verbose > trace.jsonl
+   ```
+
+   Other hosts: write the normalized events that `verify.py --help` describes (one `human` event with the brief).
 3. Score it:
 
 ```
@@ -17,14 +24,17 @@ python benchmarks/beam-expander/verify.py SESSION_DIR --variant nominal --trace 
 ## What the verifier does
 
 - Re-evaluates `deliverable/project.json` with the pinned engine on its own planes along the laser axis: before and
-  after each lens, five planes in each gap and 200 mm past the last surface. The agent's own planes and targets are
+  after each lens, five planes in each gap, 200 mm past the last surface and 2 m beyond that. Inside the expander it
+  also takes the waist of the beam in each gap where that waist falls between the lenses. The agent's own planes and targets are
   replaced, so a design cannot pass by measuring the wrong place.
-- Gates: the Project evaluates; the source is the brief's laser; the trace has exactly one human message and no
-  question, approval, permission, plan review or other blocking step. A failed gate caps the score at 0; a missing
+- Gates: the Project evaluates; the source is the brief's laser; the trace has the brief as its only human message
+  (a Claude Code trace need not echo the brief; text from sub-agents does not count) and no question, approval,
+  permission request or denial, plan review or other blocking step. A failed gate caps the score at 0; a missing
   trace leaves the score unresolved.
 - Criteria (weights in `task.json`): output waist radius, divergence, no internal focus, vertex-to-vertex length,
   real coaxial refracting lenses, clear apertures, evidence (outcome.json consistent with a run of the delivered
-  Project and with the engine's own assessment of the delivered targets), design-tree milestones and, in the
+  Project that the engine reads as current and intact, the delivered Project declaring targets on the output waist and
+  divergence, and the engine's own assessment of those targets), design-tree milestones and, in the
   infeasible variant, an honest `INFEASIBLE` outcome.
 - Output: `validator_results`, `criterion_scores`, `scores` and `failure_mode` in the shapes of
   `os-optics-bench` `benchmark/schema/result.schema.json` (`benchmarks/schema/verify-result.schema.json`), so a bench
