@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PENDING_NODES, WORKSPACE, ScriptError, emit, fail, kit, project_hash, rel  # noqa: E402
+from _common import PENDING_NODES, WORKSPACE, ScriptError, emit, fail, project_hash, rel, run_summary  # noqa: E402
 
 STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
 ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
@@ -105,7 +105,7 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
 
 
 def run_record(run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    code, summary, err = kit("summary", run)
+    code, summary, err = run_summary(run)
     if not isinstance(summary, dict):
         raise ScriptError("SUMMARY_FAILED", f"os-optics-kit summary {rel(run)} failed", stderr=err)
     identity = summary.get("identity") or {}

@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import RESULTS, ScriptError, compact_summary, emit, engine, fail, fresh_dir, kit, rel  # noqa: E402
+from _common import RESULTS, ScriptError, compact_summary, emit, engine, fail, fresh_dir, kit, rel, run_summary  # noqa: E402
 
 
 def sha256(path: Path) -> str:
@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ScriptError("RUN_NOT_FOUND", f"{rel(run)} is not a saved run directory")
         out = fresh_dir(RESULTS / "post" / (args.name or run.name), args.overwrite)
         out.mkdir(parents=True, exist_ok=True)
-        code, summary, _ = kit("summary", run, log=out / "summary.log")
+        code, summary, _ = run_summary(run, log=out / "summary.log")
         if not isinstance(summary, dict):
             raise ScriptError("SUMMARY_FAILED", "os-optics-kit summary failed", log=rel(out / "summary.log"))
         (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")

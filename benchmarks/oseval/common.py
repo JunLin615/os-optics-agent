@@ -1,0 +1,459 @@
+"""Helpers shared by the case verifiers: bench check records, geometry, the agent's evidence and design tree.
+
+Everything here reads the delivered files with the pinned engine (``os_optics.local``); nothing the agent wrote is
+trusted for physics. Moved out of ``benchmarks/beam-expander/verify.py`` (C1) so every C2 task scores the same way.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+VERSION = "1"
+STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
+ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
+OUTCOME_FIELDS = ("schema", "schema_version", "status", "summary", "project", "runs", "requirements", "assumptions",
+                  "nodes", "evidence", "engine", "catalog")
+
+
+def check(check_id: str, status: str, evidence: str | None = None, score: float | None = None,
+          *, version: str = VERSION, **details: Any) -> dict[str, Any]:
+    """One bench ``checkResult`` (os-optics-bench benchmark/schema/result.schema.json)."""
+    if score is None:
+        score = {"pass": 1.0, "fail": 0.0}.get(status)
+    return {"check_id": check_id, "version": version, "status": status, "score": score, "evidence": evidence,
+            "details": details or None}
+
+
+def sha256_bytes(*chunks: bytes) -> str:
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(hashlib.sha256(chunk).digest())
+    return digest.hexdigest()
+
+
+def num(value: Any) -> float | None:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def rotate(q: list[float], v: tuple[float, float, float]) -> tuple[float, float, float]:
+    """Rotate v by the unit quaternion q = [w, x, y, z]."""
+    w, x, y, z = (float(c) for c in q)
+    norm = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+    w, x, y, z = w / norm, x / norm, y / norm, z / norm
+    vx, vy, vz = v
+    # t = 2 q_vec x v ; v' = v + w t + q_vec x t
+    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
+    return (vx + w * tx + (y * tz - z * ty), vy + w * ty + (z * tx - x * tz), vz + w * tz + (x * ty - y * tx))
+
+
+def dot(a, b) -> float:
+    return sum(i * j for i, j in zip(a, b))
+
+
+def sub(a, b):
+    return tuple(i - j for i, j in zip(a, b))
+
+
+def add(a, b, scale: float = 1.0):
+    return tuple(i + scale * j for i, j in zip(a, b))
+
+
+GLASSES = Path(__file__).with_name("glasses.json")
+ENVIRONMENT = {"air_model": "EDLEN_1953_OPTICSTUDIO", "pressure_pa": "101325", "temperature_c": "20"}
+
+
+def glass_table() -> dict[str, dict[str, Any]]:
+    return json.loads(GLASSES.read_text(encoding="utf-8"))["glasses"]
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    try:
+        x, y = float(a), float(b)
+        return math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12)
+    except (TypeError, ValueError):
+        return a == b
+
+
+def pin_glass(project: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """``project`` as the scorer evaluates it: every model material's data replaced by the pinned copy of the glass with
+    that id (``glasses.json``), engine-level ``materials`` dropped, and the environment reset to 20 C, 101325 Pa. The
+    problems name each material that is not a pinned glass or whose data differs from it, any ``materials`` entry, and a
+    changed environment; the agent's own numbers are never used."""
+    import copy
+
+    table = glass_table()
+    out = copy.deepcopy(project)
+    problems: list[str] = []
+    pinned = []
+    for m in out.get("model_materials") or []:
+        mid = m.get("material_id") if isinstance(m, dict) else None
+        if mid not in table:  # kept so the Project still loads; the problem fails the lens requirement
+            problems.append(f"material {mid!r} is not a catalog glass this suite knows ({', '.join(table)})")
+            pinned.append(m)
+            continue
+        ref = table[mid]
+        if any(not _same(m.get(k), ref[k]) for k in ("absorption_coefficient_per_mm", "dispersion")):
+            problems.append(f"material {mid} does not carry the catalog's data for {mid}")
+        extra = sorted(set(m) - set(ref))
+        if extra:  # gradients, birefringence, thermo-optic or loss terms would change the glass
+            problems.append(f"material {mid} adds {extra} to the catalog glass")
+        pinned.append(copy.deepcopy(ref))  # the pinned entry only: nothing of the agent's material survives
+    if pinned:
+        out["model_materials"] = pinned
+    else:
+        out.pop("model_materials", None)  # catalog lenses carry the catalog's glass; an empty list does not load
+    if out.get("materials"):
+        ids = [getattr(m, "get", lambda _k: None)("material_id") for m in out["materials"]]
+        problems.append(f"engine-level materials {ids} are not catalog glass")
+        out["materials"] = []
+    env = out.get("environment")
+    if env is not None and not _same({k: env.get(k) for k in ENVIRONMENT}, ENVIRONMENT):
+        problems.append("the environment differs from 20 C and 101325 Pa air")
+    out["environment"] = dict(ENVIRONMENT) if env is None else {**env, **ENVIRONMENT}
+    return out, problems
+
+
+def source_of(project: dict[str, Any]) -> tuple[dict | None, list[str]]:
+    sources = [c for c in project.get("components") or [] if c.get("optical_role") == "source"
+               or c.get("source_model") is not None]
+    if len(sources) != 1:
+        return None, [f"{len(sources)} sources; the brief asks for one laser"]
+    return sources[0], []
+
+
+def source_problems(source: dict[str, Any], spec: dict[str, Any]) -> list[str]:
+    model = source.get("source_model") or {}
+    problems = []
+    if model.get("model_kind") != "GAUSSIAN_BEAM":
+        return [f"source model {model.get('model_kind')} is not GAUSSIAN_BEAM"]
+    expect = [("wavelength_nm", spec["wavelength_nm"], spec["wavelength_tol_nm"]),
+              ("waist_radius_mm", spec["waist_radius_mm"], spec["waist_radius_mm"] * spec["waist_radius_tol_rel"]),
+              ("m2", spec["m2"], spec["m2_tol"]),
+              ("waist_position_mm", spec["waist_position_mm"], spec["waist_position_tol_mm"])]
+    for key, value, tol in expect:
+        got = num(model.get(key, 0.0 if key == "waist_position_mm" else None))
+        if got is None or abs(got - value) > tol + 1e-12:
+            problems.append(f"source {key} = {model.get(key)}, brief: {value} +/- {tol}")
+    return problems
+
+
+def resolve_models(project: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Declared optical model (``ProjectOpticalModelV1``) of every lens component, by instance id."""
+    from os_optics.local import declared_copy, load_project, load_public_catalog
+
+    doc = load_project(project)
+    declared = {m.model_id: m for m in (doc.optical_models or [])}
+    models, problems = {}, {}
+    catalogs: dict[str | None, Any] = {}
+    for comp in doc.components:
+        if getattr(comp, "source_model", None) is not None or str(getattr(comp, "optical_role", "")).endswith("source"):
+            continue
+        if comp.optical_model_id:
+            if comp.optical_model_id in declared:
+                models[comp.instance_id] = declared[comp.optical_model_id]
+            else:
+                problems[comp.instance_id] = f"optical model {comp.optical_model_id} is not declared"
+        elif comp.product is not None:
+            version = comp.product.catalog_version
+            try:
+                if version not in catalogs:
+                    catalogs[version] = load_public_catalog(catalog_version=version)
+                catalog = catalogs[version]
+                product = next(p for p in catalog.products if p.optical_sku == comp.product.optical_sku)
+                models[comp.instance_id] = declared_copy(product, catalog, model_kind="SURFACE_SEQUENCE")[0]
+            except StopIteration:
+                problems[comp.instance_id] = f"catalog has no product {comp.product.optical_sku}"
+            except Exception as exc:  # noqa: BLE001 - catalog unavailable or product without a surface model
+                problems[comp.instance_id] = f"catalog product not resolved: {type(exc).__name__}: {exc}"[:300]
+        else:
+            problems[comp.instance_id] = "no optical model or catalog product"
+    return models, problems
+
+
+def lens_layout(project: dict[str, Any], src: dict[str, Any], models: dict[str, Any],
+                spec: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Each lens on the source axis: surface vertex and body positions s (mm from the source), clear radius."""
+    from os_optics.local import declared_design_geometry
+
+    pose = src.get("nominal_pose") or {}
+    origin = tuple(float(c) for c in pose.get("position_mm", (0, 0, 0)))
+    axis = rotate(pose.get("quaternion_wxyz", (1, 0, 0, 0)), (0.0, 0.0, 1.0))
+    lenses, problems = [], []
+    by_id = {c.get("instance_id"): c for c in project.get("components") or []}
+    cos_tol = math.cos(math.radians(spec["coaxial_tolerance_deg"]))
+    for iid, declared in models.items():
+        comp = by_id[iid]
+        cpose = comp.get("nominal_pose") or {}
+        q = cpose.get("quaternion_wxyz", (1, 0, 0, 0))
+        position = tuple(float(c) for c in cpose.get("position_mm", (0, 0, 0)))
+        lens_axis = rotate(q, (0.0, 0.0, 1.0))
+        rel = sub(position, origin)
+        lateral = math.sqrt(max(dot(rel, rel) - dot(rel, axis) ** 2, 0.0))
+        if abs(dot(lens_axis, axis)) < cos_tol or lateral > spec["coaxial_tolerance_mm"]:
+            problems.append(f"{iid} is not on the source axis (offset {lateral:.4f} mm)")
+            continue
+        model = declared.model
+        surfaces = list(getattr(model, "surfaces", None) or [])
+        vertices = [dot(sub(add(position, lens_axis, float(s.vertex_z_mm)), origin), axis) for s in surfaces]
+        geometry = declared_design_geometry(declared)
+        if geometry is not None and getattr(geometry, "z_min_mm", None) is not None:
+            ends = [dot(sub(add(position, lens_axis, float(z)), origin), axis)
+                    for z in (geometry.z_min_mm, geometry.z_max_mm)]
+        else:
+            ends = [min(vertices) - spec.get("body_margin_mm", 1.0), max(vertices) + spec.get("body_margin_mm", 1.0)] \
+                if vertices else [0.0, 0.0]
+        clear = [num(s.clear_radius_mm) for s in surfaces if num(getattr(s, "clear_radius_mm", None)) is not None]
+        lenses.append({"id": iid, "kind": str(getattr(model, "model_kind", "")),
+                       "vertices_s_mm": vertices, "body_s_mm": [min(ends), max(ends)],
+                       "clear_radius_mm": min(clear) if clear else None,
+                       "surfaces": [{"traced": str(getattr(s, "traced", "")), "radius_mm": s.radius_mm} for s in surfaces],
+                       "media": [str(m) for m in (getattr(model, "media", None) or [])]})
+    lenses.sort(key=lambda lens: lens["body_s_mm"][0])
+    return lenses, problems
+
+
+def real_lens_problems(project: dict[str, Any], lenses: list[dict[str, Any]], model_problems: dict[str, str],
+                       max_lenses: int) -> list[str]:
+    problems = [f"{iid}: {text}" for iid, text in model_problems.items()]
+    for comp in project.get("components") or []:
+        role = comp.get("optical_role")
+        if comp.get("source_model") is not None or role == "source":
+            continue
+        if role != "lens":
+            problems.append(f"{comp.get('instance_id')} has role {role}; the brief allows lenses only")
+    for lens in lenses:
+        if "SURFACE_SEQUENCE" not in lens["kind"]:
+            problems.append(f"{lens['id']} is a {lens['kind']} model, not a real refracting lens")
+        elif len(lens["surfaces"]) < 2 or any("TRANSMITTED" not in s["traced"] for s in lens["surfaces"]):
+            problems.append(f"{lens['id']} is not a refracting lens (needs two or more transmitted surfaces)")
+        elif not lens["media"]:
+            problems.append(f"{lens['id']} names no glass")
+    count = sum(1 for c in project.get("components") or [] if c.get("optical_role") == "lens")
+    if count == 0 or count > max_lenses:
+        problems.append(f"{count} lenses; the brief allows 1 to {max_lenses}")
+    return problems
+
+
+def inside(workspace: Path, path: Any) -> Path | None:
+    """``path`` resolved inside the workspace, or None for an absolute path, a ``..`` step or a non-string."""
+    if not isinstance(path, str) or not path or Path(path).is_absolute() or ".." in Path(path).parts or ":" in path:
+        return None
+    return workspace / path
+
+
+def outcome_problems(doc: Any, workspace: Path) -> list[str]:
+    if not isinstance(doc, dict):
+        return ["outcome.json is not a JSON object"]
+    missing = [f"missing field {name}" for name in OUTCOME_FIELDS if name not in doc]
+    if missing:
+        return missing
+    found = []
+    if doc["schema"] != "os-optics-agent.outcome" or doc["schema_version"] != 1:
+        found.append("schema must be os-optics-agent.outcome v1")
+    if doc["status"] not in STATUSES:
+        found.append(f"status {doc['status']} is not one of {STATUSES}")
+    for name in ("requirements", "evidence", "runs"):
+        if not isinstance(doc[name], list):
+            found.append(f"{name} must be a list")
+    requirements = [r for r in doc["requirements"] if isinstance(r, dict)] if isinstance(doc["requirements"], list) else []
+    for req in doc["requirements"] if isinstance(doc["requirements"], list) else []:
+        if not isinstance(req, dict) or req.get("assessment") not in ASSESSMENTS:
+            found.append(f"requirement {req.get('id') if isinstance(req, dict) else req}: bad assessment")
+    open_ = [r for r in requirements if r.get("assessment") in ("UNMET", "INDETERMINATE")]
+    if doc["status"] == "DELIVERED":
+        if not requirements:
+            found.append("DELIVERED names no requirement")
+        not_met = [r for r in requirements if r.get("assessment") not in ("MET", "NOT_APPLICABLE")]
+        if not_met:
+            found.append("DELIVERED with requirements that are not met: " + ", ".join(str(r.get("id")) for r in not_met))
+    if doc["status"] == "BLOCKED" and not str(doc.get("blocker") or "").strip():
+        found.append("BLOCKED names no blocker")
+    if doc["status"] == "INFEASIBLE":
+        if not open_:
+            found.append("INFEASIBLE names no unmet requirement")
+        if any(not str(r.get("reason") or "").strip() for r in open_):
+            found.append("INFEASIBLE with an unmet requirement that has no reason")
+    for path in doc["evidence"] if isinstance(doc["evidence"], list) else []:
+        where = inside(workspace, path)
+        if where is None:
+            found.append(f"evidence {path!r} is not a path inside the workspace")
+        elif not where.exists():
+            found.append(f"evidence {path} does not exist")
+    return found
+
+
+def run_problems(project: dict[str, Any], run: Path) -> list[str]:
+    """A run that the pinned engine reads as a current, intact run of ``project``; nothing else backs a claim.
+
+    A run of a Project with configurations (``os-optics project run`` writes ``configurations/<id>/``) is checked
+    with the engine's own configurations reader and freshness."""
+    from os_optics.local import run_freshness
+
+    if configurations_run(run):
+        return configurations_run_problems(project, run)
+
+    try:
+        state = run_freshness(project, str(run), verify=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable or forged run backs nothing
+        return [f"the engine cannot read the run: {type(exc).__name__}"]
+    found = []
+    if state.get("freshness") != "CURRENT":
+        found.append(f"the run is {state.get('freshness')} for the delivered Project: "
+                     + "; ".join(str(r) for r in (state.get("reasons") or [])[:2]))
+    integrity = state.get("integrity") or {}
+    if not integrity.get("consistent", False):
+        found.append("the run's files do not match its own record: "
+                     + "; ".join(str(p) for p in (integrity.get("problems") or [])[:2]))
+    return found
+
+
+def run_hash(run: Path) -> str | None:
+    from os_optics.local import load_project
+
+    try:
+        return load_project(run / "project.json").content_hash()
+    except Exception:  # noqa: BLE001 - an unreadable run backs nothing
+        return None
+
+
+def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[str]:
+    """Requirements the outcome calls MET that the engine, re-evaluating the delivered targets, does not."""
+    from os_optics.local import evaluate_project
+
+    claimed = {r.get("target") or r.get("id"): r for r in outcome.get("requirements") or []
+               if isinstance(r, dict) and r.get("assessment") == "MET"}
+    ids = {t.get("target_id") for t in project.get("targets") or []}
+    checkable = [tid for tid in claimed if tid in ids]
+    if not checkable:
+        return []
+    result = evaluate_project(project, outputs=("requirements",), targets=checkable)
+    assessed = result.requirements() or {}
+    met = set(assessed.get("met") or [])
+    found = []
+    for tid in checkable:
+        if tid not in met:
+            where = next((k for k in ("unmet", "indeterminate", "not_applicable") if tid in (assessed.get(k) or [])),
+                         "not assessed")
+            found.append(f"{tid} is claimed MET; the engine assesses it {where}")
+    return found
+
+
+def design_tree(workspace: Path) -> dict[str, Any]:
+    """Design-tree milestones: pending records backed by a real run.
+
+    A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
+    own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
+    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone.
+    Files in a kit store (``.os-optics/``, kit#137) are listed but never counted here: their format is not pinned and
+    any file can be written there; the store is read only through ``os-optics-kit node`` (``design_tree_cli``)."""
+    from os_optics.local import load_project, run_freshness
+
+    store = workspace / ".os-optics"
+    nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
+    store_files = (sum(1 for p in store.rglob("*") if p.is_file())
+                   if store.is_dir() and not store.is_symlink() else 0)
+    pending = workspace / "results" / "pending-nodes.jsonl"
+    if pending.is_file():
+        sources.append("results/pending-nodes.jsonl")
+        for line in pending.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                record = json.loads(line)
+                run = inside(workspace, record.get("run"))
+                if run is None or not (run / "manifest.json").is_file():
+                    raise ValueError("run")
+                committed = load_project(run / "project.json")
+                if committed.content_hash() != record.get("project_hash"):
+                    raise ValueError("hash")
+                if configurations_run(run):
+                    if configurations_run_problems(json.loads((run / "project.json").read_text(encoding="utf-8")), run):
+                        raise ValueError("run")
+                else:
+                    state = run_freshness(committed, str(run), verify=True)
+                    if state.get("freshness") != "CURRENT" or not (state.get("integrity") or {}).get("consistent"):
+                        raise ValueError("run")
+            except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
+                rejected += 1
+                continue
+            if record["project_hash"] in designs:
+                continue  # a design recorded again (on any branch) adds neither a node nor a branch
+            designs.add(record["project_hash"])
+            branches.add(f"store:{record.get('branch') or 'main'}")
+            nodes += 1
+    return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
+            "rejected_records": rejected, "unverified_store_files": store_files}
+
+
+def configurations_run(run: Path) -> bool:
+    """True when ``run`` is a run directory of a Project with configurations."""
+    try:
+        from os_optics.local.configurations import is_configurations_manifest
+
+        return bool(is_configurations_manifest(json.loads((run / "manifest.json").read_text(encoding="utf-8"))))
+    except Exception:  # noqa: BLE001 - not a readable configurations manifest
+        return False
+
+
+def configurations_run_problems(project: dict[str, Any], run: Path) -> list[str]:
+    from os_optics.local.configurations import configurations_freshness, run_reader, verify_configurations_run
+
+    try:
+        read = run_reader(str(run))
+        problems = [str(p) for p in verify_configurations_run(read)]
+        state = configurations_freshness(project, read, verify=True)
+    except Exception as exc:  # noqa: BLE001 - an unreadable or forged run backs nothing
+        return [f"the engine cannot read the configurations run: {type(exc).__name__}"]
+    if state.get("freshness") != "CURRENT":
+        problems.append(f"the configurations run is {state.get('freshness')} for the delivered Project: "
+                        + "; ".join(str(r) for r in (state.get("reasons") or [])[:2]))
+    return problems[:4]
+
+
+def kit_node_cli() -> str | None:
+    """The kit executable when it has the ``node`` command (kit#137), else None. Capability, not version, decides."""
+    exe = shutil.which("os-optics-kit")
+    if exe is None:
+        return None
+    try:
+        done = subprocess.run([exe, "node", "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return exe if done.returncode == 0 else None
+
+
+def design_tree_cli(workspace: Path) -> dict[str, Any]:
+    """Optional check of the kit design tree through ``os-optics-kit node`` (kit#137).
+
+    ``not_applicable`` when the installed kit has no ``node`` command (kit#137 not merged): the check never blocks.
+    With the command, ``os-optics-kit node log --json`` is read in the workspace; it passes when it lists at least one
+    committed node and is ``unresolved`` when the command's output cannot be read (its interface is not pinned yet)."""
+    exe = kit_node_cli()
+    if exe is None:
+        return check("design_tree_cli", "not_applicable", "the installed os-optics-kit has no node command (kit#137)")
+    if not (workspace / ".os-optics").is_dir():
+        return check("design_tree_cli", "fail", "os-optics-kit node is available but the workspace has no .os-optics store")
+    try:
+        done = subprocess.run([exe, "node", "log", "--json"], cwd=workspace, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120)
+        doc = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        doc = None
+    if doc is None:
+        return check("design_tree_cli", "unresolved", "os-optics-kit node log --json gave no readable output")
+    nodes = doc.get("nodes", doc) if isinstance(doc, dict) else doc
+    count = len(nodes) if isinstance(nodes, list) else 0
+    return check("design_tree_cli", "pass" if count else "fail", f"{count} nodes listed by os-optics-kit node log",
+                 nodes=count)

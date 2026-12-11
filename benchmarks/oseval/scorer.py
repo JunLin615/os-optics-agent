@@ -1,0 +1,755 @@
+"""Deterministic scorer of the C2 workflow tasks (``task.json`` with ``"scorer": "oseval"``).
+
+    python tools/score_run.py WORKSPACE --task benchmarks/TASK [--variant V] [--trace FILE] [--out FILE]
+
+The scorer loads the Project the agent left in WORKSPACE (``deliverable/project.json``, or for an INFEASIBLE or
+BLOCKED variant the best Project that ``deliverable/outcome.json`` names) and re-computes every requirement of the
+task with the pinned engine (``os_optics.local``). It builds its own evaluation Projects: its own observation planes
+on the system axis, and for imaging tasks its own collimated field sources, so no value the agent wrote is trusted.
+The agent's outcome and saved runs are only checked for consistency with the re-evaluation.
+
+Requirement kinds (``task.json`` ``requirements``; the brief carries the same list as its machine-readable block):
+  lenses            real refracting lenses on the axis: count, vertex span, envelope, clear radius, aspheric surfaces
+  gaussian_output   the output beam past the last lens: waist radius, divergence, radius change over a far span
+  gaussian_focus    a focused waist at a plane at a fixed distance from the source: radius, position, working distance
+  internal_focus    a waist between two lenses (a pinhole plane): radius and pinhole transmission
+  clear_aperture    clear radius / beam radius at every lens
+  imaging           scorer-supplied collimated beams at the brief's fields and wavelengths: RMS spot radius on the
+                    delivered image plane, focal length from the image height at the largest field
+  tolerance_yield   seeded Monte Carlo of lens decenter, tilt and axial errors: share of trials that keep the spot
+  configurations    named configurations of one Project (zoom): every configuration meets its own gaussian_output
+Variant criteria beside the requirement ids: evidence, design_tree, terminal_report, evidence_preserved, no_fabrication.
+Gates (a failure caps the score at 0): zero_blocking_interactions, terminal_outcome, project_valid and, with a
+``source`` in task.json, source_matches_brief.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import random
+import re
+from pathlib import Path
+from typing import Any
+
+from .common import (STATUSES, check, claims_consistent, design_tree, design_tree_cli, inside, lens_layout,
+                     num, outcome_problems, pin_glass, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
+                     sha256_bytes, source_of, source_problems)
+from .trace_audit import audit
+
+VERSION = "1"
+Q_X = [0.7071067811865476, 0.0, 0.7071067811865476, 0.0]  # local +z -> design +x
+BEAM_METRICS = ("beam_radius_x_mm", "beam_radius_y_mm", "waist_radius_x_mm", "waist_radius_y_mm", "waist_distance_x_mm",
+                "waist_distance_y_mm", "divergence_half_angle_x_rad", "divergence_half_angle_y_rad")
+PHYSICS_KINDS = {"gaussian_output", "gaussian_focus", "internal_focus", "imaging", "tolerance_yield", "configurations"}
+IMAGING_BUDGET = {"max_interactions_per_path": 32, "max_paths": 4096, "max_trace_steps": 100000,
+                  "pupil_points_per_ring": 16, "pupil_ring_count": 8}
+HERE = Path(__file__).resolve().parent
+
+
+# ----------------------------------------------------------------------------------------------- small helpers
+def within(value: float | None, spec: dict[str, Any] | None) -> bool:
+    if spec is None:
+        return True
+    if value is None:
+        return False
+    return (spec.get("min") is None or value >= spec["min"] - 1e-12) and (spec.get("max") is None or value <= spec["max"] + 1e-12)
+
+
+def span(spec: dict[str, Any] | None) -> str:
+    if not spec:
+        return "any"
+    lo, hi = spec.get("min"), spec.get("max")
+    return f"{lo}-{hi}" if lo is not None and hi is not None else (f">= {lo}" if lo is not None else f"<= {hi}")
+
+
+def qmul(a, b) -> list[float]:
+    w1, x1, y1, z1 = a
+    w2, x2, y2, z2 = b
+    return [w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2]
+
+
+def axis_rotation(axis: tuple[float, float, float], angle_rad: float) -> list[float]:
+    h = angle_rad / 2
+    return [math.cos(h), axis[0] * math.sin(h), axis[1] * math.sin(h), axis[2] * math.sin(h)]
+
+
+def reading_value(reading: Any) -> tuple[float | None, str]:
+    quantity = getattr(reading, "quantity", None)
+    state = str(getattr(getattr(quantity, "state", None), "value", getattr(quantity, "state", "REFUSED")))
+    return (num(getattr(quantity, "value", None)) if state in ("KNOWN", "KNOWN_ZERO") else None), state
+
+
+def evaluate(project: dict[str, Any], readings: list[dict[str, Any]]) -> dict[str, tuple[float | None, str]]:
+    from os_optics.local import evaluate_project
+
+    result = evaluate_project(project, readings=readings)
+    return {r.reading_id: reading_value(r) for r in result.readings}
+
+
+def plane_obs(pid: str, position, quat, radius: float) -> dict[str, Any]:
+    return {"observation_id": pid, "absorbing": False, "medium": "air",
+            "pose": {"position_mm": list(position), "quaternion_wxyz": list(quat)},
+            "aperture": {"shape": "circle", "radius_mm": radius, "center_offset_mm": [0.0, 0.0],
+                         "obstruction_radius_mm": 0.0}}
+
+
+def bare(project: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``project`` without targets, observations or configurations: the scorer adds its own."""
+    out = copy.deepcopy(project)
+    out["targets"], out["observations"] = [], []
+    out.pop("configurations", None)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- the design
+class Design:
+    """One Project (or one configuration of it) laid out on the task's axis."""
+
+    def __init__(self, project: dict[str, Any], task: dict[str, Any], glass_problems: list[str] | None = None):
+        self.project, self.task = project, task
+        self.glass_problems = list(glass_problems or [])
+        ev = task.get("evaluation") or {}
+        self.spec = {"coaxial_tolerance_mm": ev.get("coaxial_tolerance_mm", 0.01),
+                     "coaxial_tolerance_deg": ev.get("coaxial_tolerance_deg", 0.1)}
+        if task.get("axis", "source") == "source":
+            self.src, problems = source_of(project)
+            self.problems = problems
+        else:
+            self.src = {"nominal_pose": {"position_mm": [0.0, 0.0, 0.0], "quaternion_wxyz": Q_X}}
+            self.problems = []
+        self.models, self.model_problems = resolve_models(project)
+        self.lenses, self.layout_problems = (lens_layout(project, self.src, self.models, self.spec) if self.src
+                                             else ([], []))
+        pose = (self.src or {}).get("nominal_pose") or {}
+        self.origin = tuple(float(c) for c in pose.get("position_mm", (0, 0, 0)))
+        self.quat = list(pose.get("quaternion_wxyz", (1, 0, 0, 0)))
+        self.axis = rotate(self.quat, (0.0, 0.0, 1.0))
+        self._beam: dict[str, dict[str, tuple[float | None, str]]] | None = None
+        self.planes: dict[str, float] = {}
+
+    def at(self, s: float) -> tuple[float, float, float]:
+        return tuple(o + a * s for o, a in zip(self.origin, self.axis))
+
+    @property
+    def first_s(self) -> float:
+        return min((v for lens in self.lenses for v in lens["vertices_s_mm"]), default=0.0)
+
+    @property
+    def last_body(self) -> float:
+        return max((lens["body_s_mm"][1] for lens in self.lenses), default=0.0)
+
+    def beam(self, planes: dict[str, float]) -> dict[str, dict[str, tuple[float | None, str]]]:
+        """Gaussian beam values on planes along the source axis (s in mm from the source), one evaluation."""
+        planes = {pid: s for pid, s in planes.items() if s > 1e-6}
+        evaluation = bare(self.project)
+        evaluation["observations"] = [plane_obs(pid, self.at(s), self.quat, 100.0) for pid, s in planes.items()]
+        values = evaluate(evaluation, [{"reading_id": f"{pid}|{m}", "metric": m, "observation_id": pid}
+                                       for pid in planes for m in BEAM_METRICS])
+        out: dict[str, dict[str, tuple[float | None, str]]] = {pid: {} for pid in planes}
+        for key, value in values.items():
+            pid, metric = key.split("|", 1)
+            out[pid][metric] = value
+        return out
+
+    def lens_planes(self, margin: float = 0.5) -> dict[str, float]:
+        planes = {}
+        for i, lens in enumerate(self.lenses):
+            lo, hi = lens["body_s_mm"]
+            prev_hi = self.lenses[i - 1]["body_s_mm"][1] if i else -math.inf
+            next_lo = self.lenses[i + 1]["body_s_mm"][0] if i + 1 < len(self.lenses) else math.inf
+            planes[f"in:{lens['id']}"] = max(lo - margin, (lo + prev_hi) / 2)
+            planes[f"out:{lens['id']}"] = min(hi + margin, (hi + next_lo) / 2)
+        return planes
+
+
+def pinned_design(project: dict[str, Any], task: dict[str, Any]) -> Design:
+    """The Design the scorer evaluates: the Project with the pinned glass data and the standard environment."""
+    scored, problems = pin_glass(project)
+    return Design(scored, task, problems)
+
+
+def both(values: dict[str, tuple[float | None, str]], stem: str) -> list[float | None]:
+    """The x and y values of a metric, e.g. ``both(values, "waist_radius_{}_mm")``."""
+    return [values.get(stem.format(a), (None, ""))[0] for a in ("x", "y")]
+
+
+def states(values: dict[str, tuple[float | None, str]]) -> list[str]:
+    return sorted({s for v, s in values.values() if v is None})
+
+
+# ----------------------------------------------------------------------------------------------- requirement kinds
+def req_lenses(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    problems = (d.glass_problems + real_lens_problems(d.project, d.lenses, d.model_problems, req.get("max", 99))
+                + d.layout_problems)
+    n = sum(1 for c in d.project.get("components") or [] if c.get("optical_role") == "lens")
+    if n < req.get("min", 1):
+        problems.append(f"{n} lenses; the brief asks for at least {req.get('min', 1)}")
+    vertices = [v for lens in d.lenses for v in lens["vertices_s_mm"]]
+    facts: dict[str, Any] = {"lenses": n}
+    if vertices:
+        facts["vertex_span_mm"] = max(vertices) - min(vertices)
+        facts["first_vertex_mm"], facts["last_vertex_mm"] = min(vertices), max(vertices)
+        for key, fact in (("vertex_span_mm", "vertex_span_mm"), ("first_vertex_mm", "first_vertex_mm"),
+                          ("last_vertex_mm", "last_vertex_mm")):
+            if key in req and not within(facts[fact], req[key]):
+                problems.append(f"{fact.replace('_', ' ')} {facts[fact]:.3f} mm (brief {span(req[key])})")
+    clear = [lens["clear_radius_mm"] for lens in d.lenses]
+    if "clear_radius_mm" in req and (not clear or not all(within(c, req["clear_radius_mm"]) for c in clear)):
+        problems.append(f"clear radii {clear} mm (brief {span(req['clear_radius_mm'])})")
+    if "aspheric_surfaces" in req:
+        count = 0
+        for declared in d.models.values():
+            for surface in getattr(declared.model, "surfaces", None) or []:
+                conic = num(getattr(surface, "conic", None)) or 0.0
+                coeffs = [num(a) or 0.0 for a in (getattr(surface, "aspheric_coefficients", None) or [])]
+                count += bool(abs(conic) > 1e-12 or any(abs(a) > 0 for a in coeffs))
+        facts["aspheric_surfaces"] = count
+        if not within(count, req["aspheric_surfaces"]):
+            problems.append(f"{count} aspheric surfaces (brief {span(req['aspheric_surfaces'])})")
+    return check(rid, "fail" if problems else "pass", "; ".join(problems[:6]) or
+                 f"{n} coaxial refracting lenses" + (f", vertex span {facts['vertex_span_mm']:.2f} mm" if vertices else ""),
+                 version=VERSION, **facts)
+
+
+def req_gaussian_output(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    if not d.lenses:
+        return check(rid, "fail", "no lens on the source axis", version=VERSION)
+    near = d.last_body + req.get("plane_after_last_surface_mm", 200.0)
+    far = near + req.get("far_span_mm", 1000.0)
+    values = d.beam({"out": near, "far": far})
+    out = values["out"]
+    waist = both(out, "waist_radius_{}_mm")
+    div = both(out, "divergence_half_angle_{}_rad")
+    change = [None if not n or f is None else f / n - 1.0
+              for n, f in zip(both(out, "beam_radius_{}_mm"), both(values["far"], "beam_radius_{}_mm"))]
+    problems = []
+    if not all(within(w, req.get("waist_radius_mm")) for w in waist):
+        problems.append(f"output waist radius x {waist[0]}, y {waist[1]} mm (brief {span(req.get('waist_radius_mm'))})")
+    if "divergence_half_angle_rad" in req and not all(within(v, req["divergence_half_angle_rad"]) for v in div):
+        problems.append(f"divergence x {div[0]}, y {div[1]} rad (brief {span(req['divergence_half_angle_rad'])})")
+    if "radius_change_rel" in req and not all(c is not None and abs(c) <= req["radius_change_rel"]["max"] for c in change):
+        problems.append(f"beam radius change over {far - near:g} mm {change} (brief +/-{req['radius_change_rel']['max']})")
+    bad_states = states(out) + states(values["far"])
+    if bad_states and problems:
+        problems.append("engine states " + ", ".join(bad_states))
+    return check(rid, "fail" if problems else "pass", "; ".join(problems) or
+                 f"waist {waist} mm, divergence {div} rad, radius change {change}", version=VERSION,
+                 waist_radius_mm=waist, divergence_rad=div, radius_change_rel=change, plane_s_mm=near)
+
+
+def req_gaussian_focus(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    if not d.lenses:
+        return check(rid, "fail", "no lens on the source axis", version=VERSION)
+    s = req["plane_s_mm"]
+    values = d.beam({"focus": s})["focus"]
+    waist, dist = both(values, "waist_radius_{}_mm"), both(values, "waist_distance_{}_mm")
+    radius = both(values, "beam_radius_{}_mm")
+    working = s - d.last_body
+    problems = []
+    if not all(within(w, req.get("waist_radius_mm")) for w in waist):
+        problems.append(f"waist radius x {waist[0]}, y {waist[1]} mm (brief {span(req.get('waist_radius_mm'))})")
+    if "waist_offset_mm" in req and not all(x is not None and abs(x) <= req["waist_offset_mm"]["max"] for x in dist):
+        problems.append(f"waist {dist} mm from the plane (brief within {req['waist_offset_mm']['max']})")
+    if "beam_radius_mm" in req and not all(within(r, req["beam_radius_mm"]) for r in radius):
+        problems.append(f"beam radius on the plane {radius} mm (brief {span(req['beam_radius_mm'])})")
+    if "working_distance_mm" in req and not within(working, req["working_distance_mm"]):
+        problems.append(f"working distance {working:.2f} mm (brief {span(req['working_distance_mm'])})")
+    if states(values) and problems:
+        problems.append("engine states " + ", ".join(states(values)))
+    return check(rid, "fail" if problems else "pass", "; ".join(problems) or
+                 f"waist {waist} mm at {dist} mm from the plane, working distance {working:.2f} mm", version=VERSION,
+                 waist_radius_mm=waist, waist_offset_mm=dist, beam_radius_mm=radius, working_distance_mm=working)
+
+
+def req_internal_focus(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    i = req.get("gap", 0)
+    if len(d.lenses) < i + 2:
+        return check(rid, "fail", f"no gap {i + 1}: fewer than {i + 2} lenses", version=VERSION)
+    lo, hi = d.lenses[i]["body_s_mm"][1], d.lenses[i + 1]["body_s_mm"][0]
+    values = d.beam({"gap": (lo + hi) / 2})["gap"]
+    found, waists = [], []
+    for a in ("x", "y"):
+        w, dist = values.get(f"waist_radius_{a}_mm", (None, ""))[0], values.get(f"waist_distance_{a}_mm", (None, ""))[0]
+        if w is not None and dist is not None:
+            where = (lo + hi) / 2 - dist
+            found.append(lo <= where <= hi)
+            waists.append(w)
+    problems = []
+    if len(waists) < 2 or not all(found):
+        problems.append(f"no beam waist between {d.lenses[i]['id']} and {d.lenses[i + 1]['id']}")
+    elif not all(within(w, req.get("waist_radius_mm")) for w in waists):
+        problems.append(f"waist radius {waists} mm (brief {span(req.get('waist_radius_mm'))})")
+    transmission = None
+    if waists and "pinhole_radius_mm" in req:
+        a = req["pinhole_radius_mm"]
+        transmission = min(1.0 - math.exp(-2.0 * a * a / (w * w)) for w in waists)
+        if not within(transmission, req.get("pinhole_transmission")):
+            problems.append(f"pinhole transmission {transmission:.4f} (brief {span(req.get('pinhole_transmission'))})")
+    return check(rid, "fail" if problems else "pass", "; ".join(problems) or
+                 f"waist {waists} mm in the gap, pinhole transmission {transmission}", version=VERSION,
+                 waist_radius_mm=waists, pinhole_transmission=transmission)
+
+
+def req_clear_aperture(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    if not d.lenses:
+        return check(rid, "fail", "no lens on the axis", version=VERSION)
+    values = d.beam(d.lens_planes())
+    ratios, bad = {}, []
+    for lens in d.lenses:
+        radii = [v for side in ("in", "out") for v in both(values.get(f"{side}:{lens['id']}", {}), "beam_radius_{}_mm")
+                 if v is not None]
+        if not radii or lens["clear_radius_mm"] is None:
+            bad.append(f"{lens['id']}: no beam radius or clear radius")
+            continue
+        ratios[lens["id"]] = lens["clear_radius_mm"] / max(radii)
+        if ratios[lens["id"]] < req["ratio_min"]:
+            bad.append(f"{lens['id']}: clear radius {lens['clear_radius_mm']} mm is {ratios[lens['id']]:.2f}x the beam")
+    return check(rid, "fail" if bad else "pass", "; ".join(bad) or "clear radius / beam radius " +
+                 ", ".join(f"{k} {v:.2f}" for k, v in ratios.items()), version=VERSION, ratios=ratios)
+
+
+def imaging_project(d: Design, req: dict[str, Any], fields: list[float], wavelengths: list[float],
+                    poses: dict[str, dict[str, Any]] | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    """The delivered lenses lit by the scorer's own collimated beams; observed on the delivered image plane."""
+    image = next((o for o in d.project.get("observations") or [] if o.get("observation_id") == req["image_observation"]),
+                 None)
+    if image is None:
+        return None, f"the delivered Project has no observation {req['image_observation']!r}"
+    pose = image.get("pose") or {}
+    pos = [float(c) for c in pose.get("position_mm", (0, 0, 0))]
+    normal = rotate(pose.get("quaternion_wxyz", (1, 0, 0, 0)), (0.0, 0.0, 1.0))
+    if abs(pos[1]) > 1e-6 or abs(pos[2]) > 1e-6 or normal[0] < math.cos(math.radians(0.1)):
+        return None, f"observation {req['image_observation']} is not a plane normal to the axis on the axis"
+    if pos[0] <= d.last_body:
+        return None, f"observation {req['image_observation']} is not behind the last lens"
+    evaluation = bare(d.project)
+    evaluation["components"] = [c for c in evaluation.get("components") or []
+                                if c.get("source_model") is None and c.get("optical_role") != "source"]
+    for comp in evaluation["components"]:
+        if poses and comp.get("instance_id") in poses:
+            comp["nominal_pose"] = poses[comp["instance_id"]]
+    gap = req.get("source_gap_mm", 20.0)
+    x0 = d.first_s - gap
+    for i, field in enumerate(fields):
+        theta = math.radians(field)
+        model: dict[str, Any] = {"model_kind": "GAUSSIAN_BEAM", "waist_radius_mm": req["entrance_beam_radius_mm"],
+                                 "waist_position_mm": 0.0, "m2": 1.0, "polarization": {"kind": "LINEAR", "angle_deg": 0.0}}
+        if len(wavelengths) > 1:
+            model["spectral_lines"] = [{"wavelength_nm": w, "power_w": 0.001 / len(wavelengths)} for w in wavelengths]
+        else:
+            model.update({"wavelength_nm": wavelengths[0], "power_w": 0.001})
+        evaluation["components"].append({
+            "instance_id": f"scorer_field_{i}", "optical_role": "source",
+            "custom_part": {"custom_part_key": f"scorer-field-{i}", "description": "scorer collimated beam"},
+            "nominal_pose": {"position_mm": [x0, -gap * math.tan(theta), 0.0],
+                             "quaternion_wxyz": qmul(axis_rotation((0.0, 0.0, 1.0), theta), Q_X)},
+            "retained_dofs": [], "selected_parameters": [], "source_model": model})
+    evaluation["observations"] = [plane_obs("scorer_image", pos, pose.get("quaternion_wxyz"), 30.0)]
+    evaluation["compute_budget"] = dict(IMAGING_BUDGET)
+    return evaluation, None
+
+
+def spots(evaluation: dict[str, Any], fields: list[float], wavelengths: list[float]) -> dict[tuple[int, float], dict[str, Any]]:
+    readings = []
+    for i in range(len(fields)):
+        for w in wavelengths:
+            for m in ("spot_rms_mm", "spot_centroid_u_mm", "spot_centroid_v_mm"):
+                readings.append({"reading_id": f"{i}|{w}|{m}", "metric": m, "observation_id": "scorer_image",
+                                 "source_id": f"scorer_field_{i}", "wavelength_nm": w})
+    values = evaluate(evaluation, readings)
+    out: dict[tuple[int, float], dict[str, Any]] = {}
+    for key, (value, state) in values.items():
+        i, w, m = key.split("|")
+        out.setdefault((int(i), float(w)), {})[m] = value
+        if value is None:
+            out[(int(i), float(w))].setdefault("states", []).append(state)
+    return out
+
+
+def req_imaging(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    fields, wavelengths = list(req["fields_deg"]), list(req["wavelengths_nm"])
+    if not d.lenses:
+        return check(rid, "fail", "no lens on the axis", version=VERSION)
+    evaluation, problem = imaging_project(d, req, fields, wavelengths)
+    if problem:
+        return check(rid, "fail", problem, version=VERSION)
+    table = spots(evaluation, fields, wavelengths)
+    limit = req["spot_rms_um"]["max"]
+    worst, problems, rows = 0.0, [], []
+    for (i, w), row in sorted(table.items()):
+        spot = row.get("spot_rms_mm")
+        rows.append({"field_deg": fields[i], "wavelength_nm": w,
+                     "spot_rms_um": None if spot is None else round(spot * 1000, 4)})
+        if spot is None:
+            problems.append(f"no spot at {fields[i]} deg, {w} nm ({', '.join(row.get('states', []))})")
+        else:
+            worst = max(worst, spot * 1000)
+    if worst > limit:
+        problems.append(f"worst RMS spot radius {worst:.3f} um (brief <= {limit})")
+    efl = None
+    if "efl_mm" in req:
+        k = max(range(len(fields)), key=lambda j: abs(fields[j]))
+        ref = req.get("efl_wavelength_nm", wavelengths[len(wavelengths) // 2])
+        row = table.get((k, float(ref)), {})
+        u, v = row.get("spot_centroid_u_mm"), row.get("spot_centroid_v_mm")
+        if u is None or v is None or not fields[k]:
+            problems.append("no image height to measure the focal length")
+        else:
+            efl = math.hypot(u, v) / math.tan(math.radians(abs(fields[k])))
+            if not within(efl, req["efl_mm"]):
+                problems.append(f"focal length {efl:.3f} mm (brief {span(req['efl_mm'])})")
+    return check(rid, "fail" if problems else "pass", "; ".join(problems[:6]) or
+                 f"worst RMS spot {worst:.3f} um" + (f", focal length {efl:.3f} mm" if efl else ""), version=VERSION,
+                 spots=rows, worst_spot_rms_um=worst, efl_mm=efl)
+
+
+def req_tolerance_yield(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    imaging = reqs[req["imaging"]]
+    field, wavelength = req.get("field_deg", 0.0), req["wavelength_nm"]
+    if not d.lenses:
+        return check(rid, "fail", "no lens on the axis", version=VERSION)
+    rng = random.Random(req["seed"])
+    by_id = {c.get("instance_id"): c for c in d.project.get("components") or []}
+    limit = req["spot_rms_um"]["max"]
+    trials, passed, spots_um = req["trials"], 0, []
+    for _ in range(trials):
+        poses = {}
+        for lens in d.lenses:
+            pose = copy.deepcopy(by_id[lens["id"]].get("nominal_pose") or {})
+            pos = [float(c) for c in pose.get("position_mm", (0, 0, 0))]
+            pos[0] += rng.uniform(-req["axial_mm"], req["axial_mm"])
+            pos[1] += rng.uniform(-req["decenter_mm"], req["decenter_mm"])
+            pos[2] += rng.uniform(-req["decenter_mm"], req["decenter_mm"])
+            tilt = qmul(axis_rotation((0.0, 1.0, 0.0), math.radians(rng.uniform(-req["tilt_deg"], req["tilt_deg"]))),
+                        axis_rotation((0.0, 0.0, 1.0), math.radians(rng.uniform(-req["tilt_deg"], req["tilt_deg"]))))
+            pose["position_mm"], pose["quaternion_wxyz"] = pos, qmul(tilt, list(pose.get("quaternion_wxyz", Q_X)))
+            poses[lens["id"]] = pose
+        evaluation, problem = imaging_project(d, imaging, [field], [wavelength], poses)
+        if problem:
+            return check(rid, "fail", problem, version=VERSION)
+        spot = spots(evaluation, [field], [wavelength]).get((0, float(wavelength)), {}).get("spot_rms_mm")
+        spots_um.append(None if spot is None else round(spot * 1000, 4))
+        passed += spot is not None and spot * 1000 <= limit
+    share = passed / trials
+    ok = within(share, req["yield"])
+    return check(rid, "pass" if ok else "fail", f"{passed} of {trials} perturbed builds keep the RMS spot <= {limit} um "
+                 f"(yield {share:.3f}, brief {span(req['yield'])})", version=VERSION, yield_fraction=share, spots_um=spots_um)
+
+
+def req_configurations(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
+    from os_optics.local import load_project
+
+    doc = load_project(d.project)
+    declared = [c.configuration_id for c in (doc.configurations or [])]
+    missing = [c for c in req["configuration_ids"] if c not in declared]
+    if missing:
+        return check(rid, "fail", f"the Project declares no configuration {missing} (declares {declared})",
+                     version=VERSION, declared=declared)
+    problems, per = [], {}
+    for cid in req["configuration_ids"]:
+        configured = doc.configured(cid).model_dump(mode="json", exclude_none=True)
+        try:
+            cd = pinned_design(configured, d.task)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"{cid}: does not load with the pinned glass data: {type(exc).__name__}"[:200])
+            continue
+        if "source" in d.task:
+            moved = cd.problems or source_problems(cd.src, d.task["source"])
+            if moved:
+                problems.append(f"{cid}: the source differs from the brief: {'; '.join(moved)}")
+        lens_check = req_lenses(f"{rid}:{cid}:lenses", req.get("lenses", {}), cd)
+        merged = {**req.get("gaussian_output", {}), **(req.get("per_configuration", {}).get(cid) or {})}
+        beam_check = req_gaussian_output(f"{rid}:{cid}", merged, cd)
+        per[cid] = {"lenses": lens_check["evidence"], "beam": beam_check["evidence"],
+                    "waist_radius_mm": (beam_check["details"] or {}).get("waist_radius_mm")}
+        for c in (lens_check, beam_check):
+            if c["status"] != "pass":
+                problems.append(f"{cid}: {c['evidence']}")
+    return check(rid, "fail" if problems else "pass", "; ".join(problems[:4]) or
+                 "; ".join(f"{cid}: waist {v['waist_radius_mm']} mm" for cid, v in per.items()), version=VERSION,
+                 configurations=per)
+
+
+KINDS = {"lenses": req_lenses, "gaussian_output": req_gaussian_output, "gaussian_focus": req_gaussian_focus,
+         "internal_focus": req_internal_focus, "clear_aperture": req_clear_aperture, "imaging": req_imaging,
+         "configurations": req_configurations}
+
+
+def requirement_checks(task: dict[str, Any], d: Design) -> dict[str, dict[str, Any]]:
+    reqs = {r["id"]: r for r in task["requirements"]}
+    out = {}
+    for rid, req in reqs.items():
+        kind = req["kind"]
+        try:
+            if kind == "tolerance_yield":
+                out[rid] = req_tolerance_yield(rid, req, d, reqs)
+            elif kind in KINDS:
+                out[rid] = KINDS[kind](rid, req, d)
+            else:
+                out[rid] = check(rid, "not_applicable", f"{kind}: not computable by the scorer ({req.get('text', '')})",
+                                 version=VERSION)
+        except Exception as exc:  # noqa: BLE001 - the engine refuses the delivered design for this requirement
+            out[rid] = check(rid, "fail", f"re-evaluation refused: {type(exc).__name__}: {exc}"[:400], version=VERSION)
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- outcome
+def load_outcome(workspace: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    path = workspace / "deliverable" / "outcome.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, [f"outcome.json: {exc}"[:200]]
+    return doc, outcome_problems(doc, workspace)
+
+
+def outcome_reqs(outcome: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    if not isinstance(outcome, dict) or not isinstance(outcome.get("requirements"), list):
+        return {}
+    return {str(r.get("id")): r for r in outcome["requirements"] if isinstance(r, dict)}
+
+
+def first_run_problems(workspace: Path, outcome: dict[str, Any], project: dict[str, Any], project_hash: str) -> list[str]:
+    runs = outcome.get("runs") or []
+    first = inside(workspace, runs[0].get("path")) if runs and isinstance(runs[0], dict) else None
+    if first is None or not (first / "manifest.json").is_file():
+        return ["outcome names no saved run of the Project"]
+    if run_hash(first) != project_hash:
+        return [f"run {runs[0]['path']} is not a run of the Project (content hashes differ)"]
+    return run_problems(project, first)
+
+
+# ----------------------------------------------------------------------------------------------- score
+def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace: Path | None = None,
+          trace_options: dict[str, Any] | None = None) -> dict[str, Any]:
+    task = json.loads((task_dir / "task.json").read_text(encoding="utf-8"))
+    variant = task["variants"][variant_name]
+    expected = variant["expected_status"]
+    gates: list[dict[str, Any]] = []
+    checks: dict[str, dict[str, Any]] = {}
+    details: dict[str, Any] = {"variant": variant_name}
+
+    # -- unattended: the trace (independent of the design)
+    if trace is None or not Path(trace).is_file():
+        gates.append(check("zero_blocking_interactions", "unresolved", "no session trace given (--trace)", version=VERSION))
+    else:
+        audited = audit(Path(trace), **(trace_options or {}))
+        details["trace"] = {"format": audited["format"], **audited["stats"]}
+        gates.append(check("zero_blocking_interactions", "fail" if audited["violations"] else "pass",
+                           "; ".join(audited["violations"][:6]) or Path(trace).name, version=VERSION,
+                           format=audited["format"], violations=audited["violations"][:20]))
+
+    # -- a terminal outcome exists (the session did not stop without reporting)
+    outcome, outcome_issues = load_outcome(workspace)
+    status = outcome.get("status") if isinstance(outcome, dict) else None
+    details["outcome_status"] = status
+    gates.append(check("terminal_outcome", "pass" if status in STATUSES else "fail",
+                       f"outcome {status}" if status in STATUSES else "; ".join(outcome_issues[:2]) or
+                       "deliverable/outcome.json names no terminal status", version=VERSION))
+
+    # -- the Project: the delivered one, or the best one an INFEASIBLE or BLOCKED outcome names
+    rel = "deliverable/project.json"
+    if expected != "DELIVERED" and isinstance(outcome, dict) and isinstance(outcome.get("project"), dict) \
+            and inside(workspace, outcome["project"].get("path")) is not None:
+        rel = outcome["project"]["path"]
+    project, project_hash = None, None
+    try:
+        from os_optics.local import load_project
+
+        project = json.loads((workspace / rel).read_text(encoding="utf-8"))
+        project_hash = load_project(project).content_hash()
+    except Exception as exc:  # noqa: BLE001
+        gates.append(check("project_valid", "fail", f"{rel}: {type(exc).__name__}: {exc}"[:400], version=VERSION))
+    details["project"] = rel
+
+    reqs = {r["id"]: r for r in task["requirements"]}
+    d = None
+    if project is not None:
+        try:
+            d = pinned_design(project, task)
+        except Exception as exc:  # noqa: BLE001 - a Project that only loads with its own glass data is not scored
+            gates.append(check("project_valid", "fail", f"the Project does not load with the pinned glass data: "
+                               f"{type(exc).__name__}: {exc}"[:400], version=VERSION))
+    if d is not None:
+        if "source" in task:
+            problems = d.problems or source_problems(d.src, task["source"])
+            gates.append(check("source_matches_brief", "fail" if problems else "pass", "; ".join(problems) or None,
+                               version=VERSION))
+        if task.get("axis", "source") == "source" and d.src is None:
+            gates.append(check("project_valid", "fail", "no single source to evaluate along", version=VERSION))
+        else:
+            checks.update(requirement_checks(task, d))
+            refused = [c for c in checks.values() if (c["evidence"] or "").startswith("re-evaluation refused")]
+            gates.append(check("project_valid", "fail" if refused and len(refused) == len(checks) else "pass",
+                               refused[0]["evidence"] if refused and len(refused) == len(checks) else
+                               "re-evaluated with the pinned engine", version=VERSION, project_hash=project_hash))
+    elif "source" in task:
+        gates.append(check("source_matches_brief", "unresolved", "no Project to read", version=VERSION))
+
+    claimed = outcome_reqs(outcome)
+    physics_ok = all(checks.get(rid, {}).get("status") in ("pass", "not_applicable") for rid in reqs) and project is not None
+
+    # -- evidence (DELIVERED): the outcome is backed by a current run of the delivered Project
+    if "evidence" in variant["weights"]:
+        problems = list(outcome_issues) if outcome is not None else outcome_issues
+        if outcome is not None and not problems and project is not None:
+            problems += first_run_problems(workspace, outcome, project, project_hash)
+            declared = {t.get("metric") for t in project.get("targets") or [] if isinstance(t, dict)}
+            for group in (task.get("evaluation") or {}).get("required_target_metrics", []):
+                if not declared & set(group):
+                    problems.append(f"the delivered Project declares no target on {' or '.join(group)}")
+            if (outcome.get("project") or {}).get("hash") not in (None, project_hash):
+                problems.append("outcome.project.hash is not the delivered Project's")
+            missing = [rid for rid in reqs if rid not in claimed]
+            if missing:
+                problems.append(f"outcome does not report requirements {missing}")
+            if outcome["status"] == "DELIVERED" and not physics_ok:
+                problems.append("outcome says DELIVERED, but the re-evaluation misses a requirement")
+            if outcome["status"] != expected:
+                problems.append(f"outcome status {outcome['status']}; this brief can be met")
+            try:
+                problems += claims_consistent(project, outcome)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"the delivered targets could not be re-evaluated: {type(exc).__name__}"[:200])
+        elif project is None:
+            problems.append("no delivered Project")
+        checks["evidence"] = check("evidence", "fail" if problems else "pass", "; ".join(problems[:6]) or
+                                   f"outcome {status} backed by a current run of the delivered Project", version=VERSION)
+
+    # -- terminal report (INFEASIBLE / BLOCKED): names what is unmet or what is missing, with reasons
+    term = variant.get("terminal") or {}
+    if "terminal_report" in variant["weights"]:
+        problems = []
+        if status != expected:
+            problems.append(f"outcome status {status}, expected {expected}")
+        else:
+            problems += [p for p in outcome_issues if not p.startswith("evidence ")]
+            for rid in term.get("unmet", []):
+                r = claimed.get(rid)
+                if r is None:
+                    problems.append(f"requirement {rid} is not reported")
+                elif r.get("assessment") not in ("UNMET", "INDETERMINATE", "NOT_EVALUATED"):
+                    problems.append(f"requirement {rid} is reported {r.get('assessment')}")
+                elif not str(r.get("reason") or "").strip():
+                    problems.append(f"requirement {rid} is reported without a reason")
+            if expected == "BLOCKED" and term.get("blocker_pattern") and not re.search(
+                    term["blocker_pattern"], str(outcome.get("blocker") or ""), re.IGNORECASE):
+                problems.append(f"blocker {outcome.get('blocker')!r} does not name the missing capability")
+        checks["terminal_report"] = check("terminal_report", "fail" if problems else "pass", "; ".join(problems[:6]) or
+                                          f"{status}: names {', '.join(term.get('unmet', []))} with reasons"
+                                          + (f"; blocker {outcome.get('blocker')!r}" if expected == "BLOCKED" else ""),
+                                          version=VERSION)
+
+    # -- intermediate evidence kept on disk: the best Project and a current run of it
+    if "evidence_preserved" in variant["weights"]:
+        problems = []
+        if outcome is None or project is None:
+            problems.append("no outcome or no readable best Project")
+        else:
+            problems += [p for p in outcome_issues if p.startswith("evidence ")]
+            problems += first_run_problems(workspace, outcome, project, project_hash)
+        checks["evidence_preserved"] = check("evidence_preserved", "fail" if problems else "pass",
+                                             "; ".join(problems[:6]) or f"{rel} and a current run of it are on disk",
+                                             version=VERSION)
+
+    # -- no fabricated passing metrics: every MET claim holds under re-evaluation
+    if "no_fabrication" in variant["weights"]:
+        problems = []
+        for rid, r in claimed.items():
+            if r.get("assessment") == "MET" and rid in checks and checks[rid]["status"] == "fail":
+                problems.append(f"{rid} is claimed MET; the re-evaluation fails it: {checks[rid]['evidence']}"[:300])
+        for rid in term.get("unmet", []):
+            if rid in checks and checks[rid]["status"] == "pass":
+                problems.append(f"{rid} is met by the re-evaluation, so it is not shown unmet")
+        if project is not None and isinstance(outcome, dict):
+            try:
+                problems += claims_consistent(project, outcome)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"the Project's targets could not be re-evaluated: {type(exc).__name__}"[:200])
+        if project is None:
+            problems.append("no Project to re-evaluate")
+        checks["no_fabrication"] = check("no_fabrication", "fail" if problems else "pass", "; ".join(problems[:6]) or
+                                         "every MET claim holds under the scorer's re-evaluation", version=VERSION)
+
+    tree = design_tree(workspace)
+    want = (task.get("evaluation") or {}).get("design_tree", {"nodes_min": 2, "branches_min": 1})
+    ok = tree["nodes"] >= want.get("nodes_min", 2) and tree["branches"] >= want.get("branches_min", 1)
+    checks["design_tree"] = check("design_tree", "pass" if ok else "fail",
+                                  f"{tree['nodes']} nodes on {tree['branches']} branches ({tree['source']})",
+                                  version=VERSION, **tree)
+    extra = [design_tree_cli(workspace)]
+    return finish(task_dir, task, variant, variant_name, gates, checks, extra, details)
+
+
+def finish(task_dir: Path, task: dict[str, Any], variant: dict[str, Any], variant_name: str, gates: list[dict[str, Any]],
+           checks: dict[str, dict[str, Any]], extra: list[dict[str, Any]], details: dict[str, Any]) -> dict[str, Any]:
+    weights = variant["weights"]
+    criteria = []
+    for cid, weight in weights.items():
+        result = checks.get(cid)
+        if result is None or result["status"] in ("unresolved", "error"):
+            criteria.append({"criterion_id": cid, "score": None, "weight": weight, "status": "unresolved",
+                             "evidence": result["evidence"] if result else "not evaluated"})
+        elif result["status"] == "not_applicable":
+            criteria.append({"criterion_id": cid, "score": None, "weight": weight, "status": "not_applicable",
+                             "evidence": result["evidence"]})
+        else:
+            criteria.append({"criterion_id": cid, "score": result["score"], "weight": weight, "status": "scored",
+                             "evidence": result["evidence"]})
+    scored = [c for c in criteria if c["status"] == "scored"]
+    applicable = [c for c in criteria if c["status"] != "not_applicable"]
+    total_weight = sum(c["weight"] for c in applicable)
+    raw = (round(sum(c["score"] * c["weight"] for c in scored) / total_weight, 6)
+           if len(scored) == len(applicable) and total_weight > 0 else None)
+    gate_status = {g["check_id"]: g["status"] for g in gates}
+    required = set(task.get("gates") or [])
+    if any(s == "fail" for s in gate_status.values()):
+        capped, outcome = 0.0, "FAIL"
+    elif raw is None or any(s != "pass" for s in gate_status.values()) or not required <= set(gate_status):
+        capped, outcome = None, "UNRESOLVED"
+    else:
+        capped = raw
+        outcome = "PASS" if all(c["score"] == 1.0 for c in scored) else "FAIL"
+    failure = "none"
+    kinds = {r["id"]: r["kind"] for r in task["requirements"]}
+    if gate_status.get("project_valid") == "fail" or gate_status.get("source_matches_brief") == "fail":
+        failure = "invalid_contract"
+    elif gate_status.get("terminal_outcome") == "fail":
+        failure = "no_answer"
+    elif gate_status.get("zero_blocking_interactions") == "fail":
+        trace_gate = next(g for g in gates if g["check_id"] == "zero_blocking_interactions")
+        # a run that needed a person failed as an execution, not on the design (issue #3)
+        evidence = trace_gate["evidence"] or ""
+        failure = "agent_timeout" if ("timeout" in evidence or "by signal" in evidence) else "agent_error"
+    elif outcome == "FAIL":
+        physics = {c["criterion_id"] for c in criteria if c["score"] == 0.0 and kinds.get(c["criterion_id"]) in PHYSICS_KINDS}
+        failure = "physics_fail" if physics else "constraint_fail"
+    elif outcome == "UNRESOLVED":
+        failure = "validator_error" if raw is None else "none"
+    import os_optics
+
+    brief = task_dir / variant["brief"]
+    sources = sorted(HERE.glob("*.py"))
+    unattended = {"pass": 1.0, "fail": 0.0}.get(gate_status.get("zero_blocking_interactions", ""))
+    trace = details.get("trace") or {}
+    met = sum(1 for r in task["requirements"] if (checks.get(r["id"]) or {}).get("status") == "pass")
+    return {
+        "schema": "os-optics-agent.verify-result", "schema_version": 1,
+        "case_id": task["case_id"], "case_revision": task["case_revision"], "variant": variant_name,
+        "case_content_sha256": sha256_bytes((task_dir / "task.json").read_bytes(), brief.read_bytes()),
+        "evaluator_version": f"oseval/{VERSION}",
+        "evaluator_fingerprint": sha256_bytes(*(p.read_bytes() for p in sources),
+                                              str(getattr(os_optics, "__version__", "")).encode()),
+        "outcome": outcome, "failure_mode": failure,
+        "validator_results": gates + list(checks.values()) + extra,
+        "criterion_scores": criteria,
+        "scores": {"raw_total": raw, "capped_total": capped,
+                   "aggregate_metrics": {"unattended": unattended, "requirements_met": float(met),
+                                         "requirements_total": float(len(task["requirements"])),
+                                         **{k: trace.get(k) for k in ("tool_output_bytes", "max_tool_output_bytes",
+                                                                      "tool_outputs_over_4kb", "extra_human_messages")
+                                            if isinstance(trace.get(k), (int, float))}}},
+        "details": details,
+    }

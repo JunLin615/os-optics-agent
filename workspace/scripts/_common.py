@@ -128,12 +128,66 @@ def compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+STATUS_ORDER = ("ERROR", "FAIL", "OUT_OF_MODEL", "INDETERMINATE", "UNKNOWN", "WARNING", "PASS", "NOT_APPLICABLE")
+
+
+def _worst(values: Iterable[Any]) -> Any:
+    """The worst status among ``values``: ERROR, then FAIL, then a missing or unrecognised status, then the rest."""
+    values = list(values)
+    for hard in ("ERROR", "FAIL"):
+        if hard in values:
+            return hard
+    unknown = [v for v in values if v not in STATUS_ORDER]
+    if unknown:
+        return unknown[0] if unknown[0] is not None else "UNKNOWN"
+    return next((v for v in STATUS_ORDER if v in values), None)
+
+
+def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
+    """``os-optics-kit summary`` of a run directory.
+
+    A run of a Project with configurations keeps each configuration's results in ``configurations/<id>/`` and the kit
+    summarizes those, not the whole run. Such a run is summarized per configuration and merged: every target appears
+    as ``<configuration>/<target>``, the status and requirement outcome are the worst of the configurations, and the
+    identity's project hash is the hash of the Project that was run (the run's own ``project.json``)."""
+    code, summary, err = kit("summary", run_dir, **kw)
+    configs = run_dir / "configurations"
+    if isinstance(summary, dict) or not configs.is_dir():
+        return code, summary, err
+    parts = {}
+    for sub in sorted(p for p in configs.iterdir() if (p / "manifest.json").is_file()):
+        sub_code, part, sub_err = kit("summary", sub)
+        if not isinstance(part, dict):
+            return sub_code, None, sub_err
+        parts[sub.name] = part
+    if not parts:
+        return code, summary, err
+    first = next(iter(parts.values()))
+    executions = [((p.get("outcome") or {}).get("execution") or {}).get("outcome") for p in parts.values()]
+    identity = {k: v for k, v in (first.get("identity") or {}).items() if k != "configuration_id"}
+    identity.update({"project_hash": project_hash(run_dir / "project.json"), "result_hash": None,
+                     "configuration_ids": list(parts)})
+    merged = {
+        "status": _worst(p.get("status") for p in parts.values()),
+        "requirement_outcome": _worst(p.get("requirement_outcome") for p in parts.values()),
+        "outcome": {"execution": {"outcome": next((e for e in executions if e != "COMPLETED"), "COMPLETED")}},
+        "targets": [{**t, "id": f"{cid}/{t.get('id') or t.get('target_id')}"}
+                    for cid, p in parts.items() for t in p.get("targets") or []],
+        "model_scope_issues": [i for p in parts.values() for i in p.get("model_scope_issues") or []],
+        "identity": identity,
+        "configurations": {cid: {"status": p.get("status"), "requirement_outcome": p.get("requirement_outcome"),
+                                 "result_hash": (p.get("identity") or {}).get("result_hash")}
+                           for cid, p in parts.items()},
+    }
+    return 0, merged, err
+
+
 def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
     """One engine run of ``project`` into ``run_dir`` (its stdout goes to RUN.log), then the kit summary."""
     code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=run_dir.with_suffix(".log"))
     if not (run_dir / "manifest.json").exists():
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
-    code, summary, err = kit("summary", run_dir)
+    code, summary, err = run_summary(run_dir)
     if not isinstance(summary, dict):
         raise ScriptError("SUMMARY_FAILED", f"os-optics-kit summary exited {code}", stderr=err)
     return compact_summary(summary)

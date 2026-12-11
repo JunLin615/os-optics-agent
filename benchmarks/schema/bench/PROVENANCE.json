@@ -1,0 +1,22 @@
+{
+ "description": "Verbatim copies of os-optics-bench contracts, so the records this repository writes are validated offline in CI. Update by copying the files again and changing the commit and hashes here.",
+ "source": "https://github.com/JunLin615/os-optics-bench",
+ "commit": "0ec69bee16f76e84756d6517cf8c827251a0c761",
+ "files": [
+  {
+   "file": "result.schema.json",
+   "source_path": "benchmark/schema/result.schema.json",
+   "sha256": "f44be62f91ecea28580431a4072ec7f6dc4f20e242c04679f983c89ffc73f80a"
+  },
+  {
+   "file": "run_record_v0.1.schema.json",
+   "source_path": "benchmark/run_schema/run_record_v0.1.schema.json",
+   "sha256": "bd67db5a723fd3429832ddee8fc603975bdf0ea940b347f62095db0d7407c37e"
+  },
+  {
+   "file": "protocol.schema.json",
+   "source_path": "benchmark/protocols/protocol.schema.json",
+   "sha256": "40ba35b85003e59fc39b9ccda9d607e75f417cf6299a6b1867245173f2efc6f1"
+  }
+ ]
+}

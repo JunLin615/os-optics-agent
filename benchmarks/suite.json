@@ -1,0 +1,97 @@
+{
+ "schema": "os-optics-agent.suite",
+ "schema_version": 1,
+ "title": "C2 end-to-end workflow evaluation suite",
+ "protocol": "protocols/unattended_workflow.v1.json",
+ "description": "Every case and variant, each solved unattended in a fresh copy of workspace/ and scored with tools/score_run.py. Paths are relative to benchmarks/.",
+ "cases": [
+  {
+   "case_id": "achromat-doublet",
+   "variant": "nominal",
+   "task": "achromat-doublet",
+   "brief": "achromat-doublet/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "aspheric-imager",
+   "variant": "nominal",
+   "task": "aspheric-imager",
+   "brief": "aspheric-imager/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "beam-expander",
+   "variant": "nominal",
+   "task": "beam-expander",
+   "brief": "beam-expander/brief.md",
+   "scorer": "verify.py",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "beam-expander",
+   "variant": "infeasible",
+   "task": "beam-expander",
+   "brief": "beam-expander/brief-infeasible.md",
+   "scorer": "verify.py",
+   "expected_status": "INFEASIBLE"
+  },
+  {
+   "case_id": "doublet-opticstudio-blocked",
+   "variant": "blocked",
+   "task": "doublet-opticstudio-blocked",
+   "brief": "doublet-opticstudio-blocked/brief.md",
+   "scorer": "oseval",
+   "expected_status": "BLOCKED"
+  },
+  {
+   "case_id": "fiber-collimator",
+   "variant": "nominal",
+   "task": "fiber-collimator",
+   "brief": "fiber-collimator/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "focus-spot-infeasible",
+   "variant": "infeasible",
+   "task": "focus-spot-infeasible",
+   "brief": "focus-spot-infeasible/brief.md",
+   "scorer": "oseval",
+   "expected_status": "INFEASIBLE"
+  },
+  {
+   "case_id": "focus-tolerance-yield",
+   "variant": "nominal",
+   "task": "focus-tolerance-yield",
+   "brief": "focus-tolerance-yield/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "focus-work-plane",
+   "variant": "nominal",
+   "task": "focus-work-plane",
+   "brief": "focus-work-plane/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "spatial-filter",
+   "variant": "nominal",
+   "task": "spatial-filter",
+   "brief": "spatial-filter/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "zoom-expander",
+   "variant": "nominal",
+   "task": "zoom-expander",
+   "brief": "zoom-expander/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  }
+ ]
+}

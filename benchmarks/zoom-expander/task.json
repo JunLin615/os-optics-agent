@@ -1,0 +1,110 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "zoom-expander",
+ "case_revision": "1",
+ "title": "Three-position zoom beam expander, 632.8 nm",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "source",
+ "source": {
+  "wavelength_nm": 632.8,
+  "wavelength_tol_nm": 0.5,
+  "waist_radius_mm": 0.3,
+  "waist_radius_tol_rel": 0.01,
+  "m2": 1.0,
+  "m2_tol": 0.05,
+  "waist_position_mm": 0.0,
+  "waist_position_tol_mm": 0.01
+ },
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "configurations",
+   "configuration_ids": [
+    "m2",
+    "m3",
+    "m4"
+   ],
+   "lenses": {
+    "min": 2,
+    "max": 3,
+    "last_vertex_mm": {
+     "max": 210.0
+    }
+   },
+   "gaussian_output": {
+    "plane_after_last_surface_mm": 200.0,
+    "far_span_mm": 1000.0,
+    "radius_change_rel": {
+     "max": 0.02
+    }
+   },
+   "per_configuration": {
+    "m2": {
+     "waist_radius_mm": {
+      "min": 0.582,
+      "max": 0.618
+     }
+    },
+    "m3": {
+     "waist_radius_mm": {
+      "min": 0.873,
+      "max": 0.927
+     }
+    },
+    "m4": {
+     "waist_radius_mm": {
+      "min": 1.164,
+      "max": 1.236
+     }
+    }
+   },
+   "text": "One Project with configurations m2, m3 and m4 that differ only in lens positions: output 1/e² waist radius 0.60, 0.90 and 1.20 mm (±3%) on a plane 200 mm past the last lens surface, beam radius change at most 2% over the next 1000 mm, in each; two or three lenses, last surface within 210 mm of the source, in each."
+  },
+  {
+   "id": "R2",
+   "kind": "lenses",
+   "min": 2,
+   "max": 3,
+   "clear_radius_mm": {
+    "max": 12.7
+   },
+   "text": "Real refracting lenses only, clear radius at most 12.7 mm."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "waist_radius_x_mm",
+    "waist_radius_y_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.5,
+    "R2": 0.1,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid",
+  "source_matches_brief"
+ ]
+}

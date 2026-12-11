@@ -15,8 +15,8 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 | Path | What it holds |
 | --- | --- |
 | `workspace/` | the starter workspace an agent works in: `AGENTS.md`, `CLAUDE.md`, helper scripts, outcome schema |
-| `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check |
-| `benchmarks/` | workflow evaluation cases, each with briefs, `task.json` and a deterministic `verify.py` |
+| `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check; `tools/score_run.py`, `audit_trace.py` and `check_contamination.py` |
+| `benchmarks/` | workflow evaluation cases (briefs and `task.json`), the deterministic scorers, the trace auditor and the bench record writer; see [`benchmarks/README.md`](benchmarks/README.md) |
 | `versions.lock.json` | the engine, kit, catalog and host versions the starter and its CI are tested against |
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 

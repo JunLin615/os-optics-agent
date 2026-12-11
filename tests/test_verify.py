@@ -198,7 +198,9 @@ def test_catalog_lenses_resolve(tmp_path):
     if not case.is_file():
         pytest.skip("kit case data not installed")
     ws = copy_workspace(tmp_path / "ws")
-    (ws / "deliverable" / "project.json").write_text(case.read_text(encoding="utf-8"), encoding="utf-8")
+    project = json.loads(case.read_text(encoding="utf-8"))
+    project["environment"]["pressure_pa"] = "101325"  # the brief's air (the kit case is in vacuum)
+    (ws / "deliverable" / "project.json").write_text(json.dumps(project), encoding="utf-8")
     code, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
     found = statuses(result)
     assert code == 1
@@ -229,3 +231,13 @@ def test_editing_one_project_file_between_milestones_counts_both(tmp_path):
     _, result = verify(ws, "--trace", CLEAN, out=tmp_path / "v.json")
     tree = next(r for r in result["validator_results"] if r["check_id"] == "design_tree")
     assert tree["status"] == "pass", tree
+
+
+def test_process_facts_fail_the_interaction_gate(delivered, tmp_path):
+    """A run killed at the timeout or by a signal did not end on its own: an execution failure, not a design one."""
+    for name, meta in (("t", {"timed_out": True}), ("s", {"signal": "SIGKILL"})):
+        facts = tmp_path / f"{name}.json"
+        facts.write_text(json.dumps(meta), encoding="utf-8")
+        code, result = verify(delivered, "--trace", CLEAN, "--run-meta", str(facts), out=tmp_path / f"{name}-v.json")
+        assert statuses(result)["zero_blocking_interactions"] == "fail"
+        assert result["failure_mode"] == "agent_timeout" and result["scores"]["capped_total"] == 0.0
