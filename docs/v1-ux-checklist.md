@@ -25,8 +25,10 @@ pins moved in the repin PR that carries this section.
   troubleshooting, upgrade/uninstall, limitations, workspace layout, glossary and examples.
 - SKIPPED: elapsed time on a running turn (no real start time exists in the plugin or DSH data; showing one would be
   invented). The LEFT items below stay left for the reasons given.
-- NOT VERIFIED here: Windows/macOS consoles and display scaling, Gatekeeper/SmartScreen on clean machines, a real
-  model end to end, screenshots on a real display. CI covers headless Chromium tests and the four native bundles.
+- NOT VERIFIED here: the real workbench switching the Viewer's language (CI checks the message with a stub Viewer and
+  the Viewer's handling with a stub parent), Windows/macOS consoles and display scaling, Gatekeeper/SmartScreen on
+  clean machines, a real model end to end, screenshots on a real display. CI covers headless Chromium tests, and the
+  distribution workflow builds and smoke-tests the four native bundles.
 
 ## 1. Theme
 - EXISTS: harness reads DSH theme service, sends authenticated `os-optics.theme {light|dark}` to the Viewer.
