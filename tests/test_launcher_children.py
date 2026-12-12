@@ -717,7 +717,8 @@ def test_the_warning_says_when_other_users_can_change_os_optics_itself(tmp_path)
                                                 "reason": f"the parent folder {folder} can be changed by other users"},
                                                bundle)
 
-    for folder in (root, root.parent, tmp_path, Path("/"), data, data.parent):
+    # the Kit names POSIX ancestors only (Windows uses ACLs), so "/" is a POSIX case
+    for folder in (root, root.parent, tmp_path, *([] if sys.platform == "win32" else [Path("/")]), data, data.parent):
         text = warning(folder.as_posix())
         assert "Everything else works" not in text, folder
         assert f"Other users can also change the OS Optics folder itself ({root})" in text
@@ -894,7 +895,10 @@ def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path
     message = (f"cannot keep the viewer endpoint private at {root.as_posix()}/ws/.os-optics/run: its ancestor "
                f"{tmp_path.as_posix()} is writable by other users")
     out = subprocess.run([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), message],
-                         env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root)}, capture_output=True,
+                         env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root),
+                              # Windows sockets need SystemRoot (WinError 10106 without it)
+                              **{k: os.environ[k] for k in ("SystemRoot", "SYSTEMROOT", "WINDIR") if k in os.environ}},
+                         capture_output=True,
                          text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     ready = json.loads(next(line for line in out.stdout.splitlines() if line.startswith("OSO_READY "))[10:])
