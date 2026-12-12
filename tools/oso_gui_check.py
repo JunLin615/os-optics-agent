@@ -424,7 +424,8 @@ class Workbench:
         return LABELS[self.lang][key]
 
     def session_id(self) -> str:
-        return self.page.locator("[data-os-optics-workbench]").get_attribute("data-session-id") or ""
+        loc = self.page.locator("[data-os-optics-workbench]")
+        return (loc.first.get_attribute("data-session-id") or "") if loc.count() else ""
 
     def run_status(self) -> str | None:
         loc = self.page.locator("[data-os-optics-chat-header] [data-os-optics-run-status]")
@@ -633,6 +634,7 @@ class Workbench:
                     collapsed.nth(i).click()
         wait_until(lambda: row.count() and row.first.is_visible(), f"the row of {session_id}", 15)
         row.first.click()
+        self.show_workbench()  # a Session row can open the runtime's own Session page
         wait_until(lambda: self.session_id() == session_id, f"the workbench on {session_id}", 15)
 
     def new_session_in(self, path: Path) -> tuple[dict, str]:
