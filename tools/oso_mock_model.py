@@ -72,7 +72,11 @@ def classify(body) -> dict:
             hold, fail_once = HOLD_MARKER in text, FAIL_ONCE_MARKER in text
             break
     kind = "final" if last_role == "tool" else "tool-call"
-    return {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "last_role": last_role}
+    roles = [m.get("role") for m in messages if isinstance(m, dict)]
+    tags = [f.group(1).lower() for m in messages if isinstance(m, dict) and m.get("role") == "user"
+            for f in TAG_MARKER.finditer(content_text(m.get("content")))]
+    return {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "last_role": last_role,
+            "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
 
 
 def final_text(tag: str | None) -> str:

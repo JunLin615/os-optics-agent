@@ -616,6 +616,19 @@ class Workbench:
         except Exception as exc:  # noqa: BLE001
             return f"{type(exc).__name__}: {exc}"
 
+    def open_session(self, session_id: str) -> None:
+        """Switch to a Session through its row in the sidebar (expanding collapsed workspaces first)."""
+        page = self.page
+        row = page.locator(f'[data-row-key="session:{session_id}"]')
+        if not (row.count() and row.first.is_visible()):
+            collapsed = page.locator('[data-row-key^="workspace:"][aria-expanded="false"]')
+            for i in range(collapsed.count()):
+                with contextlib.suppress(Exception):
+                    collapsed.nth(i).click()
+        wait_until(lambda: row.count() and row.first.is_visible(), f"the row of {session_id}", 15)
+        row.first.click()
+        wait_until(lambda: self.session_id() == session_id, f"the workbench on {session_id}", 15)
+
     def new_session_in(self, path: Path) -> tuple[dict, str]:
         """Register ``path`` as a workspace (what Open folder does) and start a Session in it from its sidebar row;
         returns the registration and the new Session id."""
@@ -876,6 +889,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         with contextlib.suppress(Exception):
             out["workbench_diagnostics"] = wb.diagnostics()
         out["console"] = console[-20:]
+        out["mock_tail"] = [{k: r.get(k) for k in ("seq", "classification", "tag", "hold", "fail_once", "last_role",
+                                                    "answer", "released", "roles", "user_tags")} for r in mock.requests()[-12:]]
         return out
     record.diagnose = diagnose
     def _step_3a(s):
@@ -947,10 +962,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.page = page
         if record.status("viewer-embedded") != "PASS" and not record.workaround:
             raise CheckFailed("the Viewer is not shown (viewer-embedded) and no workaround applies")
+        wb.show_workbench()
         if wb.session_id() != state.get("session_a"):
-            srow = page.locator(f'[data-row-key="session:{state["session_a"]}"]')
-            wait_until(lambda: srow.count() and srow.first.is_visible(), "the first Session's row", 15)
-            srow.first.click()
+            wb.open_session(state["session_a"])
         wb.wait_ready()
         vs = wb.viewer_state()
         state["viewer_url"] = vs.get("url")
@@ -1123,15 +1137,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 f"the second workspace shows the first workspace's Viewer: {vs_b}")
         s.shot("second-session")
         # back to the first Session through its row in the sidebar
-        srow = page.locator(f'[data-row-key="session:{state["session_a"]}"]')
-        if not (srow.count() and srow.first.is_visible()):
-            collapsed = page.locator('[data-row-key^="workspace:"][aria-expanded="false"]')
-            for i in range(collapsed.count()):
-                with contextlib.suppress(Exception):
-                    collapsed.nth(i).click()
-        wait_until(lambda: srow.count() and srow.first.is_visible(), "the first Session's row", 15)
-        srow.first.click()
-        wait_until(lambda: wb.session_id() == state["session_a"], "the workbench back on the first Session", 15)
+        wb.open_session(state["session_a"])
         wait_until(lambda: wb.viewer_state().get("state") == "connected"
                    and wb.viewer_state().get("authenticated") == "true", "the first Viewer again", 30)
         chat_a = wb.chat_text()
@@ -1224,6 +1230,12 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.page = p
         p.goto(ready["url"])
         w = Workbench(p, ready["origin"], "zh")
+        w.wait_ready(viewer=None)
+        landed = w.diagnostics().get("Workspace") or ""
+        s.observe("restart_landing", {"session": w.session_id(), "workspace": landed})
+        s.shot("restart-landing", page=p)
+        if Path(landed).name != app.workspace.name or w.session_id() != state["session_a"]:
+            w.open_session(state["session_a"])  # the first Session, through the sidebar as a user would
         w.wait_ready()
         w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
         s.shot("restart-zh-dark", page=p)
