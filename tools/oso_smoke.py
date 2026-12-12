@@ -522,12 +522,37 @@ class Smoke:
             http = ready.get("workbench_http", {})
             if http.get("status") != 200 or http.get("title") != "OS Optics":
                 problems.append(f"{mode}: workbench page {http}")
+        if ready is not None:
+            problems += [f"{mode}: {p}" for p in self._workspace_opened(ready)]
         seen = list(proxy.requests) if proxy else []
         loopback = [r for r in seen if re.search(r"(127\.0\.0\.1|localhost|\[::1\])", r)]
         if loopback:
             problems.append(f"{mode}: loopback requests went through the proxy: {loopback[:3]}")
         return {"mode": mode, "seconds": seconds, "ready": ready, "proxied": seen[:20], "problems": problems,
                 "notes": notes, "viewer_off": viewer_off}
+
+    def _workspace_opened(self, ready: dict) -> list[str]:
+        """The launcher registered its workspace with the workbench runtime before a browser could open it
+        (``workbench_workspace``): the runtime opens no folder by itself, and a browser with no saved selection opens
+        the most recently used registered Workspace. Registration is idempotent: a workspace this smoke already saw
+        registered is never created again (a later start leaves the user's Workspaces as they are)."""
+        opened = ready.get("workbench_workspace") or {}
+        if opened.get("registered") is not True:
+            return [f"the workbench did not get the workspace {ready.get('workspace')}: {opened.get('error', opened)}"]
+        problems = []
+        if os.path.normcase(os.path.realpath(str(opened.get("path")))) != \
+                os.path.normcase(os.path.realpath(str(ready.get("workspace")))):
+            problems.append(f"the workbench registered {opened.get('path')!r}, not the workspace "
+                            f"{ready.get('workspace')}")
+        registered = self.__dict__.setdefault("registered_workspaces", {})  # workspace -> its workbench id
+        key = os.path.normcase(os.path.realpath(str(ready.get("workspace"))))
+        if opened.get("created") and key in registered:
+            problems.append(f"the workspace {ready.get('workspace')} was registered again by a later start")
+        registered.setdefault(key, opened.get("id"))
+        if registered[key] != opened.get("id"):
+            problems.append(f"the workspace {ready.get('workspace')} changed its workbench id: {registered[key]} -> "
+                            f"{opened.get('id')}")
+        return problems
 
     def _viewer_off(self, ready: dict, stderr: str, *, offline: bool) -> tuple[list[str], str | None]:
         """A start without the Viewer (the launcher's EMBED_ENDPOINT_UNPROTECTED fallback): a problem unless the
@@ -605,7 +630,15 @@ class Smoke:
                 time.sleep(0.5)
             if ready is None:
                 problems.append(f"the launcher did not start (exit {proc.poll()}): {''.join(output)[-2000:]}")
-            elif (ready.get("viewer") or {}).get("disabled"):
+            else:
+                # the running workbench itself, through its API: the launcher's workspace is one of its Workspaces
+                problems += self._workspace_opened(ready)
+                live = runtime_workspace(ready.get("url", ""), workspace)
+                evidence["workbench_workspace"] = live
+                if live.get("created") is not False or os.path.normcase(os.path.realpath(str(live.get("path")))) != \
+                        os.path.normcase(os.path.realpath(str(workspace))):
+                    problems.append(f"the running workbench does not have the workspace {workspace}: {live}")
+            if ready is not None and (ready.get("viewer") or {}).get("disabled"):
                 # the warning precedes launcher.json on the launcher's output; wait for the reader thread to see it
                 warned = time.monotonic() + 10
                 while "3D viewer is off" not in "".join(output) and time.monotonic() < warned:
@@ -616,8 +649,9 @@ class Smoke:
                     problems.append(self._viewer_required(ready, note))
                 elif note and not found:
                     skipped = note
-            else:
-                evidence, found = self._embed_checks(ready, workspace)
+            elif ready is not None:
+                embed, found = self._embed_checks(ready, workspace)
+                evidence.update(embed)
                 problems += found
         finally:
             stopped = self._stop_launcher(proc)
@@ -1088,6 +1122,41 @@ def _json_or_none(data: bytes):
         return json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
+
+
+def runtime_workspace(url: str, workspace: Path) -> dict:
+    """Ask the running workbench for ``workspace`` the way the workbench's Choose workspace does (``workspace/create``
+    through the runtime's API sign-in, GET /connect with the launch token): ``created`` is false when the runtime
+    already has it. Direct connection to 127.0.0.1; the token never leaves it and is never printed."""
+    from urllib.parse import parse_qs, urlencode, urlsplit  # noqa: PLC0415
+    parts = urlsplit(url)
+    token = (parse_qs(parts.query).get("token") or [""])[0]
+    if parts.hostname != "127.0.0.1" or not parts.port or not token:
+        return {"error": "no sign-in link in data/oso/run/launcher.json"}
+    connection = http.client.HTTPConnection("127.0.0.1", parts.port, timeout=30)
+    try:
+        connection.request("GET", "/connect?" + urlencode({"token": token, "interactions": "none"}))
+        response = connection.getresponse()
+        response.read()
+        cookie = next((v.split(";", 1)[0] for v in response.headers.get_all("Set-Cookie") or []), None)
+        if cookie is None:
+            return {"error": f"API sign-in: HTTP {response.status}"}
+        body = json.dumps({"type": "client-request", "rpcId": "oso-smoke", "method": "workspace/create",
+                           "payload": {"args": {"request": {"path": str(workspace)}}}})
+        connection.request("POST", "/api/workspace/create", body=body.encode("utf-8"),
+                           headers={"Content-Type": "application/json", "Cookie": cookie})
+        response = connection.getresponse()
+        doc = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    except (OSError, ValueError) as exc:
+        return {"error": str(exc)}
+    finally:
+        connection.close()
+    result = doc.get("result") or {}
+    if result.get("ok") is not True:
+        return {"error": result.get("error") or doc}
+    value = result.get("value") or {}
+    return {"created": value.get("created"), "path": (value.get("workspace") or {}).get("path"),
+            "id": (value.get("workspace") or {}).get("workspaceId")}
 
 
 def _pid_alive(pid: int) -> bool:
