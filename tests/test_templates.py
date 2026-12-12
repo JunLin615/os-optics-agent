@@ -49,3 +49,9 @@ def test_claude_settings_allow_the_work_and_nothing_broad():
     assert {"Bash(os-optics:*)", "Bash(os-optics-kit:*)", "Bash(python:*)", "Read", "Write", "Edit"} <= set(allow)
     assert "Bash" not in allow and "Bash(*)" not in allow
     assert ".claude/settings.json" in (REPO / "workspace" / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+def test_the_agent_answers_in_the_users_language():
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        text = (REPO / "workspace" / name).read_text(encoding="utf-8")
+        assert "Simplified Chinese if the brief is written in Chinese" in text and "otherwise English" in text, name

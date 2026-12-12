@@ -55,3 +55,7 @@ verified design or a terminal outcome.
   v1: requirements with value, unit, assessment and reason; assumptions; nodes; evidence; engine; catalog); it
   refuses an outcome that does not hold together. Then `python scripts/outcome.py check`.
 - End with a short message: status, key values with units, node ids, unmet requirements and assumptions.
+
+## Answer in the user's language
+- Write your messages to the user in the language of the brief: Simplified Chinese if the brief is written in Chinese,
+  otherwise English. Keep commands, paths, IDs, units, JSON keys and status values (`DELIVERED`...) unchanged.
