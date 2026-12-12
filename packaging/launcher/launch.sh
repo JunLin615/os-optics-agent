@@ -16,6 +16,7 @@ export OSO_ROOT
 
 # Message language, as the Python launcher chooses it: the first of these that is set and not C or POSIX decides;
 # any Chinese locale reads Simplified Chinese, everything else English.
+# This shell reads the locale variables only; the Python launcher also reads the macOS AppleLanguages setting.
 oso_zh=0
 for oso_l in "${OSO_LANG:-}" "${LANGUAGE:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
     case "$oso_l" in

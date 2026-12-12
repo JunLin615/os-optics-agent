@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -292,6 +293,7 @@ def step(key: str, **values) -> None:
 
 def error_texts(code: str) -> tuple[str, str]:
     """The message keys of a startup error: what went wrong and what to try."""
+    code = str(code)
     table = MESSAGES["en"]
     if f"{code}.what" in table:
         what = f"{code}.what"
@@ -308,6 +310,7 @@ def error_report(code: str, technical: str, details: str = "", logs: Path | None
                  language: str | None = None) -> str:
     """The text a failed start prints on stderr: what went wrong in plain words, what to try, then the technical
     detail (the error code and the original message) and the details, unchanged, on the lines after."""
+    code = str(code)  # a Viewer error code comes from the Kit's JSON and need not be a string
     what, hint = error_texts(code)
     lines = [message("error.headline", language, product=PRODUCT, what=message(what, language)),
              message("error.try", language, hint=message(hint, language, check=launcher_command())),
@@ -1363,9 +1366,25 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         # the exit code of the traceback this replaces; the error and its type stay on the technical line
         code = "MISSING_FILE" if isinstance(exc, FileNotFoundError) else "OS_ERROR"
-        print(error_report(code, f"{type(exc).__name__}: {exc}", "", _logs_folder(bundle)), file=sys.stderr,
-              flush=True)
+        print(error_report(code, f"{type(exc).__name__}: {exc}", _keep_traceback(bundle), _logs_folder(bundle)),
+              file=sys.stderr, flush=True)
         return 1
+
+
+def _keep_traceback(bundle: Bundle) -> str:
+    """Keep the stack trace of the error being handled: appended to launcher.log in the logs folder, beside
+    viewer.log and workbench.log, when that folder exists and is writable (the report already names the folder);
+    otherwise it is returned, to be printed as the report's details."""
+    trace = redact_token(traceback.format_exc()).rstrip()
+    logs = _logs_folder(bundle)
+    if logs is not None:
+        try:
+            with open(logs / "launcher.log", "a", encoding="utf-8", errors="replace") as log:
+                log.write(f"[launcher] {time.strftime('%Y-%m-%d %H:%M:%S')}\n{trace}\n")
+            return ""
+        except OSError:
+            pass
+    return trace
 
 
 def _logs_folder(bundle: Bundle) -> Path | None:

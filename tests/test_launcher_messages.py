@@ -150,6 +150,14 @@ def test_an_error_says_what_and_what_to_try_before_the_technical_detail(language
     assert str(tmp_path) in logs and details == "[Errno 99] Cannot assign requested address"
 
 
+@pytest.mark.parametrize("code", [17, None, 3.5, ["EMBED_X"]])
+def test_an_error_code_that_is_not_a_string_cannot_break_the_report(code):
+    # a Viewer error code comes from the Kit's JSON
+    text = oso_launcher.error_report(code, "the Viewer stopped", language="en")
+    assert f"[{code}]" in text and text.startswith("OS Optics could not start:")
+    assert oso_launcher.error_texts(code) == ("UNKNOWN.what", "UNKNOWN.hint")
+
+
 def test_the_hint_names_this_platforms_launcher():
     text = oso_launcher.error_report("WORKBENCH_FAILED", "the runtime did not start", language="en")
     assert f'"{oso_launcher.launcher_command()} --check"' in text
@@ -186,6 +194,23 @@ def test_an_os_error_is_reported_with_the_exit_code_of_a_traceback(monkeypatch, 
     err = capsys.readouterr().err
     assert err.startswith("OS Optics could not start: a file or folder could not be read or written.")
     assert "Technical details [OS_ERROR]: PermissionError: [Errno 13] Permission denied" in err
+    assert "Traceback (most recent call last)" in err and "in fail" in err  # no logs folder: printed
+
+
+def test_an_os_errors_stack_trace_goes_to_the_launcher_log(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path))
+    logs = tmp_path / "data" / "oso" / "logs"
+    logs.mkdir(parents=True)
+
+    def fail(bundle, args):
+        raise PermissionError(13, "Permission denied", str(tmp_path / "data"))
+
+    monkeypatch.setattr(oso_launcher, "launch", fail)
+    assert oso_launcher.main([]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 4 and lines[3].endswith(str(logs))
+    log = (logs / "launcher.log").read_text(encoding="utf-8")
+    assert "Traceback (most recent call last)" in log and "in fail" in log and "PermissionError" in log
 
 
 def test_a_missing_program_points_to_the_installation_check(monkeypatch, capsys, tmp_path):
@@ -335,6 +360,13 @@ def test_launch_cmd_pauses_only_after_an_error_and_keeps_the_exit_code():
     sub = lines.index(":oso_pause")
     body = lines[sub + 1:lines.index("goto :eof", sub) + 1]
     assert body[0] == 'if "%OSO_NO_PAUSE%"=="1" goto :eof' and "pause" in body
+    # only an argument-less start (a double-click) waits; --headless, --check and every other scripted start never do
+    assert body[1] == 'if not "%OSO_PAUSE_OK%"=="1" goto :eof'
+    assert body.index(body[1]) < body.index("pause")
+    gate = lines.index('if "%~1"=="" set "OSO_PAUSE_OK=1"')
+    assert lines[gate - 1] == 'set "OSO_PAUSE_OK="'  # an inherited value cannot turn the wait on
+    first_call = next(i for i, line in enumerate(lines) if line.lower().startswith("call "))
+    assert gate < first_call and gate < run
     # the missing-Python stop pauses too, then exits 3
     missing = next(i for i, line in enumerate(lines) if "bundled Python is missing" in line)
     assert lines[missing + 2:missing + 5] == ['set "OSO_RC=3"', "call :oso_pause", "exit /b 3"]

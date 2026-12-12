@@ -8,10 +8,16 @@ rem
 rem LAN model hosts that must bypass an HTTP(S) proxy: one per line in data\oso\lan-model-hosts.txt, or
 rem OSO_LAN_MODEL_HOSTS=host1,host2 (names and addresses only: wildcards such as * or ? are not supported).
 rem Set OSO_DATA_DIR to keep settings and sessions outside this folder.
-rem When OS Optics stops with an error, the window waits for a key so that the messages stay readable (a
-rem double-clicked launch.cmd would otherwise close at once); OSO_NO_PAUSE=1 turns that off. The exit code is kept.
+rem When OS Optics started without arguments (a double-click) stops with an error, the window waits for a key so
+rem that the messages stay readable (it would otherwise close at once). A start with any argument (--headless,
+rem --check, --exit-after-ready, ...) never waits, so scripts are not blocked; OSO_NO_PAUSE=1 also turns the wait
+rem off. The exit code is kept.
 rem The messages of the Python launcher follow the Windows display language; OSO_LANG=en or OSO_LANG=zh-CN chooses.
 setlocal EnableExtensions DisableDelayedExpansion
+
+rem Only an argument-less start (a double-click) may pause after an error; scripted starts never wait.
+set "OSO_PAUSE_OK="
+if "%~1"=="" set "OSO_PAUSE_OK=1"
 
 set "OSO_ROOT=%~dp0"
 if "%OSO_ROOT:~-1%"=="\" set "OSO_ROOT=%OSO_ROOT:~0,-1%"
@@ -76,6 +82,7 @@ rem Keep the window open after an error until a key is pressed; pause prints its
 rem language and returns at once when the input is empty (stdin from NUL, as the smoke starts it).
 :oso_pause
 if "%OSO_NO_PAUSE%"=="1" goto :eof
+if not "%OSO_PAUSE_OK%"=="1" goto :eof
 echo(
 echo OS Optics stopped with an error, exit code %OSO_RC%. The messages above say what to try.
 pause

@@ -51,9 +51,10 @@ runs.
 
 - **SmartScreen** stops `launch.cmd`: choose **More info -> Run anyway**, or before extracting right-click the `.zip`
   -> **Properties** -> **Unblock**.
-- **The window closes at once.** It now stays open after an error until you press a key. To read the output of a
-  start that did not fail, start `launch.cmd` from a Command Prompt.
-- Set `OSO_NO_PAUSE=1` to stop the window from waiting after an error (for scripts).
+- **The window closes at once.** After a plain double-click start (no arguments) it now stays open after an error
+  until you press a key. To read the output of a start that did not fail, start `launch.cmd` from a Command Prompt.
+- A start with any argument (such as `--headless` or `--check`) never waits, so scripts are not blocked. Set
+  `OSO_NO_PAUSE=1` to stop a double-click start from waiting too.
 
 ## macOS
 
