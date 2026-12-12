@@ -12,6 +12,22 @@ Download the archive for your platform, extract it to a folder you own and start
 start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
 (`127.0.0.1`). Details, proxies and LAN models, upgrades and the folder layout: [docs/install.md](docs/install.md).
 
+## Documentation
+
+| | English | 简体中文 |
+| --- | --- | --- |
+| Quick Start | [quick-start](docs/en/quick-start.md) | [快速入门](docs/zh-CN/quick-start.md) |
+| Model configuration (cloud, local, LAN) | [models](docs/en/models.md) | [模型配置](docs/zh-CN/models.md) |
+| Example briefs and cases | [examples](docs/en/examples.md) | [示例](docs/zh-CN/examples.md) |
+| Troubleshooting | [troubleshooting](docs/en/troubleshooting.md) | [故障排除](docs/zh-CN/troubleshooting.md) |
+| Upgrade and uninstall | [upgrade-uninstall](docs/en/upgrade-uninstall.md) | [升级与卸载](docs/zh-CN/upgrade-uninstall.md) |
+| Known limitations | [limitations](docs/en/limitations.md) | [已知限制](docs/zh-CN/limitations.md) |
+| Workspace layout | [workspace](docs/en/workspace.md) | [工作区结构](docs/zh-CN/workspace.md) |
+| Optics glossary | [glossary](docs/en/glossary.md) | [光学术语表](docs/zh-CN/glossary.md) |
+| Full installation guide | [install](docs/install.md) | |
+
+The v1.0 user-experience work is tracked in [docs/v1-ux-checklist.md](docs/v1-ux-checklist.md).
+
 ## Development
 
 - [Independent installation and release](https://github.com/JunLin615/os-optics-agent/issues/1)
@@ -34,3 +50,4 @@ The distribution combines the [optical engine](https://github.com/JunLin615/os-o
 ---
 
 本仓负责 OS Optics 光学智能体的独立安装与发布、工作区模板和工作流评测。用户配置模型后提交设计需求，任务自主运行至结果交付。
+中文文档：[快速入门](docs/zh-CN/quick-start.md) · [模型配置](docs/zh-CN/models.md) · [示例](docs/zh-CN/examples.md) · [故障排除](docs/zh-CN/troubleshooting.md)。

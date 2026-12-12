@@ -1,0 +1,89 @@
+# OS Optics v1.0 pre-release UX: implementation checklist
+
+Audit of main on Dec 12, 2026: kit 2091642, harness 2a73a45, agent 5daecab.
+Status key: EXISTS (already shipped), PLAN (this round), DONE (merged and checked), LEFT (not this round, with reason).
+
+Key fact from the audit: the workbench embeds the Kit **Live** page (`view --live --embed`), which is
+dark-only and English-only. The classic/audit page is light-only but fully EN/zh. The engine-owned 3D
+iframe on the classic page is outside Kit and Harness.
+
+## 1. Theme
+- EXISTS: harness reads DSH theme service, sends authenticated `os-optics.theme {light|dark}` to the Viewer.
+- EXISTS: kit bridge accepts it and sets `data-os-optics-theme`, but no CSS/JS uses it (no effect).
+- EXISTS: classic page tokens (light only); live page tokens (dark only); figure exports default light (print friendly).
+- PLAN kit: classic page dark theme on the existing tokens; Light/Dark/System for standalone, persisted; no flash
+  (pre-paint script); embedded theme from Harness wins.
+- PLAN kit: live page keeps its dark 3D stage by design (checklist allows an independent dark viewport); stop the
+  light theme from flipping native controls to light on the dark page.
+- LEFT: full light HUD for the live broadcast page (about 190 hardcoded colours, canvas/GLSL); low user value vs risk.
+
+## 2. Localization
+- EXISTS: classic page EN/zh (162 keys), harness workbench strings EN/zh via DSH locale service.
+- PLAN kit: live page EN/zh string table, Follow System detection, runtime switch, persistence.
+- PLAN contract: authenticated `os-optics.locale {locale: "en"|"zh-CN"}` bridge message (kit receives, harness sends).
+- PLAN harness: localize refused-reason overlay text.
+- PLAN agent: launcher messages EN/zh by system locale; agent answers in the user's language.
+- PLAN: shared bilingual optical glossary (docs, one copy per repo, same content).
+- LEFT: engine-owned 3D iframe strings (lives in os-optics engine; classic page already pushes its language there).
+
+## 3. Cross-repo settings
+- PLAN: Harness is authoritative in embedded mode (theme + locale sent on auth, ready, change, reconnect, focus switch).
+- PLAN: standalone Kit keeps its own stored preference; embedded messages are not persisted.
+- PLAN agent: bump kit/harness pins after merges.
+
+## 4. Identity
+- EXISTS: agent identity overlay renames DSH web title/manifest, swaps favicon, hides preview notice and brand row.
+- PLAN kit: live page favicon + localized title; classic title localized.
+- PLAN harness: About / diagnostics panel in the workbench (versions, viewer status, copy redacted diagnostics).
+
+## 5-6. First launch, model configuration
+- EXISTS: DSH onboarding (account-free), Settings -> Models, Fetch available models; LAN profile; telemetry off.
+- LEFT: Test Connection and a custom first-run wizard inside DSH Settings (needs DSH source changes; pinned rc).
+- PLAN agent: launcher startup progress lines, readable errors with next steps, Windows console stays open on error.
+
+## 7. Examples
+- EXISTS: kit validated cases (beam-expander, achromatic-imaging, sonnar-telephoto-lens, aspheric-lens,
+  three-group-zoom ...) that open in the Viewer with no model; agent benchmarks (10 briefs, English only).
+- PLAN agent: ship bilingual example briefs (requirement templates) in the workspace; `examples` index pointing to
+  the Kit cases that open without a model.
+
+## 8. Task feedback
+- EXISTS: live page shows commands, activity, rate, attempts, met/total; harness shows run status badge.
+- PLAN harness: elapsed time on the run status; Reset Layout action.
+- LEFT: stage taxonomy from events.jsonl (no producer emits stage events yet; would be invented progress).
+
+## 9. Viewer
+- PLAN kit live: prefers-reduced-motion (no drifting camera/blinking), WebGL-unavailable message instead of a
+  black page, connection-lost notice.
+
+## 10-11. Data presentation, deliverables
+- EXISTS: classic page formatting helpers and text+tone pass/fail; live page met/total + glyphs.
+- PLAN kit live: met/partial wording, not colour alone.
+
+## 13. Errors
+- PLAN harness: localized, actionable overlays with a Retry/Reload action.
+- PLAN agent: launcher error codes with plain-language next steps (EN/zh).
+
+## 14. Install/start/stop
+- EXISTS: duplicate-launch detection, owned-process shutdown, Unicode-path smoke, Windows path check, glibc check.
+- PLAN agent: startup progress, pause on error (Windows), uninstall + upgrade docs.
+
+## 16. Accessibility
+- PLAN kit: classic focus-visible styles, aria-pressed language toggle.
+- PLAN harness: Escape restores from floating, keyboard move for the floating card, resize handle a11y.
+
+## 17. Diagnostics
+- PLAN harness: diagnostics in the About panel, secrets redacted, no prescriptions or conversation.
+
+## 18. Docs
+- PLAN agent: bilingual Quick Start, model configuration (cloud/local/LAN), troubleshooting, uninstall/upgrade,
+  limitations (execution vs verified compliance), workspace layout; zh-CN install.
+
+## 19. Acceptance
+- PLAN: kit browser tests for locale switching, theme, reduced motion; harness unit/e2e; agent native smoke on all
+  four targets with the final pins.
+- LEFT (Li or a real machine): Windows 125/150/200 % scaling, Gatekeeper/SmartScreen on clean machines, real model
+  end to end with Li's key, screenshots on real displays.
+
+## 20. Release
+- No tags, no published releases, no paid signing. A release candidate is prepared only as a dev distribution run.

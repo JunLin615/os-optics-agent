@@ -1,5 +1,7 @@
 # Installing OS Optics (standalone distribution)
 
+New here? Start with the [Quick Start](en/quick-start.md) · [快速入门（简体中文）](zh-CN/quick-start.md).
+
 OS Optics ships as one folder per platform, `OSO-<version>-<target>`, with everything it needs inside: a private
 Node.js and Python, the bundled runtime, the optical engine, the design tools and Viewer, starting prescriptions,
 the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
@@ -149,6 +151,11 @@ launch.sh --headless [runtime arguments]
 
 `--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
+
+The launcher's messages follow the system language, English or Simplified Chinese; `OSO_LANG=en` or `OSO_LANG=zh-CN`
+chooses. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
+codes are the same in both. After an error `launch.cmd` waits for a key so the window stays readable; `OSO_NO_PAUSE=1`
+turns that off. What each error code means: [Troubleshooting](en/troubleshooting.md).
 
 ## Building the distribution
 

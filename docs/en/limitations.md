@@ -1,0 +1,52 @@
+# Known limitations
+
+[OS Optics Agent](../../README.md) · English · [简体中文](../zh-CN/limitations.md)
+
+## What a delivered design means
+
+- **Verified against models, not certified.** `DELIVERED` means that a current run of the delivered Project, with the
+  bundled optical engine, assessed every declared requirement as `MET`. The engine models what it models: ray tracing,
+  Gaussian beam propagation, the glass data it is given. It does not prove manufacturability, mechanical mounting,
+  coatings, stray light, thermal behaviour, laser damage or anything else outside those models. Review the design and
+  its evidence, and have it checked as you would any design before you build it.
+- **Only declared requirements are checked.** A requirement that is not in the brief, or that the agent could not
+  express as a Project target, is not verified. Write every number that matters into the brief.
+- **Not every assessment is a pass.** `INDETERMINATE`, `UNKNOWN`, `OUT_OF_MODEL` and `PARTIAL` mean that the engine
+  could not confirm a requirement. The outcome lists them; they are not hidden passes.
+- **Assumptions are choices, not facts.** Where the brief leaves something open (glass, spacing, a tolerance), the
+  agent picks a value and records it in `deliverable/outcome.json`. Check them.
+- **The result depends on the model.** A capable model with tool calling and a large context is needed for real
+  design work; a small local model may stop early, finish as `BLOCKED` or produce a weaker design.
+
+## Platforms and start
+
+- Windows x64, Linux x86_64 (glibc 2.28 or newer) and macOS 13.5 or newer only; Linux aarch64 (Kylin, UOS) is not
+  available yet.
+- The workbench and the 3D viewer need the IPv4 loopback address `127.0.0.1`; an IPv6-only loopback is not supported.
+- The macOS build is not notarized and the Windows launcher is not signed: Gatekeeper and SmartScreen ask once.
+- On Windows the folder path must stay within 60 characters unless long paths are enabled.
+- When a parent folder can be changed by other users, OS Optics starts without the 3D viewer
+  ([Troubleshooting](troubleshooting.md#the-3d-viewer-is-off)).
+- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
+
+## Language and appearance
+
+- The launcher's messages, these documents and the agent's answers are in English or Simplified Chinese.
+- The 3D viewer page inside the workbench is, in this release, English-only and dark-only; the workbench's own texts
+  follow the workbench's language setting.
+
+## Models and network
+
+- There is no **Test connection** button and no first-run model wizard: add the model in **Settings -> Models** and
+  send a short message to check it.
+- A custom model API needs a non-empty key even when the server checks none.
+- LAN-only mode removes web search and fetch, but commands the agent runs in its terminal are not confined to the
+  network: for a strict no-internet setup, use firewall rules or a network without an internet route.
+- Real vLLM, Ollama, SGLang and gateway servers, their tool-call and reasoning parsers, and behaviour on a real
+  air-gapped network are tested per deployment, not by the automated tests of this release.
+
+## Workspace
+
+- One OS Optics folder runs one instance at a time.
+- `--workspace DIR` uses `DIR` as it is: copy the starter workspace into a new folder first
+  ([Workspace layout](workspace.md#more-than-one-workspace)).
