@@ -7,14 +7,31 @@
 #
 # LAN model hosts that must bypass an HTTP(S) proxy: one per line in data/oso/lan-model-hosts.txt, or
 # OSO_LAN_MODEL_HOSTS=host1,host2. Set OSO_DATA_DIR to keep settings and sessions outside this folder.
+# Messages follow the locale (LANGUAGE, LC_ALL, LC_MESSAGES, LANG); OSO_LANG=en or OSO_LANG=zh-CN chooses.
 set -eu
 set -f  # no pathname expansion: NO_PROXY may hold '*'
 
 OSO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 export OSO_ROOT
 
+# Message language, as the Python launcher chooses it: the first of these that is set and not C or POSIX decides;
+# any Chinese locale reads Simplified Chinese, everything else English.
+oso_zh=0
+for oso_l in "${OSO_LANG:-}" "${LANGUAGE:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+    case "$oso_l" in
+        ''|C|C.*|POSIX|POSIX.*) continue ;;
+        zh|zh[-_.:@]*|ZH*|cn|CN) oso_zh=1 ;;
+    esac
+    break
+done
+
+# oso_die "English message" "Chinese message" "what to try (English)" "what to try (Chinese)"
 oso_die() {
-    printf 'OS Optics could not start: %s\n' "$1" >&2
+    if [ "$oso_zh" = 1 ]; then
+        printf 'OS Optics 无法启动：%s\n可以尝试：%s\n' "$2" "$4" >&2
+    else
+        printf 'OS Optics could not start: %s\nWhat to try: %s\n' "$1" "$3" >&2
+    fi
     exit 3
 }
 
@@ -22,12 +39,18 @@ case "$(uname -s)" in
     Linux)
         # glibc 2.28 is the minimum: the numpy, scipy and OCP wheels and Node 24 need it.
         glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
-        [ -n "$glibc" ] || oso_die "this Linux system does not use glibc (glibc 2.28 or newer is required)"
+        [ -n "$glibc" ] || oso_die "this Linux system does not use glibc (glibc 2.28 or newer is required)." \
+            "此 Linux 系统不使用 glibc（需要 glibc 2.28 或更新版本）。" \
+            "use a glibc-based distribution such as RHEL/Rocky/Alma 8, Debian 10 or Ubuntu 20.04 or newer." \
+            "请使用基于 glibc 的发行版，例如 RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04 或更新版本。"
         major=${glibc%%.*}
         minor=${glibc#*.}
         minor=${minor%%.*}
         if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 28 ]; }; then
-            oso_die "glibc $glibc is too old; OS Optics needs glibc 2.28 or newer (for example RHEL 8, Debian 10, Ubuntu 20.04)"
+            oso_die "glibc $glibc is too old; OS Optics needs glibc 2.28 or newer." \
+                "glibc $glibc 版本过旧；OS Optics 需要 glibc 2.28 或更新版本。" \
+                "use a newer system, for example RHEL 8, Debian 10 or Ubuntu 20.04 or newer." \
+                "请使用较新的系统，例如 RHEL 8、Debian 10、Ubuntu 20.04 或更新版本。"
         fi
         ;;
     Darwin)
@@ -37,12 +60,19 @@ case "$(uname -s)" in
         minor=${minor%%.*}
         [ "$minor" = "$product" ] && minor=0
         if [ "$major" -lt 13 ] || { [ "$major" -eq 13 ] && [ "$minor" -lt 5 ]; }; then
-            oso_die "macOS $product is too old; OS Optics needs macOS 13.5 or newer"
+            oso_die "macOS $product is too old; OS Optics needs macOS 13.5 or newer." \
+                "macOS $product 版本过旧；OS Optics 需要 macOS 13.5 或更新版本。" \
+                "update macOS in System Settings, then start OS Optics again." \
+                "请在“系统设置”中更新 macOS，然后重新启动 OS Optics。"
         fi
         # A downloaded folder carries the quarantine attribute, which makes Gatekeeper stop the bundled runtime's
         # binaries one by one. Opening this launcher is the user's consent to run the folder: clear it here, once.
         if xattr -p com.apple.quarantine "$OSO_ROOT/runtime/node/bin/node" >/dev/null 2>&1; then
-            printf 'Clearing the macOS download quarantine of %s\n' "$OSO_ROOT"
+            if [ "$oso_zh" = 1 ]; then
+                printf -- '-> 正在清除 %s 的 macOS 下载隔离标记（仅首次启动）……\n' "$OSO_ROOT"
+            else
+                printf -- '-> Clearing the macOS download quarantine of %s (first start only)...\n' "$OSO_ROOT"
+            fi
             xattr -dr com.apple.quarantine "$OSO_ROOT" 2>/dev/null || true
         fi
         ;;
@@ -82,5 +112,8 @@ if [ "${OSO_LAUNCH_DRY_RUN:-}" = "1" ]; then
 fi
 
 oso_python="$OSO_ROOT/runtime/python/bin/python3"
-[ -x "$oso_python" ] || oso_die "the bundled Python is missing ($oso_python); extract the whole OS Optics archive again"
+[ -x "$oso_python" ] || oso_die "the bundled Python is missing ($oso_python)." \
+    "找不到内置的 Python（$oso_python）。" \
+    "extract the whole OS Optics archive again into a new folder that you own." \
+    "请把完整的 OS Optics 压缩包重新解压到一个属于你的新文件夹。"
 exec "$oso_python" -I "$OSO_ROOT/app/launcher/oso_launcher.py" "$@"

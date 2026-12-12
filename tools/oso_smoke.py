@@ -130,6 +130,10 @@ class Smoke:
         (self.scratch / "user-home").mkdir(exist_ok=True)
         if not WINDOWS:
             env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        # the launcher's messages follow the system language; the checks read its English warning text. launch.cmd
+        # waits for a key after an error (stdin is NUL here, so it would not wait); the smoke never wants that
+        env["OSO_LANG"] = "en"
+        env["OSO_NO_PAUSE"] = "1"
         env.update(extra or {})
         return env
 
