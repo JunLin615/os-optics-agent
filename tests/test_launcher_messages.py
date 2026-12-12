@@ -188,6 +188,20 @@ def test_an_os_error_is_reported_with_the_exit_code_of_a_traceback(monkeypatch, 
     assert "Technical details [OS_ERROR]: PermissionError: [Errno 13] Permission denied" in err
 
 
+def test_a_missing_program_points_to_the_installation_check(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path))
+
+    def fail(bundle, args):
+        raise FileNotFoundError(2, "No such file or directory", str(tmp_path / "runtime" / "python3"))
+
+    monkeypatch.setattr(oso_launcher, "launch", fail)
+    assert oso_launcher.main([]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == "OS Optics could not start: a file that OS Optics needs is missing."
+    assert f'"{oso_launcher.launcher_command()} --check"' in lines[1]
+    assert lines[2].startswith("Technical details [MISSING_FILE]: FileNotFoundError: [Errno 2]")
+
+
 def test_machine_readable_commands_print_no_progress_lines(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("OSO_ROOT", str(tmp_path))
     monkeypatch.setenv("OSO_LANG", "zh-CN")

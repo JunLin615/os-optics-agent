@@ -207,6 +207,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.what": "a file or folder could not be read or written.",
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
+        "MISSING_FILE.what": "a file that OS Optics needs is missing.",
+        "MISSING_FILE.hint": "run \"{check} --check\" to list missing or changed files, then extract the whole archive "
+                             "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
     },
@@ -264,6 +267,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "EMBED.hint": "确认防火墙或安全软件没有拦截 127.0.0.1，且工作区文件夹属于你，然后重新启动 OS Optics。",
         "OS_ERROR.what": "无法读取或写入某个文件或文件夹。",
         "OS_ERROR.hint": "确认 OS Optics 文件夹和工作区属于你、可写且磁盘未满，然后重新启动 OS Optics。",
+        "MISSING_FILE.what": "缺少 OS Optics 需要的文件。",
+        "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
     },
@@ -1357,7 +1362,8 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     except OSError as exc:
         # the exit code of the traceback this replaces; the error and its type stay on the technical line
-        print(error_report("OS_ERROR", f"{type(exc).__name__}: {exc}", "", _logs_folder(bundle)), file=sys.stderr,
+        code = "MISSING_FILE" if isinstance(exc, FileNotFoundError) else "OS_ERROR"
+        print(error_report(code, f"{type(exc).__name__}: {exc}", "", _logs_folder(bundle)), file=sys.stderr,
               flush=True)
         return 1
 

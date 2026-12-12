@@ -27,6 +27,7 @@ detail. On Windows the window then waits for a key, so the message stays readabl
 | `TREE_STORE` | the workspace's design history (`.os-optics/`) cannot be opened or created | make sure the workspace folder is yours and writable; a workspace from a newer version needs that version |
 | `VIEWER_*`, `VIEW_*` | the 3D viewer did not start or failed its identity check | start again; check that the workspace folder is yours and writable; read `viewer.log` |
 | `EMBED_*` | the 3D viewer could not open its private local connection | allow `127.0.0.1` in the firewall or security software |
+| `MISSING_FILE` | a program or file of OS Optics is missing | run `--check`; extract the whole archive again into a new folder |
 | `OS_ERROR` | a file or folder could not be read or written | check that the OS Optics folder and the workspace are yours, writable and not on a full disk |
 
 Messages printed before the Python launcher starts:
