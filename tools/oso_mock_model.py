@@ -1,0 +1,243 @@
+"""A scripted, OpenAI-compatible Chat Completions model (SSE) on 127.0.0.1, for the packaged-GUI check.
+
+Adapted (same owner) from os-optics-harness packages/dsh-plugin-os-optics/test/fixtures/mock-model/server.mjs, the
+mock the workbench's own browser tests use, rewritten with the Python standard library so that the GUI check
+(tools/oso_gui_check.py) can drive it from the same process: hold a run open, fail one request, read its log.
+
+Every request is classified from its own content, as in the harness mock:
+
+  system prompt matches /concise title/i      a text-only title (TITLE_TEXT)
+  last message role "tool"                    the final text, finish_reason "stop"
+  otherwise                                   one ``todo_write`` tool call, finish_reason "tool_calls"
+
+Markers in the first user message that holds one (the brief):
+
+  [os-optics-mock-tag:<word>]   appends `` [task <word>]`` to the final text, so runs can be told apart
+  [oso-gui-hold]                the final answer waits until ``release(tag)`` (or HOLD_MAX_S): a run that stays
+                                running for as long as the check needs, with no sleep standing in for it
+  [oso-gui-fail-once]           the first chat request of that tag is answered by closing the connection without a
+                                response (a recoverable connection error); every later request is answered normally
+
+GET /v1/models answers a model list. No credential is ever needed or stored: the Authorization header is logged as
+its length only.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import re
+import socket
+import socketserver
+import threading
+import time
+
+MODEL_ID = "os-optics-mock-model"
+TITLE_TEXT = "OS Optics brief"
+FINAL_TEXT = "MOCK-FINAL: OS Optics brief processed. The harmless tool ran and the run is complete."
+TOOL = {"name": "todo_write", "args": {"todos": [{"content": "Record the OS Optics brief", "status": "completed"}]}}
+TAG_MARKER = re.compile(r"\[os-optics-mock-tag:([a-z0-9-]{1,32})\]", re.I)
+HOLD_MARKER = "[oso-gui-hold]"
+FAIL_ONCE_MARKER = "[oso-gui-fail-once]"
+HOLD_MAX_S = 300.0
+_CREATED = 1700000000
+
+
+def content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p if isinstance(p, str) else str((p or {}).get("text") or "") for p in content)
+    return ""
+
+
+def classify(body) -> dict:
+    """The decision for one parsed chat-completions body (no side effects)."""
+    messages = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(messages, list) or not messages:
+        return {"classification": "unexpected", "tag": None, "hold": False, "fail_once": False, "last_role": None}
+    last = messages[-1] if isinstance(messages[-1], dict) else {}
+    last_role = last.get("role") if isinstance(last.get("role"), str) else None
+    system = "\n".join(content_text(m.get("content")) for m in messages
+                       if isinstance(m, dict) and m.get("role") in ("system", "developer"))
+    if re.search(r"concise title", system, re.I):
+        return {"classification": "title", "tag": None, "hold": False, "fail_once": False, "last_role": last_role}
+    tag, hold, fail_once = None, False, False
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        text = content_text(m.get("content"))
+        found = TAG_MARKER.search(text)
+        if found or HOLD_MARKER in text or FAIL_ONCE_MARKER in text:
+            tag = found.group(1).lower() if found else None
+            hold, fail_once = HOLD_MARKER in text, FAIL_ONCE_MARKER in text
+            break
+    kind = "final" if last_role == "tool" else "tool-call"
+    return {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "last_role": last_role}
+
+
+def final_text(tag: str | None) -> str:
+    return FINAL_TEXT if tag is None else f"{FINAL_TEXT} [task {tag}]"
+
+
+def _chunk(cid: str, delta: dict, finish=None) -> dict:
+    return {"id": cid, "object": "chat.completion.chunk", "created": _CREATED, "model": MODEL_ID,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+def _usage(cid: str) -> dict:
+    return {"id": cid, "object": "chat.completion.chunk", "created": _CREATED, "model": MODEL_ID, "choices": [],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}}
+
+
+def text_frames(cid: str, text: str) -> list[dict]:
+    return [_chunk(cid, {"role": "assistant", "content": ""}), _chunk(cid, {"content": text}),
+            _chunk(cid, {}, "stop"), _usage(cid)]
+
+
+def tool_frames(cid: str, call_id: str) -> list[dict]:
+    return [_chunk(cid, {"role": "assistant", "content": None, "tool_calls": [
+                {"index": 0, "id": call_id, "type": "function", "function": {"name": TOOL["name"], "arguments": ""}}]}),
+            _chunk(cid, {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(TOOL["args"])}}]}),
+            _chunk(cid, {}, "tool_calls"), _usage(cid)]
+
+
+class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class MockModel:
+    """The scripted model on an OS-assigned 127.0.0.1 port. ``base_url`` ends in /v1."""
+
+    def __init__(self, log_file=None) -> None:
+        self._lock = threading.Lock()
+        self._entries: list[dict] = []
+        self._seq = 0
+        self._gates: dict[str | None, threading.Event] = {}
+        self._failed: set[str | None] = set()
+        self._log_file = log_file
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):  # noqa: D401 - silence the default stderr log
+                pass
+
+            def do_GET(self):  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                if path.endswith("/models"):
+                    owner._record({"method": "GET", "path": path, "classification": "models"}, self)
+                    self._json(200, {"object": "list", "data": [{"id": MODEL_ID, "object": "model",
+                                                                 "owned_by": "os-optics-mock"}]})
+                    return
+                owner._record({"method": "GET", "path": path, "classification": "unexpected"}, self)
+                self._json(404, {"error": {"message": f"mock: no route GET {path}", "type": "not_found"}})
+
+            def do_POST(self):  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                length = int(self.headers.get("content-length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                if not path.endswith("/chat/completions"):
+                    owner._record({"method": "POST", "path": path, "classification": "unexpected"}, self)
+                    self._json(404, {"error": {"message": f"mock: no route POST {path}", "type": "not_found"}})
+                    return
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    body = None
+                c = classify(body)
+                entry = {"method": "POST", "path": path, **c,
+                         "stream": body.get("stream") if isinstance(body, dict) else None}
+                if c["classification"] in ("tool-call", "final") and c["fail_once"] and owner._fail_now(c["tag"]):
+                    owner._record(entry | {"answer": "connection-dropped"}, self)
+                    # a recoverable connection error: the request is read, then the socket closes with no response
+                    self.close_connection = True
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+                seq = owner._record(entry, self)
+                cid = f"chatcmpl-oso-gui-{seq}"
+                if c["classification"] == "title":
+                    frames = text_frames(cid, TITLE_TEXT)
+                elif c["classification"] == "final":
+                    if c["hold"]:
+                        released = owner._gate(c["tag"]).wait(HOLD_MAX_S)
+                        owner._record({"method": "POST", "path": path, "classification": "hold-ended",
+                                       "tag": c["tag"], "released": released}, self)
+                    frames = text_frames(cid, final_text(c["tag"]))
+                elif c["classification"] == "tool-call":
+                    frames = tool_frames(cid, f"call_oso_gui_{seq}")
+                else:
+                    frames = text_frames(cid, "MOCK-UNEXPECTED: the request had no messages.")
+                self._sse(frames)
+
+            def _json(self, status: int, payload: dict) -> None:
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _sse(self, frames: list[dict]) -> None:
+                data = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
+                encoded = data.encode("utf-8")
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("cache-control", "no-cache")
+                self.send_header("content-length", str(len(encoded)))
+                self.end_headers()
+                try:
+                    self.wfile.write(encoded)
+                except OSError:
+                    pass  # the client went away (a stopped run)
+
+        self._httpd = _Server(("127.0.0.1", 0), Handler)
+        self.port = self._httpd.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}/v1"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    # ------------------------------------------------------------------------------------------------- state
+
+    def _record(self, entry: dict, handler) -> int:
+        auth = handler.headers.get("authorization")
+        with self._lock:
+            self._seq += 1
+            full = {"seq": self._seq, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), **entry,
+                    "authorization": f"<redacted len {len(auth)}>" if auth else None}
+            self._entries.append(full)
+            if self._log_file is not None:
+                with open(self._log_file, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(full) + "\n")
+            return self._seq
+
+    def _gate(self, tag: str | None) -> threading.Event:
+        with self._lock:
+            return self._gates.setdefault(tag, threading.Event())
+
+    def _fail_now(self, tag: str | None) -> bool:
+        with self._lock:
+            if tag in self._failed:
+                return False
+            self._failed.add(tag)
+            return True
+
+    def release(self, tag: str | None) -> None:
+        """Let the held final answer of ``tag`` go (and every later one of that tag)."""
+        self._gate(tag).set()
+
+    def requests(self, **match) -> list[dict]:
+        """The request log, optionally only the entries whose fields equal ``match``."""
+        with self._lock:
+            entries = list(self._entries)
+        return [e for e in entries if all(e.get(k) == v for k, v in match.items())]
+
+    def close(self) -> None:
+        for gate in list(self._gates.values()):
+            gate.set()
+        self._httpd.shutdown()
+        self._httpd.server_close()

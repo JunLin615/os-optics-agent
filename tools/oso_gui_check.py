@@ -1,0 +1,1064 @@
+"""Packaged-GUI acceptance check: the real built bundle, its real workbench and its real pinned Viewer, in Chromium.
+
+    python tools/oso_gui_check.py (--archive OSO-...tar.gz|zip | --bundle DIR) --out DIR [--work DIR]
+                                  [--case beam-expander] [--log-screenshots] [--headed]
+
+Needs Playwright for Python and its Chromium (``pip install playwright==1.66.0`` and ``python -m playwright install
+--with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
+model or credential: the model is the scripted loopback mock of tools/oso_mock_model.py.
+
+What it does, each step PASS, FAIL or SKIP with what was expected and what was observed:
+
+  launch        unpack the archive under a path with a space and Chinese characters, preseed a fresh profile with
+                the mock model (the web profile's cordis.patch.yml and data/dsh/.env, as Settings -> Models would
+                save it), put a Kit case in a fresh workspace as its delivered Project, start the launcher
+                (--no-browser) and require the embedded Viewer
+  project       run the case with ``os-optics-kit live run`` (the Live page's case, results and activity) and record
+                it in the workspace design tree with ``os-optics-kit node commit``, through the bundle's bin/ tools
+  workbench     open the workbench, wait for the bound Session, the one composer and the connected, authenticated
+                Viewer; one brief through the composer reaches the mock's final answer
+  prefs-*       English/light, English/dark, Chinese/light, Chinese/dark set through Settings -> General (Language,
+                Appearance) as a user does; each time the workbench's own setting (its diagnostics, <html lang>)
+                and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree;
+                a screenshot shows the design tree, the status text, a chart and the conversation
+  running       a held run (the mock answers only when released): language and theme switched while it runs; the run
+                keeps running and is not restarted, the composer draft survives, the Viewer keeps its document, its
+                selected design-tree node and its camera mode
+  sessions      a second workspace and Session: its brief's answer only, never the first one's, and never the first
+                workspace's Viewer; back to the first Session: its own answer, its Viewer and its selected node
+  error         the mock drops one connection: the conversation shows a readable failure and the composer offers
+                Continue; Continue completes the run
+  scale         browser deviceScaleFactor 1.5 and 2 screenshots (browser scaling only, not OS display scaling)
+  restart       the launcher is stopped and started again on the same data folder; a fresh browser profile (English,
+                light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows
+
+Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names)
+and the screenshots. No secret is written: the launcher's sign-in link is never logged or stored, the mock's key is a
+fixed placeholder and the request log keeps only the length of the Authorization header. Exit status 0 when no step
+failed.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oso_mock_model  # noqa: E402
+import oso_smoke  # noqa: E402
+
+WINDOWS = sys.platform == "win32"
+VIEWPORT = {"width": 1400, "height": 860}
+MOCK_PROVIDER = "os-optics-mock"
+MOCK_KEY_ENV = "OSO_GUI_MOCK_API_KEY"
+MOCK_KEY = "mock-not-a-secret"
+#: The Preview Notice version the pinned runtime acknowledges (dsh-client-ui-settings-models onboarding copy), as the
+#: harness's own browser tests preseed it (test/harness/runtime.mjs), so the first page is the workbench.
+WELCOME_NOTICE_VERSION = "2026-09-28.1"
+FALLBACK_CASE = "expansion-focus"  # catalog-free, also a Keplerian beam expander
+DEFAULT_TIMEOUT_S = 30.0
+
+#: The runtime's own labels of the controls the check uses, per active language (DSH 0.2.2-rc.5 dictionaries:
+#: dsh-client-ui-settings-general, dsh-client-ui-theme, dsh-client-locale, dsh-client-ui-conversation,
+#: dsh-client-ui-chat, dsh-client-ui-workspace).
+LABELS = {
+    "en": {"settings": "Settings", "general": "General", "light": "Light", "dark": "Dark", "language": "Language",
+           "continue": "Continue generating", "turn_error": "This turn failed", "stop": "Stop generating",
+           "new_session": "New session in {name}"},
+    "zh": {"settings": "设置", "general": "通用设置", "light": "浅色", "dark": "深色", "language": "语言",
+           "continue": "继续生成", "turn_error": "本轮运行失败", "stop": "停止生成",
+           "new_session": "在“{name}”中新建会话"},
+}
+LANGUAGE_OPTION = {"en": "English", "zh": "中文"}
+VIEWER_LOCALE = {"en": "en", "zh": "zh-CN"}
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: float = 0.25):
+    """Poll ``fn`` until it returns a truthy value; CheckFailed naming ``what`` and the last value otherwise. A wait
+    for a condition, never a sleep standing in for an assertion."""
+    deadline = time.monotonic() + timeout
+    last, error = None, None
+    while True:
+        try:
+            last = fn()
+            error = None
+            if last:
+                return last
+        except Exception as exc:  # noqa: BLE001 - a page that is still changing
+            error = f"{type(exc).__name__}: {exc}"
+        if time.monotonic() >= deadline:
+            raise CheckFailed(f"timed out after {timeout:.0f} s waiting for {what}; last value {last!r}"
+                              + (f"; last error {error}" if error else ""))
+        time.sleep(interval)
+
+
+def redact(text: str) -> str:
+    return re.sub(r"([?&#]token=)[^\s&\"']+", r"\1<redacted>", str(text))
+
+
+# ------------------------------------------------------------------------------------------------------- record
+
+class Record:
+    def __init__(self, out: Path, log_screenshots: bool) -> None:
+        self.out = out
+        self.log_screenshots = log_screenshots
+        self.steps: list[dict] = []
+        self.meta: dict = {}
+
+    def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
+        """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
+        entry = {"id": sid, "title": title, "expected": expected, "observed": {}, "screenshots": [], "status": None}
+        self.steps.append(entry)
+        missing = [r for r in requires if self.status(r) != "PASS"]
+        if missing:
+            entry["status"] = "SKIP"
+            entry["observed"]["skipped"] = f"needs {', '.join(missing)} to pass"
+            print(f"[gui] SKIP {sid}: needs {', '.join(missing)}", flush=True)
+            return
+        print(f"[gui] .... {sid}: {title}", flush=True)
+        handle = _Step(self, entry)
+        started = time.monotonic()
+        try:
+            body(handle)
+            entry["status"] = "FAIL" if handle.problems else "PASS"
+        except Exception as exc:  # noqa: BLE001 - one failed step is recorded, the rest still run
+            entry["status"] = "FAIL"
+            entry["observed"]["error"] = redact(f"{type(exc).__name__}: {exc}")
+            if not isinstance(exc, CheckFailed):
+                entry["observed"]["traceback"] = redact(traceback.format_exc()[-3000:])
+            with contextlib.suppress(Exception):
+                if handle.page is not None:
+                    handle.shot(f"fail-{sid}")
+        if handle.problems:
+            entry["observed"]["problems"] = handle.problems
+        entry["seconds"] = round(time.monotonic() - started, 1)
+        detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
+        print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
+
+    def status(self, sid: str) -> str | None:
+        return next((s["status"] for s in self.steps if s["id"] == sid), None)
+
+    def write(self) -> None:
+        doc = {"schema": "os-optics-agent.gui-check", "schema_version": 1, **self.meta, "steps": self.steps,
+               "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP")}}
+        (self.out / "gui-check.json").write_text(redact(json.dumps(doc, indent=1, ensure_ascii=False)) + "\n",
+                                                 encoding="utf-8")
+        lines = [f"# Packaged-GUI check: {self.meta.get('bundle')}", ""]
+        build = self.meta.get("build", {})
+        lines += [(f"- Build: {build.get('version')} ({'release' if build.get('release_grade') else 'dev'}), "
+                   f"target {build.get('target')}, lock {str(build.get('lock_sha256'))[:12]}"),
+                  f"- CI run: {self.meta.get('ci', {}).get('run_url') or 'local'}",
+                  f"- Host: {self.meta.get('host')}",
+                  f"- Browser: {self.meta.get('browser')}",
+                  f"- Optical project: {self.meta.get('case')}",
+                  f"- Result: {doc['summary']}", ""]
+        lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
+        for s in self.steps:
+            observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
+            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
+                         f"{', '.join(s['screenshots'])} |")
+        notes = self.meta.get("notes") or []
+        if notes:
+            lines += ["", "## Notes", ""] + [f"- {n}" for n in notes]
+        (self.out / "gui-check.md").write_text(redact("\n".join(lines)) + "\n", encoding="utf-8")
+
+
+def _short(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= 400 else text[:400] + "…"
+
+
+def _cell(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+class _Step:
+    def __init__(self, record: Record, entry: dict) -> None:
+        self.record, self.entry = record, entry
+        self.problems: list[str] = []
+        self.page = None
+
+    def observe(self, key: str, value) -> None:
+        self.entry["observed"][key] = value
+
+    def check(self, ok: bool, problem: str) -> bool:
+        if not ok:
+            self.problems.append(problem)
+        return ok
+
+    def shot(self, name: str, page=None, full_page: bool = False) -> str:
+        page = page or self.page
+        file = f"{len(self.record.steps):02d}-{name}.png"
+        path = self.record.out / file
+        page.screenshot(path=str(path), full_page=full_page)
+        self.entry["screenshots"].append(file)
+        if self.record.log_screenshots:
+            data = path.read_bytes()
+            print(f"[gui] screenshot {file} sha256 {hashlib.sha256(data).hexdigest()} bytes {len(data)}", flush=True)
+            encoded = base64.b64encode(data).decode("ascii")
+            print(f"===BEGIN {file}===", flush=True)
+            for i in range(0, len(encoded), 76):
+                print(encoded[i:i + 76])
+            print(f"===END {file}===", flush=True)
+        return file
+
+
+# ------------------------------------------------------------------------------------------------------- the app
+
+class App:
+    """The unpacked bundle, its fresh workspace and data, and one running launcher at a time."""
+
+    def __init__(self, root: Path, scratch: Path) -> None:
+        self.root = root
+        self.scratch = scratch
+        self.data = root / "data"
+        self.launcher = root / ("launch.cmd" if WINDOWS else "launch.command" if sys.platform == "darwin"
+                                else "launch.sh")
+        self.workspace = scratch / "gui workspace"
+        self.channel = scratch / "live-channel"
+        self.lock_file = self.data / "oso" / "run" / "launcher.json"
+        self.proc: subprocess.Popen | None = None
+        self.output: list[str] = []
+        self.info = json.loads((root / "build-info.json").read_text(encoding="utf-8"))
+        self._tool_env: dict | None = None
+
+    def base_env(self) -> dict:
+        keep = ("PATH", "SystemRoot", "SYSTEMROOT", "ComSpec", "PATHEXT", "WINDIR", "LANG", "LC_ALL", "TERM",
+                "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH", "USER", "LOGNAME",
+                "TZ", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "TEMP", "TMP", "TMPDIR")
+        env = {k: v for k, v in os.environ.items() if k in keep}
+        home = self.scratch / "user-home"
+        home.mkdir(exist_ok=True)
+        env["HOME"] = str(home)
+        if not WINDOWS:
+            env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        env.update({"OSO_LANG": "en", "OSO_NO_PAUSE": "1", "OS_OPTICS_KIT_LIVE_CHANNEL": str(self.channel)})
+        return env
+
+    def run(self, argv: list, env: dict | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
+        argv = [str(a) for a in argv]
+        return subprocess.run(oso_smoke.Smoke.command(argv), env=env or self.base_env(), cwd=str(self.scratch),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+
+    def tool_env(self) -> dict:
+        """The launcher's own child environment (--print-env), the one its Viewer and agent run with."""
+        if self._tool_env is None:
+            out = self.run([self.launcher, "--print-env"])
+            if out.returncode != 0:
+                raise CheckFailed(f"--print-env exit {out.returncode}: {out.stderr[-1500:]}")
+            env = oso_smoke._last_json(out.stdout)
+            if not isinstance(env, dict):
+                raise CheckFailed(f"--print-env printed no JSON: {out.stdout[-500:]}")
+            self._tool_env = {str(k): str(v) for k, v in (env.get("env") or env).items()}
+        return self._tool_env
+
+    def kit(self, *args, timeout: float = 900) -> subprocess.CompletedProcess:
+        tool = self.root / "bin" / ("os-optics-kit.cmd" if WINDOWS else "os-optics-kit")
+        return self.run([tool, *args], env=self.tool_env(), timeout=timeout)
+
+    def preseed_model(self, base_url: str) -> dict:
+        """The mock as a configured model provider of the web profile (the file Settings -> Models writes), its key in
+        data/dsh/.env. Returns what was there before (logged; a fresh bundle has no provider)."""
+        profile = self.data / "dsh" / "profiles" / "web" / "cordis.patch.yml"
+        before = profile.read_text(encoding="utf-8") if profile.is_file() else ""
+        clash = [i for i in ("llm-pi-ai", "agent-default-model", "ui-settings-general", "ui-settings-models")
+                 if re.search(rf"^\s*-?\s*id:\s*['\"]?{re.escape(i)}['\"]?\s*$", before, re.M)]
+        if clash:
+            raise CheckFailed(f"the bundle's web profile already configures {clash}: {before[:2000]}")
+        if before.strip() and not re.match(r"^(\s*#.*\n|\s*\n)*\s*(-|\[\])", before + "\n"):
+            raise CheckFailed(f"the web profile patch is not a YAML list: {before[:2000]}")
+        body = re.sub(r"^\s*\[\]\s*$", "", before, flags=re.M).rstrip()
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        profile.write_text((body + "\n" if body else "") + PROVIDER_PATCH.format(
+            provider=MOCK_PROVIDER, key_env=MOCK_KEY_ENV, base_url=base_url, welcome=WELCOME_NOTICE_VERSION),
+            encoding="utf-8")
+        dotenv = self.data / "dsh" / ".env"
+        previous = dotenv.read_text(encoding="utf-8") if dotenv.is_file() else ""
+        dotenv.write_text(previous + ("" if not previous or previous.endswith("\n") else "\n")
+                          + f"{MOCK_KEY_ENV}={MOCK_KEY}\n", encoding="utf-8")
+        return {"profile_patch_before": before.strip() or "(empty)", "dotenv_lines_before": len(previous.splitlines())}
+
+    def start(self) -> dict:
+        with contextlib.suppress(FileNotFoundError):
+            self.lock_file.unlink()  # left only by a crashed earlier start
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
+        self.output = []
+        argv = [str(self.launcher), "--workspace", str(self.workspace), "--no-browser"]
+        self.proc = subprocess.Popen(oso_smoke.Smoke.command(argv), env=self.base_env(), cwd=str(self.scratch),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace", creationflags=flags,
+                                     **({} if WINDOWS else {"start_new_session": True}))
+        proc = self.proc
+        threading.Thread(target=lambda: self.output.extend(proc.stdout), daemon=True).start()
+
+        def ready():
+            if proc.poll() is not None:
+                raise CheckFailed(f"the launcher exited {proc.returncode}: {redact(''.join(self.output)[-3000:])}")
+            with contextlib.suppress(OSError, ValueError):
+                doc = json.loads(self.lock_file.read_text(encoding="utf-8"))
+                if Path(doc.get("workspace", "")).resolve() == self.workspace.resolve():
+                    return doc
+            return None
+        return wait_until(ready, "data/oso/run/launcher.json for the workspace", timeout=600, interval=0.5)
+
+    def stop(self) -> dict:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return {"stopped": "not running"}
+        if proc.poll() is None:
+            if WINDOWS:
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(60)
+            clean = True
+        except subprocess.TimeoutExpired:
+            clean = False
+            if WINDOWS:
+                proc.kill()
+            else:
+                oso_smoke.stop_process_group(proc)
+            proc.wait(10)
+        return {"exit": proc.returncode, "within_60s": clean, "launcher_json_left": self.lock_file.exists(),
+                "viewer_descriptor_left": (self.workspace / ".os-optics" / "run" / "viewer.json").exists()}
+
+
+PROVIDER_PATCH = """# OS Optics packaged-GUI check only (tools/oso_gui_check.py): a scripted loopback model, as Settings -> Models saves
+# a custom OpenAI-compatible endpoint. No retries, so a dropped connection reaches the conversation once.
+- id: llm-pi-ai
+  config:
+    providers:
+      {provider}:
+        displayName: OS Optics Mock
+        apiKeyEnv: {key_env}
+        api: openai-completions
+        baseURL: {base_url}
+        compat:
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+          supportsStore: false
+        retryPolicy:
+          mode: normal
+          maxRetries: 0
+        models:
+          - id: os-optics-mock-model
+            name: OS Optics Mock Model
+            contextWindow: 128000
+            maxTokens: 4096
+            input: [text]
+            reasoningEfforts: false
+- id: agent-default-model
+  config:
+    provider: {provider}
+    model: os-optics-mock-model
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: {welcome}
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+"""
+
+
+# ------------------------------------------------------------------------------------------------------- the page
+
+class Workbench:
+    """One browser page on the workbench, and the helpers that act on it as a user does."""
+
+    def __init__(self, page, origin: str, lang: str = "en") -> None:
+        self.page = page
+        self.origin = origin
+        self.lang = lang  # the runtime language the page shows now ("en" | "zh")
+
+    # ---- reading
+
+    def L(self, key: str) -> str:  # noqa: N802
+        return LABELS[self.lang][key]
+
+    def session_id(self) -> str:
+        return self.page.locator("[data-os-optics-workbench]").get_attribute("data-session-id") or ""
+
+    def run_status(self) -> str | None:
+        loc = self.page.locator("[data-os-optics-chat-header] [data-os-optics-run-status]")
+        return loc.first.get_attribute("data-os-optics-run-status") if loc.count() else None
+
+    def viewer_state(self) -> dict:
+        loc = self.page.locator("[data-os-optics-viewer-state]")
+        if not loc.count():
+            return {}
+        el = loc.first
+        frame = self.page.locator("[data-os-optics-viewer-frame]")
+        return {"state": el.get_attribute("data-os-optics-viewer-state"),
+                "authenticated": el.get_attribute("data-os-optics-viewer-authenticated"),
+                "url": frame.first.get_attribute("data-os-optics-viewer-url") if frame.count() else None}
+
+    def diagnostics(self) -> dict:
+        text = self.page.evaluate("() => globalThis.__OS_OPTICS_WORKBENCH__?.diagnostics() ?? ''")
+        out = {}
+        for line in text.splitlines():
+            key, _, value = line.partition(": ")
+            if key in ("Host locale", "Viewer locale", "Theme", "Viewer state", "Viewer page", "Run status",
+                       "Authenticated", "Kit version", "Presentation"):
+                out[key] = value
+        return out
+
+    def host_document(self) -> dict:
+        return self.page.evaluate("""() => ({lang: document.documentElement.lang,
+            dark: document.body.getAttribute('data-ds-dark-theme'),
+            scheme: getComputedStyle(document.documentElement).colorScheme})""")
+
+    def probe(self) -> dict:
+        return self.page.evaluate("""() => { const a = globalThis.__OS_OPTICS_WORKBENCH__; if (!a) return null;
+            const v = a.viewer(); return {layout: a.layout(), frameKey: v?.frameKey, state: v?.state,
+            authenticated: v?.authenticated, page: v?.page, url: v?.endpoint?.url,
+            statuses: a.runStatusHistory().map(s => [s.sessionId, s.status])} }""")
+
+    def viewer_frame(self):
+        """The Viewer document inside the visible boundary iframe (the Viewer is its only child frame)."""
+        def find():
+            handle = self.page.locator("[data-os-optics-viewer-frame]").first.element_handle(timeout=2000)
+            boundary = handle.content_frame() if handle else None
+            frames = boundary.child_frames if boundary else []
+            return frames[0] if frames and frames[0].url.startswith("http") else None
+        return wait_until(find, "the Viewer document inside the workbench iframe")
+
+    def viewer_prefs(self) -> dict:
+        return self.viewer_frame().evaluate("""() => ({theme: document.documentElement.getAttribute('data-os-optics-theme'),
+            lang: document.documentElement.getAttribute('lang'),
+            hostPrefs: document.documentElement.getAttribute('data-host-prefs'),
+            title: document.title})""")
+
+    def chat_text(self) -> str:
+        loc = self.page.locator("[data-os-optics-chat]")
+        return loc.first.inner_text() if loc.count() else ""
+
+    def composer(self):
+        return self.page.locator("[data-os-optics-chat] [data-composer-input]").first
+
+    def composer_text(self) -> str:
+        return self.composer().evaluate("el => el.value ?? el.innerText")
+
+    # ---- acting
+
+    def wait_ready(self, *, viewer: str | None = "connected") -> str:
+        page = self.page
+        page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000)
+        wait_until(lambda: self.session_id().startswith("session-"), "the workbench bound to a Session", 60)
+        wait_until(lambda: page.locator("[data-composer-input]").count() == 1, "exactly one composer", 30)
+        if viewer is not None:
+            wait_until(lambda: self.viewer_state().get("state") == viewer and
+                       (viewer != "connected" or self.viewer_state().get("authenticated") == "true"),
+                       f"the Viewer {viewer} and authenticated", 60)
+        return self.session_id()
+
+    def submit(self, text: str) -> None:
+        self.composer().click()
+        self.page.keyboard.type(text)
+        self.page.keyboard.press("Enter")
+
+    def open_settings(self):
+        page = self.page
+        dialog = page.locator('[role="dialog"][data-shortcut-modal="settings"]')
+        if dialog.count() and dialog.first.is_visible():
+            return dialog.first
+        trigger = page.get_by_role("button", name=self.L("settings"), exact=True)
+        wait_until(lambda: any(trigger.nth(i).is_visible() for i in range(trigger.count())),
+                   f"the Settings button ({self.L('settings')})", 20)
+        next(trigger.nth(i) for i in range(trigger.count()) if trigger.nth(i).is_visible()).click()
+        dialog.first.wait_for(state="visible", timeout=15_000)
+        general = dialog.first.get_by_role("button", name=self.L("general"))
+        if general.count():
+            general.first.click()
+        return dialog.first
+
+    def close_settings(self) -> None:
+        dialog = self.page.locator('[role="dialog"][data-shortcut-modal="settings"]')
+        if not (dialog.count() and dialog.first.is_visible()):
+            return
+        self.page.keyboard.press("Escape")
+        wait_until(lambda: not (dialog.count() and dialog.first.is_visible()), "the Settings dialog to close", 10)
+
+    def set_language(self, lang: str) -> None:
+        dialog = self.open_settings()
+        if self.lang != lang:
+            current = LANGUAGE_OPTION[self.lang]
+            selector = dialog.locator('button[aria-haspopup="menu"]').filter(has_text=current)
+            wait_until(lambda: selector.count() >= 1, f"the Language selector showing {current}", 15)
+            selector.first.click()
+            option = self._menu_option(LANGUAGE_OPTION[lang])
+            option.click()
+            self.lang = lang
+            wait_until(lambda: dialog.get_by_text(self.L("language"), exact=True).count() >= 1,
+                       f"the Settings dialog in the new language ({self.L('language')})", 15)
+        wait_until(lambda: self.diagnostics().get("Host locale", "").startswith(lang),
+                   f"the workbench's host locale {lang}", 15)
+
+    def _menu_option(self, label: str):
+        page = self.page
+        for role in ("menuitemradio", "menuitem", "option", "menuitemcheckbox"):
+            loc = page.get_by_role(role, name=label, exact=True)
+            if loc.count():
+                return loc.first
+        loc = page.locator('[role="menu"]').get_by_text(label, exact=True)
+        wait_until(lambda: loc.count() >= 1, f"the menu option {label}", 10)
+        return loc.first
+
+    def set_theme(self, theme: str) -> None:
+        dialog = self.open_settings()
+        cube = dialog.get_by_role("button", name=self.L(theme), exact=True)
+        wait_until(lambda: cube.count() >= 1, f"the Appearance choice {self.L(theme)}", 15)
+        if cube.first.get_attribute("aria-pressed") != "true":
+            cube.first.click()
+        wait_until(lambda: cube.first.get_attribute("aria-pressed") == "true", f"{self.L(theme)} selected", 15)
+        wait_until(lambda: self.diagnostics().get("Theme") == theme, f"the workbench's theme {theme}", 15)
+
+    def set_prefs(self, lang: str, theme: str) -> None:
+        self.set_language(lang)
+        self.set_theme(theme)
+        self.close_settings()
+
+    def expect_viewer_prefs(self, lang: str, theme: str, step: _Step | None = None, label: str = "") -> dict:
+        """The Viewer document must carry the workbench's setting: compared with what the workbench itself reports."""
+        diag = self.diagnostics()
+        host = self.host_document()
+        want = {"theme": theme, "lang": VIEWER_LOCALE[lang], "hostPrefs": "1"}
+        problems = []
+        if diag.get("Theme") != theme:
+            problems.append(f"workbench theme {diag.get('Theme')!r}, set {theme!r}")
+        if not diag.get("Host locale", "").startswith(lang) or diag.get("Viewer locale") != VIEWER_LOCALE[lang]:
+            problems.append(f"workbench locale {diag.get('Host locale')!r}/{diag.get('Viewer locale')!r}, set {lang!r}")
+        if not str(host.get("lang", "")).lower().startswith(lang):
+            problems.append(f"workbench <html lang> {host.get('lang')!r}, set {lang!r}")
+        got = {}
+        try:
+            got = wait_until(lambda: (p := self.viewer_prefs()) and all(p.get(k) == v for k, v in want.items()) and p,
+                             f"the Viewer document at {want}", 20)
+        except CheckFailed as exc:
+            problems.append(str(exc))
+        observed = {"workbench": {"theme": diag.get("Theme"), "host_locale": diag.get("Host locale"),
+                                  "viewer_locale": diag.get("Viewer locale"), "html_lang": host.get("lang"),
+                                  "body_dark": host.get("dark")},
+                    "viewer_document": got or self._safe(self.viewer_prefs)}
+        if step is not None:
+            step.observe(f"prefs{label}", observed)
+            for p in problems:
+                step.check(False, p)
+        elif problems:
+            raise CheckFailed("; ".join(problems))
+        return observed
+
+    @staticmethod
+    def _safe(fn):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            return f"{type(exc).__name__}: {exc}"
+
+    def api(self, namespace: str, method: str, request=None, args=None):
+        """The runtime's API as the page calls it (the browser's own session cookie)."""
+        payload = {"args": args if args is not None else ({} if request is None else {"request": request})}
+        res = self.page.request.post(f"{self.origin}/api/{namespace}/{method}", data=json.dumps({
+            "type": "client-request", "rpcId": str(uuid.uuid4()), "method": f"{namespace}/{method}",
+            "payload": payload}), headers={"content-type": "application/json"})
+        body = res.json() if "json" in (res.headers.get("content-type") or "") else res.text()
+        result = body.get("result") if isinstance(body, dict) else None
+        if res.status == 200 and isinstance(result, dict) and result.get("ok") is True:
+            return result.get("value")
+        raise CheckFailed(f"{namespace}/{method}: HTTP {res.status} {json.dumps(body)[:1500]}")
+
+
+# ------------------------------------------------------------------------------------------------------- the check
+
+def build_meta(app: App, archive: Path | None) -> dict:
+    info = app.info
+    ci = {}
+    if os.environ.get("GITHUB_RUN_ID"):
+        ci = {"run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+              "sha": os.environ.get("GITHUB_SHA"), "ref": os.environ.get("GITHUB_REF"),
+              "run_url": f"{os.environ.get('GITHUB_SERVER_URL')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/"
+                         f"{os.environ['GITHUB_RUN_ID']}"}
+    components = info.get("components") if isinstance(info.get("components"), dict) else {}
+    return {"bundle": app.root.name, "archive": archive.name if archive else None,
+            "archive_sha256": _sha256(archive) if archive else None,
+            "build": {k: info.get(k) for k in ("product", "version", "target", "release_grade", "dev", "lock_sha256",
+                                                "source_commit", "commit", "built_at", "build_id") if k in info},
+            "components": {k: (v.get("version") if isinstance(v, dict) else v) for k, v in components.items()},
+            "host": {"platform": sys.platform, "machine": platform.machine(), "release": platform.release(),
+                     "python": platform.python_version()},
+            "ci": ci, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare_case(app: App, case: str, step: _Step) -> str:
+    """The Kit case as the workspace's delivered Project (deliverable/project.json), before the first start."""
+    dest = app.scratch / "cases"
+    for name in (case, FALLBACK_CASE) if case != FALLBACK_CASE else (case,):
+        out = app.kit("cases", "copy", name, "--dest", dest)
+        project = dest / name / "project.json"
+        if out.returncode == 0 and project.is_file():
+            deliverable = app.workspace / "deliverable"
+            deliverable.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project, deliverable / "project.json")
+            step.observe("case", name)
+            return name
+        step.observe(f"cases copy {name}", f"exit {out.returncode}: {out.stderr[-600:]}")
+    raise CheckFailed("no Kit case could be copied")
+
+
+def live_run(app: App, case: str, n: int) -> dict:
+    project = app.workspace / "deliverable" / "project.json"
+    run_dir = app.workspace / "results" / f"gui-run-{n}"
+    out = app.kit("live", "run", project, "--out-dir", run_dir, "--case", case, "--case-title",
+                  case.replace("-", " ").title(), "--agent", "gui-check")
+    live = next((json.loads(line)["live"] for line in out.stderr.splitlines()
+                 if line.startswith('{"live"')), None)
+    return {"exit": out.returncode, "run_dir": run_dir, "live": live,
+            "summary": oso_smoke._last_json(out.stdout), "stderr": out.stderr[-800:] if out.returncode else ""}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="oso_gui_check", description=__doc__.split("\n")[0])
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--archive", type=Path)
+    source.add_argument("--bundle", type=Path, help="a built bundle folder (copied first)")
+    parser.add_argument("--out", type=Path, required=True, help="screenshots and the test record")
+    parser.add_argument("--work", type=Path, help="where to unpack (default: a new temporary folder); on Linux and "
+                        "macOS its parents must be private to this user (the Viewer's endpoint rule)")
+    parser.add_argument("--case", default="beam-expander", help="the Kit case to open (default: beam-expander)")
+    parser.add_argument("--log-screenshots", action="store_true",
+                        help="also print every screenshot as base64 on stdout (for a log-only reader)")
+    parser.add_argument("--headed", action="store_true", help="show the browser (local debugging)")
+    args = parser.parse_args(argv)
+
+    from playwright.sync_api import sync_playwright  # noqa: PLC0415 - only this check needs it
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    for old in args.out.glob("*.png"):
+        old.unlink()
+    record = Record(args.out, args.log_screenshots)
+    work = Path(tempfile.mkdtemp(prefix="oso-gui-", dir=args.work))
+    if args.archive:
+        root = oso_smoke.unpack(args.archive.resolve(), work)
+    else:
+        root = work / oso_smoke.RELOCATED_NAME / args.bundle.name
+        shutil.copytree(args.bundle, root, symlinks=True)
+    scratch = work / "scratch"
+    scratch.mkdir()
+    app = App(root, scratch)
+    record.meta = build_meta(app, args.archive)
+    notes = record.meta["notes"] = []
+    mock = oso_mock_model.MockModel(log_file=args.out / "mock-requests.jsonl")
+    print(f"[gui] bundle at {root}; mock model at {mock.base_url}", flush=True)
+    state: dict = {}
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=not args.headed, args=[
+                "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--ignore-gpu-blocklist"])
+            record.meta["browser"] = f"Chromium {browser.version} (Playwright, headless={not args.headed})"
+            try:
+                run_steps(record, app, mock, browser, args, state, notes)
+            finally:
+                with contextlib.suppress(Exception):
+                    browser.close()
+    finally:
+        with contextlib.suppress(Exception):
+            state.setdefault("final_stop", app.stop())
+        mock.close()
+        record.meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        record.write()
+    failed = [s["id"] for s in record.steps if s["status"] == "FAIL"]
+    print(f"[gui] {'FAILED: ' + ', '.join(failed) if failed else 'no step failed'}; record in {args.out}", flush=True)
+    return 1 if failed else 0
+
+
+def new_context(browser, **extra):
+    return browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
+
+
+def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes: list) -> None:
+    alpha, beta, held, flaky = "alpha", "beta", "held", "flaky"
+
+    # ---------------------------------------------------------------------------------------- 1 launch
+    def _step_1(s):
+        s.observe("bundle_root_has_space_and_cjk", " " in str(app.root) and "光学" in str(app.root))
+        app.workspace.mkdir(parents=True)
+        state["case"] = record.meta["case"] = prepare_case(app, args.case, s)
+        s.observe("profile", app.preseed_model(mock.base_url))
+        ready = app.start()
+        state["ready"] = ready
+        viewer = ready.get("viewer") or {}
+        s.observe("launcher", {k: ready.get(k) for k in ("product", "version", "origin", "lan_only")}
+                  | {"viewer": {k: viewer.get(k) for k in ("url", "disabled", "reused", "tree_root")}})
+        s.check(not viewer.get("disabled"), f"the launcher started without the Viewer: {viewer}")
+        s.check(str(ready.get("origin", "")).startswith("http://127.0.0.1:"), f"origin {ready.get('origin')}")
+    record.run("launch", "Unpack and start the packaged app on a fresh workspace and profile",
+               "the launcher starts the Viewer (not disabled) and the workbench on 127.0.0.1; the web profile "
+               "uses the scripted mock model", body=_step_1)
+
+    # ---------------------------------------------------------------------------------------- 2 the optical project
+    def _step_2(s):
+        run = live_run(app, state["case"], 1)
+        s.observe("live_run", {k: v for k, v in run.items() if k != "run_dir"} | {"run_dir": run["run_dir"].name})
+        if run["exit"] not in (0, 1) and state["case"] != FALLBACK_CASE:
+            notes.append(f"{state['case']} did not run offline in this bundle (exit {run['exit']}); "
+                         f"the check used the catalog-free {FALLBACK_CASE} instead")
+            s.observe("fallback", FALLBACK_CASE)
+            # the delivered Project stays the Viewer's home scene; the Live case and tree use the fallback
+            out = app.kit("cases", "copy", FALLBACK_CASE, "--dest", app.scratch / "cases")
+            if out.returncode != 0:
+                raise CheckFailed(f"cases copy {FALLBACK_CASE}: {out.stderr[-600:]}")
+            shutil.copy2(app.scratch / "cases" / FALLBACK_CASE / "project.json",
+                         app.workspace / "deliverable" / "project.json")
+            state["case"] = record.meta["case"] = FALLBACK_CASE
+            run = live_run(app, state["case"], 1)
+            s.observe("live_run_fallback", {k: v for k, v in run.items() if k != "run_dir"})
+        s.check(run["exit"] in (0, 1), f"live run exit {run['exit']}: {run['stderr']}")
+        commit = app.kit("node", "commit", app.workspace / "deliverable" / "project.json", "--branch", "main",
+                         "-m", f"{state['case']} baseline (packaged-GUI check)", "--run", run["run_dir"],
+                         "--workspace", app.workspace)
+        doc = oso_smoke._last_json(commit.stdout) or {}
+        s.observe("node_commit", {k: doc.get(k) for k in ("status", "node_id", "branch", "metrics", "created")}
+                  if commit.returncode == 0 else f"exit {commit.returncode}: {commit.stderr[-600:]}")
+        s.check(commit.returncode == 0 and doc.get("status") == "COMPLETED", "node commit failed")
+        state["node_id"] = doc.get("node_id")
+    record.run("project", "Run the optical project and record it in the design tree",
+               "os-optics-kit live run of the case completes (the Live page's case, results, activity) and "
+               "node commit records it on branch main", requires=("launch",), body=_step_2)
+
+    # ---------------------------------------------------------------------------------------- 3 open the workbench
+    context = new_context(browser)
+    page = context.new_page()
+    origin = (state.get("ready") or {}).get("origin", "")
+    wb = Workbench(page, origin)
+    def _step_3(s):
+        s.page = page
+        page.goto(state["ready"]["url"])
+        try:
+            wb.wait_ready(viewer=None)
+        except CheckFailed as exc:
+            # a profile with no workspace yet: register the launched workspace as "Open folder" would, then reload
+            s.observe("first_load", str(exc))
+            s.observe("workspace_create", wb.api("workspace", "create", {"path": str(app.workspace)}))
+            page.reload()
+        state["session_a"] = wb.wait_ready()
+        vs = wb.viewer_state()
+        state["viewer_url"] = vs.get("url")
+        s.observe("viewer", vs | {"page": wb.diagnostics().get("Viewer page"),
+                                   "kit": wb.diagnostics().get("Kit version")})
+        s.check(vs.get("url") == (state["ready"].get("viewer") or {}).get("url"),
+                f"the workbench shows {vs.get('url')}, the launcher started {state['ready'].get('viewer')}")
+        frame = wb.viewer_frame()
+        frame.wait_for_load_state()
+        gl = frame.evaluate("() => ({live: !!window.__live, noGL: window.__live?.stage?.noGL ?? null, "
+                            "tree: window.OSOpticsTree?.state?.() ?? null})")
+        s.observe("live_page", gl)
+        s.check(gl.get("live") is True, "the Viewer document is not the Live page")
+        wb.submit(f"Design a 2x beam expander for a 780 nm beam. [os-optics-mock-tag:{alpha}]")
+        wait_until(lambda: f"[task {alpha}]" in wb.chat_text(), "the alpha answer in the conversation", 90)
+        wait_until(lambda: wb.run_status() == "finished", "run status finished", 30)
+        s.observe("run_status", wb.run_status())
+        s.observe("mock", [(r["classification"], r.get("tag")) for r in mock.requests()
+                           if r["classification"] not in ("models",)])
+    record.run("workbench", "Open the workbench with the real Viewer; one brief reaches the mock's answer",
+               "the workbench is bound to a Session with one composer and a connected, authenticated Viewer "
+               "showing the Live page; the brief's final answer is shown and the run status ends finished",
+               requires=("launch",), body=_step_3)
+
+    # ---------------------------------------------------------------------------------------- the Viewer's own state
+    viewer_ok = record.status("workbench") == "PASS"
+    def _step_4(s):
+        s.page = page
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiMark = 'kept' }")
+        treebtn = frame.locator("#treebtn")
+        wait_until(lambda: treebtn.is_visible(), "the Live page's TREE button", 30)
+        treebtn.click()
+        items = frame.locator('#dtree [role="treeitem"]')
+        wait_until(lambda: items.count() >= 1, "a node in the design tree", 30)
+        target = frame.locator(f'#dtree [role="treeitem"][data-node="{state.get("node_id")}"]')
+        (target.first if target.count() else items.first).click()
+        selected = wait_until(lambda: frame.evaluate("() => window.OSOpticsTree.state().selected"),
+                              "a selected design-tree node", 15)
+        state["selected"] = selected
+        s.check(not state.get("node_id") or selected == state["node_id"],
+                f"selected {selected}, committed {state.get('node_id')}")
+        camera_before = frame.evaluate("() => window.__live.camera()")
+        frame.locator("#camdir").click()
+        camera = wait_until(lambda: (c := frame.evaluate("() => window.__live.camera()")) != camera_before and c,
+                            "the camera mode to change", 10)
+        state["camera"] = camera
+        state["frame_key"] = (wb.probe() or {}).get("frameKey")
+        s.observe("selected_node", selected)
+        s.observe("camera", {"before": camera_before, "after": camera})
+        s.observe("tree", frame.evaluate("() => window.OSOpticsTree.state()"))
+    record.run("viewer-select", "Select a design-tree node and the wide camera in the Viewer",
+               "the Live page's TREE button opens the design tree with the committed node; selecting it and "
+               "switching the camera are reflected in the page's own state",
+               requires=("workbench", "project"), body=_step_4)
+
+    # ---------------------------------------------------------------------------------------- 4 four looks
+    combos = [("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark")]
+    for lang, theme in combos:
+        def _step_5(s, lang=lang, theme=theme):
+            s.page = page
+            run = live_run(app, state["case"], 2 + combos.index((lang, theme)))  # fresh activity for the chart
+            s.observe("live_attempt", (run.get("live") or {}).get("attempt") if run["exit"] in (0, 1)
+                      else f"exit {run['exit']}")
+            wb.set_prefs(lang, theme)
+            wb.expect_viewer_prefs(lang, theme, s)
+            frame = wb.viewer_frame()
+            if viewer_ok and record.status("viewer-select") == "PASS":
+                dtree_open = frame.evaluate("() => !document.getElementById('dtree').hidden")
+                if not dtree_open:
+                    frame.locator("#treebtn").click()
+            visible = frame.evaluate("""() => {
+                const r = id => { const e = document.getElementById(id); if (!e) return null;
+                    const b = e.getBoundingClientRect(); return {w: Math.round(b.width), h: Math.round(b.height),
+                    hidden: !!e.hidden, text: (e.innerText || '').trim().slice(0, 160)} };
+                return {tree: r('dtree'), treeItems: document.querySelectorAll('#dtree [role=treeitem]').length,
+                        results: r('results'), status: r('status'), activityChart: r('trace'), rateChart: r('rate'),
+                        tabs: r('tabs-track'), noGL: window.__live?.stage?.noGL ?? null} }""")
+            s.observe("viewer_parts", visible)
+            chat = wb.chat_text()
+            s.observe("conversation_has_answer", f"[task {alpha}]" in chat)
+            s.check(f"[task {alpha}]" in chat, "the conversation panel does not show the earlier answer")
+            s.check((visible.get("activityChart") or {}).get("w", 0) > 0, "no visible activity chart in the Viewer")
+            s.check(visible.get("treeItems", 0) >= 1 or record.status("viewer-select") != "PASS",
+                    "the design tree shows no node")
+            s.observe("run_status_text", page.locator("[data-os-optics-chat-header]").first.inner_text()[:200])
+            s.shot(f"{lang}-{theme}")
+        record.run(f"prefs-{lang}-{theme}", f"{'English' if lang == 'en' else 'Chinese'} / {theme} through "
+                   "Settings", f"Settings -> General -> Language {LANGUAGE_OPTION[lang]} and Appearance "
+                   f"{LABELS[lang][theme]}: the workbench reports locale {lang} and theme {theme}; the Viewer "
+                   f"document has data-os-optics-theme={theme}, lang={VIEWER_LOCALE[lang]}, data-host-prefs=1; "
+                   "the screenshot shows the design tree, the status, a chart and the conversation",
+                   requires=("workbench",), body=_step_5)
+
+    # ---------------------------------------------------------------------------------------- 5 switches while running
+    def _step_6(s):
+        s.page = page
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiMark = 'kept' }")
+        frame_key = (wb.probe() or {}).get("frameKey")
+        wb.submit(f"Survey the expander tolerances. [oso-gui-hold] [os-optics-mock-tag:{held}]")
+        wait_until(lambda: mock.requests(classification="final", tag=held), "the held run to reach its final request",
+                   60)
+        wait_until(lambda: wb.run_status() == "running", "run status running", 15)
+        draft = "Draft: next check the L2 spacing at 780 nm"
+        wb.composer().click()
+        page.keyboard.type(draft)
+        start_lang, start_theme = wb.lang, wb.diagnostics().get("Theme")
+        switches = [("en" if start_lang == "zh" else "zh", start_theme),
+                    ("en" if start_lang == "zh" else "zh", "light" if start_theme == "dark" else "dark")]
+        for i, (lang, theme) in enumerate(switches):
+            wb.set_prefs(lang, theme)
+            wb.expect_viewer_prefs(lang, theme, s, label=f"_{i + 1}_{lang}_{theme}")
+            s.check(wb.run_status() == "running", f"after switch {i + 1} the run status is {wb.run_status()}")
+        s.shot(f"running-{wb.lang}-{wb.diagnostics().get('Theme')}")
+        tool_calls = mock.requests(classification="tool-call", tag=held)
+        released = mock.requests(classification="hold-ended", tag=held)
+        s.observe("mock_requests_for_run", {"tool_calls": len(tool_calls), "final_requests":
+                                            len(mock.requests(classification="final", tag=held)),
+                                            "released": len(released)})
+        s.check(len(tool_calls) == 1, f"the run was restarted: {len(tool_calls)} tool-call requests")
+        s.check(not released, "the held answer was released before the check let it go")
+        s.check(wb.run_status() == "running", f"run status {wb.run_status()} before release")
+        text = wb.composer_text()
+        s.observe("draft_after_switches", text)
+        s.check(draft in text, "the composer draft did not survive the switches")
+        frame_now = wb.viewer_frame()
+        mark = frame_now.evaluate("() => window.__osGuiMark ?? null")
+        s.observe("viewer_document_kept", mark == "kept")
+        s.check(mark == "kept", "the Viewer document was reloaded during the switches")
+        s.check((wb.probe() or {}).get("frameKey") == frame_key, "the Viewer iframe was recreated")
+        if state.get("selected"):
+            sel = frame_now.evaluate("() => window.OSOpticsTree.state().selected")
+            cam = frame_now.evaluate("() => window.__live.camera()")
+            s.observe("viewer_selection_after", {"node": sel, "camera": cam})
+            s.check(sel == state["selected"], f"selected node {sel}, was {state['selected']}")
+            s.check(cam == state["camera"], f"camera {cam}, was {state['camera']}")
+        mock.release(held)
+        wait_until(lambda: f"[task {held}]" in wb.chat_text(), "the held run's answer after release", 60)
+        wait_until(lambda: wb.run_status() == "finished", "run status finished after release", 30)
+        s.observe("after_release", {"run_status": wb.run_status(), "draft": wb.composer_text()})
+        s.check(draft in wb.composer_text(), "the draft was lost when the run finished")
+        # clear the draft for the next steps
+        wb.composer().click()
+        page.keyboard.press("ControlOrMeta+A")
+        page.keyboard.press("Delete")
+    record.run("running", "Switch language and theme while a scripted run is running",
+               "the held run stays running and is not restarted (one tool-call request, its final answer still "
+               "held), the composer draft survives, the Viewer keeps its document, selected node and camera "
+               "mode; the Viewer follows each switch; the run then finishes", requires=("workbench",), body=_step_6)
+
+    # ---------------------------------------------------------------------------------------- 5b sessions
+    def _step_7(s):
+        s.page = page
+        second = app.scratch / "second-bench"
+        second.mkdir()
+        created = wb.api("workspace", "create", {"path": str(second)})
+        ws = (created or {}).get("workspace") or {}
+        ws_id, ws_name = ws.get("workspaceId"), ws.get("name") or second.name
+        s.observe("second_workspace", {"id": ws_id, "name": ws_name})
+        row = page.locator(f'[data-row-key="workspace:{ws_id}"]')
+        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), "the second workspace in the sidebar", 20)
+        if row.first.get_attribute("aria-expanded") == "false":
+            row.first.click()
+        row.first.hover()
+        page.locator(f'button[aria-label="{wb.L("new_session").format(name=ws_name)}"]').first.click()
+        wait_until(lambda: wb.session_id() not in ("", state["session_a"]), "a new Session in the second workspace",
+                   20)
+        session_b = wb.session_id()
+        s.observe("session_b", session_b)
+        s.check(f"[task {alpha}]" not in wb.chat_text(), "the new Session shows the first Session's answer")
+        wb.submit(f"Check the second bench. [os-optics-mock-tag:{beta}]")
+        wait_until(lambda: f"[task {beta}]" in wb.chat_text(), "the beta answer", 90)
+        chat_b = wb.chat_text()
+        vs_b = wb.viewer_state()
+        s.observe("second_session", {"has_beta": f"[task {beta}]" in chat_b, "has_alpha": f"[task {alpha}]" in chat_b,
+                                     "has_held": f"[task {held}]" in chat_b, "viewer": vs_b})
+        s.check(f"[task {alpha}]" not in chat_b and f"[task {held}]" not in chat_b,
+                "the second Session shows the first Session's results")
+        s.check(vs_b.get("url") != state.get("viewer_url") or vs_b.get("state") != "connected",
+                f"the second workspace shows the first workspace's Viewer: {vs_b}")
+        s.shot("second-session")
+        # back to the first Session through its row in the sidebar
+        srow = page.locator(f'[data-row-key="session:{state["session_a"]}"]')
+        if not (srow.count() and srow.first.is_visible()):
+            collapsed = page.locator('[data-row-key^="workspace:"][aria-expanded="false"]')
+            for i in range(collapsed.count()):
+                with contextlib.suppress(Exception):
+                    collapsed.nth(i).click()
+        wait_until(lambda: srow.count() and srow.first.is_visible(), "the first Session's row", 15)
+        srow.first.click()
+        wait_until(lambda: wb.session_id() == state["session_a"], "the workbench back on the first Session", 15)
+        wait_until(lambda: wb.viewer_state().get("state") == "connected"
+                   and wb.viewer_state().get("authenticated") == "true", "the first Viewer again", 30)
+        chat_a = wb.chat_text()
+        vs_a = wb.viewer_state()
+        s.observe("first_session_again", {"has_alpha": f"[task {alpha}]" in chat_a,
+                                          "has_beta": f"[task {beta}]" in chat_a, "viewer": vs_a})
+        s.check(f"[task {alpha}]" in chat_a and f"[task {beta}]" not in chat_a,
+                "the first Session does not show (only) its own results")
+        s.check(vs_a.get("url") == state.get("viewer_url"), f"the first Session's Viewer is {vs_a.get('url')}")
+        if state.get("selected"):
+            frame = wb.viewer_frame()
+            sel = frame.evaluate("() => window.OSOpticsTree?.state().selected ?? null")
+            s.observe("selected_node_after_switch", sel)
+            s.check(sel == state["selected"], f"selected node {sel} after the Session switch, was {state['selected']}")
+        s.shot("first-session-again")
+    record.run("sessions", "A second workspace and Session never show the first one's results",
+               "in a second workspace's new Session the conversation holds only its own answer and the Viewer "
+               "is not the first workspace's; back in the first Session its own answer, Viewer and selected "
+               "node return", requires=("workbench",), body=_step_7)
+
+    # ---------------------------------------------------------------------------------------- 7 a recoverable error
+    def _step_8(s):
+        s.page = page
+        wb.submit(f"Re-check the expander. [oso-gui-fail-once] [os-optics-mock-tag:{flaky}]")
+        wait_until(lambda: mock.requests(answer="connection-dropped", tag=flaky), "the dropped connection", 60)
+        wait_until(lambda: wb.L("turn_error") in wb.chat_text(), f"the failure text {wb.L('turn_error')!r}", 60)
+        chat = wb.chat_text()
+        tail = chat[chat.rfind(wb.L("turn_error")):][:400]
+        s.observe("failure_text", tail)
+        wait_until(lambda: wb.run_status() == "failed", "run status failed", 20)
+        s.observe("run_status_failed", wb.run_status())
+        s.check(not re.search(r"Traceback|at \w+ \(|\bstack\b|ECONNRESET\s*\{", tail),
+                "the failure text looks like a raw stack or object dump")
+        s.shot("error")
+        cont = page.locator(f'[data-os-optics-chat] button[aria-label="{wb.L("continue")}"]')
+        wait_until(lambda: cont.count() >= 1 and cont.first.is_enabled(), f"the {wb.L('continue')!r} action", 20)
+        cont.first.click()
+        wait_until(lambda: f"[task {flaky}]" in wb.chat_text(), "the answer after Continue", 90)
+        wait_until(lambda: wb.run_status() == "finished", "run status finished after Continue", 30)
+        s.observe("after_continue", {"run_status": wb.run_status(),
+                                     "mock": [(r["classification"], r.get("answer")) for r in
+                                              mock.requests(tag=flaky)]})
+        s.shot("error-recovered")
+    record.run("error", "A dropped model connection is shown readably and Continue recovers",
+               "the mock closes the run's first connection: the conversation shows the runtime's turn failure "
+               "text, the run status is failed and the composer offers Continue; Continue completes the run "
+               "with the mock's answer", requires=("workbench",), body=_step_8)
+
+    # ---------------------------------------------------------------------------------------- 6 browser scaling
+    def _step_9(s):
+        storage = context.storage_state()
+        for dsf in (1.5, 2):
+            ctx = new_context(browser, device_scale_factor=dsf, storage_state=storage)
+            try:
+                p = ctx.new_page()
+                p.goto(origin + "/")
+                w = Workbench(p, origin, wb.lang)
+                w.wait_ready()
+                w.expect_viewer_prefs(wb.lang, w.diagnostics().get("Theme") or "light", s, label=f"_dsf_{dsf}")
+                s.observe(f"dsf_{dsf}", p.evaluate("() => window.devicePixelRatio"))
+                s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p)
+            finally:
+                ctx.close()
+        notes.append("The scale screenshots use Chromium's deviceScaleFactor (browser scaling); OS display scaling "
+                     "was not exercised.")
+    record.run("scale", "Browser deviceScaleFactor 1.5 and 2 (browser scaling only, not OS display scaling)",
+               "the workbench and the Viewer render at each browser device scale factor",
+               requires=("workbench",), body=_step_9)
+
+    # ---------------------------------------------------------------------------------------- restart
+    def _step_10(s):
+        s.page = page
+        wb.set_prefs("zh", "dark")
+        wb.expect_viewer_prefs("zh", "dark", s, label="_before")
+        context.close()
+        s.observe("stop", app.stop())
+        settings = app.data / "dsh" / "cordis.patch.yml"
+        stored = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+        s.observe("stored_settings_lines", [line.strip() for line in stored.splitlines()
+                                            if re.search(r"locale|preference|theme|ui-theme", line, re.I)][:20])
+        ready = app.start()
+        s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
+                                "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})
+        ctx = new_context(browser)
+        p = ctx.new_page()
+        s.page = p
+        p.goto(ready["url"])
+        w = Workbench(p, ready["origin"], "zh")
+        w.wait_ready()
+        w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
+        s.shot("restart-zh-dark", page=p)
+        state["final_stop"] = app.stop()
+        s.observe("final_stop", state["final_stop"])
+        ctx.close()
+    record.run("restart", "Preferences persist across a restart of the app",
+               "after Chinese/dark is set, the launcher stops cleanly and starts again; a fresh browser profile "
+               "with English/light system preferences opens the workbench in Chinese/dark, and the Viewer "
+               "document follows (zh-CN, dark)", requires=("workbench",), body=_step_10)
+
+if __name__ == "__main__":
+    sys.exit(main())
