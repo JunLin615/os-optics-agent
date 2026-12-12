@@ -590,6 +590,23 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
         {"endpoint_file": str(expected)}
 
 
+def retract_descriptor(bundle: Bundle, info: dict | None) -> bool:
+    """Remove the descriptor of a Viewer this launcher started and has stopped, if it still names that instance.
+    On Windows the stop is CTRL_BREAK (or TerminateProcess after the grace period), which the Viewer cannot answer
+    by retracting its own descriptor; elsewhere the Viewer normally retracted it already and this finds nothing."""
+    info = info or {}
+    if not info.get("instance_id") or not info.get("endpoint_file") or info.get("reused"):
+        return False
+    sys.path.insert(0, str(_site_packages(bundle)))
+    try:
+        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+    except ImportError:
+        return False
+    finally:
+        sys.path.pop(0)
+    return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=2.0))
+
+
 def _site_packages(bundle: Bundle) -> Path:
     if bundle.windows:
         return bundle.root / "runtime" / "python" / "Lib" / "site-packages"
@@ -761,6 +778,7 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
             return 0
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     viewer = workbench = None
+    viewer_info: dict = {}
     warned: set[str] = set()
 
     def stop_children(grace: float = 8.0) -> None:
@@ -768,6 +786,9 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
         for child in (workbench, viewer):
             if child is not None:
                 child.stop(grace)
+        if viewer is not None:
+            with contextlib.suppress(Exception):
+                retract_descriptor(bundle, viewer_info)
         with contextlib.suppress(OSError, ValueError):
             if lock_file.is_file() and json.loads(lock_file.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 lock_file.unlink()
@@ -784,6 +805,8 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
             except LaunchError as exc:
                 if viewer is not None:
                     viewer.stop()
+                    with contextlib.suppress(Exception):
+                        retract_descriptor(bundle, viewer_info)
                     viewer = None
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise
@@ -1025,7 +1048,17 @@ def check(bundle: Bundle) -> int:
     return 0 if not problems else 1
 
 
+def _tolerant_output() -> None:
+    """Folder names may hold any character (the smoke uses CJK and brackets), and on Windows a redirected stdout or
+    stderr uses the ANSI code page, where printing such a path raises UnicodeEncodeError. ``-I`` ignores
+    PYTHONIOENCODING, so make the streams escape what they cannot encode instead of stopping the launcher."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _tolerant_output()
     argv = list(sys.argv[1:] if argv is None else argv)
     rest: list[str] = []
     if "--headless" in argv:

@@ -118,7 +118,7 @@ class Smoke:
     def record(self, name: str, status: str, **evidence) -> None:
         self.results.append({"check": name, "status": status, **evidence})
         detail = evidence.get("detail") or evidence.get("error") or ""
-        print(f"[smoke] {status:4} {name} {str(detail)[:300]}", flush=True)
+        print(f"[smoke] {status:4} {name} {str(detail)[:4000 if status == 'FAIL' else 300]}", flush=True)
 
     def env(self, extra: dict | None = None) -> dict:
         """A plain user environment: nothing from a developer's Python or Node may leak in."""

@@ -904,3 +904,41 @@ def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path
     assert out.stderr.count("3D viewer is off") == 1 and "could not start [" not in out.stderr
     # the folder at fault holds the OS Optics folder itself
     assert "Everything else works" not in out.stderr and "OS Optics folder itself" in out.stderr
+
+
+def test_launcher_output_never_fails_on_unencodable_folder_names(monkeypatch):
+    """A redirected stream in the ANSI code page must escape a CJK path instead of raising UnicodeEncodeError."""
+    import io
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(oso_launcher.sys, "stdout", out)
+    monkeypatch.setattr(oso_launcher.sys, "stderr", out)
+    oso_launcher._tolerant_output()
+    print("workspace D:/OS Optics 光学 smoke (1)", file=oso_launcher.sys.stdout)
+    out.flush()
+    assert b"\\u5149\\u5b66" in out.buffer.getvalue()
+
+
+def test_a_stopped_viewer_descriptor_is_retracted_by_instance(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeEndpoint:
+        @staticmethod
+        def retract(path, instance_id, wait_s=0):
+            calls.append((path, instance_id))
+            return True
+
+    import types
+    kit = types.ModuleType("os_optics_kit")
+    viewer = types.ModuleType("os_optics_kit.viewer")
+    viewer.endpoint = FakeEndpoint
+    kit.viewer = viewer
+    monkeypatch.setitem(sys.modules, "os_optics_kit", kit)
+    monkeypatch.setitem(sys.modules, "os_optics_kit.viewer", viewer)
+    monkeypatch.setitem(sys.modules, "os_optics_kit.viewer.endpoint", FakeEndpoint)
+    bundle = types.SimpleNamespace(windows=False, root=tmp_path)
+    info = {"instance_id": "abc", "endpoint_file": str(tmp_path / "viewer.json")}
+    assert oso_launcher.retract_descriptor(bundle, info) is True
+    assert calls == [(tmp_path / "viewer.json", "abc")]
+    assert oso_launcher.retract_descriptor(bundle, info | {"reused": True}) is False
+    assert oso_launcher.retract_descriptor(bundle, {"disabled": "EMBED_ENDPOINT_UNPROTECTED"}) is False
