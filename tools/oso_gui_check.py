@@ -818,9 +818,13 @@ def main(argv: list[str] | None = None) -> int:
     state: dict = {}
     try:
         with sync_playwright() as pw:
+            # Hosted runners have no GPU. SwiftShader works everywhere; on Windows, OSO_GUI_ANGLE=d3d11-warp picks
+            # Direct3D's software rasteriser, which keeps the Viewer's WebGL loop from starving the rest of the page.
+            angle = os.environ.get("OSO_GUI_ANGLE") or "swiftshader"
             browser = pw.chromium.launch(headless=not args.headed, args=[
-                "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--ignore-gpu-blocklist"])
+                "--enable-unsafe-swiftshader", f"--use-angle={angle}", "--ignore-gpu-blocklist"])
             record.meta["browser"] = f"Chromium {browser.version} (Playwright, headless={not args.headed})"
+            record.meta["angle"] = angle
             try:
                 run_steps(record, app, mock, browser, args, state, notes)
             finally:

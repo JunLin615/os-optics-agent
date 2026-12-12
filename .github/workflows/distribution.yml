@@ -288,10 +288,12 @@ jobs:
             runner: ubuntu-22.04
             time_scale: "1"
             budget: "40"
+            angle: swiftshader
           - target: win-x64
             runner: windows-latest
             time_scale: "2.5"   # software WebGL on the hosted Windows runner
             budget: "60"
+            angle: d3d11-warp
     defaults:
       run:
         shell: bash
@@ -329,6 +331,7 @@ jobs:
       - name: Packaged-GUI check
         env:
           OSO_GUI_TIME_SCALE: ${{ matrix.time_scale }}
+          OSO_GUI_ANGLE: ${{ matrix.angle }}
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             # a folder whose parents pass the Viewer's private-endpoint rule (see the smoke job)
