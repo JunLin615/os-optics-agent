@@ -479,9 +479,27 @@ class Workbench:
 
     # ---- acting
 
+    def show_workbench(self) -> None:
+        """The OS Optics view, through its entry in the sidebar when the page shows another view (a reload can land
+        on the runtime's plain Session page)."""
+        page = self.page
+        bench = page.locator("[data-os-optics-workbench]").first
+
+        def shown():
+            if bench.is_visible():
+                return True
+            for role in ("link", "button", "menuitem", "tab"):
+                entry = page.get_by_role(role, name="OS Optics", exact=True)
+                for i in range(entry.count()):
+                    if entry.nth(i).is_visible():
+                        entry.nth(i).click()
+                        return bench.is_visible()
+            return False
+        wait_until(shown, "the OS Optics workbench view", 60, interval=1)
+
     def wait_ready(self, *, viewer: str | None = "connected") -> str:
         page = self.page
-        page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000)
+        self.show_workbench()
         wait_until(lambda: self.session_id().startswith("session-"), "the workbench bound to a Session", 60)
         wait_until(lambda: page.locator("[data-composer-input]").count() == 1, "exactly one composer", 30)
         if viewer is not None:
@@ -911,6 +929,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             "from the responses to the Viewer's root URL (the probe and the frame's document); nothing else changes.")
         context.route(lambda url: url in viewer_roots, strip_corp)
         page.reload()
+        console.clear()
 
     def _step_3(s):
         s.page = page
