@@ -164,7 +164,8 @@ jobs:
           - name: darwin-x64
             target: darwin-x64
             runner: macos-15-intel
-          # Ubuntu 22.04 allows unprivileged user namespaces: the launch and tool checks run with the network off.
+          # The launch and tool checks run with the network off: in a network namespace made with sudo, then as the
+          # runner user again (--sudo-netns), so the Viewer's endpoint check sees folder ownership as it is.
           - name: linux-x64
             target: linux-x64
             runner: ubuntu-22.04
@@ -202,12 +203,25 @@ jobs:
           done
       - name: Smoke test (offline where the runner allows)
         run: |
-          work="${RUNNER_TEMP}/s"; mkdir -p "$work"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # The Viewer keeps its private endpoint in the workspace and refuses (EMBED_ENDPOINT_UNPROTECTED) a folder
+            # with a parent that another user owns or may write to: RUNNER_TEMP is below /home/runner/work (/__w in
+            # a container, owned by the runner's uid while the job runs as root). A fresh folder under /tmp (root,
+            # sticky) passes, so the launch check exercises the embedded Viewer.
+            work=$(mktemp -d /tmp/oso-smoke-work.XXXXXX)
+            sudo_netns=--sudo-netns
+            echo "work folder $work and its parents:"
+            d="$work"; while :; do ls -ld "$d"; [ "$d" = / ] && break; d=$(dirname "$d"); done
+            id
+          else
+            work="${RUNNER_TEMP}/s"; mkdir -p "$work"
+            sudo_netns=
+          fi
           # (an unmatched glob makes ls exit 2, which pipefail turns into a silent step failure)
           archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
           test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
           python tools/oso_smoke.py --archive "$archive" --work "$work" --offline "${{ matrix.offline || 'auto' }}" \
-            --report "smoke-${{ matrix.target }}.json"
+            $sudo_netns --report "smoke-${{ matrix.target }}.json"
       - name: Smoke report
         if: always()
         run: |

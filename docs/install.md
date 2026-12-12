@@ -22,7 +22,11 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
   with `IPV4_LOOPBACK_UNAVAILABLE` or an `EMBED_*` error naming the problem.
 - **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Linux and macOS
   the Viewer keeps its private endpoint in the workspace and refuses to start (`EMBED_ENDPOINT_UNPROTECTED`) when a
-  parent folder belongs to another user or is writable by others without the sticky bit.
+  parent folder belongs to another user or is writable by others without the sticky bit. OS Optics then starts
+  without the embedded 3D viewer: the launcher prints a warning that names the folder, records
+  `"viewer": {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": ..., "folder": ...}` in `data/oso/run/launcher.json`,
+  and the workbench shows that no Viewer runs for the workspace. Move the OS Optics folder (and the workspace) into a
+  folder only you own and start again to turn the viewer on. Every other Viewer error still stops the start.
 - **A model.** Add a provider, an API key or a LAN model endpoint in the workbench under **Settings -> Models**.
 
 ## Windows
