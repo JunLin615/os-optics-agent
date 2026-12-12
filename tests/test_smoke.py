@@ -109,7 +109,47 @@ def test_the_probe_agrees_with_the_kit_on_a_group_that_is_not_private(tmp_path):
 
 def degraded(workspace: Path, folder: str | None, code="EMBED_ENDPOINT_UNPROTECTED") -> dict:
     return {"workspace": str(workspace), "viewer": {"disabled": code, "folder": folder,
-                                                    "reason": f"the parent folder {folder} belongs to another user"}}
+                                                    "reason": f"the parent folder {folder} belongs to another user"},
+            "workbench_workspace": {"registered": True, "created": False, "id": "ws-1", "path": str(workspace)}}
+
+
+def opened(workspace: Path, **change) -> dict:
+    return {"workspace": str(workspace),
+            "workbench_workspace": {"registered": True, "created": True, "id": "ws-1", "path": str(workspace)} | change}
+
+
+def test_a_start_passes_only_when_the_workbench_got_the_launchers_workspace(tmp_path):
+    smoke = bare_smoke(tmp_path)
+    assert smoke._workspace_opened(opened(tmp_path)) == []
+    assert smoke._workspace_opened(opened(tmp_path, created=False)) == []  # a later start: the same Workspace
+    missing = smoke._workspace_opened({"workspace": str(tmp_path)})
+    assert missing and missing[0].startswith(f"the workbench did not get the workspace {tmp_path}")
+    refused = smoke._workspace_opened({"workspace": str(tmp_path), "workbench_workspace": {
+        "registered": False, "error": "the workbench refused the API sign-in (HTTP 401)"}})
+    assert refused and "refused the API sign-in (HTTP 401)" in refused[0]
+    other = bare_smoke(tmp_path)._workspace_opened(opened(tmp_path, path=str(tmp_path / "elsewhere")))
+    assert other and "not the workspace" in other[0]
+
+
+def test_a_later_start_must_not_register_the_workspace_again(tmp_path):
+    smoke = bare_smoke(tmp_path)
+    assert smoke._workspace_opened(opened(tmp_path)) == []
+    again = smoke._workspace_opened(opened(tmp_path, id="ws-2"))
+    assert any("registered again by a later start" in p for p in again)
+    assert any("changed its workbench id: ws-1 -> ws-2" in p for p in again)
+
+
+def test_the_launch_run_fails_a_start_that_left_the_workbench_without_its_workspace(tmp_path, monkeypatch):
+    smoke = bare_smoke(tmp_path)
+    ready = degraded(tmp_path, "/home") | {"origin": "http://127.0.0.1:41000",
+                                           "workbench_http": {"status": 200, "title": "OS Optics"},
+                                           "workbench_workspace": {"registered": False, "error": "no answer"}}
+    monkeypatch.setattr(smoke, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, "OSO_READY " + json.dumps(ready) + "\n", WARNING + "\n"))
+    monkeypatch.setattr(smoke, "unsafe_ancestor", lambda folder, offline: {"folder": "/home", "why": "belongs to "
+                        "another user", "owner": 0, "euid": 1001})
+    run = smoke._launch_once(smoke.env(), offline=False, proxy=None)
+    assert run["problems"] == [f"proxied: the workbench did not get the workspace {tmp_path}: no answer"]
 
 
 WARNING = "OS Optics: the 3D viewer is off for this session because ..."

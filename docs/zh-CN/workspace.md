@@ -3,7 +3,8 @@
 [OS Optics Agent](../../README.md) · [English](../en/workspace.md) · 简体中文
 
 工作区是智能体工作的文件夹。首次启动时，OS Optics 会把初始工作区（OS Optics 文件夹中的 `workspace/`）复制到
-`data/workspace`，之后一直使用该文件夹。
+`data/workspace`，之后一直使用该文件夹。每次启动时，启动器会在浏览器打开前把该工作区加入工作台的工作区列表，
+因此首次启动会在其中打开一个会话，旁边显示 3D 查看器；之后的启动会打开你上次使用的工作区。你自己添加的工作区保持不变。
 
 ## 工作区里有什么
 

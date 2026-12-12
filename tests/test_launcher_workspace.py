@@ -1,0 +1,369 @@
+"""The first start opens the launcher's workspace in the workbench.
+
+The pinned runtime (@deepseek-ai/dsh 0.2.2-rc.5) opens no folder by itself: a browser with no saved selection opens
+the most recently used registered Workspace (dsh-client-ui-workspace restoreSelection) and, with none registered,
+creates <Documents>/deepseek-harness/default-workspace (nothing on Linux, where the launcher's HOME has no Documents
+folder). The launcher registers its workspace through the runtime's API before the browser opens: these tests run it
+against a stand-in for that API that keeps the runtime's rules (launch token only on GET /connect, an API cookie,
+application/json client-request envelopes, workspace/create idempotent by path)."""
+from __future__ import annotations
+
+import http.server
+import importlib.util
+import json
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from conftest import REPO
+
+LAUNCHER_DIR = REPO / "packaging" / "launcher"
+spec = importlib.util.spec_from_file_location("oso_launcher_workspace", LAUNCHER_DIR / "oso_launcher.py")
+oso_launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(oso_launcher)
+WorkspaceNotOpened = oso_launcher.WorkspaceNotOpened
+
+TOKEN = "launch-token-AAAA"
+COOKIE = "dsh-auth-x=v2.api-peer.sig"
+
+
+class Runtime:
+    """What the runtime's Connection and Workspace Controller answer, and what they were asked."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.workspaces: dict[str, dict] = {}
+        self.refuse_connect = False
+        self.fail_create = False
+        self.not_ready = 0          # answer 503 to this many sign-ins first
+        self.garbage = False        # answer the create call with a broken status line
+        self.reply = None           # answer the create call with this JSON instead
+        self.create_status = []     # answer the create call with these statuses first (e.g. 503)
+        self.hang_create = False    # never answer the create call
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    runtime: Runtime
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def _record(self, body: bytes = b"") -> dict:
+        entry = {"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
+                 "body": body.decode("utf-8") if body else ""}
+        self.runtime.requests.append(entry)
+        return entry
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._record()
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path == "/connect" and self.runtime.not_ready > 0:
+            self.runtime.not_ready -= 1
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if url.path == "/connect" and query.get("token") == [TOKEN] and not self.runtime.refuse_connect:
+            if query.get("interactions", ["none"]) not in (["none"], ["answer"]):
+                self.send_response(400)
+                self.end_headers()
+                return
+            self.send_response(302)
+            self.send_header("Location", "./api/remote.mux")
+            self.send_header("Set-Cookie", f"{COOKIE}; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(401)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self._record(body)
+        if self.headers.get("Cookie") != COOKIE:
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            self.send_response(415)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.runtime.hang_create:
+            time.sleep(10)
+            return
+        if self.runtime.create_status:
+            self.send_response(self.runtime.create_status.pop(0))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.runtime.garbage:
+            self.wfile.write(b"NOT-HTTP garbage\r\n\r\n")
+            self.close_connection = True
+            return
+        if self.runtime.reply is not None:
+            payload = json.dumps(self.runtime.reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        message = json.loads(body)
+        assert self.path == f"/api/{message['method']}"
+        path = message["payload"]["args"]["request"]["path"]
+        if self.runtime.fail_create:
+            result = {"ok": False, "error": {"code": "workspace/invalid-path", "message": "cannot create",
+                                             "details": {"path": path}}}
+        else:
+            created = path not in self.runtime.workspaces
+            workspace = self.runtime.workspaces.setdefault(path, {
+                "workspaceId": f"ws-{len(self.runtime.workspaces) + 1}", "path": path, "title": Path(path).name,
+                "sessionIds": [], "createdAt": "2026-12-12T00:00:00Z", "updatedAt": "2026-12-12T00:00:00Z"})
+            result = {"ok": True, "value": {"workspace": workspace, "created": created}}
+        payload = json.dumps({"type": "server-response", "rpcId": message["rpcId"], "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.fixture()
+def runtime():
+    state = Runtime()
+    handler = type("Handler", (_Handler,), {"runtime": state})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state.url = f"http://127.0.0.1:{server.server_address[1]}/?token={TOKEN}"
+    state.origin = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_workspace_is_registered_through_the_api_sign_in(runtime, tmp_path):
+    workspace = tmp_path / "光学 workspace (1)"
+    workspace.mkdir()
+    registered = oso_launcher.register_workspace(runtime.url, workspace)
+    assert registered == {"registered": True, "created": True, "id": "ws-1", "path": str(workspace),
+                          "title": workspace.name}
+    connect, create = runtime.requests
+    # the launch token is exchanged once, on /connect, for a non-answering API Peer; the sign-in link is not used
+    assert connect["method"] == "GET" and urlsplit(connect["path"]).path == "/connect"
+    assert parse_qs(urlsplit(connect["path"]).query) == {"token": [TOKEN], "interactions": ["none"]}
+    assert create["method"] == "POST" and create["path"] == "/api/workspace/create"
+    assert create["headers"]["cookie"] == COOKIE and TOKEN not in json.dumps(create)
+    assert create["headers"]["host"] == runtime.origin.split("//", 1)[1]  # loopback Host: the runtime's trust fence
+    assert "origin" not in create["headers"]
+    message = json.loads(create["body"])
+    assert message["type"] == "client-request" and message["method"] == "workspace/create" and message["rpcId"]
+    assert message["payload"] == {"args": {"request": {"path": str(workspace)}}}
+
+
+def test_a_later_start_finds_the_workspace_already_registered(runtime, tmp_path):
+    """workspace/create is idempotent: a later start changes nothing in the runtime's Workspaces (their order and
+    the browser's saved selection, which reopens the user's last Session, stay as they are)."""
+    first = oso_launcher.register_workspace(runtime.url, tmp_path)
+    again = oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert first["created"] is True and again["created"] is False and again["id"] == first["id"]
+    assert len(runtime.workspaces) == 1
+
+
+@pytest.mark.parametrize("change, text", [
+    ("refuse_connect", "refused the API sign-in (HTTP 401)"),
+    ("fail_create", "workspace/invalid-path cannot create"),
+])
+def test_a_refusal_is_reported_as_workspace_not_opened(runtime, tmp_path, change, text):
+    setattr(runtime, change, True)
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert text in str(caught.value)
+
+
+@pytest.fixture()
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(oso_launcher, "REGISTER_RETRY_DELAY_S", 0.05)
+
+
+def test_an_api_that_is_not_ready_yet_is_tried_again(runtime, tmp_path, quick_retries):
+    runtime.not_ready = 2
+    registered = oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert registered["registered"] is True and registered["path"] == str(tmp_path)
+    assert [r["path"].split("?")[0] for r in runtime.requests] == ["/connect"] * 3 + ["/api/workspace/create"]
+
+
+def test_an_api_that_stays_not_ready_gives_up_after_the_last_try(runtime, tmp_path, quick_retries):
+    runtime.not_ready = 99
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert "not ready (HTTP 503)" in str(caught.value)
+    assert len(runtime.requests) == oso_launcher.REGISTER_ATTEMPTS
+
+
+def test_a_create_call_that_is_not_ready_yet_is_tried_again(runtime, tmp_path, quick_retries):
+    runtime.create_status = [503]
+    assert oso_launcher.register_workspace(runtime.url, tmp_path)["registered"] is True
+    assert [r["path"].split("?")[0] for r in runtime.requests] == ["/connect", "/api/workspace/create"] * 2
+
+
+def test_a_runtime_that_never_answers_is_given_up_by_the_deadline(runtime, tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(oso_launcher, "REGISTER_DEADLINE_S", 2.0)
+    runtime.hang_create = True
+    started = time.monotonic()
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert time.monotonic() - started < 2.0 + 1.5, "the deadline bounds every try and every operation"
+    assert "did not answer" in str(caught.value) and TOKEN not in str(caught.value)
+
+
+def test_a_refusal_is_not_tried_again(runtime, tmp_path, quick_retries):
+    runtime.refuse_connect = True
+    with pytest.raises(WorkspaceNotOpened):
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert len(runtime.requests) == 1
+
+
+@pytest.mark.parametrize("reply", [[1, 2], {"result": [1]}, {"result": {"ok": True, "value": [1]}},
+                                   {"result": {"ok": False, "error": "text"}}, "plain"])
+def test_a_malformed_answer_is_a_warning_not_a_crash(runtime, tmp_path, quick_retries, reply):
+    runtime.reply = reply
+    with pytest.raises(WorkspaceNotOpened):
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+
+
+def test_a_broken_reply_is_a_warning_not_a_crash(runtime, tmp_path, quick_retries):
+    runtime.garbage = True
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert "did not answer" in str(caught.value) and TOKEN not in str(caught.value)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9/", "http://127.0.0.1:9/?token=a&token=b",
+                                 "http://localhost:9/?token=t", "https://127.0.0.1:9/?token=t"])
+def test_only_the_loopback_sign_in_link_is_used(url, tmp_path):
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(url, tmp_path)
+    assert "token=t" not in str(caught.value)
+
+
+def test_a_workbench_that_does_not_answer_is_reported_without_the_token(tmp_path, quick_retries):
+    port = oso_launcher.os_assigned_port()  # nothing listens there
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(f"http://127.0.0.1:{port}/?token={TOKEN}", tmp_path, timeout=5)
+    assert "did not answer" in str(caught.value) and TOKEN not in str(caught.value)
+
+
+@pytest.mark.parametrize("language, words", [("en", "use Choose workspace"), ("zh-CN", "选择工作区")])
+def test_a_failed_registration_warns_in_the_users_language_and_the_start_goes_on(tmp_path, capsys, monkeypatch,
+                                                                                    language, words, quick_retries):
+    monkeypatch.setattr(oso_launcher, "_LANGUAGE", language)
+    port = oso_launcher.os_assigned_port()
+    record = oso_launcher.register_workspace_or_warn(f"http://127.0.0.1:{port}/?token={TOKEN}", tmp_path)
+    assert record["registered"] is False and "did not answer" in record["error"]
+    err = capsys.readouterr().err
+    assert words in err and str(tmp_path) in err and TOKEN not in err
+
+
+# ------------------------------------------------------------------------------------------------- launch()
+
+class _Proc:
+    pid = 4343
+
+    def __init__(self, returncode=0):
+        self.returncode = returncode
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+@pytest.fixture()
+def launch_with(runtime, monkeypatch, tmp_path):
+    """launch() with fake Viewer and workbench children; the workbench's sign-in link points at ``runtime``."""
+    bundle = oso_launcher.Bundle(tmp_path / "OSO")
+    events: list = []
+    workbench = types.SimpleNamespace(proc=_Proc(), stop=lambda grace=8.0: None)
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
+                        lambda *a: (None, {"url": "http://127.0.0.1:2/", "reused": True}))
+    monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: (workbench, runtime.url))
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: int(runtime.origin.rsplit(":", 1)[1]))
+    monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200, "title": "OS Optics"})
+
+    def browser(url, args):
+        events.append(("browser", url, [r["path"] for r in runtime.requests]))
+
+    monkeypatch.setattr(oso_launcher, "_open", browser)
+
+    def run(*, exit_after_ready=False, workspace=None):
+        args = types.SimpleNamespace(workspace=str(workspace) if workspace else None, no_browser=exit_after_ready,
+                                     lan_only=False, exit_after_ready=exit_after_ready)
+        return oso_launcher.launch(bundle, args)
+
+    return bundle, run, events
+
+
+def test_the_browser_opens_only_after_the_workspace_is_registered(launch_with, runtime):
+    bundle, run, events = launch_with
+    assert run() == 0
+    (kind, url, asked), = events
+    assert kind == "browser" and url == runtime.url
+    assert "/api/workspace/create" in asked  # registered before the browser was opened
+    workspace = (bundle.data / "workspace").resolve()  # the starter workspace in the data folder
+    assert list(runtime.workspaces) == [str(workspace)]
+
+
+def test_exit_after_ready_records_the_opened_workspace(launch_with, runtime, capsys, tmp_path):
+    bundle, run, events = launch_with
+    workspace = tmp_path / "designs" / "collimator"
+    assert run(exit_after_ready=True, workspace=workspace) == 0
+    out = capsys.readouterr().out
+    ready = json.loads(next(line for line in out.splitlines() if line.startswith("OSO_READY "))[10:])
+    assert ready["workbench_workspace"] == {"registered": True, "created": True, "id": "ws-1",
+                                            "path": str(workspace.resolve()), "title": "collimator"}
+    assert ready["workspace"] == str(workspace.resolve()) and not events  # --exit-after-ready opens no browser
+
+
+def test_the_running_record_names_the_opened_workspace(launch_with, runtime, monkeypatch):
+    bundle, run, events = launch_with
+    lock = bundle.data / "oso" / "run" / "launcher.json"
+    seen = {}
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: seen.update(json.loads(lock.read_text())))
+    assert run() == 0
+    assert seen["workbench_workspace"]["registered"] is True
+    assert seen["workbench_workspace"]["path"] == seen["workspace"]
+
+
+def test_a_runtime_that_refuses_still_starts_and_opens_the_browser(launch_with, runtime, capsys, monkeypatch):
+    bundle, run, events = launch_with
+    monkeypatch.setattr(oso_launcher, "_LANGUAGE", "en")
+    runtime.fail_create = True
+    assert run() == 0
+    assert [e[0] for e in events] == ["browser"]
+    assert "could not open the workspace" in capsys.readouterr().err
+
+
+def test_the_smoke_asks_the_running_workbench_for_the_workspace_the_same_way(runtime, tmp_path):
+    sys.path.insert(0, str(REPO / "tools"))
+    import oso_smoke  # noqa: PLC0415
+
+    other = tmp_path / "never opened"
+    assert oso_smoke.runtime_workspace(runtime.url, other)["created"] is True  # the smoke reports that as a problem
+    first = oso_launcher.register_workspace(runtime.url, tmp_path)
+    live = oso_smoke.runtime_workspace(runtime.url, tmp_path)
+    assert live == {"created": False, "path": str(tmp_path), "id": first["id"]}
+    runtime.refuse_connect = True
+    assert "API sign-in: HTTP 401" in str(oso_smoke.runtime_workspace(runtime.url, tmp_path)["error"])
