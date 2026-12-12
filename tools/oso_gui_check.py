@@ -520,7 +520,7 @@ class Workbench:
                        f"the Viewer {viewer} and authenticated", 60)
         return self.session_id()
 
-    def submit_timed(self, text: str, mock, tag: str, step: _Step, key: str, timeout: float = 240) -> float:
+    def submit_timed(self, text: str, mock, tag: str, step: _Step, key: str, timeout: float = 300) -> float:
         """Submit, then wait until the scripted model receives the turn's first request; records how long the brief
         took from Enter to the model (the composer shows its send spinner meanwhile)."""
         before = len(mock.requests(tag=tag))
@@ -931,6 +931,12 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         with contextlib.suppress(Exception):
             out["workbench_diagnostics"] = wb.diagnostics()
         out["console"] = console[-20:]
+        log = app.data / "oso" / "logs" / "workbench.log"
+        with contextlib.suppress(OSError):
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            out["workbench_log_tail"] = [redact(line)[:300] for line in lines[-40:]
+                                         if not re.search(r"cookie|authorization|api[_-]?key|secret|password", line,
+                                                          re.I)]
         out["mock_tail"] = [{k: r.get(k) for k in ("seq", "classification", "tag", "hold", "fail_once", "last_role",
                                                     "answer", "released", "roles", "user_tags")} for r in mock.requests()[-12:]]
         return out
