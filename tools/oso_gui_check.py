@@ -124,10 +124,13 @@ class Record:
         self.steps: list[dict] = []
         self.meta: dict = {}
         self.diagnose = None  # () -> dict, what a failed step records about the app and the page
+        self.workaround: str | None = None  # set once the check has to work around a product bug (named in notes)
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
         entry = {"id": sid, "title": title, "expected": expected, "observed": {}, "screenshots": [], "status": None}
+        if self.workaround:
+            entry["workaround"] = self.workaround
         self.steps.append(entry)
         missing = [r for r in requires if self.status(r) != "PASS"]
         if missing:
@@ -160,7 +163,8 @@ class Record:
             entry["observed"]["problems"] = handle.problems
         entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
-        print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
+        tag = f" (with {self.workaround})" if self.workaround else ""
+        print(f"[gui] {entry['status']:4} {sid}{tag} {str(detail)[:1500]}", flush=True)
 
     def status(self, sid: str) -> str | None:
         return next((s["status"] for s in self.steps if s["id"] == sid), None)
@@ -184,7 +188,8 @@ class Record:
         lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
         for s in self.steps:
             observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
-            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
+            status = s["status"] + (f" (with {s['workaround']})" if s.get("workaround") else "")
+            lines.append(f"| {s['id']}: {s['title']} | {status} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
         notes = self.meta.get("notes") or []
         if notes:
@@ -798,7 +803,20 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "node commit records it on branch main", requires=("launch",), body=_step_2)
 
     # ---------------------------------------------------------------------------------------- 3 open the workbench
-    context = new_context(browser)
+    viewer_roots: set[str] = set()  # the Viewer root URLs the workaround W1 applies to
+
+    def strip_corp(route) -> None:
+        response = route.fetch()
+        headers = {k: v for k, v in response.headers.items() if k.lower() != "cross-origin-resource-policy"}
+        route.fulfill(response=response, headers=headers)
+
+    def ctx_new(**extra):
+        ctx = new_context(browser, **extra)
+        if record.workaround:
+            ctx.route(lambda url: url in viewer_roots, strip_corp)
+        return ctx
+
+    context = ctx_new()
     page = context.new_page()
     origin = (state.get("ready") or {}).get("origin", "")
     wb = Workbench(page, origin)
@@ -859,7 +877,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "with no user action, the workbench is bound to a Session in the workspace the launcher started "
                "(--workspace) and shows its connected Viewer", requires=("launch",), body=_step_3a)
 
-    def _step_3(s):
+    def _step_3b(s):
         s.page = page
         if not state.get("first_open_ok"):
             # what a user does next: Open folder on the launched workspace, then a new Session there
@@ -867,9 +885,42 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             s.observe("opened_launched_workspace", ws | {"session": sid})
         state["session_a"] = wb.wait_ready(viewer=None)
         s.observe("workspace", wb.diagnostics().get("Workspace"))
-        wait_until(lambda: wb.viewer_state().get("state") == "connected"
-                   and wb.viewer_state().get("authenticated") == "true",
-                   "the Viewer connected and authenticated", 60)
+        console.clear()
+        try:
+            wait_until(lambda: wb.viewer_state().get("state") == "connected"
+                       and wb.viewer_state().get("authenticated") == "true",
+                       "the Viewer connected and authenticated", 60)
+        finally:
+            blocked = sum("ERR_BLOCKED_BY_RESPONSE.NotSameOrigin" in line for line in console)
+            s.observe("viewer", wb.viewer_state() | {"refusal": wb.diagnostics().get("Refusal")})
+            s.observe("console_corp_blocks", blocked)
+            state["corp_blocked"] = blocked > 0
+            s.shot("viewer-embedded")
+    record.run("viewer-embedded", "The real Viewer is shown inside the workbench (no test workaround)",
+               "in a Session of the launched workspace, the workbench probes the Viewer's URL, frames it and "
+               "proves it: state connected, authenticated", requires=("launch",), body=_step_3b)
+
+    if record.status("viewer-embedded") == "FAIL" and state.get("corp_blocked"):
+        record.workaround = "W1"
+        viewer_roots.add(str((state["ready"].get("viewer") or {}).get("url")))
+        notes.append(
+            "W1: the workbench's liveness probe of the Viewer is blocked by Chromium "
+            "(net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin) because the Kit Viewer answers every request with "
+            "Cross-Origin-Resource-Policy: same-origin, so the real Viewer is never shown (viewer-embedded FAIL). "
+            "To exercise everything else, the steps marked 'with W1' run with the test removing only that header "
+            "from the responses to the Viewer's root URL (the probe and the frame's document); nothing else changes.")
+        context.route(lambda url: url in viewer_roots, strip_corp)
+        page.reload()
+
+    def _step_3(s):
+        s.page = page
+        if record.status("viewer-embedded") != "PASS" and not record.workaround:
+            raise CheckFailed("the Viewer is not shown (viewer-embedded) and no workaround applies")
+        if wb.session_id() != state.get("session_a"):
+            srow = page.locator(f'[data-row-key="session:{state["session_a"]}"]')
+            wait_until(lambda: srow.count() and srow.first.is_visible(), "the first Session's row", 15)
+            srow.first.click()
+        wb.wait_ready()
         vs = wb.viewer_state()
         state["viewer_url"] = vs.get("url")
         s.observe("viewer", vs | {"page": wb.diagnostics().get("Viewer page"),
@@ -889,11 +940,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.observe("mock", [(r["classification"], r.get("tag")) for r in mock.requests()
                            if r["classification"] not in ("models",)])
         s.shot("workbench")
-    record.run("workbench", "In the launched workspace, the real Viewer is shown and one brief reaches the mock",
-               "a Session in the launched workspace (opened as a user would if the first page did not show it) "
-               "with one composer and a connected, authenticated Viewer showing the Live page; the brief's final "
-               "answer is shown and the run status ends finished",
-               requires=("launch",), body=_step_3)
+    record.run("workbench", "The Live page in the workbench; one brief reaches the mock's answer",
+               "the Session shows one composer and the connected Viewer's Live page; the brief's final answer is "
+               "shown and the run status ends finished", requires=("launch",), body=_step_3)
 
     # ---------------------------------------------------------------------------------------- the Viewer's own state
     viewer_ok = record.status("workbench") == "PASS"
@@ -1104,7 +1153,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _step_9(s):
         storage = context.storage_state()
         for dsf in (1.5, 2):
-            ctx = new_context(browser, device_scale_factor=dsf, storage_state=storage)
+            ctx = ctx_new(device_scale_factor=dsf, storage_state=storage)
             try:
                 p = ctx.new_page()
                 p.goto(origin + "/")
@@ -1135,7 +1184,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
                                 "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})
-        ctx = new_context(browser)
+        viewer_roots.add(str((ready.get("viewer") or {}).get("url")))
+        ctx = ctx_new()
         p = ctx.new_page()
         s.page = p
         p.goto(ready["url"])
