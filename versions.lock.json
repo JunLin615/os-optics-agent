@@ -85,12 +85,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "11ee45d81c062a135bc58d4331525e4d821bf46d",
-      "note": "os-optics-kit main at 11ee45d (after PR #163: Viewer Light/Dark/System themes, Simplified Chinese Live page, os-optics.locale bridge message, reduced motion; on top of #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.11ee45d",
+      "commit": "0674b28aec6f227fe630ab8476de781fda724700",
+      "note": "os-optics-kit main at 0674b28 (after PR #165: the embedded Viewer lets the workbench's liveness probe read the page, and PR #164: Light, Dark and System themes for the Live page; on top of #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.0674b28",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.11ee45d-py3-none-any.whl",
-      "sha256": "e519e7b4b903d9fe127c3f2871fe75a842a1fda8b6e9f37e3c23862bbb4f3072",
+      "wheel": "os_optics_kit-0.7.0+git.0674b28-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,7 +111,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "161f33969031e77f1e62c01ed6685077940f811a724a161b1e34c47d3b800399",
+    "history_sha256": null,
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
