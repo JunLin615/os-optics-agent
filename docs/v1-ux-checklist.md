@@ -7,6 +7,29 @@ Key fact from the audit: the workbench embeds the Kit **Live** page (`view --liv
 dark-only and English-only. The classic/audit page is light-only but fully EN/zh. The engine-owned 3D
 iframe on the classic page is outside Kit and Harness.
 
+## Outcome (Dec 12, 2026)
+
+Merged after an independent review and green CI: kit #163 (11ee45d), harness #17 (04a5dc5), agent #9 (92b83bc);
+pins moved in the repin PR that carries this section.
+
+- DONE kit: classic page Light/Dark/System (stored, applied before first paint by `prefs.js`, visible focus ring,
+  reduced motion); Live page in Simplified Chinese and English, switched in place, standalone 中文/EN button; Live
+  stage stays dark; WebGL-unavailable message; reduced motion starts the camera fixed wide; `os-optics.locale`
+  bridge message; host values applied but never stored.
+- DONE harness: sends `os-optics.locale` with the theme (after the proof, on change, reconnect and focus switch);
+  plain-language en/zh refusal messages with the raw code kept small; Reset layout; About panel with redacted
+  Copy diagnostics; floating-card keyboard resize and Escape-to-minimize.
+- DONE agent: launcher messages in English and Simplified Chinese (`OSO_LANG`, else system language), progress lines
+  for real steps, plain errors with what to try, Windows window waits after a failed double-click start
+  (`OSO_NO_PAUSE=1` turns it off); workspace answers in the user's language; bilingual Quick Start, model setup,
+  troubleshooting, upgrade/uninstall, limitations, workspace layout, glossary and examples.
+- SKIPPED: elapsed time on a running turn (no real start time exists in the plugin or DSH data; showing one would be
+  invented). The LEFT items below stay left for the reasons given.
+- NOT VERIFIED here: the real workbench switching the Viewer's language (CI checks the message with a stub Viewer and
+  the Viewer's handling with a stub parent), Windows/macOS consoles and display scaling, Gatekeeper/SmartScreen on
+  clean machines, a real model end to end, screenshots on a real display. CI covers headless Chromium tests, and the
+  distribution workflow builds and smoke-tests the four native bundles.
+
 ## 1. Theme
 - EXISTS: harness reads DSH theme service, sends authenticated `os-optics.theme {light|dark}` to the Viewer.
 - EXISTS: kit bridge accepts it and sets `data-os-optics-theme`, but no CSS/JS uses it (no effect).
