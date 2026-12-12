@@ -590,7 +590,7 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
         {"endpoint_file": str(expected)}
 
 
-def retract_descriptor(bundle: Bundle, info: dict | None) -> bool:
+def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -> bool:
     """Remove the descriptor of a Viewer this launcher started and has stopped, if it still names that instance.
     On Windows the stop is CTRL_BREAK (or TerminateProcess after the grace period), which the Viewer cannot answer
     by retracting its own descriptor; elsewhere the Viewer normally retracted it already and this finds nothing."""
@@ -604,7 +604,7 @@ def retract_descriptor(bundle: Bundle, info: dict | None) -> bool:
         return False
     finally:
         sys.path.pop(0)
-    return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=2.0))
+    return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=wait_s))
 
 
 def _site_packages(bundle: Bundle) -> Path:
@@ -781,17 +781,26 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     viewer_info: dict = {}
     warned: set[str] = set()
 
+    def retract_stopped(child: "Child | None", info: dict, wait_s: float = 2.0) -> None:
+        """After stopping a Viewer this launcher started: retract its descriptor, only once its process has exited
+        (a Viewer that survived its stop keeps the descriptor that lets the next --ensure find it)."""
+        if child is None:
+            return
+        with contextlib.suppress(Exception):
+            if child.proc.poll() is None:
+                child.proc.wait(1)
+            if child.proc.poll() is not None:
+                retract_descriptor(bundle, info, wait_s=wait_s)
+
     def stop_children(grace: float = 8.0) -> None:
         # reads the current viewer and workbench (a restarted Viewer included)
         for child in (workbench, viewer):
             if child is not None:
                 child.stop(grace)
-        if viewer is not None:
-            with contextlib.suppress(Exception):
-                retract_descriptor(bundle, viewer_info)
         with contextlib.suppress(OSError, ValueError):
             if lock_file.is_file() and json.loads(lock_file.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 lock_file.unlink()
+        retract_stopped(viewer, viewer_info, wait_s=0.5 if grace < 8.0 else 2.0)
 
     restore_signals = install_stop_handlers(on_console_close=lambda: stop_children(grace=2.0))
     try:
@@ -805,8 +814,7 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
             except LaunchError as exc:
                 if viewer is not None:
                     viewer.stop()
-                    with contextlib.suppress(Exception):
-                        retract_descriptor(bundle, viewer_info)
+                    retract_stopped(viewer, viewer_info)
                     viewer = None
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise

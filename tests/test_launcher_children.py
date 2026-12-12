@@ -942,3 +942,51 @@ def test_a_stopped_viewer_descriptor_is_retracted_by_instance(tmp_path, monkeypa
     assert calls == [(tmp_path / "viewer.json", "abc")]
     assert oso_launcher.retract_descriptor(bundle, info | {"reused": True}) is False
     assert oso_launcher.retract_descriptor(bundle, {"disabled": "EMBED_ENDPOINT_UNPROTECTED"}) is False
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, monkeypatch, tmp_path, reused):
+    """launch(): a port retry retracts the first Viewer (instance a) and the final stop the second (b), each after
+    its child stopped and exited; a reused Viewer (no child of ours) is never retracted."""
+    bundle, fake = children
+    events = []
+
+    class Started:
+        def __init__(self, name):
+            self.name, self.proc = name, FakeProc()
+            self.proc.poll = lambda: 0 if ("stop", self.name) in events else None
+            self.proc.wait = lambda timeout=None: 0
+
+        def stop(self, grace=8.0):
+            events.append(("stop", self.name))
+
+    names = iter("ab")
+
+    def viewer(bundle_, workspace, origin, env):
+        name = next(names)
+        info = {"instance_id": name, "endpoint_file": str(tmp_path / "viewer.json"), "reused": reused}
+        return (None, info) if reused else (Started(name), info)
+
+    busy = iter([True, False])
+    workbench = types.SimpleNamespace(proc=FakeProc(returncode=0), stop=lambda grace=8.0: None)
+    workbench.proc.poll = lambda: 0
+
+    def start_workbench(*a, **k):
+        if next(busy):
+            raise LaunchError("WORKBENCH_PORT_BUSY", "busy")
+        return workbench, "http://127.0.0.1:41000/?t"
+
+    monkeypatch.setattr(oso_launcher, "retract_descriptor",
+                        lambda bundle_, info, wait_s=2.0: events.append(("retract", info["instance_id"])) or True)
+    monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
+    monkeypatch.setattr(oso_launcher, "start_workbench", start_workbench)
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    if reused:
+        assert not [e for e in events if e[0] == "retract"]
+    else:
+        assert events == [("stop", "a"), ("retract", "a"), ("stop", "b"), ("retract", "b")]
