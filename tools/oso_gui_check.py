@@ -118,13 +118,17 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
     """Poll ``fn`` until it returns a truthy value; CheckFailed naming ``what`` and the last value otherwise. A wait
     for a condition, never a sleep standing in for an assertion."""
     timeout *= TIME_SCALE
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     last, error = None, None
     while True:
         try:
             last = fn()
             error = None
             if last:
+                waited = time.monotonic() - started
+                if waited >= 15:  # timing for a slow runner's log; the wait itself still ends on its condition
+                    print(f"[gui]   waited {waited:.0f} s for {what}", flush=True)
                 return last
         except Exception as exc:  # noqa: BLE001 - a page that is still changing
             error = f"{type(exc).__name__}: {exc}"
@@ -132,6 +136,25 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
             raise CheckFailed(f"timed out after {timeout:.0f} s waiting for {what}; last value {last!r}"
                               + (f"; last error {error}" if error else ""))
         _pause(interval)
+
+
+def pumped(fn, what: str, timeout: float = 960):
+    """``fn()`` (a subprocess, never a Playwright call) in a worker thread while this thread keeps serving the
+    browser's events: route handlers such as W1's only run inside a Playwright call, so a blocking subprocess here
+    would stall the workbench's Viewer probes and make it reload the Viewer frame."""
+    box: dict = {}
+
+    def target() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller's thread
+            box["error"] = exc
+    worker = threading.Thread(target=target, name=what, daemon=True)
+    worker.start()
+    wait_until(lambda: not worker.is_alive(), what, timeout / TIME_SCALE, interval=0.25)
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def redact(text: str) -> str:
@@ -973,7 +996,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             out["workbench_probe"] = wb.probe()
         with contextlib.suppress(Exception):
             out["workbench_diagnostics"] = wb.diagnostics()
-        out["console"] = console[-20:]
+        resource = [line for line in console if "Failed to load resource" in line]
+        out["console"] = [line for line in console if "Failed to load resource" not in line][-20:]
+        out["console_failed_resources"] = {"count": len(resource), "last": resource[-3:]}
         log = app.data / "oso" / "logs" / "workbench.log"
         with contextlib.suppress(OSError):
             lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -1125,11 +1150,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     for lang, theme in combos:
         def _step_5(s, lang=lang, theme=theme):
             s.page = page
-            run = live_run(app, state["case"], 2 + combos.index((lang, theme)))  # fresh activity for the chart
+            # fresh activity for the chart; the browser's events are served meanwhile
+            run = pumped(lambda: live_run(app, state["case"], 2 + combos.index((lang, theme))), "the live run")
             s.observe("live_attempt", (run.get("live") or {}).get("attempt") if run["exit"] in (0, 1)
                       else f"exit {run['exit']}")
             wb.set_prefs(lang, theme)
             wb.expect_viewer_prefs(lang, theme, s)
+            s.observe("viewer_frame_key", (wb.probe() or {}).get("frameKey"))
+            wait_until(lambda: wb.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame",
+                       60)
             frame = wb.viewer_frame()
             if viewer_ok and record.status("viewer-select") == "PASS":
                 dtree_open = frame.evaluate("() => !document.getElementById('dtree').hidden")
