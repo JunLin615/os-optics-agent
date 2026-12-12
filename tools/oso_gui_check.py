@@ -15,8 +15,13 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 (--no-browser) and require the embedded Viewer
   project       run the case with ``os-optics-kit live run`` (the Live page's case, results and activity) and record
                 it in the workspace design tree with ``os-optics-kit node commit``, through the bundle's bin/ tools
-  workbench     open the workbench, wait for the bound Session, the one composer and the connected, authenticated
-                Viewer; one brief through the composer reaches the mock's final answer
+  first-open    open the launcher's URL in a fresh browser: with no user action the workbench is bound to a Session
+                in the launched workspace (which the launcher registered) and its connected Viewer shows the
+                workspace's delivered Project (the home scene) with a bench on the stage
+  viewer-embedded  the framed Viewer is the launcher's, connected and authenticated, and the browser blocked none of
+                its responses
+  workbench     the Live page in the Viewer frame, the one composer; one brief through the composer reaches the mock's
+                final answer
   prefs-*       English/light, English/dark, Chinese/light, Chinese/dark set through Settings -> General (Language,
                 Appearance) as a user does; each time the workbench's own setting (its diagnostics, <html lang>)
                 and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree;
@@ -140,8 +145,8 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
 
 def pumped(fn, what: str, timeout: float = 960):
     """``fn()`` (a subprocess, never a Playwright call) in a worker thread while this thread keeps serving the
-    browser's events: route handlers such as W1's only run inside a Playwright call, so a blocking subprocess here
-    would stall the workbench's Viewer probes and make it reload the Viewer frame."""
+    browser's events: with Playwright's sync API the script's event handlers (the console record) only run inside a
+    Playwright call, so a blocking subprocess here would leave them unserved for minutes."""
     box: dict = {}
 
     def target() -> None:
@@ -171,14 +176,11 @@ class Record:
         self.steps: list[dict] = []
         self.meta: dict = {}
         self.diagnose = None  # () -> dict, what a failed step records about the app and the page
-        self.workaround: str | None = None  # set once the check has to work around a product bug (named in notes)
         self.deadline: float | None = None  # time.monotonic() after which the remaining steps are skipped
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
         entry = {"id": sid, "title": title, "expected": expected, "observed": {}, "screenshots": [], "status": None}
-        if self.workaround:
-            entry["workaround"] = self.workaround
         self.steps.append(entry)
         if self.deadline is not None and time.monotonic() > self.deadline:
             entry["status"] = "SKIP"
@@ -216,8 +218,7 @@ class Record:
             entry["observed"]["problems"] = handle.problems
         entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
-        tag = f" (with {self.workaround})" if self.workaround else ""
-        print(f"[gui] {entry['status']:4} {sid}{tag} {str(detail)[:1500]}", flush=True)
+        print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
 
     def status(self, sid: str) -> str | None:
         return next((s["status"] for s in self.steps if s["id"] == sid), None)
@@ -241,8 +242,7 @@ class Record:
         lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
         for s in self.steps:
             observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
-            status = s["status"] + (f" (with {s['workaround']})" if s.get("workaround") else "")
-            lines.append(f"| {s['id']}: {s['title']} | {status} | {_cell(s['expected'])} | {_cell(observed)} | "
+            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
         notes = self.meta.get("notes") or []
         if notes:
@@ -973,34 +973,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "node commit records it on branch main", requires=("launch",), body=_step_2)
 
     # ---------------------------------------------------------------------------------------- 3 open the workbench
-    viewer_roots: set[str] = set()  # the Viewer root URLs the workaround W1 applies to
-
-    def strip_corp(route) -> None:
-        # never raises: Playwright prints a handler's exception with the request's headers (cookies) to the log
-        try:
-            response = route.fetch()
-            headers = {k: v for k, v in response.headers.items() if k.lower() != "cross-origin-resource-policy"}
-            route.fulfill(response=response, headers=headers)
-        except Exception:  # noqa: BLE001 - a Viewer that is gone (restart): the request fails as it would
-            with contextlib.suppress(Exception):
-                route.abort("connectionrefused")
-
-    def w1_route(route) -> None:
-        # Chromium applies Cross-Origin-Resource-Policy to the probe's no-cors fetch, not to the frame's navigation
-        if route.request.resource_type == "document":
-            with contextlib.suppress(Exception):
-                route.continue_()
-            return
-        strip_corp(route)
-
-    def ctx_new(**extra):
-        ctx = new_context(browser, **extra)
-        if record.workaround:
-            for root in viewer_roots:
-                ctx.route(root, w1_route)
-        return ctx
-
-    context = ctx_new()
+    context = new_context(browser)
     page = context.new_page()
     set_pump(page)
     origin = (state.get("ready") or {}).get("origin", "")
@@ -1043,77 +1016,78 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                                     "answer", "released", "roles", "user_tags")} for r in mock.requests()[-12:]]
         return out
     record.diagnose = diagnose
+    def blocked_by_response() -> list[str]:
+        return [line for line in console if "ERR_BLOCKED_BY_RESPONSE" in line]
+
     def _step_3a(s):
         s.page = page
-        page.goto(state["ready"]["url"])
+        ready = state["ready"]
+        # the launcher registered its workspace with the workbench before any browser could open (launcher.json)
+        opened = ready.get("workbench_workspace") or {}
+        s.observe("launcher_workbench_workspace", {k: opened.get(k) for k in ("registered", "created", "id", "path",
+                                                                              "error")})
+        s.check(opened.get("registered") is True, f"the launcher did not register its workspace: {opened}")
+        same = os.path.normcase(os.path.realpath(str(opened.get("path")))) == \
+            os.path.normcase(os.path.realpath(str(app.workspace)))
+        s.check(bool(opened.get("path")) and same,
+                f"the launcher registered {opened.get('path')!r}, not {str(app.workspace)!r}")
+        state["workspace_a"] = opened.get("id")
+        page.goto(ready["url"])
         page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000 * TIME_SCALE)
-        bound = None
+        bound = wait_until(lambda: wb.session_id().startswith("session-") and wb.session_id(),
+                           "the workbench bound to a Session, with no user action", 30)
+        state["session_a"] = bound
+        diag = wb.diagnostics()
+        s.observe("first_open", {"session": bound, "workspace": diag.get("Workspace"),
+                                 "launched_workspace": app.workspace.name, "refusal": diag.get("Refusal")})
+        if Path(diag.get("Workspace", "")).name != app.workspace.name:
+            raise CheckFailed(f"the first page's Session is in {diag.get('Workspace')!r}, not the launched workspace "
+                              f"{app.workspace.name!r} (the one the Viewer runs for)")
+        wait_until(lambda: wb.viewer_state().get("state") == "connected"
+                   and wb.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 60)
+        s.observe("viewer", wb.viewer_state())
+
+        # the starter design: the workspace's delivered Project is the Viewer's home scene, and a bench is on stage
+        def design():
+            got = wb.viewer_frame().evaluate("""() => { const L = window.__live; if (!L) return null;
+                const m = L.show && L.show.model, c = document.getElementById('curtain');
+                return {home: L.live.home ? (L.live.home.snapshot_id || 'yes') : null,
+                        model: m ? {owner: m.owner, snapshot: m.snapshotId || null} : null,
+                        noGL: L.stage ? !!L.stage.noGL : null, curtainHold: c ? c.classList.contains('hold') : null} }""")
+            return got if got and got.get("home") and got.get("model") else None
+        shown = None
         with contextlib.suppress(CheckFailed):
-            bound = wait_until(lambda: wb.session_id().startswith("session-") and wb.session_id(),
-                               "the workbench bound to a Session", 30)
-        diag = wb.diagnostics() if bound else {}
-        on_launched = bool(bound) and Path(diag.get("Workspace", "")).name == app.workspace.name
-        connected = False
-        if on_launched:
-            with contextlib.suppress(CheckFailed):
-                connected = wait_until(lambda: wb.viewer_state().get("state") == "connected"
-                                       and wb.viewer_state().get("authenticated") == "true",
-                                       "the Viewer connected", 60)
-        state["first_open_ok"] = bool(on_launched and connected)
-        s.observe("first_open", {"session": bound or None, "workspace": diag.get("Workspace"),
-                                 "launched_workspace": app.workspace.name, "viewer": wb.viewer_state(),
-                                 "refusal": diag.get("Refusal")})
+            shown = wait_until(design, "the starter design on the Viewer's stage", 60)
+        s.observe("starter_design", shown or wb.viewer_frame().evaluate(
+            "() => window.__live ? {home: !!window.__live.live.home, model: !!window.__live.show.model} : null"))
         s.shot("first-open")
-        s.check(bool(bound), "the first page shows no Session")
-        s.check(on_launched, f"the first page's Session is in {diag.get('Workspace')!r}, not the launched "
-                             f"workspace {app.workspace.name!r} (the one the Viewer runs for)")
-        s.check(on_launched and connected, "the Viewer is not shown on the first page")
-    record.run("first-open", "Open the launcher's URL in a fresh browser: the workbench shows the launched workspace",
+        s.check(bool(shown), "the Viewer shows no design: no home scene of the delivered Project, or no bench on stage")
+        s.check(not (shown or {}).get("noGL"), "the Viewer has no WebGL: the design is not drawn")
+    record.run("first-open", "Open the launcher's URL in a fresh browser: the launched workspace and its design",
                "with no user action, the workbench is bound to a Session in the workspace the launcher started "
-               "(--workspace) and shows its connected Viewer", requires=("launch",), body=_step_3a)
+               "(--workspace, registered by the launcher) and shows its connected Viewer with the workspace's "
+               "delivered Project (the home scene) and a bench on the stage", requires=("launch",), body=_step_3a)
 
     def _step_3b(s):
         s.page = page
-        if not state.get("first_open_ok"):
-            # what a user does next: Open folder on the launched workspace, then a new Session there
-            ws, sid = wb.new_session_in(app.workspace)
-            state["workspace_a"] = ws.get("id")
-            s.observe("opened_launched_workspace", ws | {"session": sid})
-        state["session_a"] = wb.wait_ready(viewer=None)
-        s.observe("workspace", wb.diagnostics().get("Workspace"))
-        console.clear()
-        try:
-            wait_until(lambda: wb.viewer_state().get("state") == "connected"
-                       and wb.viewer_state().get("authenticated") == "true",
-                       "the Viewer connected and authenticated", 60)
-        finally:
-            blocked = sum("ERR_BLOCKED_BY_RESPONSE.NotSameOrigin" in line for line in console)
-            s.observe("viewer", wb.viewer_state() | {"refusal": wb.diagnostics().get("Refusal")})
-            s.observe("console_corp_blocks", blocked)
-            state["corp_blocked"] = blocked > 0
-            s.shot("viewer-embedded")
+        vs = wb.viewer_state()
+        diag = wb.diagnostics()
+        s.observe("viewer", vs | {"page": diag.get("Viewer page"), "kit": diag.get("Kit version"),
+                                  "refusal": diag.get("Refusal")})
+        blocked = blocked_by_response()
+        s.observe("console_blocked_by_response", {"count": len(blocked), "last": blocked[-3:]})
+        s.check(vs.get("state") == "connected" and vs.get("authenticated") == "true", f"Viewer state {vs}")
+        s.check(vs.get("url") == (state["ready"].get("viewer") or {}).get("url"),
+                f"the workbench frames {vs.get('url')}, the launcher started {state['ready'].get('viewer')}")
+        s.check(not blocked, "the browser blocked a response of the Viewer (Cross-Origin-Resource-Policy)")
+        s.shot("viewer-embedded")
     record.run("viewer-embedded", "The real Viewer is shown inside the workbench (no test workaround)",
-               "in a Session of the launched workspace, the workbench probes the Viewer's URL, frames it and "
-               "proves it: state connected, authenticated", requires=("launch",), body=_step_3b)
-
-    if record.status("viewer-embedded") == "FAIL" and state.get("corp_blocked"):
-        record.workaround = "W1"
-        viewer_roots.add(str((state["ready"].get("viewer") or {}).get("url")))
-        notes.append(
-            "W1: the workbench's liveness probe of the Viewer is blocked by Chromium "
-            "(net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin) because the Kit Viewer answers every request with "
-            "Cross-Origin-Resource-Policy: same-origin, so the real Viewer is never shown (viewer-embedded FAIL). "
-            "To exercise everything else, the steps marked 'with W1' run with the test removing only that header "
-            "from the responses to the Viewer's root URL (the probe and the frame's document); nothing else changes.")
-        for root in viewer_roots:
-            context.route(root, w1_route)
-        page.reload()
-        console.clear()
+               "the workbench probes the launcher's Viewer URL, frames it and proves it: state connected, "
+               "authenticated; the browser blocks none of the Viewer's responses", requires=("first-open",),
+               body=_step_3b)
 
     def _step_3(s):
         s.page = page
-        if record.status("viewer-embedded") != "PASS" and not record.workaround:
-            raise CheckFailed("the Viewer is not shown (viewer-embedded) and no workaround applies")
         wb.show_workbench()
         if wb.session_id() != state.get("session_a"):
             wb.open_session(state["session_a"], state.get("workspace_a"))
@@ -1145,7 +1119,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.shot("workbench")
     record.run("workbench", "The Live page in the workbench; one brief reaches the mock's answer",
                "the Session shows one composer and the connected Viewer's Live page; the brief's final answer is "
-               "shown and the run status ends finished", requires=("launch",), body=_step_3)
+               "shown and the run status ends finished", requires=("viewer-embedded",), body=_step_3)
 
     # ---------------------------------------------------------------------------------------- the Viewer's own state
     viewer_ok = record.status("workbench") == "PASS"
@@ -1361,7 +1335,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _step_9(s):
         storage = context.storage_state()
         for dsf in (1.5, 2):
-            ctx = ctx_new(device_scale_factor=dsf, storage_state=storage)
+            ctx = new_context(browser, device_scale_factor=dsf, storage_state=storage)
             try:
                 p = ctx.new_page()
                 p.goto(origin + "/")
@@ -1397,8 +1371,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
                                 "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})
-        viewer_roots.add(str((ready.get("viewer") or {}).get("url")))
-        ctx = ctx_new()
+        ctx = new_context(browser)
         p = ctx.new_page()
         set_pump(p)
         s.page = p
