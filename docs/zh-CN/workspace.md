@@ -35,7 +35,7 @@
 | `runtime/`、`app/`、`plugins/`、`wheels/` | 内置的 Node.js、Python、运行时、工作台插件和 Python 包 |
 | `SHA256SUMS`、`versions.lock.json`、`build-info.json` | 校验和以及每个组件的确切版本 |
 
-完整表格和细节见 [docs/install.md](../install.md#folders)（英文）。
+完整表格和细节见[完整安装说明](install.md#folders)。
 
 ## 多个工作区
 

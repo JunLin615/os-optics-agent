@@ -1,0 +1,174 @@
+# 安装 OS Optics（独立发行版）
+
+[OS Optics Agent](../../README.md) · [English](../install.md) · 简体中文
+
+第一次使用？请先阅读[快速入门](quick-start.md) · [Quick Start (English)](../en/quick-start.md)。
+
+OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的一切都在其中：私有的 Node.js 和 Python、内置的运行时、
+光学引擎、设计工具和 3D 查看器（Viewer）、初始光学设计（prescription）、optical-design 技能以及预先同步的光学元件目录。
+不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
+
+| 压缩包 | 平台 | 最低要求 |
+| --- | --- | --- |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或 11 |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04 或更新版本） |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 |
+
+暂不提供 Linux aarch64（麒麟、统信 UOS）版本。每个压缩包旁边都有一个 `.sha256` 文件；解压前请先校验
+（`sha256sum -c`、`shasum -a 256 -c`，或 PowerShell 中的 `Get-FileHash`）。
+
+<a id="requirements-on-every-platform"></a>
+## 所有平台的要求
+
+- **IPv4 回环地址。** 工作台和 3D 查看器只监听 `127.0.0.1`。无法使用 `127.0.0.1` 的机器（只有 IPv6 回环，或防火墙阻止
+  回环连接）无法运行 v1 工作台：启动器会停止，并给出 `IPV4_LOOPBACK_UNAVAILABLE` 或指明问题的 `EMBED_*` 错误。
+- **私有文件夹。** 解压到属于你自己的文件夹，例如你的主文件夹或 `C:\OSO`。在 Linux 和 macOS 上，3D 查看器把它的私有端点
+  保存在工作区中；如果某个上级文件夹属于其他用户，或在没有粘滞位（sticky bit）的情况下可被其他用户写入，查看器会拒绝启动
+  （`EMBED_ENDPOINT_UNPROTECTED`）。这时 OS Optics 会在不带嵌入式 3D 查看器的情况下启动：启动器输出一条指明该文件夹的警告，
+  在 `data/oso/run/launcher.json` 中记录 `"viewer": {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": ..., "folder": ...}`，
+  工作台也会显示该工作区没有运行查看器。把 OS Optics 文件夹（以及工作区）移到只属于你的文件夹中再重新启动，即可打开查看器。
+  其他查看器错误仍会使启动停止。
+- **一个模型。** 在工作台的 **设置 -> 模型**（Settings -> Models）中添加服务商、API 密钥或局域网模型端点。
+
+<a id="windows"></a>
+## Windows
+
+1. 把 `.zip` 解压到较短的路径，例如 `C:\OSO\`。文件夹路径**最多 60 个字符**（运行时的文件在其下还要占用约 200 个字符，
+   而 Windows 把路径长度限制为 260），除非已开启长路径支持（`LongPathsEnabled`，由管理员设置）。路径过长时启动器会以
+   `WINDOWS_PATH_TOO_LONG` 拒绝启动。请使用 Windows 自带的解压工具或 7-Zip；有些工具遇到长路径会悄无声息地停止。
+2. 双击 `launch.cmd`。控制台窗口显示进度；工作台会在浏览器中打开。
+3. SmartScreen 可能会对来自互联网的 `launch.cmd` 发出警告：选择 **更多信息 -> 仍要运行**；或者在解压之前先解除压缩包的
+   锁定（右键单击 `.zip` -> **属性** -> **解除锁定**）。
+
+<a id="linux"></a>
+## Linux
+
+```sh
+tar -xzf OSO-<version>-linux-x64.tar.gz
+./OSO-<version>-linux-x64/launch.sh
+```
+
+`launch.sh` 会先检查 glibc 版本，低于 2.28 时停止（不支持 CentOS 7 一类的系统）。无图形界面的服务器：加上 `--no-browser`，
+然后通过 SSH 隧道打开输出的地址（`ssh -L <port>:127.0.0.1:<port> host`）；完整的登录链接在 `data/oso/run/launcher.json` 中。
+
+<a id="macos-and-gatekeeper"></a>
+## macOS 与 Gatekeeper
+
+```sh
+tar -xzf OSO-<version>-darwin-arm64.tar.gz     # 或在“访达”中打开压缩包
+open OSO-<version>-darwin-arm64/launch.command
+```
+
+本发行版没有经过公证（notarization）。Gatekeeper 会把下载的压缩包视为已隔离（quarantine）：
+
+- 在“终端”中用 `tar` 解压不会给文件加上隔离标记；从“访达”打开 `launch.command` 时仍可能要求确认。如果 macOS 提示
+  “无法打开，因为无法验证开发者”，请按住 Control 点按（或右键点按）`launch.command`，选择 **打开**，然后再次选择 **打开**。
+  在 macOS 15 及更新版本上，请在 **系统设置 -> 隐私与安全性 -> 仍要打开** 中允许它。
+- `launch.command` 首次启动时会移除其所在文件夹的隔离属性（`xattr -dr com.apple.quarantine`），这样内置运行时的二进制文件
+  就不会被逐个拦截。构建过程中修改过的每个二进制文件都做了临时（ad-hoc）签名；其余文件保留原供应商的签名。
+
+<a id="proxies-and-lan-models"></a>
+## 代理与局域网模型
+
+OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 shell 或系统设置。对于它自己的进程，它会在你已有的
+`NO_PROXY`/`no_proxy` 条目之后添加：
+
+- `127.0.0.1` 和 `localhost`（3D 查看器和工作台绝不能经过代理），以及
+- 局域网模型主机：在 **设置 -> 模型** 中保存的自定义端点里的私有地址和非公开名称（`gpu-node`、`*.local`、`*.lan`、
+  `*.internal`），`data/oso/lan-model-hosts.txt` 中每行一个的主机，以及 `OSO_LAN_MODEL_HOSTS=host1,host2`。
+
+公开域名从不会被自动添加，因为代理可能是访问它的唯一途径：如果它必须绕过代理，请把它写进 `lan-model-hosts.txt`。
+修改该列表后请重新启动 OS Optics。
+
+<a id="folders"></a>
+## 文件夹
+
+| 路径 | 内容 |
+| --- | --- |
+| `launch.cmd`、`launch.sh`、`launch.command` | 对应平台的启动器 |
+| `runtime/` | 私有的 Node.js 和 Python |
+| `app/` | 运行时（`node_modules`）、它的 OS Optics 组合配置和启动器 |
+| `bin/` | 使用内置 Python 的 `os-optics`、`os-optics-kit`、`os-optics-lens`（供终端使用） |
+| `plugins/` | OS Optics 工作台插件 |
+| `wheels/` | 本版本的 Python 包，用于离线修复 |
+| `workspace/` | 初始工作区；首次启动时会复制到 `data/workspace` |
+| `data/` | 所有会变化的内容：设置、密钥、会话、元件目录、技能、日志（`data/oso/logs`） |
+| `SHA256SUMS`、`versions.lock.json`、`build-info.json` | 校验和以及每个组件的确切版本 |
+
+设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
+随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。
+
+每个 OS Optics 进程都在 `data/` 下获得私有的状态文件夹：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
+`HOME=data/home`、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、
+`XDG_STATE_HOME=data/xdg/...`，在 Windows 上还有 `USERPROFILE=data/home`、`APPDATA=data/appdata` 和
+`LOCALAPPDATA=data/localappdata`，因此运行时的插件管理器（pnpm）绝不会写入另一份 DeepSeek Harness 安装的文件夹。运行时用
+Node 的 `os.homedir()` 查找主文件夹，它在 Linux 和 macOS 上读取 `HOME`，在 Windows 上读取 `USERPROFILE`；npm 和 pnpm 把
+它们的全局配置、前缀、存储和缓存保存在 `APPDATA`/`LOCALAPPDATA`（Windows）或 XDG 文件夹下。Windows 自身的已知文件夹
+（known folder）查询不读取这些变量，因此 Windows 外壳和其他程序不受影响。
+
+另一份 DSH 安装也可能通过环境变量进行配置。因此启动器会丢弃所有继承来的 `DSH_*`、`npm_config_*` / `NPM_CONFIG_*` 和
+`PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME` 和遥测相关的值。其他变量（例如调用方的代理
+设置）会保留。
+
+3D 查看器把它的端点描述文件发布在 `<workspace>/.os-optics/run/viewer.json`，这是工作台读取它的唯一位置。当工作区还没有
+设计树存储（`<workspace>/.os-optics/VERSION`）时，启动器会用 Kit 自己的 API 创建一个，并在 Kit 支持时以
+`--tree <workspace>` 启动查看器。不支持 `--tree` 的 Kit 会把描述文件发布在最近的、含有存储的文件夹中，因此已交付的
+`deliverable/project.json` 仍会显示；启动器在每次启动时都会检查描述文件的位置。启动器传入工作台的确切来源
+（`--parent-origin http://127.0.0.1:<port>`，绝不使用 `:*` 通配符），并拒绝这样的查看器：其描述文件允许其他任何来源、
+提供的设计树不是该工作区的（`tree_root`，使用 `--tree` 时），或者没有通过 Kit 的经身份验证的（HMAC）健康检查。随后工作台
+会在显示查看器页面或向它发送消息之前，用 bridge v1 质询（`/api/embed/proof`）亲自验证该页面；冒烟测试的 `viewer-embed`
+检查会在一次正在运行的启动上验证这条路径。
+
+关闭运行 `launch.sh` 或 `launch.command` 的“终端”窗口（SIGHUP）、`kill`（SIGTERM）以及 Ctrl+C 都会停止 3D 查看器和
+工作台，它们各自运行在自己的会话中。在 Windows 上，Ctrl+C、Ctrl+Break 和关闭控制台窗口的效果相同。
+
+这些路径有意与 harness 契约的 `paths` 部分不同（`app/composition/launcher-environment.json`，
+`DSH_HOME=home/.os-optics/runtime`）：那一部分描述的是由安装程序选择每用户数据目录的方式，而本便携式发行版遵循
+os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时会把工作台插件和技能预先安装到其中。启动器应用契约中的
+`set`、`unset` 和叠加顺序，但不应用其 `paths`；两种布局都把运行时状态放在用户自己的主文件夹之外。
+
+<a id="upgrading"></a>
+## 升级
+
+把新版本解压到旧版本旁边，然后在首次启动之前，把以下内容从旧的 `data/` 文件夹复制到新的文件夹中：
+`dsh/.credentials.yaml`、`dsh/.env`、`dsh/profiles/web/cordis.patch.yml`（你的“模型”设置）、`dsh/sessions/`、
+`dsh/storages/`、`oso/lan-model-hosts.txt` 和 `workspace/`。保留新版本的 `dsh/profiles/web/package.json` 和 `node_modules`。
+新版本运行正常后再删除旧文件夹。
+
+<a id="start-options"></a>
+## 启动选项
+
+```
+launch.sh [--workspace DIR] [--no-browser] [--lan-only]
+launch.sh --check | --print-env | --exit-after-ready
+launch.sh --headless [runtime arguments]
+```
+
+`--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
+两者后退出；发布用的冒烟测试会使用它。
+
+启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定。机器可读的输出（`--check`、
+`--print-env`、`OSO_READY`、`data/oso/run/launcher.json`）和退出码在两种语言下相同。出错后，普通双击启动的 `launch.cmd`
+（不带参数）会等待按键，让窗口保持可读；带任何参数的启动（`--headless`、`--check`、`--exit-after-ready`……）从不等待，
+以免阻塞脚本，设置 `OSO_NO_PAUSE=1` 也会关闭等待。各错误代码的含义见：[故障排除](troubleshooting.md)。
+
+<a id="building-the-distribution"></a>
+## 构建发行版
+
+运行时使用 `npm ci --ignore-scripts` 安装；之后构建过程只对 `packaging/app/package.json` 在 `allowScripts` 中允许的包
+（`name@version: true`）运行 `npm rebuild`。对于带有安装脚本却没有 `allowScripts` 条目（true 或 false）的锁定文件，
+`check-lock` 会拒绝。
+
+参见 `tools/oso_bundle.py`（每项输入都固定在 `versions.lock.json` 中；任何不一致都会使构建拒绝执行）和 `tools/oso_smoke.py`；
+`.github/workflows/distribution.yml` 在各目标平台上原生构建并对其进行冒烟测试。
+随后其中的 `gui` 作业对 Linux x64 和 Windows x64 发行包运行 `tools/oso_gui_check.py`：它在全新的工作区上用脚本化的
+模拟模型启动打包好的应用，在 Chromium 中操作工作台和内嵌的 3D 查看器，并上传截图和测试记录（`gui-check.json`、
+`gui-check.md`）。如只想对之前某次运行构建的发行包重新运行这项检查，请以 `gui_bundles_from_run=<run id>` 触发该工作流。
+
+```sh
+python tools/oso_bundle.py check-lock [--strict]
+python tools/oso_bundle.py lock-refresh --wheels --kit-wheel <os-optics-kit wheel> --write   # 修改约束之后
+python tools/oso_bundle.py build --target linux-x64 [--dev] [--catalog-file FILE | --no-catalog]
+python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
+```
