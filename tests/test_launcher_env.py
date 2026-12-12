@@ -254,6 +254,21 @@ def test_launch_cmd_merges_no_proxy_and_drops_pythonhome(tmp_path, awkward):
     assert Path(shown["OSO_ROOT"]) == root
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_launch_cmd_runs_with_nothing_set_from_an_awkward_path(tmp_path):
+    """No OSO_LAN_MODEL_HOSTS and no NO_PROXY (the win-x64 smoke's integrity and launch starts of run 48900340487
+    failed with "which was unexpected at this time."), started as the smoke starts it, with a quoted argument."""
+    root = fake_root(tmp_path.joinpath(*AWKWARD))
+    shutil.copy2(LAUNCHER_DIR / "launch.cmd", root / "launch.cmd")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("NO_PROXY", "OSO_LAN_MODEL_HOSTS", "OSO_DATA_DIR")}
+    env["OSO_LAUNCH_DRY_RUN"] = "1"
+    command = f'cmd /d /u /s /c ""{root / "launch.cmd"}" --workspace "{tmp_path / "a workspace (2)"}""'
+    out = subprocess.run(command, env=env, capture_output=True, check=True)
+    shown = dry_run_output(out.stdout.decode("utf-16-le"))
+    assert shown["NO_PROXY"] == "127.0.0.1,localhost,10.9.8.7,gpu-node"
+    assert Path(shown["OSO_ROOT"]) == root
+
+
 def test_launch_cmd_expands_no_path_inside_a_parenthesised_block():
     """A folder named like "OSO-0.1.0-win-x64 (1)" must not close a ( ... ) block: no %VAR% inside one."""
     depth, offending = 0, []

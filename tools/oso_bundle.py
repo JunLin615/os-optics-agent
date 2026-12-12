@@ -857,7 +857,11 @@ exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"
 WINDOWS_WRAPPER = """@echo off
 rem OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
 rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings) unless they are set.
-setlocal
+rem The folder may be named like "OS Optics (1)": every path is quoted, and none is expanded inside a ( ... ) block.
+rem Delayed expansion stays off whatever the registry says, so a "!" in a path or an argument is kept.
+rem A program that runs this file through cmd with a quoted path and quoted arguments uses cmd /d /s /c and quotes
+rem the whole command once more: plain cmd /c strips the first and the last quote of the line.
+setlocal EnableExtensions DisableDelayedExpansion
 set "PYTHONHOME="
 set "PYTHONPATH="
 set "OSO_BIN_ROOT=%~dp0.."

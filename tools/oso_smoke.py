@@ -25,6 +25,9 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
                  instances; the tree API answers; a stop signal retracts the descriptor
   tool-roundtrip the headless profile, with a loopback stub model, calls a tool and returns its result to the model
 
+Windows: the .cmd launcher and bin wrappers run as ``cmd.exe /d /s /c ""<file>" <args>"``. Plain ``cmd /c`` strips
+the first and the last quote of the line, which splits a quoted path with spaces and parentheses.
+
 Standard library only. Exit status 0 when nothing failed.
 """
 from __future__ import annotations
@@ -56,6 +59,26 @@ from pathlib import Path
 
 RELOCATED_NAME = "OS Optics 光学 smoke (1)"
 WINDOWS = sys.platform == "win32"
+
+
+def windows_command_line(argv: list, comspec: str = "cmd.exe") -> str:
+    """The CreateProcess command line that runs a .cmd/.bat file with arguments through cmd.exe, as a user's console
+    would: ``"<comspec>" /d /s /c ""<file>" <args>"``. With /s, cmd strips exactly the outer pair of quotes and runs
+    the rest as typed, so a quoted path with spaces, parentheses or CJK and quoted arguments stay intact (plain
+    ``cmd /c "<file>" "<arg>"`` strips the first and the last quote of the line instead, splitting the path).
+
+    The file is always quoted; an argument is quoted when it is empty or holds whitespace or a character cmd treats
+    specially, with the C runtime's rules for backslashes before the closing quote (the batch file passes ``%*`` on to
+    python.exe). Double quotes, percent signs and line breaks cannot pass through cmd unchanged and are refused."""
+    special = set(' \t&|<>^(),;=!')
+    parts = []
+    for index, arg in enumerate(map(str, argv)):
+        if any(c in arg for c in '"%\r\n'):
+            raise ValueError(f"cannot pass {arg!r} through cmd.exe unchanged")
+        if index == 0 or not arg or any(c in special for c in arg):
+            arg = '"' + re.sub(r'(\\+)$', r'\1\1', arg) + '"'
+        parts.append(arg)
+    return f'"{comspec}" /d /s /c "{" ".join(parts)}"'
 
 
 class Smoke:
@@ -98,16 +121,22 @@ class Smoke:
         argv = [str(a) for a in argv]
         if offline and self.netns:
             argv = self.netns + argv
-        return subprocess.run(argv, env=env or self.env(), cwd=str(cwd or self.scratch), capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        return subprocess.run(self.command(argv), env=env or self.env(), cwd=str(cwd or self.scratch),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                               stdin=subprocess.DEVNULL)
 
+    @staticmethod
+    def command(argv: list[str]) -> list[str] | str:
+        """Windows: a .cmd or .bat file runs through cmd.exe /d /s /c (windows_command_line)."""
+        if WINDOWS and argv and argv[0].lower().endswith((".cmd", ".bat")):
+            return windows_command_line(argv, os.environ.get("ComSpec") or "cmd.exe")
+        return argv
+
     def bin(self, name: str) -> list[str]:
-        path = self.root / "bin" / (f"{name}.cmd" if WINDOWS else name)
-        return ["cmd", "/d", "/c", str(path)] if WINDOWS else [str(path)]
+        return [str(self.root / "bin" / (f"{name}.cmd" if WINDOWS else name))]
 
     def launch(self, *args: str) -> list[str]:
-        return ["cmd", "/d", "/c", str(self.launcher), *args] if WINDOWS else [str(self.launcher), *args]
+        return [str(self.launcher), *map(str, args)]
 
     def _netns_prefix(self) -> list[str] | None:
         """A command prefix that runs a program with no network but loopback (a Linux user and network namespace,
@@ -403,7 +432,7 @@ class Smoke:
         with contextlib.suppress(FileNotFoundError):
             lock_file.unlink()  # left by nothing but a crashed earlier start
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
-        proc = subprocess.Popen([str(a) for a in self.launch("--workspace", str(workspace), "--no-browser")],
+        proc = subprocess.Popen(self.command(self.launch("--workspace", str(workspace), "--no-browser")),
                                 env=self.env(), cwd=str(self.scratch), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=flags)

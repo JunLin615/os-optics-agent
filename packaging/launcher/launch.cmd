@@ -26,7 +26,12 @@ if not defined OSO_DATA set "OSO_DATA=%OSO_ROOT%\data"
 if not exist "%OSO_DATA%\oso\lan-model-hosts.txt" goto :oso_hosts_done
 for /f "usebackq eol=# tokens=1 delims=, " %%H in ("%OSO_DATA%\oso\lan-model-hosts.txt") do call :oso_np_add %%H
 :oso_hosts_done
-if defined OSO_LAN_MODEL_HOSTS for %%H in ("%OSO_LAN_MODEL_HOSTS:,=" "%") do call :oso_np_add %%~H
+rem cmd expands the comma substitution below as it reads the line, before an "if defined" on that line is tested,
+rem and that of an undefined variable leaves stray quotes behind (an open "for ... in (" that swallows the
+rem next lines): the substitution sits on a line that runs only when the variable is set.
+if not defined OSO_LAN_MODEL_HOSTS goto :oso_lan_done
+for %%H in ("%OSO_LAN_MODEL_HOSTS:,=" "%") do call :oso_np_add %%~H
+:oso_lan_done
 set "NO_PROXY=%OSO_NP%"
 
 rem No folder path or NO_PROXY value is expanded inside a parenthesised block below: a folder such as
