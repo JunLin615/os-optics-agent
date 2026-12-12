@@ -276,7 +276,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (inputs.gui_bundles_from_run || needs.build.result == 'success' || needs.build.result == 'failure') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read   # the bundles of an earlier run (gui_bundles_from_run)
@@ -286,8 +286,10 @@ jobs:
         include:
           - target: linux-x64
             runner: ubuntu-22.04
+            time_scale: "1"
           - target: win-x64
             runner: windows-latest
+            time_scale: "2.5"   # software WebGL on the hosted Windows runner
     defaults:
       run:
         shell: bash
@@ -323,6 +325,8 @@ jobs:
           python -m pip install playwright==1.66.0
           python -m playwright install --with-deps chromium
       - name: Packaged-GUI check
+        env:
+          OSO_GUI_TIME_SCALE: ${{ matrix.time_scale }}
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             # a folder whose parents pass the Viewer's private-endpoint rule (see the smoke job)

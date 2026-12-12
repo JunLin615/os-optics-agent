@@ -72,6 +72,9 @@ MOCK_KEY = "mock-not-a-secret"
 WELCOME_NOTICE_VERSION = "2026-09-28.1"
 FALLBACK_CASE = "expansion-focus"  # catalog-free, also a Keplerian beam expander
 DEFAULT_TIMEOUT_S = 30.0
+#: Every wait is multiplied by this (OSO_GUI_TIME_SCALE; the hosted Windows runner renders WebGL in software and
+#: needs about twice as long). A wait still ends as soon as its condition holds.
+TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 
 #: The runtime's own labels of the controls the check uses, per active language (DSH 0.2.2-rc.5 dictionaries:
 #: dsh-client-ui-settings-general, dsh-client-ui-theme, dsh-client-locale, dsh-client-ui-conversation,
@@ -95,6 +98,7 @@ class CheckFailed(Exception):
 def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: float = 0.25):
     """Poll ``fn`` until it returns a truthy value; CheckFailed naming ``what`` and the last value otherwise. A wait
     for a condition, never a sleep standing in for an assertion."""
+    timeout *= TIME_SCALE
     deadline = time.monotonic() + timeout
     last, error = None, None
     while True:
@@ -112,7 +116,8 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
 
 
 def redact(text: str) -> str:
-    return re.sub(r"([?&#]token=)[^\s&\"']+", r"\1<redacted>", str(text))
+    text = re.sub(r"([?&#]token=)[^\s&\"']+", r"\1<redacted>", str(text))
+    return re.sub(r"(dsh-auth-)[^\s;\"']+", r"\1<redacted>", text)
 
 
 # ------------------------------------------------------------------------------------------------------- record
@@ -455,7 +460,7 @@ class Workbench:
     def viewer_frame(self):
         """The Viewer document inside the visible boundary iframe (the Viewer is its only child frame)."""
         def find():
-            handle = self.page.locator("[data-os-optics-viewer-frame]").first.element_handle(timeout=2000)
+            handle = self.page.locator("[data-os-optics-viewer-frame]").first.element_handle(timeout=2000 * TIME_SCALE)
             boundary = handle.content_frame() if handle else None
             frames = boundary.child_frames if boundary else []
             return frames[0] if frames and frames[0].url.startswith("http") else None
@@ -522,7 +527,7 @@ class Workbench:
         wait_until(lambda: any(trigger.nth(i).is_visible() for i in range(trigger.count())),
                    f"the Settings button ({self.L('settings')})", 20)
         next(trigger.nth(i) for i in range(trigger.count()) if trigger.nth(i).is_visible()).click()
-        dialog.first.wait_for(state="visible", timeout=15_000)
+        dialog.first.wait_for(state="visible", timeout=15_000 * TIME_SCALE)
         general = dialog.first.get_by_role("button", name=self.L("general"))
         if general.count():
             general.first.click()
@@ -659,7 +664,7 @@ def build_meta(app: App, archive: Path | None) -> dict:
             "components": {k: (v.get("version") if isinstance(v, dict) else v) for k, v in components.items()},
             "host": {"platform": sys.platform, "machine": platform.machine(), "release": platform.release(),
                      "python": platform.python_version()},
-            "ci": ci, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            "ci": ci, "time_scale": TIME_SCALE, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
 def _sha256(path: Path) -> str:
@@ -767,7 +772,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def new_context(browser, **extra):
-    return browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
+    ctx = browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
+    ctx.set_default_timeout(30_000 * TIME_SCALE)
+    return ctx
 
 
 def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes: list) -> None:
@@ -824,9 +831,14 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     viewer_roots: set[str] = set()  # the Viewer root URLs the workaround W1 applies to
 
     def strip_corp(route) -> None:
-        response = route.fetch()
-        headers = {k: v for k, v in response.headers.items() if k.lower() != "cross-origin-resource-policy"}
-        route.fulfill(response=response, headers=headers)
+        # never raises: Playwright prints a handler's exception with the request's headers (cookies) to the log
+        try:
+            response = route.fetch()
+            headers = {k: v for k, v in response.headers.items() if k.lower() != "cross-origin-resource-policy"}
+            route.fulfill(response=response, headers=headers)
+        except Exception:  # noqa: BLE001 - a Viewer that is gone (restart): the request fails as it would
+            with contextlib.suppress(Exception):
+                route.abort("connectionrefused")
 
     def ctx_new(**extra):
         ctx = new_context(browser, **extra)
@@ -869,7 +881,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _step_3a(s):
         s.page = page
         page.goto(state["ready"]["url"])
-        page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000)
+        page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000 * TIME_SCALE)
         bound = None
         with contextlib.suppress(CheckFailed):
             bound = wait_until(lambda: wb.session_id().startswith("session-") and wb.session_id(),
