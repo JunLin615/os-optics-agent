@@ -171,7 +171,8 @@ See `tools/oso_bundle.py` (every input is pinned in `versions.lock.json`; the bu
 Its `gui` job then runs `tools/oso_gui_check.py` on the Linux x64 and Windows x64 bundles: it launches the
 packaged app on a fresh workspace with a scripted mock model, drives the workbench and the embedded Viewer in
 Chromium, and uploads screenshots and a test record (`gui-check.json`, `gui-check.md`). To rerun only that check
-on bundles an earlier run built, dispatch the workflow with `gui_bundles_from_run=<run id>`.
+on bundles an earlier run built (a change to the check only), dispatch the workflow with
+`gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]

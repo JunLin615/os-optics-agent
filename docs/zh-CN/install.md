@@ -164,7 +164,8 @@ launch.sh --headless [runtime arguments]
 `.github/workflows/distribution.yml` 在各目标平台上原生构建并对其进行冒烟测试。
 随后其中的 `gui` 作业对 Linux x64 和 Windows x64 发行包运行 `tools/oso_gui_check.py`：它在全新的工作区上用脚本化的
 模拟模型启动打包好的应用，在 Chromium 中操作工作台和内嵌的 3D 查看器，并上传截图和测试记录（`gui-check.json`、
-`gui-check.md`）。如只想对之前某次运行构建的发行包重新运行这项检查，请以 `gui_bundles_from_run=<run id>` 触发该工作流。
+`gui-check.md`）。如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
+`gui_bundles_from_run=<run id>` 触发该工作流；重新固定版本后，普通的触发会重新构建发行包并对其运行这项检查。
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]

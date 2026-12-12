@@ -11,9 +11,10 @@
 #
 # After the builds, the packaged-GUI check (tools/oso_gui_check.py) starts the linux-x64 and win-x64 bundles with their
 # real workbench and pinned Viewer, drives them with Playwright's Chromium against a scripted loopback model and uploads
-# its screenshots and test record (gui-<target>). To rerun only that check, for example after a repin or a change to
-# the check, dispatch with gui_bundles_from_run set to an earlier run of this workflow whose bundles are still kept:
-# the lock check, the builds and the smoke tests are then skipped.
+# its screenshots and test record (gui-<target>). After a repin, an ordinary dispatch (a dev build) rebuilds the bundles
+# and runs the check on them. To rerun only the check, after a change to the check itself, dispatch with
+# gui_bundles_from_run set to an earlier run of this workflow whose bundles are still kept: the lock check, the builds
+# and the smoke tests are then skipped.
 name: distribution
 
 on:
@@ -29,10 +30,10 @@ on:
         description: "Only the packaged-GUI check, on the bundles of this earlier distribution run (its run id)"
         type: string
         default: ""
-      gui_log_screenshots:
-        description: "Packaged-GUI check: also print its screenshots as base64 in the job log"
+      gui_log_thumbnails:
+        description: "Packaged-GUI check: also print small JPEG review thumbnails of its screenshots in the job log"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -326,7 +327,7 @@ jobs:
       - name: Playwright and Chromium
         run: |
           # bump together with the harness's @playwright/test pin (os-optics-harness packages/dsh-plugin-os-optics)
-          python -m pip install playwright==1.66.0
+          python -m pip install playwright==1.66.0 pillow==12.0.0   # pillow: the log's review thumbnails only
           python -m playwright install --with-deps chromium
       - name: Packaged-GUI check
         env:
@@ -343,7 +344,7 @@ jobs:
           test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
           python tools/oso_gui_check.py --archive "$archive" --work "$work" --out gui-evidence \
             --budget-minutes "${{ matrix.budget }}" \
-            ${{ inputs.gui_log_screenshots && '--log-screenshots' || '' }}
+            ${{ (github.event_name != 'workflow_dispatch' || inputs.gui_log_thumbnails) && '--log-thumbnails' || '' }}
       - name: GUI check record
         if: always()
         run: |

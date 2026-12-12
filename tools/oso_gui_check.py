@@ -1,7 +1,7 @@
 """Packaged-GUI acceptance check: the real built bundle, its real workbench and its real pinned Viewer, in Chromium.
 
     python tools/oso_gui_check.py (--archive OSO-...tar.gz|zip | --bundle DIR) --out DIR [--work DIR]
-                                  [--case beam-expander] [--log-screenshots] [--headed]
+                                  [--case beam-expander] [--log-thumbnails] [--headed]
 
 Needs Playwright for Python and its Chromium (``pip install playwright==1.66.0`` and ``python -m playwright install
 --with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
@@ -257,14 +257,31 @@ class _Step:
         page.screenshot(path=str(path), full_page=full_page)
         self.entry["screenshots"].append(file)
         if self.record.log_screenshots:
-            data = path.read_bytes()
-            print(f"[gui] screenshot {file} sha256 {hashlib.sha256(data).hexdigest()} bytes {len(data)}", flush=True)
-            encoded = base64.b64encode(data).decode("ascii")
-            print(f"===BEGIN {file}===", flush=True)
-            for i in range(0, len(encoded), 76):
-                print(encoded[i:i + 76])
-            print(f"===END {file}===", flush=True)
+            log_thumbnail(path)
         return file
+
+
+def log_thumbnail(path: Path, width: int = 1000, quality: int = 50) -> None:
+    """Print a review thumbnail of a screenshot in the log: a downscaled JPEG (at most ``width`` px wide), base64 on
+    one line between ``THUMB-BEGIN <name>`` and ``THUMB-END``, for a reviewer who can read the job's log but not its
+    artifact. The full-size PNG stays in the artifact only."""
+    data = path.read_bytes()
+    print(f"[gui] screenshot {path.name} sha256 {hashlib.sha256(data).hexdigest()} bytes {len(data)}", flush=True)
+    try:
+        import io  # noqa: PLC0415
+        from PIL import Image  # noqa: PLC0415 - optional, only for the review thumbnails
+    except ImportError:
+        print(f"[gui] review thumbnail of {path.name} skipped: Pillow is not installed", flush=True)
+        return
+    with Image.open(path) as image:
+        image = image.convert("RGB")
+        if image.width > width:
+            image = image.resize((width, round(image.height * width / image.width)), Image.LANCZOS)
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=quality, optimize=True)
+    print(f"THUMB-BEGIN {path.stem}.jpg (review thumbnail, {image.width}x{image.height}, JPEG q{quality})")
+    print(base64.b64encode(buffer.getvalue()).decode("ascii"))
+    print("THUMB-END", flush=True)
 
 
 # ------------------------------------------------------------------------------------------------------- the app
@@ -786,8 +803,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work", type=Path, help="where to unpack (default: a new temporary folder); on Linux and "
                         "macOS its parents must be private to this user (the Viewer's endpoint rule)")
     parser.add_argument("--case", default="beam-expander", help="the Kit case to open (default: beam-expander)")
-    parser.add_argument("--log-screenshots", action="store_true",
-                        help="also print every screenshot as base64 on stdout (for a log-only reader)")
+    parser.add_argument("--log-thumbnails", dest="log_screenshots", action="store_true",
+                        help="also print a small JPEG review thumbnail of every screenshot and the record on stdout "
+                             "(for a reader of the job log; needs Pillow)")
     parser.add_argument("--headed", action="store_true", help="show the browser (local debugging)")
     parser.add_argument("--budget-minutes", type=float, default=0,
                         help="skip the steps that would start after this many minutes (0: no budget), so a slow "
