@@ -6,7 +6,8 @@ rem
 rem   launch.cmd [--workspace DIR] [--no-browser] [--lan-only] [--check] [--print-env] [--exit-after-ready]
 rem
 rem LAN model hosts that must bypass an HTTP(S) proxy: one per line in data\oso\lan-model-hosts.txt, or
-rem OSO_LAN_MODEL_HOSTS=host1,host2. Set OSO_DATA_DIR to keep settings and sessions outside this folder.
+rem OSO_LAN_MODEL_HOSTS=host1,host2 (names and addresses only: wildcards such as * or ? are not supported).
+rem Set OSO_DATA_DIR to keep settings and sessions outside this folder.
 setlocal EnableExtensions DisableDelayedExpansion
 
 set "OSO_ROOT=%~dp0"
@@ -24,13 +25,15 @@ call :oso_np_add localhost
 set "OSO_DATA=%OSO_DATA_DIR%"
 if not defined OSO_DATA set "OSO_DATA=%OSO_ROOT%\data"
 if not exist "%OSO_DATA%\oso\lan-model-hosts.txt" goto :oso_hosts_done
-for /f "usebackq eol=# tokens=1 delims=, " %%H in ("%OSO_DATA%\oso\lan-model-hosts.txt") do call :oso_np_add %%H
+for /f "usebackq eol=# tokens=1 delims=, " %%H in ("%OSO_DATA%\oso\lan-model-hosts.txt") do call :oso_np_add "%%~H"
 :oso_hosts_done
 rem cmd expands the comma substitution below as it reads the line, before an "if defined" on that line is tested,
 rem and that of an undefined variable leaves stray quotes behind (an open "for ... in (" that swallows the
 rem next lines): the substitution sits on a line that runs only when the variable is set.
+rem Each host is passed to :oso_np_add in quotes, which it removes. A * or ? in the list would make "for" match
+rem file names instead, so wildcards are not supported.
 if not defined OSO_LAN_MODEL_HOSTS goto :oso_lan_done
-for %%H in ("%OSO_LAN_MODEL_HOSTS:,=" "%") do call :oso_np_add %%~H
+for %%H in ("%OSO_LAN_MODEL_HOSTS:,=" "%") do call :oso_np_add "%%~H"
 :oso_lan_done
 set "NO_PROXY=%OSO_NP%"
 

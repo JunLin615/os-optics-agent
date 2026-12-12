@@ -6,7 +6,12 @@ test hands to cmd.exe.
 The model follows the documented batch-file rules (cmd /?, set /?, and the community reference "How does the Windows
 Command Interpreter (CMD.EXE) parse scripts?"): %% is a literal %, %0-%9, %~dp0 and %* are the arguments, %NAME% is
 removed when NAME is undefined, and %NAME:...% of an undefined NAME loses only "%NAME:" while the scan goes on, which
-leaves the rest of the substitution, quotes included, in the line."""
+leaves the rest of the substitution, quotes included, in the line.
+
+The model covers that first phase only, with the script started without arguments (an empty %*; a subroutine's %1 is
+one plain host). It does not model the second percent expansion that CALL makes of its line (doubled carets and the
+like), FOR's handling of wildcards in its list, or delayed expansion (the scripts keep it off); the subroutine calls
+pass their argument in quotes so that CALL's second pass sees it quoted."""
 from __future__ import annotations
 
 import ntpath
@@ -246,11 +251,29 @@ def test_the_smoke_runs_batch_files_through_cmd_s():
     line = oso_smoke.windows_command_line(
         [AWKWARD_ROOT + "\\bin\\os-optics-kit.cmd", "cases", "copy", "ideal-lens-focus", "--dest",
          "C:\\Users\\RUNNER~1\\Temp\\kit case\\", ""], "C:\\Windows\\system32\\cmd.exe")
-    assert line == ('"C:\\Windows\\system32\\cmd.exe" /d /s /c ""' + AWKWARD_ROOT + '\\bin\\os-optics-kit.cmd" '
+    assert line == ('"C:\\Windows\\system32\\cmd.exe" /d /v:off /s /c ""' + AWKWARD_ROOT + '\\bin\\os-optics-kit.cmd" '
                     'cases copy ideal-lens-focus --dest "C:\\Users\\RUNNER~1\\Temp\\kit case\\\\" """')
     # what cmd runs after /s strips the outer quotes: every special character of the path stays quoted
-    inner = line.split(" /d /s /c ", 1)[1][1:-1]
+    inner = line.split(" /d /v:off /s /c ", 1)[1][1:-1]
     assert unquoted_specials(inner) == "" and inner.count('"') % 2 == 0
+
+
+def test_the_smoke_keeps_delayed_expansion_off_for_an_exclamation_mark():
+    """A registry DelayedExpansion=1 would expand !NAME! on the command line even inside quotes; /v:off (before /s /c,
+    as cmd /? orders the switches) turns it off for this cmd.exe."""
+    line = oso_smoke.windows_command_line(["C:\\OSO!x!\\launch.cmd", "a!b"], "cmd.exe")
+    assert line == '"cmd.exe" /d /v:off /s /c ""C:\\OSO!x!\\launch.cmd" "a!b""'
+    switches = line.split('"cmd.exe" ', 1)[1].split(' "', 1)[0].split()
+    assert switches == ["/d", "/v:off", "/s", "/c"]
+
+
+def test_launch_cmd_passes_every_lan_host_to_the_subroutine_quoted():
+    lines = [line.strip() for line in LAUNCH_CMD.read_text(encoding="utf-8").splitlines()]
+    calls = [line for line in lines if line.lower().startswith("for ") and "call :oso_np_add" in line]
+    assert len(calls) == 2 and all(line.endswith('call :oso_np_add "%%~H"') for line in calls)
+    (sub,) = [i for i, line in enumerate(lines) if line.lower() == ":oso_np_add"]
+    assert '"%~1"' in lines[sub + 1]  # the subroutine removes the quotes
+    assert any("wildcards" in line and line.lower().startswith("rem") for line in lines)
 
 
 @pytest.mark.parametrize("arg", ['say "hi"', "50%", "two\nlines"])
@@ -262,7 +285,7 @@ def test_the_smoke_refuses_arguments_cmd_would_change(arg):
 def test_the_smoke_uses_cmd_s_for_batch_files_only(monkeypatch):
     monkeypatch.setattr(oso_smoke, "WINDOWS", True)
     assert oso_smoke.Smoke.command(["C:\\OSO (1)\\launch.cmd", "--check"]).startswith('"')
-    assert " /d /s /c " in oso_smoke.Smoke.command(["C:\\OSO (1)\\launch.cmd", "--check"])
+    assert " /d /v:off /s /c " in oso_smoke.Smoke.command(["C:\\OSO (1)\\launch.cmd", "--check"])
     assert oso_smoke.Smoke.command(["C:\\OSO (1)\\runtime\\python\\python.exe", "-V"]) == \
         ["C:\\OSO (1)\\runtime\\python\\python.exe", "-V"]
     monkeypatch.setattr(oso_smoke, "WINDOWS", False)

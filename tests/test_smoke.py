@@ -1,13 +1,18 @@
 """tools/oso_smoke.py's judgement of a start without the Viewer (the launcher's EMBED_ENDPOINT_UNPROTECTED fallback):
-a FAIL unless the smoke itself finds the parent folder the launcher names unsafe by the Kit's rule, and its network
-namespace modes."""
+a FAIL unless the smoke itself finds the parent folder the launcher names unsafe by the Kit's rule (always a FAIL with
+--require-viewer), and its network namespace modes (the sudo namespace never falls back to a user namespace)."""
 from __future__ import annotations
 
-import base64
+import grp
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -25,6 +30,7 @@ def bare_smoke(tmp_path: Path, mode: str | None = None, owner_view: str | None =
     smoke.scratch = tmp_path / "scratch"
     smoke.scratch.mkdir(exist_ok=True)
     smoke.netns, smoke.netns_mode, smoke.netns_owner_view, smoke.offline = None, mode, owner_view, "auto"
+    smoke.netns_error, smoke.sudo_netns, smoke.require_viewer = None, False, False
     smoke.results = []
     smoke.launcher = tmp_path / "OSO (1)" / "launch.sh"
     return smoke
@@ -77,6 +83,27 @@ def test_the_probe_agrees_with_the_kit(tmp_path, mode):
         assert found is None
     else:
         assert found and f"its ancestor {found['folder']} {found['why']}" in kit
+
+
+@POSIX
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() != 0, reason="chgrp to a shared group needs root")
+def test_the_probe_agrees_with_the_kit_on_a_group_that_is_not_private(tmp_path):
+    """A parent folder writable by its group, where that group is shared (not its owner's private group)."""
+    endpoint = pytest.importorskip("os_optics_kit.viewer.endpoint")
+    shared = next((g for g in grp.getgrall() if g.gr_gid != 0 and g.gr_name not in ("root",)), None)
+    if shared is None:
+        pytest.skip("no group other than root")
+    parent = tmp_path / "parent"
+    workspace = workspace_below(parent)
+    os.chown(parent, 0, shared.gr_gid)
+    parent.chmod(0o775)
+    folder = oso_smoke.workspace_descriptor_dir(workspace)
+    folder.mkdir(mode=0o700)
+    with pytest.raises(Exception) as kit:  # noqa: PT011 - the Kit's SnapshotError
+        endpoint._check_ancestors(folder)
+    found = bare_smoke(tmp_path).unsafe_ancestor(folder, offline=False)
+    assert found and found["folder"] == parent.as_posix() and found["why"] == "is writable by its group"
+    assert f"its ancestor {found['folder']} {found['why']}" in str(kit.value)
 
 
 def degraded(workspace: Path, folder: str | None, code="EMBED_ENDPOINT_UNPROTECTED") -> dict:
@@ -141,16 +168,164 @@ def test_the_launch_run_reports_a_degraded_start(tmp_path, monkeypatch):
     assert run["problems"] == [] and run["notes"][0].startswith("proxied: the Viewer is off as intended: /home")
 
 
-def test_the_sudo_namespace_carries_the_environment_as_an_argument(tmp_path):
+def test_require_viewer_fails_every_start_without_the_viewer(tmp_path, monkeypatch):
+    smoke = bare_smoke(tmp_path)
+    smoke.require_viewer = True
+    ready = degraded(tmp_path, "/home") | {"origin": "http://127.0.0.1:41000",
+                                           "workbench_http": {"status": 200, "title": "OS Optics"}}
+    monkeypatch.setattr(smoke, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, "OSO_READY " + json.dumps(ready) + "\n", WARNING + "\n"))
+    monkeypatch.setattr(smoke, "unsafe_ancestor", lambda folder, offline: {"folder": "/home", "why": "belongs to "
+                        "another user", "owner": 0, "euid": 1001})
+    run = smoke._launch_once(smoke.env(), offline=False, proxy=None)
+    assert run["notes"] == [] and len(run["problems"]) == 1
+    assert run["problems"][0].startswith("proxied: --require-viewer: the launcher started without the Viewer "
+                                         "(EMBED_ENDPOINT_UNPROTECTED: the Viewer is off as intended: /home")
+
+
+def sudo_smoke(tmp_path: Path) -> oso_smoke.Smoke:
     smoke = bare_smoke(tmp_path, mode="sudo")
     smoke.netns = ["sudo", "-n", "unshare", "-n", "--", sys.executable, "-I", "-c", oso_smoke.LOOPBACK_UP_AS,
-                   "1001", "1001", "1001,4"]
+                   "1001", "1001", "1001,4", "0022"]
+    return smoke
+
+
+@POSIX
+def test_the_sudo_namespace_carries_the_environment_in_a_private_file(tmp_path):
+    smoke = sudo_smoke(tmp_path)
     env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/光学 home"}
-    argv = smoke.offline_argv(["/opt/OSO (1)/launch.sh", "--check"], env)
-    assert argv[:12] == smoke.netns and argv[13:] == ["/opt/OSO (1)/launch.sh", "--check"]
-    assert json.loads(base64.b64decode(argv[12])) == env
-    # sys.argv of the helper: uid, gid, groups, environment, program...
-    assert "os.setuid(uid)" in oso_smoke.LOOPBACK_UP_AS and "os.execvpe(sys.argv[5], sys.argv[5:], env)" in \
-        oso_smoke.LOOPBACK_UP_AS
+    with smoke.offline_command(["/opt/OSO (1)/launch.sh", "--check"], env) as argv:
+        assert argv[:13] == smoke.netns and argv[14:] == ["/opt/OSO (1)/launch.sh", "--check"]
+        env_file = Path(argv[13])
+        assert env_file.parent == smoke.scratch and stat.S_IMODE(env_file.stat().st_mode) == 0o600
+        assert json.loads(env_file.read_text(encoding="utf-8")) == env
+        assert all(env["HOME"] not in a for a in argv)  # nothing of the environment on the command line
+    assert not env_file.exists()
+    # sys.argv of the helper: uid, gid, groups, umask, environment file, program...
+    for line in ("os.setuid(uid)", "os.umask(int(sys.argv[4], 8))", "os.unlink(sys.argv[5])",
+                 "os.execvpe(sys.argv[6], sys.argv[6:], env)"):
+        assert line in oso_smoke.LOOPBACK_UP_AS
     smoke.netns_mode = "userns"
-    assert smoke.offline_argv(["x"], env) == smoke.netns + ["x"]
+    with smoke.offline_command(["x"], env) as argv:
+        assert argv == smoke.netns + ["x"]
+
+
+class NotRoot:
+    """The os module as a user who is not root sees it (only for oso_smoke's own name ``os``)."""
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    @staticmethod
+    def geteuid():
+        return 1001
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux network namespaces")
+@pytest.mark.parametrize("installed, stderr", [(("unshare", "sudo"), "sudo: a password is required"),
+                                               (("unshare",), None)])
+def test_sudo_netns_never_falls_back_to_a_user_namespace(tmp_path, monkeypatch, capsys, installed, stderr):
+    smoke = bare_smoke(tmp_path)
+    smoke.sudo_netns = True
+    tried = []
+
+    def fake_group_run(argv, **kwargs):
+        tried.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+    def fake_run(argv, **kwargs):
+        tried.append(argv)
+        return subprocess.CompletedProcess(argv, 0, '{"ok": true, "uid": 1001, "root_owner": 65534}\n', "")
+
+    monkeypatch.setattr(oso_smoke, "os", NotRoot())
+    monkeypatch.setattr(oso_smoke, "shutil", types.SimpleNamespace(
+        which=lambda name: f"/usr/bin/{name}" if name in installed else None))
+    monkeypatch.setattr(oso_smoke, "run_process_group", fake_group_run)
+    monkeypatch.setattr(oso_smoke.subprocess, "run", fake_run)  # a user namespace probe would succeed
+    assert smoke._netns_prefix() is None
+    assert smoke.netns is None and smoke.netns_mode is None
+    assert all(argv[0] == "sudo" for argv in tried) and len(tried) == (1 if stderr else 0)
+    assert "no fallback to a user namespace" in smoke.netns_error
+    assert (stderr or "sudo is not installed") in smoke.netns_error
+    assert smoke.netns_error in capsys.readouterr().out
+    smoke.check_launch()
+    assert smoke.results[-1]["check"] == "launch" and smoke.results[-1]["status"] == "FAIL"
+    assert smoke.results[-1]["detail"] == smoke.netns_error
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux network namespaces")
+def test_without_sudo_netns_a_user_may_use_a_user_namespace(tmp_path, monkeypatch):
+    smoke = bare_smoke(tmp_path)
+    monkeypatch.setattr(oso_smoke, "os", NotRoot())
+    monkeypatch.setattr(oso_smoke, "shutil", types.SimpleNamespace(which=lambda name: f"/usr/bin/{name}"))
+    monkeypatch.setattr(oso_smoke.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(
+        argv, 0, '{"ok": true, "uid": 0, "root_owner": 65534}\n', ""))
+    assert smoke._netns_prefix()[:2] == ["unshare", "-rn"]
+    assert smoke.netns_mode == "userns" and smoke.netns_owner_view == "remapped" and smoke.netns_error is None
+
+
+def _alive(pid: int) -> bool:
+    """A running process (a zombie no reaper has collected counts as gone)."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, IndexError):
+        return False
+    return state not in ("Z", "X")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+def test_a_timeout_stops_the_whole_process_group(tmp_path):
+    """sudo forks its program: the timeout must reach the program too, even one that ignores SIGTERM."""
+    child = ("import signal, sys, subprocess, time\n"
+             "g = subprocess.Popen([sys.executable, '-c', 'import signal, time; "
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])\n"
+             "print(g.pid, flush=True)\n"
+             "time.sleep(120)\n")
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        oso_smoke.run_process_group([sys.executable, "-c", child], env=None, cwd=str(tmp_path), timeout=2)
+    grandchild = int(caught.value.output.split()[0])
+    assert time.monotonic() - started < 30
+    deadline = time.monotonic() + 5
+    while _alive(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(grandchild)
+    done = oso_smoke.run_process_group([sys.executable, "-c", "print('ok')"], env=None, cwd=str(tmp_path), timeout=30)
+    assert done.returncode == 0 and done.stdout == "ok\n"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or os.geteuid() != 0 or not shutil.which("unshare"),
+                    reason="a network namespace made as root (unshare -n)")
+def test_loopback_up_as_runs_the_program_as_the_user_with_its_umask_and_environment(tmp_path):
+    """LOOPBACK_UP_AS for real, under unshare -n as root: loopback up, no other network, then uid/gid/groups 65534,
+    the umask passed, exactly the environment from the file, and the file deleted before the program starts."""
+    probe = ("import json, os, socket, sys\n"
+             "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen()\n"
+             "socket.create_connection(s.getsockname(), timeout=5).close()\n"
+             "try:\n"
+             "    socket.create_connection(('192.0.2.1', 9), timeout=3); outside = 'reached'\n"
+             "except OSError as exc:\n"
+             "    outside = type(exc).__name__\n"
+             "m = os.umask(0); os.umask(m)\n"
+             "print(json.dumps({'uid': os.getuid(), 'euid': os.geteuid(), 'gid': os.getgid(), "
+             "'groups': os.getgroups(), 'umask': m, 'env': dict(os.environ), 'outside': outside, "
+             "'env_file_left': os.path.exists(sys.argv[1])}))\n")
+    env = {"PATH": "/usr/bin:/bin", "OSO_SMOKE_X": "光学 (1)"}
+    with tempfile.TemporaryDirectory(prefix="oso-netns-test-", dir="/tmp") as private:
+        os.chown(private, 65534, 65534)  # the user reads and deletes the environment file here
+        os.chmod(private, 0o700)
+        smoke = bare_smoke(tmp_path, mode="sudo")
+        smoke.scratch = Path(private)
+        smoke.netns = ["unshare", "-n", "--", sys.executable, "-I", "-c", oso_smoke.LOOPBACK_UP_AS,
+                       "65534", "65534", "65534", "0027"]
+        with smoke.offline_command(["/usr/bin/env", "python3", "-I", "-c", probe], env) as argv:
+            env_file = argv[len(smoke.netns)]
+            os.chown(env_file, 65534, 65534)  # made by root here; by the user itself in CI
+            argv.append(env_file)
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            assert out.returncode == 0, out.stderr
+            doc = json.loads(out.stdout)
+    assert (doc["uid"], doc["euid"], doc["gid"], doc["groups"]) == (65534, 65534, 65534, [65534])
+    doc["env"].pop("LC_CTYPE", None)  # Python's own C locale coercion (PEP 538)
+    assert doc["umask"] == 0o027 and doc["env"] == env and not doc["env_file_left"]
+    assert doc["outside"] != "reached"

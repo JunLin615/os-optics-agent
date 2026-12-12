@@ -165,12 +165,15 @@ jobs:
             target: darwin-x64
             runner: macos-15-intel
           # The launch and tool checks run with the network off: in a network namespace made with sudo, then as the
-          # runner user again (--sudo-netns), so the Viewer's endpoint check sees folder ownership as it is.
+          # runner user again (--sudo-netns), so the Viewer's endpoint check sees folder ownership as it is. If sudo
+          # cannot make the namespace, the launch check fails (there is no fallback to a user namespace).
           - name: linux-x64
             target: linux-x64
             runner: ubuntu-22.04
             offline: require
-          # The glibc 2.28 floor (RHEL 8 family).
+          # The glibc 2.28 floor (RHEL 8 family). The job runs as root in the container (--sudo-netns has no effect;
+          # the namespace is "unshare -n" where the container allows it, else the checks run online) and gets the
+          # same fresh /tmp work folder as linux-x64, so --require-viewer holds here too.
           - name: linux-x64 (glibc 2.28)
             target: linux-x64
             runner: ubuntu-latest
@@ -207,8 +210,11 @@ jobs:
             # The Viewer keeps its private endpoint in the workspace and refuses (EMBED_ENDPOINT_UNPROTECTED) a folder
             # with a parent that another user owns or may write to: RUNNER_TEMP is below /home/runner/work (/__w in
             # a container, owned by the runner's uid while the job runs as root). A fresh folder under /tmp (root,
-            # sticky) passes, so the launch check exercises the embedded Viewer.
+            # sticky) passes, so the launch check exercises the embedded Viewer. This holds in the glibc 2.28
+            # container too (runner.os is Linux there): the bundle and the smoke's own scratch folders (TMPDIR)
+            # are all under the fresh /tmp folder, never under /__w.
             work=$(mktemp -d /tmp/oso-smoke-work.XXXXXX)
+            export TMPDIR="$work"
             sudo_netns=--sudo-netns
             echo "work folder $work and its parents:"
             d="$work"; while :; do ls -ld "$d"; [ "$d" = / ] && break; d=$(dirname "$d"); done
@@ -220,8 +226,10 @@ jobs:
           # (an unmatched glob makes ls exit 2, which pipefail turns into a silent step failure)
           archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
           test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
+          # CI runs in folders only the job's user owns: a start without the embedded Viewer is a failure here
+          # (--require-viewer), never the NOTE/SKIP a manual run in a shared folder gets.
           python tools/oso_smoke.py --archive "$archive" --work "$work" --offline "${{ matrix.offline || 'auto' }}" \
-            $sudo_netns --report "smoke-${{ matrix.target }}.json"
+            $sudo_netns --require-viewer --report "smoke-${{ matrix.target }}.json"
       - name: Smoke report
         if: always()
         run: |

@@ -667,11 +667,31 @@ def viewer_off(exc: LaunchError) -> dict:
             "message": message}
 
 
-def viewer_off_warning(info: dict) -> str:
-    return (f"{PRODUCT}: the 3D viewer is off for this session because {info['reason']}, so {PRODUCT} cannot keep "
-            f"the viewer's connection details private. Everything else works. To turn the viewer on, move the "
-            f"{PRODUCT} folder (and your workspace, if it is elsewhere) into a folder only you own, such as your home "
-            f"folder, and start {PRODUCT} again. [{info['disabled']}]")
+def holds_bundle(folder: str | None, bundle: "Bundle | None") -> bool:
+    """Whether ``folder`` is the bundle's root or data folder or one of their parent folders (as given or resolved):
+    then other users can change OS Optics itself, not only the Viewer's folder."""
+    if not folder or bundle is None:
+        return False
+    named = {os.path.normcase(os.path.normpath(p)) for p in (os.path.abspath(folder), os.path.realpath(folder))}
+    for place in (bundle.root, bundle.data):
+        for form in (os.path.abspath(place), os.path.realpath(place)):
+            path = Path(form)
+            if any(os.path.normcase(os.path.normpath(p)) in named for p in (path, *path.parents)):
+                return True
+    return False
+
+
+def viewer_off_warning(info: dict, bundle: "Bundle | None" = None) -> str:
+    """The one-line warning of a start without the Viewer. When the unsafe folder holds the OS Optics folder itself
+    (holds_bundle), it does not say that everything else works: other users could change OS Optics' own files."""
+    start = (f"{PRODUCT}: the 3D viewer is off for this session because {info['reason']}, so {PRODUCT} cannot keep "
+             f"the viewer's connection details private.")
+    move = (f"move the {PRODUCT} folder (and your workspace, if it is elsewhere) into a folder only you own, such as "
+            f"your home folder, and start {PRODUCT} again. [{info['disabled']}]")
+    if holds_bundle(info.get("folder"), bundle):
+        return (f"{start} Other users can also change the {PRODUCT} folder itself ({bundle.root}), and with it the "
+                f"programs {PRODUCT} runs: that matters more than the 3D viewer. To be safe, {move}")
+    return f"{start} Everything else works. To turn the viewer on, {move}"
 
 
 def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
@@ -686,7 +706,7 @@ def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env
             raise
         info = viewer_off(exc)
         if warned is None or info["reason"] not in warned:
-            print(viewer_off_warning(info), file=sys.stderr, flush=True)
+            print(viewer_off_warning(info, bundle), file=sys.stderr, flush=True)
         if warned is not None:
             warned.add(info["reason"])
         return None, info

@@ -702,6 +702,44 @@ def test_an_unprotected_endpoint_folder_starts_without_the_viewer(children, tmp_
     warning = capsys.readouterr().err
     assert warning.count("\n") == 1 and "3D viewer is off" in warning and "/home belongs to another user" in warning
     assert "folder only you own, such as your home folder" in warning
+    assert "Everything else works" in warning and "folder itself" not in warning
+
+
+def test_the_warning_says_when_other_users_can_change_os_optics_itself(tmp_path):
+    """A parent folder of the bundle (or of its data folder) that others may change is worse than a Viewer that is
+    off: the warning must not say that everything else works."""
+    root = tmp_path / "shared" / "OSO (1)"
+    data = tmp_path / "elsewhere" / "data"
+    bundle = oso_launcher.Bundle(root, data)
+
+    def warning(folder):
+        return oso_launcher.viewer_off_warning({"disabled": "EMBED_ENDPOINT_UNPROTECTED", "folder": folder,
+                                                "reason": f"the parent folder {folder} can be changed by other users"},
+                                               bundle)
+
+    for folder in (root, root.parent, tmp_path, Path("/"), data, data.parent):
+        text = warning(folder.as_posix())
+        assert "Everything else works" not in text, folder
+        assert f"Other users can also change the OS Optics folder itself ({root})" in text
+        assert "matters more than the 3D viewer" in text and "folder only you own" in text
+        assert text.startswith("OS Optics: the 3D viewer is off") and text.endswith("[EMBED_ENDPOINT_UNPROTECTED]")
+    for folder in (tmp_path / "workspaces", root / "workspace", None):
+        text = warning(folder.as_posix() if folder else None)
+        assert "Everything else works. To turn the viewer on, move the OS Optics folder" in text, folder
+        assert "folder itself" not in text
+    assert "Everything else works" in oso_launcher.viewer_off_warning(
+        {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "folder": "/", "reason": "r"})  # no bundle known
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege on Windows")
+def test_the_warning_compares_resolved_folders(tmp_path):
+    real = tmp_path / "real"
+    (real / "OSO").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    bundle = oso_launcher.Bundle(link / "OSO")
+    assert oso_launcher.holds_bundle(real.as_posix(), bundle) and oso_launcher.holds_bundle(link.as_posix(), bundle)
+    assert not oso_launcher.holds_bundle((tmp_path / "other").as_posix(), bundle)
 
 
 @pytest.mark.parametrize("why, plain", [
@@ -864,3 +902,5 @@ def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path
                                "reason": f"the parent folder {tmp_path.as_posix()} can be changed by other users",
                                "message": f"the OS Optics Viewer could not start: {message}"}
     assert out.stderr.count("3D viewer is off") == 1 and "could not start [" not in out.stderr
+    # the folder at fault holds the OS Optics folder itself
+    assert "Everything else works" not in out.stderr and "OS Optics folder itself" in out.stderr
