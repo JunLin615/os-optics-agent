@@ -95,6 +95,25 @@ class CheckFailed(Exception):
     pass
 
 
+#: The page whose event loop a wait runs (set_pump): with Playwright's sync API, route handlers and other browser
+#: events are only served while the script is inside a Playwright call, so a wait must not sleep outside one.
+_PUMP: list = []
+
+
+def set_pump(page) -> None:
+    _PUMP[:] = [page]
+
+
+def _pause(seconds: float) -> None:
+    if _PUMP:
+        try:
+            _PUMP[0].wait_for_timeout(seconds * 1000)
+            return
+        except Exception:  # noqa: BLE001 - a closed page: plain sleep
+            _PUMP.clear()
+    time.sleep(seconds)
+
+
 def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: float = 0.25):
     """Poll ``fn`` until it returns a truthy value; CheckFailed naming ``what`` and the last value otherwise. A wait
     for a condition, never a sleep standing in for an assertion."""
@@ -112,7 +131,7 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
         if time.monotonic() >= deadline:
             raise CheckFailed(f"timed out after {timeout:.0f} s waiting for {what}; last value {last!r}"
                               + (f"; last error {error}" if error else ""))
-        time.sleep(interval)
+        _pause(interval)
 
 
 def redact(text: str) -> str:
@@ -898,11 +917,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def ctx_new(**extra):
         ctx = new_context(browser, **extra)
         if record.workaround:
-            ctx.route(lambda url: url in viewer_roots, w1_route)
+            for root in viewer_roots:
+                ctx.route(root, w1_route)
         return ctx
 
     context = ctx_new()
     page = context.new_page()
+    set_pump(page)
     origin = (state.get("ready") or {}).get("origin", "")
     wb = Workbench(page, origin)
     console: list[str] = []
@@ -1003,7 +1024,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             "Cross-Origin-Resource-Policy: same-origin, so the real Viewer is never shown (viewer-embedded FAIL). "
             "To exercise everything else, the steps marked 'with W1' run with the test removing only that header "
             "from the responses to the Viewer's root URL (the probe and the frame's document); nothing else changes.")
-        context.route(lambda url: url in viewer_roots, w1_route)
+        for root in viewer_roots:
+            context.route(root, w1_route)
         page.reload()
         console.clear()
 
@@ -1286,6 +1308,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         viewer_roots.add(str((ready.get("viewer") or {}).get("url")))
         ctx = ctx_new()
         p = ctx.new_page()
+        set_pump(p)
         s.page = p
         p.goto(ready["url"])
         w = Workbench(p, ready["origin"], "zh")
