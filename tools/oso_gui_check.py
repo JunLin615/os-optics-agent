@@ -1043,10 +1043,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                    "kit": wb.diagnostics().get("Kit version")})
         s.check(vs.get("url") == (state["ready"].get("viewer") or {}).get("url"),
                 f"the workbench shows {vs.get('url')}, the launcher started {state['ready'].get('viewer')}")
-        frame = wb.viewer_frame()
-        frame.wait_for_load_state()
-        gl = frame.evaluate("() => ({live: !!window.__live, noGL: window.__live?.stage?.noGL ?? null, "
-                            "tree: window.OSOpticsTree?.state?.() ?? null})")
+        def live_page():
+            frame = wb.viewer_frame()
+            frame.wait_for_load_state()
+            got = frame.evaluate("() => ({live: !!window.__live, noGL: window.__live?.stage?.noGL ?? null, "
+                                 "tree: window.OSOpticsTree?.state?.() ?? null})")
+            return got if got.get("live") else None
+        gl = {"live": False}
+        with contextlib.suppress(CheckFailed):
+            gl = wait_until(live_page, "the Live page in the Viewer frame", 30)
         s.observe("live_page", gl)
         s.check(gl.get("live") is True, "the Viewer document is not the Live page")
         wb.submit_timed(f"Design a 2x beam expander for a 780 nm beam. [os-optics-mock-tag:{alpha}]", mock, alpha, s,
