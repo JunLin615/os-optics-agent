@@ -3,7 +3,6 @@ a FAIL unless the smoke itself finds the parent folder the launcher names unsafe
 --require-viewer), and its network namespace modes (the sudo namespace never falls back to a user namespace)."""
 from __future__ import annotations
 
-import grp
 import json
 import os
 import shutil
@@ -89,6 +88,8 @@ def test_the_probe_agrees_with_the_kit(tmp_path, mode):
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() != 0, reason="chgrp to a shared group needs root")
 def test_the_probe_agrees_with_the_kit_on_a_group_that_is_not_private(tmp_path):
     """A parent folder writable by its group, where that group is shared (not its owner's private group)."""
+    import grp  # POSIX only
+
     endpoint = pytest.importorskip("os_optics_kit.viewer.endpoint")
     shared = next((g for g in grp.getgrall() if g.gr_gid != 0 and g.gr_name not in ("root",)), None)
     if shared is None:
@@ -268,7 +269,7 @@ def _alive(pid: int) -> bool:
     """A running process (a zombie no reaper has collected counts as gone)."""
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (FileNotFoundError, IndexError):
+    except (OSError, IndexError):  # gone between open and read: ProcessLookupError
         return False
     return state not in ("Z", "X")
 
