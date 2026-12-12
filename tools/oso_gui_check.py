@@ -520,6 +520,17 @@ class Workbench:
                        f"the Viewer {viewer} and authenticated", 60)
         return self.session_id()
 
+    def submit_timed(self, text: str, mock, tag: str, step: _Step, key: str, timeout: float = 240) -> float:
+        """Submit, then wait until the scripted model receives the turn's first request; records how long the brief
+        took from Enter to the model (the composer shows its send spinner meanwhile)."""
+        before = len(mock.requests(tag=tag))
+        started = time.monotonic()
+        self.submit(text)
+        wait_until(lambda: len(mock.requests(tag=tag)) > before, f"the model to receive the {tag!r} turn", timeout)
+        seconds = round(time.monotonic() - started, 1)
+        step.observe(key, seconds)
+        return seconds
+
     def submit(self, text: str) -> None:
         self.composer().click()
         self.page.keyboard.type(text)
@@ -623,16 +634,26 @@ class Workbench:
         except Exception as exc:  # noqa: BLE001
             return f"{type(exc).__name__}: {exc}"
 
-    def open_session(self, session_id: str) -> None:
-        """Switch to a Session through its row in the sidebar (expanding collapsed workspaces first)."""
+    def open_session(self, session_id: str, workspace_id: str | None = None) -> None:
+        """Switch to a Session through its row in the sidebar, opening its workspace's row first when needed."""
         page = self.page
         row = page.locator(f'[data-row-key="session:{session_id}"]')
-        if not (row.count() and row.first.is_visible()):
-            collapsed = page.locator('[data-row-key^="workspace:"][aria-expanded="false"]')
-            for i in range(collapsed.count()):
-                with contextlib.suppress(Exception):
-                    collapsed.nth(i).click()
-        wait_until(lambda: row.count() and row.first.is_visible(), f"the row of {session_id}", 15)
+
+        def shown():
+            return row.count() and row.first.is_visible()
+        if not shown():
+            rows = ([page.locator(f'[data-row-key="workspace:{workspace_id}"]')] if workspace_id else
+                    [page.locator('[data-row-key^="workspace:"]').nth(i)
+                     for i in range(page.locator('[data-row-key^="workspace:"]').count())])
+            for wrow in rows:
+                for _ in range(2):  # a click toggles the row: at most twice
+                    if shown():
+                        break
+                    with contextlib.suppress(Exception):
+                        wrow.first.click() if workspace_id else wrow.click()
+                    with contextlib.suppress(CheckFailed):
+                        wait_until(shown, f"the row of {session_id}", 3)
+        wait_until(shown, f"the row of {session_id}", 15)
         row.first.click()
         self.show_workbench()  # a Session row can open the runtime's own Session page
         wait_until(lambda: self.session_id() == session_id, f"the workbench on {session_id}", 15)
@@ -948,6 +969,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         if not state.get("first_open_ok"):
             # what a user does next: Open folder on the launched workspace, then a new Session there
             ws, sid = wb.new_session_in(app.workspace)
+            state["workspace_a"] = ws.get("id")
             s.observe("opened_launched_workspace", ws | {"session": sid})
         state["session_a"] = wb.wait_ready(viewer=None)
         s.observe("workspace", wb.diagnostics().get("Workspace"))
@@ -985,7 +1007,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             raise CheckFailed("the Viewer is not shown (viewer-embedded) and no workaround applies")
         wb.show_workbench()
         if wb.session_id() != state.get("session_a"):
-            wb.open_session(state["session_a"])
+            wb.open_session(state["session_a"], state.get("workspace_a"))
         wb.wait_ready()
         vs = wb.viewer_state()
         state["viewer_url"] = vs.get("url")
@@ -999,7 +1021,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                             "tree: window.OSOpticsTree?.state?.() ?? null})")
         s.observe("live_page", gl)
         s.check(gl.get("live") is True, "the Viewer document is not the Live page")
-        wb.submit(f"Design a 2x beam expander for a 780 nm beam. [os-optics-mock-tag:{alpha}]")
+        wb.submit_timed(f"Design a 2x beam expander for a 780 nm beam. [os-optics-mock-tag:{alpha}]", mock, alpha, s,
+                        "enter_to_model_s")
         wait_until(lambda: f"[task {alpha}]" in wb.chat_text(), "the alpha answer in the conversation", 90)
         wait_until(lambda: wb.run_status() == "finished", "run status finished", 30)
         s.observe("run_status", wb.run_status())
@@ -1086,9 +1109,16 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         frame = wb.viewer_frame()
         frame.evaluate("() => { window.__osGuiMark = 'kept' }")
         frame_key = (wb.probe() or {}).get("frameKey")
-        wb.submit(f"Survey the expander tolerances. [oso-gui-hold] [os-optics-mock-tag:{held}]")
+        try:
+            _running_body(s, frame_key)
+        finally:
+            mock.release(held)  # never leave the Session busy for the next steps
+
+    def _running_body(s, frame_key):
+        wb.submit_timed(f"Survey the expander tolerances. [oso-gui-hold] [os-optics-mock-tag:{held}]", mock, held, s,
+                        "enter_to_model_s")
         wait_until(lambda: mock.requests(classification="final", tag=held), "the held run to reach its final request",
-                   60)
+                   90)
         wait_until(lambda: wb.run_status() == "running", "run status running", 15)
         draft = "Draft: next check the L2 spacing at 780 nm"
         wb.composer().click()
@@ -1146,7 +1176,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.observe("second_workspace", ws)
         s.observe("session_b", session_b)
         s.check(f"[task {alpha}]" not in wb.chat_text(), "the new Session shows the first Session's answer")
-        wb.submit(f"Check the second bench. [os-optics-mock-tag:{beta}]")
+        wb.submit_timed(f"Check the second bench. [os-optics-mock-tag:{beta}]", mock, beta, s, "enter_to_model_s")
         wait_until(lambda: f"[task {beta}]" in wb.chat_text(), "the beta answer", 90)
         chat_b = wb.chat_text()
         vs_b = wb.viewer_state()
@@ -1158,7 +1188,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 f"the second workspace shows the first workspace's Viewer: {vs_b}")
         s.shot("second-session")
         # back to the first Session through its row in the sidebar
-        wb.open_session(state["session_a"])
+        wb.open_session(state["session_a"], state.get("workspace_a"))
         wait_until(lambda: wb.viewer_state().get("state") == "connected"
                    and wb.viewer_state().get("authenticated") == "true", "the first Viewer again", 30)
         chat_a = wb.chat_text()
@@ -1182,8 +1212,10 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     # ---------------------------------------------------------------------------------------- 7 a recoverable error
     def _step_8(s):
         s.page = page
-        wb.submit(f"Re-check the expander. [oso-gui-fail-once] [os-optics-mock-tag:{flaky}]")
-        wait_until(lambda: mock.requests(answer="connection-dropped", tag=flaky), "the dropped connection", 60)
+        wait_until(lambda: wb.run_status() in ("ready", "finished", "failed"), "the Session idle before the brief", 120)
+        wb.submit_timed(f"Re-check the expander. [oso-gui-fail-once] [os-optics-mock-tag:{flaky}]", mock, flaky, s,
+                        "enter_to_model_s")
+        wait_until(lambda: mock.requests(answer="connection-dropped", tag=flaky), "the dropped connection", 30)
         wait_until(lambda: wb.L("turn_error") in wb.chat_text(), f"the failure text {wb.L('turn_error')!r}", 60)
         chat = wb.chat_text()
         tail = chat[chat.rfind(wb.L("turn_error")):][:400]
@@ -1256,7 +1288,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.observe("restart_landing", {"session": w.session_id(), "workspace": landed})
         s.shot("restart-landing", page=p)
         if Path(landed).name != app.workspace.name or w.session_id() != state["session_a"]:
-            w.open_session(state["session_a"])  # the first Session, through the sidebar as a user would
+            w.open_session(state["session_a"], state.get("workspace_a"))  # the first Session, through the sidebar as a user would
         w.wait_ready()
         w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
         s.shot("restart-zh-dark", page=p)
