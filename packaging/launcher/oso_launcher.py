@@ -1017,14 +1017,41 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
 #: cookie of an owner API Peer, and ``POST /api/<namespace>/<method>`` with that cookie calls one Remote.
 CONNECT_PATH = "connect"
 WORKSPACE_CREATE = "workspace/create"
-REGISTER_TIMEOUT_S = 30.0
+#: Each socket operation's limit, the whole registration's limit (the browser waits on it), and the tries for an
+#: answer that may only mean the runtime's API is not ready yet (no connection, a broken reply, 404/502/503).
+REGISTER_TIMEOUT_S = 8.0
+REGISTER_DEADLINE_S = 20.0
+REGISTER_ATTEMPTS = 3
+REGISTER_RETRY_DELAY_S = 1.5
+_NOT_READY_STATUSES = (404, 502, 503)
 
 
 class WorkspaceNotOpened(Exception):
     """The workbench did not register the launcher's workspace: a warning, never a startup error."""
 
 
-def register_workspace(url: str, workspace: Path, timeout: float = REGISTER_TIMEOUT_S) -> dict:
+class _NotReady(WorkspaceNotOpened):
+    """A failure worth another try: the runtime's API may not be serving yet."""
+
+
+def register_workspace(url: str, workspace: Path, timeout: float | None = None) -> dict:
+    """``_register_once``, tried again (``REGISTER_ATTEMPTS`` in all, ``REGISTER_RETRY_DELAY_S`` apart, within
+    ``REGISTER_DEADLINE_S``) while the failure only says the runtime's API is not ready; a refusal is final."""
+    per_operation = REGISTER_TIMEOUT_S if timeout is None else timeout
+    deadline = time.monotonic() + REGISTER_DEADLINE_S
+    attempt = 0
+    while True:
+        attempt += 1
+        left = deadline - time.monotonic()
+        try:
+            return _register_once(url, workspace, max(0.5, min(per_operation, left)))
+        except _NotReady:
+            if attempt >= REGISTER_ATTEMPTS or time.monotonic() + REGISTER_RETRY_DELAY_S >= deadline:
+                raise
+        time.sleep(REGISTER_RETRY_DELAY_S)
+
+
+def _register_once(url: str, workspace: Path, timeout: float) -> dict:
     """Register ``workspace`` as a Workspace of the running workbench, as selecting it with the workbench's Choose
     workspace does (``workspace/create``, @deepseek-ai/dsh-api-workspace-controller; idempotent: a folder already
     registered is returned unchanged, with ``created`` false).
@@ -1034,7 +1061,8 @@ def register_workspace(url: str, workspace: Path, timeout: float = REGISTER_TIME
     ``<Documents>/deepseek-harness/default-workspace`` (the system Documents folder; nothing at all where there is
     none, as on Linux). The launcher's workspace, where the Viewer runs, is registered before the browser opens, so a
     first start opens a Session in it; a later start in the same browser still returns to the Session it showed last.
-    Direct connections only: never through a proxy, and the sign-in link's token stays on 127.0.0.1."""
+    Direct connections only: never through a proxy, and the sign-in link's token stays on 127.0.0.1. Each sign-in
+    leaves the runtime one API Peer that no WebSocket ever closes (one per start; harmless, freed when it exits)."""
     import http.client  # noqa: PLC0415
     from urllib.parse import parse_qs, urlencode  # noqa: PLC0415
     parts = urlsplit(url)
@@ -1049,6 +1077,8 @@ def register_workspace(url: str, workspace: Path, timeout: float = REGISTER_TIME
         response.read()
         cookie = next((value.split(";", 1)[0].strip() for value in response.headers.get_all("Set-Cookie") or []
                        if "=" in value.split(";", 1)[0]), None)
+        if response.status in _NOT_READY_STATUSES:
+            raise _NotReady(f"the workbench's API is not ready (HTTP {response.status})")
         if response.status not in (302, 303) or cookie is None:
             raise WorkspaceNotOpened(f"the workbench refused the API sign-in (HTTP {response.status})")
         body = json.dumps({"type": "client-request", "rpcId": f"oso-launcher-{os.getpid()}-{time.monotonic_ns()}",
@@ -1058,18 +1088,23 @@ def register_workspace(url: str, workspace: Path, timeout: float = REGISTER_TIME
                            headers={"Content-Type": "application/json", "Cookie": cookie})
         response = connection.getresponse()
         text = response.read().decode("utf-8", "replace")
-    except OSError as exc:
-        raise WorkspaceNotOpened(f"the workbench did not answer: {exc}") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise _NotReady(f"the workbench did not answer: {redact_token(str(exc))}") from exc
     finally:
         connection.close()
+    if response.status in _NOT_READY_STATUSES:
+        raise _NotReady(f"the workbench's API is not ready (HTTP {response.status})")
     try:
-        result = json.loads(text).get("result") or {}
-    except (ValueError, AttributeError):
+        message = json.loads(text)
+    except ValueError:
+        message = None
+    result = message.get("result") if isinstance(message, dict) else None
+    if not isinstance(result, dict):
         result = {}
     value = result.get("value") if result.get("ok") is True else None
-    registered = (value or {}).get("workspace") if isinstance(value, dict) else None
+    registered = value.get("workspace") if isinstance(value, dict) else None
     if response.status != 200 or not isinstance(registered, dict) or not registered.get("path"):
-        error = result.get("error") or {}
+        error = result.get("error") if isinstance(result.get("error"), dict) else {}
         raise WorkspaceNotOpened(f"the workbench did not register the workspace {workspace}: HTTP "
                           f"{response.status} {error.get('code') or ''} {error.get('message') or text[:300]}".rstrip())
     return {"registered": True, "created": bool(value.get("created")), "id": registered.get("workspaceId"),

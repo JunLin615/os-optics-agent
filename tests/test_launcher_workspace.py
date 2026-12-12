@@ -39,6 +39,9 @@ class Runtime:
         self.workspaces: dict[str, dict] = {}
         self.refuse_connect = False
         self.fail_create = False
+        self.not_ready = 0          # answer 503 to this many sign-ins first
+        self.garbage = False        # answer the create call with a broken status line
+        self.reply = None           # answer the create call with this JSON instead
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -57,6 +60,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._record()
         url = urlsplit(self.path)
         query = parse_qs(url.query)
+        if url.path == "/connect" and self.runtime.not_ready > 0:
+            self.runtime.not_ready -= 1
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if url.path == "/connect" and query.get("token") == [TOKEN] and not self.runtime.refuse_connect:
             if query.get("interactions", ["none"]) not in (["none"], ["answer"]):
                 self.send_response(400)
@@ -84,6 +93,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(415)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if self.runtime.garbage:
+            self.wfile.write(b"NOT-HTTP garbage\r\n\r\n")
+            self.close_connection = True
+            return
+        if self.runtime.reply is not None:
+            payload = json.dumps(self.runtime.reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         message = json.loads(body)
         assert self.path == f"/api/{message['method']}"
@@ -159,6 +180,48 @@ def test_a_refusal_is_reported_as_workspace_not_opened(runtime, tmp_path, change
     assert text in str(caught.value)
 
 
+@pytest.fixture()
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(oso_launcher, "REGISTER_RETRY_DELAY_S", 0.05)
+
+
+def test_an_api_that_is_not_ready_yet_is_tried_again(runtime, tmp_path, quick_retries):
+    runtime.not_ready = 2
+    registered = oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert registered["registered"] is True and registered["path"] == str(tmp_path)
+    assert [r["path"].split("?")[0] for r in runtime.requests] == ["/connect"] * 3 + ["/api/workspace/create"]
+
+
+def test_an_api_that_stays_not_ready_gives_up_after_the_last_try(runtime, tmp_path, quick_retries):
+    runtime.not_ready = 99
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert "not ready (HTTP 503)" in str(caught.value)
+    assert len(runtime.requests) == oso_launcher.REGISTER_ATTEMPTS
+
+
+def test_a_refusal_is_not_tried_again(runtime, tmp_path, quick_retries):
+    runtime.refuse_connect = True
+    with pytest.raises(WorkspaceNotOpened):
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert len(runtime.requests) == 1
+
+
+@pytest.mark.parametrize("reply", [[1, 2], {"result": [1]}, {"result": {"ok": True, "value": [1]}},
+                                   {"result": {"ok": False, "error": "text"}}, "plain"])
+def test_a_malformed_answer_is_a_warning_not_a_crash(runtime, tmp_path, quick_retries, reply):
+    runtime.reply = reply
+    with pytest.raises(WorkspaceNotOpened):
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+
+
+def test_a_broken_reply_is_a_warning_not_a_crash(runtime, tmp_path, quick_retries):
+    runtime.garbage = True
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert "did not answer" in str(caught.value) and TOKEN not in str(caught.value)
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1:9/", "http://127.0.0.1:9/?token=a&token=b",
                                  "http://localhost:9/?token=t", "https://127.0.0.1:9/?token=t"])
 def test_only_the_loopback_sign_in_link_is_used(url, tmp_path):
@@ -167,7 +230,7 @@ def test_only_the_loopback_sign_in_link_is_used(url, tmp_path):
     assert "token=t" not in str(caught.value)
 
 
-def test_a_workbench_that_does_not_answer_is_reported_without_the_token(tmp_path):
+def test_a_workbench_that_does_not_answer_is_reported_without_the_token(tmp_path, quick_retries):
     port = oso_launcher.os_assigned_port()  # nothing listens there
     with pytest.raises(WorkspaceNotOpened) as caught:
         oso_launcher.register_workspace(f"http://127.0.0.1:{port}/?token={TOKEN}", tmp_path, timeout=5)
@@ -176,7 +239,7 @@ def test_a_workbench_that_does_not_answer_is_reported_without_the_token(tmp_path
 
 @pytest.mark.parametrize("language, words", [("en", "use Choose workspace"), ("zh-CN", "选择工作区")])
 def test_a_failed_registration_warns_in_the_users_language_and_the_start_goes_on(tmp_path, capsys, monkeypatch,
-                                                                                    language, words):
+                                                                                    language, words, quick_retries):
     monkeypatch.setattr(oso_launcher, "_LANGUAGE", language)
     port = oso_launcher.os_assigned_port()
     record = oso_launcher.register_workspace_or_warn(f"http://127.0.0.1:{port}/?token={TOKEN}", tmp_path)

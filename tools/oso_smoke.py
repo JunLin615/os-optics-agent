@@ -111,6 +111,7 @@ class Smoke:
         self.launcher = root / ("launch.cmd" if WINDOWS else "launch.command" if sys.platform == "darwin"
                                 else "launch.sh")
         self.scratch = Path(tempfile.mkdtemp(prefix="oso-smoke-"))
+        self.registered_workspaces: dict[str, str | None] = {}  # workspace -> its workbench id
         self.netns = self._netns_prefix()
 
     # ---------------------------------------------------------------------------------------------- plumbing
@@ -544,7 +545,7 @@ class Smoke:
                 os.path.normcase(os.path.realpath(str(ready.get("workspace")))):
             problems.append(f"the workbench registered {opened.get('path')!r}, not the workspace "
                             f"{ready.get('workspace')}")
-        registered = self.__dict__.setdefault("registered_workspaces", {})  # workspace -> its workbench id
+        registered = self.registered_workspaces
         key = os.path.normcase(os.path.realpath(str(ready.get("workspace"))))
         if opened.get("created") and key in registered:
             problems.append(f"the workspace {ready.get('workspace')} was registered again by a later start")
