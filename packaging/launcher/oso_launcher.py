@@ -1089,8 +1089,9 @@ def _register_once(url: str, workspace: Path, timeout: float, deadline: float) -
         body = json.dumps({"type": "client-request", "rpcId": f"oso-launcher-{os.getpid()}-{time.monotonic_ns()}",
                            "method": WORKSPACE_CREATE, "payload": {"args": {"request": {"path": str(workspace)}}}},
                           ensure_ascii=False).encode("utf-8")
+        connection.timeout = limit()  # a reconnect (the sign-in reply may close the connection) uses it
         if connection.sock is not None:
-            connection.sock.settimeout(limit())
+            connection.sock.settimeout(connection.timeout)
         connection.request("POST", f"{base}api/{WORKSPACE_CREATE}", body=body,
                            headers={"Content-Type": "application/json", "Cookie": cookie})
         connection.sock.settimeout(limit())
