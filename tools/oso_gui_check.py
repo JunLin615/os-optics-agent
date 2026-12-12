@@ -986,6 +986,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             del console[:-40]
     page.on("console", on_console)
     page.on("pageerror", lambda exc: console.append(redact(f"pageerror: {exc}")[:400]))
+    failed_requests: list[dict] = []
+
+    def on_request_failed(request) -> None:
+        # which request failed and why (the URL without its query: a sign-in link carries a token there)
+        failed_requests.append({"url": request.url.split("?", 1)[0][:200], "type": request.resource_type,
+                                "failure": redact(str(request.failure))[:200],
+                                "frame": (request.frame.url.split("?", 1)[0][:120] if request.frame else None)})
+        del failed_requests[:-20]
+    page.on("requestfailed", on_request_failed)
 
     def diagnose() -> dict:
         out: dict = {"launcher_running": app.proc is not None and app.proc.poll() is None,
@@ -1006,6 +1015,14 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         resource = [line for line in console if "Failed to load resource" in line]
         out["console"] = [line for line in console if "Failed to load resource" not in line][-20:]
         out["console_failed_resources"] = {"count": len(resource), "last": resource[-3:]}
+        out["failed_requests"] = failed_requests[-20:]
+        with contextlib.suppress(Exception):
+            # the Viewer document's own view: its scripts and what each resource load returned
+            out["viewer_document"] = wb.viewer_frame().evaluate("""() => ({
+                path: location.pathname, ready: document.readyState, live: !!window.__live,
+                resources: performance.getEntriesByType('resource').map(e => [
+                    new URL(e.name).pathname, e.initiatorType, e.responseStatus ?? null, Math.round(e.duration)])
+                    .slice(-40)})""")
         log = app.data / "oso" / "logs" / "workbench.log"
         with contextlib.suppress(OSError):
             lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
