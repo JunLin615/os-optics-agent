@@ -164,6 +164,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "viewer_restart": "The Viewer stopped; restarting it.",
         "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
         "open_manual": "Open this link in a browser: {url}",
+        "workspace_not_opened": "{product}: the workbench could not open the workspace {workspace} by itself "
+                                "({reason}). OS Optics runs: in the workbench, use Choose workspace to select that "
+                                "folder.",
         "error.headline": "{product} could not start: {what}",
         "error.try": "What to try: {hint}",
         "error.details": "Technical details [{code}]: {message}",
@@ -230,6 +233,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
         "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
         "open_manual": "请在浏览器中打开此链接：{url}",
+        "workspace_not_opened": "{product}：工作台未能自动打开工作区 {workspace}（{reason}）。OS Optics 仍在运行：请在工作台中"
+                                "通过“选择工作区”选择该文件夹。",
         "error.headline": "{product} 无法启动：{what}",
         "error.try": "可以尝试：{hint}",
         "error.details": "技术细节 [{code}]：{message}",
@@ -1007,6 +1012,80 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
     return child, url
 
 
+#: The runtime's API for callers outside the browser (@deepseek-ai/dsh-client-connection, "Browser authentication and
+#: request trust"): ``GET /connect?token=...&interactions=none`` exchanges the process launch token for the signed
+#: cookie of an owner API Peer, and ``POST /api/<namespace>/<method>`` with that cookie calls one Remote.
+CONNECT_PATH = "connect"
+WORKSPACE_CREATE = "workspace/create"
+REGISTER_TIMEOUT_S = 30.0
+
+
+class WorkspaceNotOpened(Exception):
+    """The workbench did not register the launcher's workspace: a warning, never a startup error."""
+
+
+def register_workspace(url: str, workspace: Path, timeout: float = REGISTER_TIMEOUT_S) -> dict:
+    """Register ``workspace`` as a Workspace of the running workbench, as selecting it with the workbench's Choose
+    workspace does (``workspace/create``, @deepseek-ai/dsh-api-workspace-controller; idempotent: a folder already
+    registered is returned unchanged, with ``created`` false).
+
+    The runtime opens no folder by itself: a browser with no saved selection opens the most recently used registered
+    Workspace (dsh-client-ui-workspace, restoreSelection), and with none registered it creates
+    ``<Documents>/deepseek-harness/default-workspace`` (the system Documents folder; nothing at all where there is
+    none, as on Linux). The launcher's workspace, where the Viewer runs, is registered before the browser opens, so a
+    first start opens a Session in it; a later start in the same browser still returns to the Session it showed last.
+    Direct connections only: never through a proxy, and the sign-in link's token stays on 127.0.0.1."""
+    import http.client  # noqa: PLC0415
+    from urllib.parse import parse_qs, urlencode  # noqa: PLC0415
+    parts = urlsplit(url)
+    tokens = parse_qs(parts.query).get("token") or []
+    if parts.scheme != "http" or parts.hostname != LOOPBACK or not parts.port or len(tokens) != 1:
+        raise WorkspaceNotOpened(f"the workbench address {redact_token(url)} carries no sign-in token")
+    base = parts.path.rsplit("/", 1)[0] + "/"  # the application's mount: "/" for dsh web
+    connection = http.client.HTTPConnection(LOOPBACK, parts.port, timeout=timeout)
+    try:
+        connection.request("GET", f"{base}{CONNECT_PATH}?" + urlencode({"token": tokens[0], "interactions": "none"}))
+        response = connection.getresponse()
+        response.read()
+        cookie = next((value.split(";", 1)[0].strip() for value in response.headers.get_all("Set-Cookie") or []
+                       if "=" in value.split(";", 1)[0]), None)
+        if response.status not in (302, 303) or cookie is None:
+            raise WorkspaceNotOpened(f"the workbench refused the API sign-in (HTTP {response.status})")
+        body = json.dumps({"type": "client-request", "rpcId": f"oso-launcher-{os.getpid()}-{time.monotonic_ns()}",
+                           "method": WORKSPACE_CREATE, "payload": {"args": {"request": {"path": str(workspace)}}}},
+                          ensure_ascii=False).encode("utf-8")
+        connection.request("POST", f"{base}api/{WORKSPACE_CREATE}", body=body,
+                           headers={"Content-Type": "application/json", "Cookie": cookie})
+        response = connection.getresponse()
+        text = response.read().decode("utf-8", "replace")
+    except OSError as exc:
+        raise WorkspaceNotOpened(f"the workbench did not answer: {exc}") from exc
+    finally:
+        connection.close()
+    try:
+        result = json.loads(text).get("result") or {}
+    except (ValueError, AttributeError):
+        result = {}
+    value = result.get("value") if result.get("ok") is True else None
+    registered = (value or {}).get("workspace") if isinstance(value, dict) else None
+    if response.status != 200 or not isinstance(registered, dict) or not registered.get("path"):
+        error = result.get("error") or {}
+        raise WorkspaceNotOpened(f"the workbench did not register the workspace {workspace}: HTTP "
+                          f"{response.status} {error.get('code') or ''} {error.get('message') or text[:300]}".rstrip())
+    return {"registered": True, "created": bool(value.get("created")), "id": registered.get("workspaceId"),
+            "path": registered["path"], "title": registered.get("title")}
+
+
+def register_workspace_or_warn(url: str, workspace: Path) -> dict:
+    """``register_workspace``; when it fails the start goes on (the workbench works, and its Choose workspace
+    registers the folder by hand) after a warning on stderr, and the record says why."""
+    try:
+        return register_workspace(url, workspace)
+    except WorkspaceNotOpened as exc:
+        say("workspace_not_opened", file=sys.stderr, product=PRODUCT, workspace=workspace, reason=str(exc))
+        return {"registered": False, "error": str(exc)}
+
+
 def choose_port(state_file: Path) -> int:
     try:
         preferred = int(json.loads(state_file.read_text(encoding="utf-8")).get("workbench_port", 0))
@@ -1078,9 +1157,11 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
                     raise
                 step("step.port_busy")
         write_private(state_file, {"workbench_port": port})
+        # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
+        opened = register_workspace_or_warn(url, workspace)
         ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
-                 "workbench_pid": workbench.proc.pid}
+                 "workbench_pid": workbench.proc.pid, "workbench_workspace": opened}
         write_private(lock_file, ready)
         shown = message("ready.viewer_off") if viewer_info.get("disabled") else \
             message("ready.viewer_reused" if viewer_info.get("reused") else "ready.viewer", url=viewer_info.get("url"))
