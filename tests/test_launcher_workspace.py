@@ -13,6 +13,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -42,6 +43,8 @@ class Runtime:
         self.not_ready = 0          # answer 503 to this many sign-ins first
         self.garbage = False        # answer the create call with a broken status line
         self.reply = None           # answer the create call with this JSON instead
+        self.create_status = []     # answer the create call with these statuses first (e.g. 503)
+        self.hang_create = False    # never answer the create call
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -91,6 +94,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             self.send_response(415)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.runtime.hang_create:
+            time.sleep(10)
+            return
+        if self.runtime.create_status:
+            self.send_response(self.runtime.create_status.pop(0))
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -198,6 +209,22 @@ def test_an_api_that_stays_not_ready_gives_up_after_the_last_try(runtime, tmp_pa
         oso_launcher.register_workspace(runtime.url, tmp_path)
     assert "not ready (HTTP 503)" in str(caught.value)
     assert len(runtime.requests) == oso_launcher.REGISTER_ATTEMPTS
+
+
+def test_a_create_call_that_is_not_ready_yet_is_tried_again(runtime, tmp_path, quick_retries):
+    runtime.create_status = [503]
+    assert oso_launcher.register_workspace(runtime.url, tmp_path)["registered"] is True
+    assert [r["path"].split("?")[0] for r in runtime.requests] == ["/connect", "/api/workspace/create"] * 2
+
+
+def test_a_runtime_that_never_answers_is_given_up_by_the_deadline(runtime, tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(oso_launcher, "REGISTER_DEADLINE_S", 2.0)
+    runtime.hang_create = True
+    started = time.monotonic()
+    with pytest.raises(WorkspaceNotOpened) as caught:
+        oso_launcher.register_workspace(runtime.url, tmp_path)
+    assert time.monotonic() - started < 2.0 + 1.5, "the deadline bounds every try and every operation"
+    assert "did not answer" in str(caught.value) and TOKEN not in str(caught.value)
 
 
 def test_a_refusal_is_not_tried_again(runtime, tmp_path, quick_retries):

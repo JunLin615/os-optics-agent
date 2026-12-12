@@ -1042,16 +1042,15 @@ def register_workspace(url: str, workspace: Path, timeout: float | None = None) 
     attempt = 0
     while True:
         attempt += 1
-        left = deadline - time.monotonic()
         try:
-            return _register_once(url, workspace, max(0.5, min(per_operation, left)))
+            return _register_once(url, workspace, per_operation, deadline)
         except _NotReady:
             if attempt >= REGISTER_ATTEMPTS or time.monotonic() + REGISTER_RETRY_DELAY_S >= deadline:
                 raise
         time.sleep(REGISTER_RETRY_DELAY_S)
 
 
-def _register_once(url: str, workspace: Path, timeout: float) -> dict:
+def _register_once(url: str, workspace: Path, timeout: float, deadline: float) -> dict:
     """Register ``workspace`` as a Workspace of the running workbench, as selecting it with the workbench's Choose
     workspace does (``workspace/create``, @deepseek-ai/dsh-api-workspace-controller; idempotent: a folder already
     registered is returned unchanged, with ``created`` false).
@@ -1062,7 +1061,8 @@ def _register_once(url: str, workspace: Path, timeout: float) -> dict:
     none, as on Linux). The launcher's workspace, where the Viewer runs, is registered before the browser opens, so a
     first start opens a Session in it; a later start in the same browser still returns to the Session it showed last.
     Direct connections only: never through a proxy, and the sign-in link's token stays on 127.0.0.1. Each sign-in
-    leaves the runtime one API Peer that no WebSocket ever closes (one per start; harmless, freed when it exits)."""
+    leaves the runtime one API Peer that no WebSocket ever closes (one per try, at most three per start; harmless,
+    freed when the runtime exits)."""
     import http.client  # noqa: PLC0415
     from urllib.parse import parse_qs, urlencode  # noqa: PLC0415
     parts = urlsplit(url)
@@ -1070,9 +1070,14 @@ def _register_once(url: str, workspace: Path, timeout: float) -> dict:
     if parts.scheme != "http" or parts.hostname != LOOPBACK or not parts.port or len(tokens) != 1:
         raise WorkspaceNotOpened(f"the workbench address {redact_token(url)} carries no sign-in token")
     base = parts.path.rsplit("/", 1)[0] + "/"  # the application's mount: "/" for dsh web
-    connection = http.client.HTTPConnection(LOOPBACK, parts.port, timeout=timeout)
+    def limit() -> float:
+        """This operation's time: ``timeout``, never past the registration's ``deadline`` (at least 0.5 s)."""
+        return max(0.5, min(timeout, deadline - time.monotonic()))
+
+    connection = http.client.HTTPConnection(LOOPBACK, parts.port, timeout=limit())
     try:
         connection.request("GET", f"{base}{CONNECT_PATH}?" + urlencode({"token": tokens[0], "interactions": "none"}))
+        connection.sock.settimeout(limit())
         response = connection.getresponse()
         response.read()
         cookie = next((value.split(";", 1)[0].strip() for value in response.headers.get_all("Set-Cookie") or []
@@ -1084,8 +1089,11 @@ def _register_once(url: str, workspace: Path, timeout: float) -> dict:
         body = json.dumps({"type": "client-request", "rpcId": f"oso-launcher-{os.getpid()}-{time.monotonic_ns()}",
                            "method": WORKSPACE_CREATE, "payload": {"args": {"request": {"path": str(workspace)}}}},
                           ensure_ascii=False).encode("utf-8")
+        if connection.sock is not None:
+            connection.sock.settimeout(limit())
         connection.request("POST", f"{base}api/{WORKSPACE_CREATE}", body=body,
                            headers={"Content-Type": "application/json", "Cookie": cookie})
+        connection.sock.settimeout(limit())
         response = connection.getresponse()
         text = response.read().decode("utf-8", "replace")
     except (OSError, http.client.HTTPException) as exc:
