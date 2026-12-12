@@ -123,6 +123,7 @@ class Record:
         self.log_screenshots = log_screenshots
         self.steps: list[dict] = []
         self.meta: dict = {}
+        self.diagnose = None  # () -> dict, what a failed step records about the app and the page
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
@@ -148,6 +149,13 @@ class Record:
             with contextlib.suppress(Exception):
                 if handle.page is not None:
                     handle.shot(f"fail-{sid}")
+        if entry["status"] == "FAIL" and self.diagnose is not None:
+            try:
+                entry["observed"]["diagnosis"] = self.diagnose()
+            except Exception as exc:  # noqa: BLE001
+                entry["observed"]["diagnosis"] = f"{type(exc).__name__}: {exc}"
+            print(f"[gui] diagnosis {sid}: {redact(json.dumps(entry['observed']['diagnosis'], ensure_ascii=False))}",
+                  flush=True)
         if handle.problems:
             entry["observed"]["problems"] = handle.problems
         entry["seconds"] = round(time.monotonic() - started, 1)
@@ -160,8 +168,10 @@ class Record:
     def write(self) -> None:
         doc = {"schema": "os-optics-agent.gui-check", "schema_version": 1, **self.meta, "steps": self.steps,
                "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP")}}
-        (self.out / "gui-check.json").write_text(redact(json.dumps(doc, indent=1, ensure_ascii=False)) + "\n",
-                                                 encoding="utf-8")
+        text = redact(json.dumps(doc, indent=1, ensure_ascii=False))
+        (self.out / "gui-check.json").write_text(text + "\n", encoding="utf-8")
+        if self.log_screenshots:  # the log-only reader gets the record too (already redacted)
+            print("===BEGIN-TEXT gui-check.json===", text, "===END-TEXT gui-check.json===", sep="\n", flush=True)
         lines = [f"# Packaged-GUI check: {self.meta.get('bundle')}", ""]
         build = self.meta.get("build", {})
         lines += [(f"- Build: {build.get('version')} ({'release' if build.get('release_grade') else 'dev'}), "
@@ -420,7 +430,9 @@ class Workbench:
         for line in text.splitlines():
             key, _, value = line.partition(": ")
             if key in ("Host locale", "Viewer locale", "Theme", "Viewer state", "Viewer page", "Run status",
-                       "Authenticated", "Kit version", "Presentation"):
+                       "Authenticated", "Kit version", "Presentation", "Workspace", "Refusal", "Refusal detail",
+                       "Viewer origin", "Viewer instance", "Verified instance", "Viewer started", "Pool",
+                       "Last endpoint read"):
                 out[key] = value
         return out
 
@@ -576,6 +588,23 @@ class Workbench:
         except Exception as exc:  # noqa: BLE001
             return f"{type(exc).__name__}: {exc}"
 
+    def new_session_in(self, path: Path) -> tuple[dict, str]:
+        """Register ``path`` as a workspace (what Open folder does) and start a Session in it from its sidebar row;
+        returns the registration and the new Session id."""
+        before = self.session_id()
+        created = self.api("workspace", "create", {"path": str(path)})
+        ws = (created or {}).get("workspace") or {}
+        ws_id, name = ws.get("workspaceId"), ws.get("title") or ws.get("name") or path.name
+        row = self.page.locator(f'[data-row-key="workspace:{ws_id}"]')
+        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), f"the workspace {name!r} in the sidebar", 20)
+        if row.first.get_attribute("aria-expanded") == "false":
+            row.first.click()
+        row.first.hover()
+        self.page.locator(f'button[aria-label="{self.L("new_session").format(name=name)}"]').first.click()
+        wait_until(lambda: self.session_id() not in ("", before), f"a new Session in {name!r}", 20)
+        wait_until(lambda: self.page.locator("[data-composer-input]").count() == 1, "exactly one composer", 30)
+        return {"id": ws_id, "title": name, "created": (created or {}).get("created")}, self.session_id()
+
     def api(self, namespace: str, method: str, request=None, args=None):
         """The runtime's API as the page calls it (the browser's own session cookie)."""
         payload = {"args": args if args is not None else ({} if request is None else {"request": request})}
@@ -632,6 +661,20 @@ def prepare_case(app: App, case: str, step: _Step) -> str:
             return name
         step.observe(f"cases copy {name}", f"exit {out.returncode}: {out.stderr[-600:]}")
     raise CheckFailed("no Kit case could be copied")
+
+
+def http_status(url: str, timeout: float = 5) -> str:
+    """A direct GET from this process (no proxy): the HTTP status, or why there was none."""
+    import urllib.error  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            return f"HTTP {resp.status}"
+    except urllib.error.HTTPError as exc:
+        return f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
 
 
 def live_run(app: App, case: str, n: int) -> dict:
@@ -759,17 +802,74 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     page = context.new_page()
     origin = (state.get("ready") or {}).get("origin", "")
     wb = Workbench(page, origin)
-    def _step_3(s):
+    console: list[str] = []
+
+    def on_console(msg) -> None:
+        if msg.type in ("error", "warning"):
+            console.append(redact(f"{msg.type}: {msg.text}")[:400])
+            del console[:-40]
+    page.on("console", on_console)
+    page.on("pageerror", lambda exc: console.append(redact(f"pageerror: {exc}")[:400]))
+
+    def diagnose() -> dict:
+        out: dict = {"launcher_running": app.proc is not None and app.proc.poll() is None,
+                     "launcher_output_tail": redact("".join(app.output)[-2500:])}
+        viewer_url = ((state.get("ready") or {}).get("viewer") or {}).get("url")
+        out["viewer_http"] = http_status(viewer_url) if viewer_url else "no Viewer url"
+        desc = app.workspace / ".os-optics" / "run" / "viewer.json"
+        try:
+            doc = json.loads(desc.read_text(encoding="utf-8"))
+            out["viewer_descriptor"] = {k: v for k, v in doc.items()
+                                        if not re.search(r"token|secret|key|hmac|nonce", k, re.I)}
+        except (OSError, ValueError) as exc:
+            out["viewer_descriptor"] = f"{type(exc).__name__}: {exc}"
+        with contextlib.suppress(Exception):
+            out["workbench_probe"] = wb.probe()
+        with contextlib.suppress(Exception):
+            out["workbench_diagnostics"] = wb.diagnostics()
+        out["console"] = console[-20:]
+        return out
+    record.diagnose = diagnose
+    def _step_3a(s):
         s.page = page
         page.goto(state["ready"]["url"])
-        try:
-            wb.wait_ready(viewer=None)
-        except CheckFailed as exc:
-            # a profile with no workspace yet: register the launched workspace as "Open folder" would, then reload
-            s.observe("first_load", str(exc))
-            s.observe("workspace_create", wb.api("workspace", "create", {"path": str(app.workspace)}))
-            page.reload()
-        state["session_a"] = wb.wait_ready()
+        page.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=60_000)
+        bound = None
+        with contextlib.suppress(CheckFailed):
+            bound = wait_until(lambda: wb.session_id().startswith("session-") and wb.session_id(),
+                               "the workbench bound to a Session", 30)
+        diag = wb.diagnostics() if bound else {}
+        on_launched = bool(bound) and Path(diag.get("Workspace", "")).name == app.workspace.name
+        connected = False
+        if on_launched:
+            with contextlib.suppress(CheckFailed):
+                connected = wait_until(lambda: wb.viewer_state().get("state") == "connected"
+                                       and wb.viewer_state().get("authenticated") == "true",
+                                       "the Viewer connected", 60)
+        state["first_open_ok"] = bool(on_launched and connected)
+        s.observe("first_open", {"session": bound or None, "workspace": diag.get("Workspace"),
+                                 "launched_workspace": app.workspace.name, "viewer": wb.viewer_state(),
+                                 "refusal": diag.get("Refusal")})
+        s.shot("first-open")
+        s.check(bool(bound), "the first page shows no Session")
+        s.check(on_launched, f"the first page's Session is in {diag.get('Workspace')!r}, not the launched "
+                             f"workspace {app.workspace.name!r} (the one the Viewer runs for)")
+        s.check(on_launched and connected, "the Viewer is not shown on the first page")
+    record.run("first-open", "Open the launcher's URL in a fresh browser: the workbench shows the launched workspace",
+               "with no user action, the workbench is bound to a Session in the workspace the launcher started "
+               "(--workspace) and shows its connected Viewer", requires=("launch",), body=_step_3a)
+
+    def _step_3(s):
+        s.page = page
+        if not state.get("first_open_ok"):
+            # what a user does next: Open folder on the launched workspace, then a new Session there
+            ws, sid = wb.new_session_in(app.workspace)
+            s.observe("opened_launched_workspace", ws | {"session": sid})
+        state["session_a"] = wb.wait_ready(viewer=None)
+        s.observe("workspace", wb.diagnostics().get("Workspace"))
+        wait_until(lambda: wb.viewer_state().get("state") == "connected"
+                   and wb.viewer_state().get("authenticated") == "true",
+                   "the Viewer connected and authenticated", 60)
         vs = wb.viewer_state()
         state["viewer_url"] = vs.get("url")
         s.observe("viewer", vs | {"page": wb.diagnostics().get("Viewer page"),
@@ -788,9 +888,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.observe("run_status", wb.run_status())
         s.observe("mock", [(r["classification"], r.get("tag")) for r in mock.requests()
                            if r["classification"] not in ("models",)])
-    record.run("workbench", "Open the workbench with the real Viewer; one brief reaches the mock's answer",
-               "the workbench is bound to a Session with one composer and a connected, authenticated Viewer "
-               "showing the Live page; the brief's final answer is shown and the run status ends finished",
+        s.shot("workbench")
+    record.run("workbench", "In the launched workspace, the real Viewer is shown and one brief reaches the mock",
+               "a Session in the launched workspace (opened as a user would if the first page did not show it) "
+               "with one composer and a connected, authenticated Viewer showing the Live page; the brief's final "
+               "answer is shown and the run status ends finished",
                requires=("launch",), body=_step_3)
 
     # ---------------------------------------------------------------------------------------- the Viewer's own state
@@ -925,19 +1027,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.page = page
         second = app.scratch / "second-bench"
         second.mkdir()
-        created = wb.api("workspace", "create", {"path": str(second)})
-        ws = (created or {}).get("workspace") or {}
-        ws_id, ws_name = ws.get("workspaceId"), ws.get("name") or second.name
-        s.observe("second_workspace", {"id": ws_id, "name": ws_name})
-        row = page.locator(f'[data-row-key="workspace:{ws_id}"]')
-        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), "the second workspace in the sidebar", 20)
-        if row.first.get_attribute("aria-expanded") == "false":
-            row.first.click()
-        row.first.hover()
-        page.locator(f'button[aria-label="{wb.L("new_session").format(name=ws_name)}"]').first.click()
-        wait_until(lambda: wb.session_id() not in ("", state["session_a"]), "a new Session in the second workspace",
-                   20)
-        session_b = wb.session_id()
+        ws, session_b = wb.new_session_in(second)
+        s.observe("second_workspace", ws)
         s.observe("session_b", session_b)
         s.check(f"[task {alpha}]" not in wb.chat_text(), "the new Session shows the first Session's answer")
         wb.submit(f"Check the second bench. [os-optics-mock-tag:{beta}]")
