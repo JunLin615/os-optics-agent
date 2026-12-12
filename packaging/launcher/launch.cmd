@@ -8,7 +8,16 @@ rem
 rem LAN model hosts that must bypass an HTTP(S) proxy: one per line in data\oso\lan-model-hosts.txt, or
 rem OSO_LAN_MODEL_HOSTS=host1,host2 (names and addresses only: wildcards such as * or ? are not supported).
 rem Set OSO_DATA_DIR to keep settings and sessions outside this folder.
+rem When OS Optics started without arguments (a double-click) stops with an error, the window waits for a key so
+rem that the messages stay readable (it would otherwise close at once). A start with any argument (--headless,
+rem --check, --exit-after-ready, ...) never waits, so scripts are not blocked; OSO_NO_PAUSE=1 also turns the wait
+rem off. The exit code is kept.
+rem The messages of the Python launcher follow the Windows display language; OSO_LANG=en or OSO_LANG=zh-CN chooses.
 setlocal EnableExtensions DisableDelayedExpansion
+
+rem Only an argument-less start (a double-click) may pause after an error; scripted starts never wait.
+set "OSO_PAUSE_OK="
+if "%~1"=="" set "OSO_PAUSE_OK=1"
 
 set "OSO_ROOT=%~dp0"
 if "%OSO_ROOT:~-1%"=="\" set "OSO_ROOT=%OSO_ROOT:~0,-1%"
@@ -55,11 +64,29 @@ exit /b 0
 
 :oso_start
 if exist "%OSO_ROOT%\runtime\python\python.exe" goto :oso_run
-echo OS Optics could not start: the bundled Python is missing; extract the whole OS Optics archive again. 1>&2
+echo OS Optics could not start: the bundled Python is missing. 1>&2
+echo What to try: extract the whole OS Optics archive again into a new, short folder such as C:\OSO. 1>&2
+set "OSO_RC=3"
+call :oso_pause
 exit /b 3
 :oso_run
 "%OSO_ROOT%\runtime\python\python.exe" -I "%OSO_ROOT%\app\launcher\oso_launcher.py" %*
-exit /b %ERRORLEVEL%
+set "OSO_RC=%ERRORLEVEL%"
+if "%OSO_RC%"=="0" exit /b 0
+rem 149 = 128 + SIGBREAK: the user stopped OS Optics with Ctrl+Break, which is no error
+if "%OSO_RC%"=="149" exit /b 149
+call :oso_pause
+exit /b %OSO_RC%
+
+rem Keep the window open after an error until a key is pressed; pause prints its prompt in the Windows display
+rem language and returns at once when the input is empty (stdin from NUL, as the smoke starts it).
+:oso_pause
+if "%OSO_NO_PAUSE%"=="1" goto :eof
+if not "%OSO_PAUSE_OK%"=="1" goto :eof
+echo(
+echo OS Optics stopped with an error, exit code %OSO_RC%. The messages above say what to try.
+pause
+goto :eof
 
 :oso_np_add
 if "%~1"=="" goto :eof

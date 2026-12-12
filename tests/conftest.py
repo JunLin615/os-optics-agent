@@ -79,6 +79,12 @@ def deliver(ws: Path, project: dict, status: str = "DELIVERED", *extra: str) -> 
     return ws
 
 
+@pytest.fixture(autouse=True)
+def english_launcher_messages(monkeypatch):
+    """The launcher's messages follow the system language; tests that read them expect English unless they choose."""
+    monkeypatch.setenv("OSO_LANG", "en")
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     return copy_workspace(tmp_path / "ws")

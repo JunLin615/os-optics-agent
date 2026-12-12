@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -74,6 +75,251 @@ class LaunchError(Exception):
         super().__init__(message)
         self.code = code
         self.details = details
+
+
+# ------------------------------------------------------------------------------------------------- languages
+
+#: The languages of the launcher's messages for people. Machine-readable output (``--check``, ``--print-env``,
+#: ``OSO_READY``, launcher.json, error codes in brackets) is the same in every language.
+LANGUAGES = ("en", "zh-CN")
+#: Where the language comes from, first to last: the OS Optics override, then the POSIX locale variables (the
+#: first one that is set and is not C or POSIX decides), then the system's display language (Windows, macOS).
+LANGUAGE_VARIABLES = ("OSO_LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
+
+
+def normalize_language(value: str | None) -> str | None:
+    """``en`` or ``zh-CN`` for a locale name (``zh_CN.UTF-8``, ``zh-Hans-CN``, ``zh``, ``en_US``, ``de_DE``...),
+    None when it names no language (empty, ``C``, ``POSIX``). Every Chinese locale reads Simplified Chinese and
+    every other language English, the two languages of the messages."""
+    if not value:
+        return None
+    name = value.strip().split(":", 1)[0].split(".", 1)[0].split("@", 1)[0].replace("_", "-").lower()
+    if name in ("", "c", "posix"):
+        return None
+    return "zh-CN" if name == "zh" or name.startswith("zh-") or name == "cn" else "en"
+
+
+def windows_language(langid: int) -> str:
+    """The message language of a Windows LANGID (GetUserDefaultUILanguage): its primary language 0x04 is Chinese."""
+    return "zh-CN" if (int(langid) & 0x3FF) == 0x04 else "en"
+
+
+def detect_language(environ: dict[str, str], system_language=None) -> str:
+    """The language of the launcher's messages. ``system_language`` returns the system's display language as a
+    locale name or None (called only when no variable decides); by default it asks Windows or macOS."""
+    for name in LANGUAGE_VARIABLES:
+        found = normalize_language(environ.get(name))
+        if found:
+            return found
+    system_language = _system_language if system_language is None else system_language
+    with contextlib.suppress(Exception):
+        found = normalize_language(system_language())
+        if found:
+            return found
+    return "en"
+
+
+def _system_language() -> str | None:
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        return windows_language(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+    if sys.platform == "darwin":
+        # a launch.command opened from Finder may start without LANG; AppleLanguages lists the display languages
+        out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True,
+                             timeout=3, stdin=subprocess.DEVNULL)
+        names = re.findall(r'"?([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*)"?\s*,?\s*$', out.stdout, re.MULTILINE)
+        return names[0] if out.returncode == 0 and names else None
+    return None
+
+
+#: The message language of this start; main() sets it, and current_language() detects it when it is unset.
+_LANGUAGE: str | None = None
+
+
+def current_language() -> str:
+    return _LANGUAGE or detect_language(dict(os.environ))
+
+
+def launcher_command() -> str:
+    """The file name of this platform's launcher, for the "what to try" hints."""
+    return "launch.cmd" if sys.platform == "win32" else "launch.command" if sys.platform == "darwin" else "launch.sh"
+
+
+#: Every message for people, by language. Both languages have the same keys and the same {placeholders}
+#: (checked by tests/test_launcher_messages.py).
+MESSAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "step.checking": "Checking this computer (IPv4 loopback 127.0.0.1)...",
+        "step.data": "Preparing the data folder: {data}",
+        "step.viewer": "Starting the 3D viewer...",
+        "step.workbench": "Starting the workbench (the first start can take a minute)...",
+        "step.port_busy": "The workbench port was taken; trying another port...",
+        "step.browser": "Opening the workbench in your browser...",
+        "ready": "{product} {version}: workbench {origin}/ ({viewer}); workspace {workspace}",
+        "ready.viewer_off": "Viewer off",
+        "ready.viewer": "Viewer {url}",
+        "ready.viewer_reused": "Viewer {url}, reused",
+        "already_running": "{product} is already running from this folder.",
+        "stop_hint": "Press Ctrl+C to stop OS Optics.",
+        "viewer_restart": "The Viewer stopped; restarting it.",
+        "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
+        "open_manual": "Open this link in a browser: {url}",
+        "error.headline": "{product} could not start: {what}",
+        "error.try": "What to try: {hint}",
+        "error.details": "Technical details [{code}]: {message}",
+        "error.logs": "Logs: {logs}",
+        "viewer_off.start": "{product}: the 3D viewer is off for this session because {reason}, so {product} cannot "
+                            "keep the viewer's connection details private.",
+        "viewer_off.move": "move the {product} folder (and your workspace, if it is elsewhere) into a folder only you "
+                           "own, such as your home folder, and start {product} again. [{code}]",
+        "viewer_off.bundle": "{start} Other users can also change the {product} folder itself ({root}), and with it "
+                             "the programs {product} runs: that matters more than the 3D viewer. To be safe, {move}",
+        "viewer_off.ok": "{start} Everything else works. To turn the viewer on, {move}",
+        "reason.another_user": "the parent folder {folder} belongs to another user",
+        "reason.others_write": "the parent folder {folder} can be changed by other users",
+        "IPV4_LOOPBACK_UNAVAILABLE.what": "this computer does not offer the IPv4 loopback address 127.0.0.1, which "
+                                          "the workbench and the 3D viewer need.",
+        "IPV4_LOOPBACK_UNAVAILABLE.hint": "check that IPv4 is enabled and that no firewall or security software blocks "
+                                          "127.0.0.1, then start OS Optics again.",
+        "WINDOWS_PATH_TOO_LONG.what": "the OS Optics folder path is too long for Windows.",
+        "WINDOWS_PATH_TOO_LONG.hint": "move the folder to a short path such as C:\\OSO\\ (at most 60 characters), or "
+                                      "ask an administrator to enable Windows long paths (LongPathsEnabled).",
+        "STARTUP_TIMEOUT.what": "a part of OS Optics did not finish starting in time.",
+        "STARTUP_TIMEOUT.hint": "start OS Optics again: a first start, a slow disk or a virus scan can make it slower. "
+                                "If it keeps happening, look at the logs.",
+        "WORKBENCH_PORT_BUSY.what": "no free local port was found for the workbench after three tries.",
+        "WORKBENCH_PORT_BUSY.hint": "close programs you do not need, or restart the computer, then start OS Optics "
+                                    "again.",
+        "WORKBENCH_FAILED.what": "the workbench did not start.",
+        "WORKBENCH_FAILED.hint": "run \"{check} --check\" to verify the installation, then look at workbench.log in "
+                                 "the logs folder. Extracting the archive again into a new folder often helps.",
+        "WORKBENCH_ORIGIN.what": "the workbench answered on an unexpected address.",
+        "WORKBENCH_ORIGIN.hint": "start OS Optics again; if it keeps happening, report it with the logs.",
+        "TREE_STORE.what": "the workspace's design history (its .os-optics folder) could not be opened.",
+        "TREE_STORE.hint": "make sure the workspace folder is yours and writable. A workspace from a newer OS Optics "
+                           "needs that version; or start with another workspace (--workspace DIR).",
+        "VIEWER_INPUT.what": "the 3D viewer's starting design could not be prepared.",
+        "VIEWER.what": "the 3D viewer did not start or could not be verified.",
+        "VIEWER.hint": "start OS Optics again. If it keeps happening, check that the workspace folder is yours and "
+                       "writable, run \"{check} --check\", and look at viewer.log in the logs folder.",
+        "EMBED.what": "the 3D viewer could not open its private local connection.",
+        "EMBED.hint": "check that no firewall or security software blocks 127.0.0.1 and that the workspace folder is "
+                      "yours, then start OS Optics again.",
+        "OS_ERROR.what": "a file or folder could not be read or written.",
+        "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
+                         "start OS Optics again.",
+        "MISSING_FILE.what": "a file that OS Optics needs is missing.",
+        "MISSING_FILE.hint": "run \"{check} --check\" to list missing or changed files, then extract the whole archive "
+                             "again into a new folder.",
+        "UNKNOWN.what": "an unexpected problem stopped the start.",
+        "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
+    },
+    "zh-CN": {
+        "step.checking": "正在检查本机环境（IPv4 回环地址 127.0.0.1）……",
+        "step.data": "正在准备数据文件夹：{data}",
+        "step.viewer": "正在启动 3D 查看器……",
+        "step.workbench": "正在启动工作台（首次启动可能需要约一分钟）……",
+        "step.port_busy": "工作台端口已被占用，正在换一个端口……",
+        "step.browser": "正在浏览器中打开工作台……",
+        "ready": "{product} {version}：工作台 {origin}/（{viewer}）；工作区 {workspace}",
+        "ready.viewer_off": "3D 查看器已关闭",
+        "ready.viewer": "3D 查看器 {url}",
+        "ready.viewer_reused": "3D 查看器 {url}，沿用已在运行的实例",
+        "already_running": "{product} 已经在从此文件夹运行。",
+        "stop_hint": "按 Ctrl+C 停止 OS Optics。",
+        "viewer_restart": "3D 查看器已停止，正在重新启动。",
+        "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
+        "open_manual": "请在浏览器中打开此链接：{url}",
+        "error.headline": "{product} 无法启动：{what}",
+        "error.try": "可以尝试：{hint}",
+        "error.details": "技术细节 [{code}]：{message}",
+        "error.logs": "日志：{logs}",
+        "viewer_off.start": "{product}：本次会话的 3D 查看器已关闭，因为{reason}，{product} 无法保证查看器的连接信息不被"
+                            "他人读取。",
+        "viewer_off.move": "请把 {product} 文件夹（以及位于别处的工作区）移到只属于你的文件夹中（例如你的主文件夹），然后"
+                           "重新启动 {product}。[{code}]",
+        "viewer_off.bundle": "{start}其他用户还能修改 {product} 文件夹本身（{root}）及其运行的程序，这比 3D 查看器更重要。"
+                             "为安全起见，{move}",
+        "viewer_off.ok": "{start}其余功能均可正常使用。若要开启查看器，{move}",
+        "reason.another_user": "上级文件夹 {folder} 属于其他用户",
+        "reason.others_write": "上级文件夹 {folder} 可被其他用户修改",
+        "IPV4_LOOPBACK_UNAVAILABLE.what": "本机无法使用 IPv4 回环地址 127.0.0.1，而工作台和 3D 查看器都需要它。",
+        "IPV4_LOOPBACK_UNAVAILABLE.hint": "确认已启用 IPv4，且防火墙或安全软件没有拦截 127.0.0.1，然后重新启动 OS Optics。",
+        "WINDOWS_PATH_TOO_LONG.what": "OS Optics 文件夹的路径对 Windows 来说太长。",
+        "WINDOWS_PATH_TOO_LONG.hint": "把文件夹移到较短的路径，例如 C:\\OSO\\（不超过 60 个字符），或请管理员开启 Windows "
+                                      "长路径支持（LongPathsEnabled）。",
+        "STARTUP_TIMEOUT.what": "OS Optics 的某个组件没有在规定时间内完成启动。",
+        "STARTUP_TIMEOUT.hint": "重新启动 OS Optics：首次启动、磁盘较慢或杀毒软件扫描都会让启动变慢。如果反复出现，请查看日志。",
+        "WORKBENCH_PORT_BUSY.what": "尝试三次后仍未找到可供工作台使用的本地端口。",
+        "WORKBENCH_PORT_BUSY.hint": "关闭不需要的程序或重启电脑，然后重新启动 OS Optics。",
+        "WORKBENCH_FAILED.what": "工作台没有启动。",
+        "WORKBENCH_FAILED.hint": "运行“{check} --check”校验安装文件，然后查看日志文件夹中的 workbench.log。把压缩包重新解压到"
+                                 "一个新文件夹通常可以解决问题。",
+        "WORKBENCH_ORIGIN.what": "工作台在一个意外的地址上响应。",
+        "WORKBENCH_ORIGIN.hint": "重新启动 OS Optics；如果反复出现，请附上日志报告问题。",
+        "TREE_STORE.what": "无法打开工作区的设计历史（其中的 .os-optics 文件夹）。",
+        "TREE_STORE.hint": "确认工作区文件夹属于你且可写。来自更新版本 OS Optics 的工作区需要用该版本打开；也可以换一个工作区"
+                           "（--workspace DIR）。",
+        "VIEWER_INPUT.what": "无法准备 3D 查看器的初始设计。",
+        "VIEWER.what": "3D 查看器没有启动，或未通过校验。",
+        "VIEWER.hint": "重新启动 OS Optics。如果反复出现，请确认工作区文件夹属于你且可写，运行“{check} --check”，并查看日志"
+                       "文件夹中的 viewer.log。",
+        "EMBED.what": "3D 查看器无法建立它的私有本地连接。",
+        "EMBED.hint": "确认防火墙或安全软件没有拦截 127.0.0.1，且工作区文件夹属于你，然后重新启动 OS Optics。",
+        "OS_ERROR.what": "无法读取或写入某个文件或文件夹。",
+        "OS_ERROR.hint": "确认 OS Optics 文件夹和工作区属于你、可写且磁盘未满，然后重新启动 OS Optics。",
+        "MISSING_FILE.what": "缺少 OS Optics 需要的文件。",
+        "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
+        "UNKNOWN.what": "启动被一个意外问题中止。",
+        "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
+    },
+}
+
+
+def message(key: str, language: str | None = None, **values) -> str:
+    """The message ``key`` in ``language`` (default: this start's), English when that language lacks it."""
+    table = MESSAGES.get(language or current_language(), MESSAGES["en"])
+    return table.get(key, MESSAGES["en"][key]).format(**values)
+
+
+def say(key: str, *, file=None, **values) -> None:
+    print(message(key, **values), file=file or sys.stdout, flush=True)
+
+
+def step(key: str, **values) -> None:
+    """One startup progress line: printed just before the step it names runs."""
+    print("-> " + message(key, **values), flush=True)
+
+
+def error_texts(code: str) -> tuple[str, str]:
+    """The message keys of a startup error: what went wrong and what to try."""
+    code = str(code)
+    table = MESSAGES["en"]
+    if f"{code}.what" in table:
+        what = f"{code}.what"
+        hint = f"{code}.hint" if f"{code}.hint" in table else "VIEWER.hint"
+        return what, hint
+    if code.startswith("EMBED_"):
+        return "EMBED.what", "EMBED.hint"
+    if code.startswith("VIEW"):
+        return "VIEWER.what", "VIEWER.hint"
+    return "UNKNOWN.what", "UNKNOWN.hint"
+
+
+def error_report(code: str, technical: str, details: str = "", logs: Path | None = None,
+                 language: str | None = None) -> str:
+    """The text a failed start prints on stderr: what went wrong in plain words, what to try, then the technical
+    detail (the error code and the original message) and the details, unchanged, on the lines after."""
+    code = str(code)  # a Viewer error code comes from the Kit's JSON and need not be a string
+    what, hint = error_texts(code)
+    lines = [message("error.headline", language, product=PRODUCT, what=message(what, language)),
+             message("error.try", language, hint=message(hint, language, check=launcher_command())),
+             message("error.details", language, code=code, message=technical)]
+    if logs is not None:
+        lines.append(message("error.logs", language, logs=logs))
+    if details:
+        lines.append(details)
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------------------------------------- pure functions
@@ -698,17 +944,25 @@ def holds_bundle(folder: str | None, bundle: "Bundle | None") -> bool:
     return False
 
 
-def viewer_off_warning(info: dict, bundle: "Bundle | None" = None) -> str:
+def viewer_off_reason(info: dict, language: str) -> str:
+    """The reason of a start without the Viewer in ``language``. ``info["reason"]`` (in launcher.json) stays English;
+    another language names the parent folder at fault in its own words, else keeps the Kit's English reason."""
+    reason, folder = info.get("reason", ""), info.get("folder")
+    if language == "en" or not folder:
+        return reason
+    key = "reason.another_user" if reason.endswith("belongs to another user") else "reason.others_write"
+    return message(key, language, folder=folder)
+
+
+def viewer_off_warning(info: dict, bundle: "Bundle | None" = None, language: str | None = None) -> str:
     """The one-line warning of a start without the Viewer. When the unsafe folder holds the OS Optics folder itself
     (holds_bundle), it does not say that everything else works: other users could change OS Optics' own files."""
-    start = (f"{PRODUCT}: the 3D viewer is off for this session because {info['reason']}, so {PRODUCT} cannot keep "
-             f"the viewer's connection details private.")
-    move = (f"move the {PRODUCT} folder (and your workspace, if it is elsewhere) into a folder only you own, such as "
-            f"your home folder, and start {PRODUCT} again. [{info['disabled']}]")
+    language = language or current_language()
+    start = message("viewer_off.start", language, product=PRODUCT, reason=viewer_off_reason(info, language))
+    move = message("viewer_off.move", language, product=PRODUCT, code=info["disabled"])
     if holds_bundle(info.get("folder"), bundle):
-        return (f"{start} Other users can also change the {PRODUCT} folder itself ({bundle.root}), and with it the "
-                f"programs {PRODUCT} runs: that matters more than the 3D viewer. To be safe, {move}")
-    return f"{start} Everything else works. To turn the viewer on, {move}"
+        return message("viewer_off.bundle", language, start=start, product=PRODUCT, root=bundle.root, move=move)
+    return message("viewer_off.ok", language, start=start, move=move)
 
 
 def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
@@ -762,7 +1016,9 @@ def choose_port(state_file: Path) -> int:
 
 
 def launch(bundle: Bundle, args: argparse.Namespace) -> int:
+    step("step.checking")
     check_ipv4_loopback()
+    step("step.data", data=bundle.data)
     bundle.prepare_data()
     env = bundle.environment()
     workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
@@ -773,7 +1029,7 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     if lock_file.is_file() and not args.exit_after_ready:
         running = running_instance(lock_file)
         if running is not None:
-            print(f"{PRODUCT} is already running from this folder.")
+            say("already_running", product=PRODUCT)
             _open(running["url"], args)
             return 0
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
@@ -807,8 +1063,10 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
         for attempt in range(3):
             port = choose_port(state_file)
             origin = f"http://{LOOPBACK}:{port}"
+            step("step.viewer")
             viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)  # Viewer first
             try:
+                step("step.workbench")
                 workbench, url = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
                 break
             except LaunchError as exc:
@@ -818,24 +1076,25 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
                     viewer = None
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise
+                step("step.port_busy")
         write_private(state_file, {"workbench_port": port})
         ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
                  "workbench_pid": workbench.proc.pid}
         write_private(lock_file, ready)
-        shown = "Viewer off" if viewer_info.get("disabled") else \
-            f"Viewer {viewer_info.get('url')}{', reused' if viewer_info.get('reused') else ''}"
-        print(f"{PRODUCT} {bundle.version}: workbench {origin}/ ({shown}); workspace {workspace}")
+        shown = message("ready.viewer_off") if viewer_info.get("disabled") else \
+            message("ready.viewer_reused" if viewer_info.get("reused") else "ready.viewer", url=viewer_info.get("url"))
+        say("ready", product=PRODUCT, version=bundle.version, origin=origin, viewer=shown, workspace=workspace)
         if args.exit_after_ready:
             summary = {key: value for key, value in ready.items() if key != "url"}
             summary["workbench_http"] = probe_workbench(url)
             print("OSO_READY " + json.dumps(summary, sort_keys=True), flush=True)
             return 0
         _open(url, args)
-        print("Press Ctrl+C to stop OS Optics.")
+        say("stop_hint")
         while workbench.proc.poll() is None:
             if viewer is not None and viewer.proc.poll() is not None:
-                print("The Viewer stopped; restarting it.", file=sys.stderr)
+                say("viewer_restart", file=sys.stderr)
                 viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
                 if viewer_info.get("disabled"):
                     write_private(lock_file, ready | {"viewer": viewer_info})
@@ -989,11 +1248,12 @@ def tasklist_has_pid(csv_text: str, pid: int) -> bool:
 
 def _open(url: str, args: argparse.Namespace) -> None:
     if args.no_browser:
-        print(f"Open {redact_token(url)} (the full sign-in link is in {PRODUCT}'s data/oso/run/launcher.json).")
+        say("open_printed", url=redact_token(url), product=PRODUCT)
         return
     import webbrowser  # noqa: PLC0415
+    step("step.browser")
     if not webbrowser.open(url):
-        print(f"Open this link in a browser: {url}")
+        say("open_manual", url=url)
 
 
 # ------------------------------------------------------------------------------------------------- other commands
@@ -1066,7 +1326,9 @@ def _tolerant_output() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _LANGUAGE
     _tolerant_output()
+    _LANGUAGE = detect_language(dict(os.environ))
     argv = list(sys.argv[1:] if argv is None else argv)
     rest: list[str] = []
     if "--headless" in argv:
@@ -1099,10 +1361,35 @@ def main(argv: list[str] | None = None) -> int:
         args.no_browser = args.no_browser or args.exit_after_ready
         return launch(bundle, args)
     except LaunchError as exc:
-        print(f"{PRODUCT} could not start [{exc.code}]: {exc}", file=sys.stderr)
-        if exc.details:
-            print(exc.details, file=sys.stderr)
+        print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle)), file=sys.stderr, flush=True)
         return 3
+    except OSError as exc:
+        # the exit code of the traceback this replaces; the error and its type stay on the technical line
+        code = "MISSING_FILE" if isinstance(exc, FileNotFoundError) else "OS_ERROR"
+        print(error_report(code, f"{type(exc).__name__}: {exc}", _keep_traceback(bundle), _logs_folder(bundle)),
+              file=sys.stderr, flush=True)
+        return 1
+
+
+def _keep_traceback(bundle: Bundle) -> str:
+    """Keep the stack trace of the error being handled: appended to launcher.log in the logs folder, beside
+    viewer.log and workbench.log, when that folder exists and is writable (the report already names the folder);
+    otherwise it is returned, to be printed as the report's details."""
+    trace = redact_token(traceback.format_exc()).rstrip()
+    logs = _logs_folder(bundle)
+    if logs is not None:
+        try:
+            with open(logs / "launcher.log", "a", encoding="utf-8", errors="replace") as log:
+                log.write(f"[launcher] {time.strftime('%Y-%m-%d %H:%M:%S')}\n{trace}\n")
+            return ""
+        except OSError:
+            pass
+    return trace
+
+
+def _logs_folder(bundle: Bundle) -> Path | None:
+    logs = bundle.data / "oso" / "logs"
+    return logs if logs.is_dir() else None
 
 
 if __name__ == "__main__":

@@ -895,7 +895,7 @@ def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path
     message = (f"cannot keep the viewer endpoint private at {root.as_posix()}/ws/.os-optics/run: its ancestor "
                f"{tmp_path.as_posix()} is writable by other users")
     out = subprocess.run([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), message],
-                         env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root),
+                         env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "OSO_LANG": "en",
                               # Windows sockets need SystemRoot (WinError 10106 without it)
                               **{k: os.environ[k] for k in ("SystemRoot", "SYSTEMROOT", "WINDIR") if k in os.environ}},
                          capture_output=True,
