@@ -1,7 +1,7 @@
 """Offline smoke test of a built OS Optics distribution: the clean-machine checks that can run unattended.
 
     python tools/oso_smoke.py (--archive OSO-...tar.gz|zip | --bundle DIR) [--work DIR] [--report FILE]
-                              [--offline auto|require|off] [--skip CHECK]...
+                              [--offline auto|require|off] [--sudo-netns] [--require-viewer] [--skip CHECK]...
 
 The archive is extracted (or the folder copied) under a path with a space and Chinese characters, so every check
 also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKIP with its evidence:
@@ -16,14 +16,27 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
   environment    the launcher's child environment: private DSH_HOME, telemetry off, no PYTHONHOME, NO_PROXY merged
   launch         launcher start in smoke mode, network disabled where the OS allows: the Viewer binds 127.0.0.1 and
                  publishes its descriptor, passes the HMAC instance check, the workbench serves "OS Optics", and no
-                 loopback request went through the (recording) HTTP proxy
+                 loopback request went through the (recording) HTTP proxy. A start without the Viewer (the launcher's
+                 EMBED_ENDPOINT_UNPROTECTED fallback) fails unless the smoke itself finds, as the launcher's user,
+                 the parent folder the launcher names owned by another user or writable by others (then a NOTE);
+                 with --require-viewer (CI) any start without the Viewer fails
   viewer-embed   a running start (no --exit-after-ready): the descriptor at <workspace>/.os-optics/run/viewer.json
                  serves the workspace's design tree (--tree), admits exactly the workbench origin; the Viewer page
                  carries the embed bridge and frame-ancestors for that origin; /api/embed/proof answers the workbench
                  bridge v1 challenge (HMAC-SHA-256 over ["os-optics.viewer-auth.v1", nonce, instance_id, origin],
                  checked here as os-optics-harness's workbench checks it) and refuses cross-site requests and other
-                 instances; the tree API answers; a stop signal retracts the descriptor
+                 instances; the tree API answers; a stop signal retracts the descriptor (SKIP when the Viewer is
+                 off as the launch check accepts it; FAIL with --require-viewer)
   tool-roundtrip the headless profile, with a loopback stub model, calls a tool and returns its result to the model
+
+Linux: the network is disabled with a network namespace. As root that is ``unshare -n``; otherwise ``unshare -rn``
+(a user namespace), which shows every root-owned folder (``/`` included) as another user's, so the Viewer refuses to
+keep its endpoint there and the offline start runs without it. ``--sudo-netns`` creates the namespace with
+passwordless sudo instead and drops back to this user (groups and umask) before anything runs, so ownership is seen
+as it is (CI); when that namespace cannot be made, the launch check fails (there is no fallback to a user namespace).
+
+Windows: the .cmd launcher and bin wrappers run as ``cmd.exe /d /v:off /s /c ""<file>" <args>"``. Plain ``cmd /c``
+strips the first and the last quote of the line, which splits a quoted path with spaces and parentheses.
 
 Standard library only. Exit status 0 when nothing failed.
 """
@@ -58,10 +71,37 @@ RELOCATED_NAME = "OS Optics 光学 smoke (1)"
 WINDOWS = sys.platform == "win32"
 
 
+def windows_command_line(argv: list, comspec: str = "cmd.exe") -> str:
+    """The CreateProcess command line that runs a .cmd/.bat file with arguments through cmd.exe, as a user's console
+    would: ``"<comspec>" /d /v:off /s /c ""<file>" <args>"``. With /s, cmd strips exactly the outer pair of quotes and
+    runs the rest as typed, so a quoted path with spaces, parentheses or CJK and quoted arguments stay intact (plain
+    ``cmd /c "<file>" "<arg>"`` strips the first and the last quote of the line instead, splitting the path). /d skips
+    the AutoRun commands and /v:off keeps delayed expansion off for this line even where the registry turns it on
+    (DelayedExpansion=1), so a ``!`` in a path or an argument is never expanded, quoted or not.
+
+    The file is always quoted; an argument is quoted when it is empty or holds whitespace or a character cmd treats
+    specially, with the C runtime's rules for backslashes before the closing quote (the batch file passes ``%*`` on to
+    python.exe). Double quotes, percent signs and line breaks cannot pass through cmd unchanged and are refused."""
+    special = set(' \t&|<>^(),;=!')
+    parts = []
+    for index, arg in enumerate(map(str, argv)):
+        if any(c in arg for c in '"%\r\n'):
+            raise ValueError(f"cannot pass {arg!r} through cmd.exe unchanged")
+        if index == 0 or not arg or any(c in special for c in arg):
+            arg = '"' + re.sub(r'(\\+)$', r'\1\1', arg) + '"'
+        parts.append(arg)
+    return f'"{comspec}" /d /v:off /s /c "{" ".join(parts)}"'
+
+
 class Smoke:
-    def __init__(self, root: Path, offline: str) -> None:
+    def __init__(self, root: Path, offline: str, sudo_netns: bool = False, require_viewer: bool = False) -> None:
         self.root = root
         self.offline = offline
+        self.sudo_netns = sudo_netns
+        self.require_viewer = require_viewer
+        self.netns_mode: str | None = None
+        self.netns_owner_view: str | None = None
+        self.netns_error: str | None = None
         self.results: list[dict] = []
         self.lock = json.loads((root / "versions.lock.json").read_text(encoding="utf-8"))
         self.info = json.loads((root / "build-info.json").read_text(encoding="utf-8"))
@@ -78,7 +118,7 @@ class Smoke:
     def record(self, name: str, status: str, **evidence) -> None:
         self.results.append({"check": name, "status": status, **evidence})
         detail = evidence.get("detail") or evidence.get("error") or ""
-        print(f"[smoke] {status:4} {name} {str(detail)[:300]}", flush=True)
+        print(f"[smoke] {status:4} {name} {str(detail)[:4000 if status == 'FAIL' else 300]}", flush=True)
 
     def env(self, extra: dict | None = None) -> dict:
         """A plain user environment: nothing from a developer's Python or Node may leak in."""
@@ -95,31 +135,107 @@ class Smoke:
 
     def run(self, argv: list, *, env: dict | None = None, cwd: Path | None = None, timeout: float = 600,
             offline: bool = False) -> subprocess.CompletedProcess:
+        env = env or self.env()
         argv = [str(a) for a in argv]
-        if offline and self.netns:
-            argv = self.netns + argv
-        return subprocess.run(argv, env=env or self.env(), cwd=str(cwd or self.scratch), capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL)
+        cwd = str(cwd or self.scratch)
+        if not (offline and self.netns):
+            return subprocess.run(self.command(argv), env=env, cwd=cwd, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        with self.offline_command(argv, env) as command:
+            if self.netns_mode == "sudo":
+                # sudo forks: a kill on timeout would reach sudo only and orphan the program; stop the whole group
+                return run_process_group(command, env=env, cwd=cwd, timeout=timeout)
+            # unshare and LOOPBACK_UP exec the program in place: the process subprocess.run kills is the program
+            return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+
+    @contextlib.contextmanager
+    def offline_command(self, argv: list[str], env: dict):
+        """``argv`` in the network namespace. sudo resets the environment, so in the sudo namespace ``env`` travels in
+        a file that only this user can read (mode 0600, in the private scratch folder), never on a command line:
+        LOOPBACK_UP_AS reads it as this user, after it has dropped root, and deletes it before the program starts;
+        it is deleted here too when the command is over (a helper that failed early)."""
+        if self.netns_mode != "sudo":
+            yield self.netns + argv
+            return
+        fd, path = tempfile.mkstemp(prefix="netns-env-", suffix=".json", dir=self.scratch)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(env, handle)
+            yield self.netns + [path] + argv
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+
+    @staticmethod
+    def command(argv: list[str]) -> list[str] | str:
+        """Windows: a .cmd or .bat file runs through cmd.exe /d /v:off /s /c (windows_command_line)."""
+        if WINDOWS and argv and argv[0].lower().endswith((".cmd", ".bat")):
+            return windows_command_line(argv, os.environ.get("ComSpec") or "cmd.exe")
+        return argv
 
     def bin(self, name: str) -> list[str]:
-        path = self.root / "bin" / (f"{name}.cmd" if WINDOWS else name)
-        return ["cmd", "/d", "/c", str(path)] if WINDOWS else [str(path)]
+        return [str(self.root / "bin" / (f"{name}.cmd" if WINDOWS else name))]
 
     def launch(self, *args: str) -> list[str]:
-        return ["cmd", "/d", "/c", str(self.launcher), *args] if WINDOWS else [str(self.launcher), *args]
+        return [str(self.launcher), *map(str, args)]
 
     def _netns_prefix(self) -> list[str] | None:
-        """A command prefix that runs a program with no network but loopback (a Linux user and network namespace,
-        whose loopback interface is brought up before the program starts)."""
-        if self.offline == "off" or not sys.platform.startswith("linux") or not shutil.which("unshare"):
+        """A command prefix that runs a program with no network but loopback (a Linux network namespace whose
+        loopback interface is brought up before the program starts): ``unshare -n`` as root; with --sudo-netns,
+        ``sudo -n unshare -n`` that drops back to this user (groups and umask) before the program starts, and nothing
+        else: when sudo cannot make it, ``netns_error`` says why (the launch check fails with it); else ``unshare
+        -rn`` (also a user namespace, where root-owned files appear to belong to nobody). Sets ``netns_mode``."""
+        if self.offline == "off" or not sys.platform.startswith("linux"):
             return None
-        prefix = ["unshare", "-rn", sys.executable, "-I", "-c", LOOPBACK_UP]
-        probe = subprocess.run(prefix + [sys.executable, "-I", "-c",
-                                         "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); "
-                                         "c = socket.create_connection(s.getsockname(), timeout=5); print('ok')"],
-                               capture_output=True, text=True)
-        return prefix if probe.returncode == 0 and probe.stdout.strip() == "ok" else None
+        sudo_only = self.sudo_netns and os.geteuid() != 0
+        if not shutil.which("unshare"):
+            if sudo_only:
+                self._netns_failed("unshare is not installed")
+            return None
+        if os.geteuid() == 0:
+            candidates = [("root", ["unshare", "-n", "--", sys.executable, "-I", "-c", LOOPBACK_UP])]
+        elif sudo_only:
+            if not shutil.which("sudo"):
+                self._netns_failed("sudo is not installed")
+                return None
+            groups = ",".join(str(g) for g in os.getgroups())
+            candidates = [("sudo", ["sudo", "-n", "unshare", "-n", "--", sys.executable, "-I", "-c", LOOPBACK_UP_AS,
+                                    str(os.getuid()), str(os.getgid()), groups, f"{current_umask():04o}"])]
+        else:
+            candidates = [("userns", ["unshare", "-rn", sys.executable, "-I", "-c", LOOPBACK_UP])]
+        probe_code = ("import json, os, socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); "
+                      "c = socket.create_connection(s.getsockname(), timeout=5); m = os.umask(0); os.umask(m); "
+                      "print(json.dumps({'ok': True, 'uid': os.getuid(), 'umask': m, "
+                      "'root_owner': os.stat('/').st_uid}))")
+        for mode, prefix in candidates:
+            self.netns, self.netns_mode = prefix, mode
+            try:
+                with self.offline_command([sys.executable, "-I", "-c", probe_code], self.env()) as argv:
+                    if mode == "sudo":
+                        probe = run_process_group(argv, env=None, cwd=str(self.scratch), timeout=60)
+                    else:
+                        probe = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                                               stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                probe = subprocess.CompletedProcess(prefix, None, "", f"{type(exc).__name__}: {exc}")
+            doc = _last_json(probe.stdout) if probe.returncode == 0 else None
+            if doc and doc.get("ok") and (mode == "userns" or doc.get("uid") == os.getuid()) and \
+                    (mode != "sudo" or doc.get("umask") == current_umask()):
+                self.netns_owner_view = "as-is" if doc.get("root_owner") == 0 else "remapped"
+                return prefix
+            if mode == "sudo":
+                self.netns, self.netns_mode = None, None
+                self._netns_failed(f"the probe exited {probe.returncode}, printed {probe.stdout.strip()[-300:]!r}, "
+                                   f"stderr: {probe.stderr.strip()[-1500:]!r}")
+                return None
+        self.netns, self.netns_mode = None, None
+        return None
+
+    def _netns_failed(self, why: str) -> None:
+        self.netns_error = ("--sudo-netns: no network namespace could be made with passwordless sudo (sudo -n "
+                            f"unshare -n), and there is no fallback to a user namespace: {why}")
+        print(f"[smoke] {self.netns_error}", flush=True)
 
     # ---------------------------------------------------------------------------------------------- checks
 
@@ -308,6 +424,9 @@ class Smoke:
     def check_launch(self) -> None:
         """Two starts: with the network disabled (where the OS allows), then online through a recording proxy."""
         offline = bool(self.netns)
+        if self.netns_error:
+            self.record("launch", "FAIL", detail=self.netns_error, network_disabled=False, netns=None)
+            return
         if self.offline == "require" and not offline:
             self.record("launch", "FAIL", detail="--offline require, but this machine cannot disable the network")
             return
@@ -325,9 +444,15 @@ class Smoke:
             proxy.close()
         runs.append(self._launch_delivered())
         problems = [p for run in runs for p in run["problems"]]
+        notes = [n for run in runs for n in run.get("notes", [])]
+        if not problems and all(run.get("viewer_off") for run in runs):
+            notes.append("no start exercised the embedded Viewer")
+        for note in notes:
+            print(f"[smoke] NOTE launch: {note}", flush=True)
         logs = self.root / "data" / "oso" / "logs"
-        self.record("launch", "FAIL" if problems else "PASS", detail=problems or runs[0]["ready"],
-                    network_disabled=offline, runs=runs,
+        self.record("launch", "FAIL" if problems else "PASS",
+                    detail=problems or ({"notes": notes, "ready": runs[0]["ready"]} if notes else runs[0]["ready"]),
+                    network_disabled=offline, netns=self.netns_mode, runs=runs, notes=notes,
                     logs={p.name: p.read_text("utf-8", "replace")[-1500:] for p in logs.glob("*.log")} if problems
                     else None)
 
@@ -344,7 +469,7 @@ class Smoke:
         run = self._launch_once(self.env(), offline=False, proxy=None, workspace=workspace)
         run["mode"] = "delivered"
         viewer = (run["ready"] or {}).get("viewer", {})
-        if run["ready"] is not None:
+        if run["ready"] is not None and not run.get("viewer_off"):
             if not (workspace / ".os-optics" / "VERSION").is_file():
                 run["problems"].append("delivered: the workspace has no design-tree store")
             delivered = (workspace / "deliverable" / "project.json").resolve()
@@ -363,9 +488,20 @@ class Smoke:
             if line.startswith("OSO_READY "):
                 ready = json.loads(line[len("OSO_READY "):])
         mode = "offline" if offline else "proxied"
-        problems = []
+        problems, notes, viewer_off = [], [], False
         if out.returncode != 0 or ready is None:
             problems.append(f"{mode}: exit {out.returncode}: {(out.stdout + out.stderr)[-2000:]}")
+        elif (ready.get("viewer") or {}).get("disabled"):
+            viewer_off = True
+            found, note = self._viewer_off(ready, out.stderr, offline=offline)
+            problems += [f"{mode}: {p}" for p in found]
+            if self.require_viewer:
+                problems.append(f"{mode}: {self._viewer_required(ready, note)}")
+            elif note:
+                notes.append(f"{mode}: {note}")
+            http = ready.get("workbench_http", {})
+            if http.get("status") != 200 or http.get("title") != "OS Optics":
+                problems.append(f"{mode}: workbench page {http}")
         else:
             viewer = ready.get("viewer", {})
             if not re.fullmatch(r"http://127\.0\.0\.1:\d+/", str(viewer.get("url"))):
@@ -386,7 +522,48 @@ class Smoke:
         loopback = [r for r in seen if re.search(r"(127\.0\.0\.1|localhost|\[::1\])", r)]
         if loopback:
             problems.append(f"{mode}: loopback requests went through the proxy: {loopback[:3]}")
-        return {"mode": mode, "seconds": seconds, "ready": ready, "proxied": seen[:20], "problems": problems}
+        return {"mode": mode, "seconds": seconds, "ready": ready, "proxied": seen[:20], "problems": problems,
+                "notes": notes, "viewer_off": viewer_off}
+
+    def _viewer_off(self, ready: dict, stderr: str, *, offline: bool) -> tuple[list[str], str | None]:
+        """A start without the Viewer (the launcher's EMBED_ENDPOINT_UNPROTECTED fallback): a problem unless the
+        smoke itself, as the launcher's user and in the same namespace, finds the parent folder the launcher names
+        owned by another user or writable by others; then a note that says so."""
+        viewer = ready.get("viewer") or {}
+        problems = []
+        if viewer.get("disabled") != "EMBED_ENDPOINT_UNPROTECTED":
+            problems.append(f"the launcher started without the Viewer for {viewer.get('disabled')!r}")
+        if "3D viewer is off" not in stderr:
+            problems.append("the launcher started without the Viewer but printed no warning")
+        descriptor = workspace_descriptor_dir(Path(ready["workspace"]))
+        found = self.unsafe_ancestor(descriptor, offline=offline)
+        named = viewer.get("folder")
+        if not named or not found or os.path.normpath(found["folder"]) != os.path.normpath(named):
+            problems.append(f"the launcher started without the Viewer ({viewer.get('reason')}), but the smoke finds "
+                            f"{'the first unsafe parent folder at ' + found['folder'] if found else 'every parent folder private'} "
+                            f"for {descriptor}")
+            return problems, None
+        note = (f"the Viewer is off as intended: {found['folder']} {found['why']} (its owner is uid {found['owner']}, "
+                f"the launcher runs as uid {found['euid']})")
+        if offline and self.netns_owner_view == "remapped":
+            note += ("; the user namespace that disables the network shows root-owned folders as another user's: "
+                     "run with --sudo-netns to check the Viewer with the network off")
+        return problems, note
+
+    @staticmethod
+    def _viewer_required(ready: dict, note: str | None) -> str:
+        viewer = ready.get("viewer") or {}
+        return (f"--require-viewer: the launcher started without the Viewer ({viewer.get('disabled')}: "
+                f"{note or viewer.get('reason')})")
+
+    def unsafe_ancestor(self, folder: Path, *, offline: bool) -> dict | None:
+        """The first parent folder of ``folder`` that the Kit's endpoint rule refuses (UNSAFE_ANCESTOR_PROBE), seen
+        as the launcher sees it (offline: in the network namespace), or None (Windows: never; its rule is the ACL)."""
+        if WINDOWS:
+            return None
+        out = self.run([sys.executable, "-I", "-c", UNSAFE_ANCESTOR_PROBE, str(folder)], offline=offline, timeout=120)
+        doc = _last_json(out.stdout)
+        return doc if doc and doc.get("folder") else None
 
     def kit_has_tree(self) -> bool:
         """Whether the bundled Kit's Viewer has the design-tree source (``view --tree``, os-optics-kit#161)."""
@@ -403,7 +580,7 @@ class Smoke:
         with contextlib.suppress(FileNotFoundError):
             lock_file.unlink()  # left by nothing but a crashed earlier start
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
-        proc = subprocess.Popen([str(a) for a in self.launch("--workspace", str(workspace), "--no-browser")],
+        proc = subprocess.Popen(self.command(self.launch("--workspace", str(workspace), "--no-browser")),
                                 env=self.env(), cwd=str(self.scratch), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                 errors="replace", creationflags=flags)
@@ -411,6 +588,7 @@ class Smoke:
         threading.Thread(target=lambda: output.extend(proc.stdout), daemon=True).start()
         problems: list[str] = []
         evidence: dict = {}
+        skipped = None
         try:
             ready = None
             deadline = time.monotonic() + 600
@@ -423,6 +601,17 @@ class Smoke:
                 time.sleep(0.5)
             if ready is None:
                 problems.append(f"the launcher did not start (exit {proc.poll()}): {''.join(output)[-2000:]}")
+            elif (ready.get("viewer") or {}).get("disabled"):
+                # the warning precedes launcher.json on the launcher's output; wait for the reader thread to see it
+                warned = time.monotonic() + 10
+                while "3D viewer is off" not in "".join(output) and time.monotonic() < warned:
+                    time.sleep(0.1)
+                found, note = self._viewer_off(ready, "".join(output), offline=False)
+                problems += found
+                if self.require_viewer:
+                    problems.append(self._viewer_required(ready, note))
+                elif note and not found:
+                    skipped = note
             else:
                 evidence, found = self._embed_checks(ready, workspace)
                 problems += found
@@ -439,6 +628,9 @@ class Smoke:
             pid = (ready.get("viewer") or {}).get("pid")
             if pid and _pid_alive(int(pid)):
                 problems.append(f"the Viewer (pid {pid}) outlived the launcher")
+        if skipped and not problems:
+            self.record("viewer-embed", "SKIP", detail=skipped)
+            return
         self.record("viewer-embed", "FAIL" if problems else "PASS", detail=problems or evidence)
 
     def _stop_launcher(self, proc: subprocess.Popen) -> bool:
@@ -581,6 +773,67 @@ LOOPBACK_UP = (
     "flags = struct.unpack('16sh', fcntl.ioctl(s, 0x8913, req))[1]\n"
     "fcntl.ioctl(s, 0x8914, struct.pack('16sh', b'lo', flags | 1))\n"
     "os.execvp(sys.argv[1], sys.argv[1:])\n")
+#: LOOPBACK_UP for a namespace made by root through sudo: brings loopback up, then becomes the user again and restores
+#: the user's umask (sudo may widen it) before the program starts. argv: uid, gid, comma-separated groups, the octal
+#: umask, the environment file (Smoke.offline_command: JSON, mode 0600, read as the user and deleted before the
+#: program starts - sudo resets the environment), the program and its arguments.
+LOOPBACK_UP_AS = (
+    "import fcntl, json, os, socket, struct, sys\n"
+    "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    "req = struct.pack('16sh', b'lo', 0)\n"
+    "flags = struct.unpack('16sh', fcntl.ioctl(s, 0x8913, req))[1]\n"
+    "fcntl.ioctl(s, 0x8914, struct.pack('16sh', b'lo', flags | 1))\n"
+    "s.close()\n"
+    "uid, gid = int(sys.argv[1]), int(sys.argv[2])\n"
+    "os.setgroups([int(g) for g in sys.argv[3].split(',') if g])\n"
+    "os.setgid(gid)\n"
+    "os.setuid(uid)\n"
+    "assert os.getuid() == os.geteuid() == uid and os.getgid() == os.getegid() == gid\n"
+    "os.umask(int(sys.argv[4], 8))\n"
+    "with open(sys.argv[5], encoding='utf-8') as f:\n"
+    "    env = json.load(f)\n"
+    "os.unlink(sys.argv[5])\n"
+    "os.execvpe(sys.argv[6], sys.argv[6:], env)\n")
+#: The Kit's rule for the folders above the Viewer's endpoint directory (os-optics-kit viewer/endpoint.py
+#: _check_ancestors, like ssh's StrictModes), restated with the standard library: the first parent folder, of the path
+#: as given and of its resolved form, that is owned by neither this user nor root, or is writable by others or by a
+#: group that is not its owner's private group, without the sticky bit. Prints {"folder": null} when there is none.
+UNSAFE_ANCESTOR_PROBE = r"""
+import grp, json, os, pwd, stat, sys
+from pathlib import Path
+
+def private_group(st):
+    try:
+        owner, group = pwd.getpwuid(st.st_uid), grp.getgrgid(st.st_gid)
+    except KeyError:
+        return False
+    if owner.pw_gid != st.st_gid or group.gr_name != owner.pw_name or any(n != owner.pw_name for n in group.gr_mem):
+        return False
+    return all(e.pw_uid == owner.pw_uid for e in pwd.getpwall() if e.pw_gid == st.st_gid)
+
+folder, found, seen = sys.argv[1], None, set()
+for ancestor in (*Path(os.path.abspath(folder)).parents, *Path(os.path.realpath(folder)).parents):
+    if os.fspath(ancestor) in seen:
+        continue
+    seen.add(os.fspath(ancestor))
+    try:
+        st = os.stat(ancestor)
+    except FileNotFoundError:
+        continue
+    why = None
+    if st.st_uid not in (os.geteuid(), 0):
+        why = "belongs to another user"
+    elif st.st_mode & stat.S_ISVTX:
+        continue
+    elif st.st_mode & 0o002:
+        why = "is writable by other users"
+    elif st.st_mode & 0o020 and not private_group(st):
+        why = "is writable by its group"
+    if why:
+        found = {"folder": ancestor.as_posix(), "why": why, "owner": st.st_uid, "mode": oct(stat.S_IMODE(st.st_mode))}
+        break
+print(json.dumps(dict(found or {"folder": None}, euid=os.geteuid())))
+"""
 STUB_FINAL = "TERMINAL: smoke round trip complete."
 STUB_PROVIDER = """# OS Optics smoke test only: a loopback stub model (tools/oso_smoke.py), removed after the test.
 - id: llm-pi-ai
@@ -718,6 +971,63 @@ class RecordingProxy:
         self.server.server_close()
 
 
+def current_umask() -> int:
+    """This process's umask (os.umask can only be read by setting it; set straight back)."""
+    mask = os.umask(0o077)
+    os.umask(mask)
+    return mask
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    # a member that sudo runs as root may refuse this user's signal; the others still get it
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, sig)
+
+
+def stop_process_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    """SIGTERM to the process group of ``proc`` (a session leader), up to ``grace`` seconds for the group to go, then
+    SIGKILL to whatever of it is left."""
+    pgid = proc.pid
+    _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        proc.poll()  # reaps the leader, which a zombie would otherwise keep in the group
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        time.sleep(0.1)
+    _signal_group(pgid, signal.SIGKILL)
+
+
+def run_process_group(argv: list[str], *, env: dict | None, cwd: str, timeout: float) -> subprocess.CompletedProcess:
+    """subprocess.run(capture_output=True, text=True) in a new session and process group: on the timeout (or an
+    interruption) the whole group is stopped (stop_process_group), not only the first process. For ``sudo``, whose
+    program is its child: without a terminal (stdin is /dev/null here) sudo runs it in the same process group."""
+    proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_process_group(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:  # a process outside the group still holds the pipes
+            for stream in (proc.stdout, proc.stderr):
+                stream.close()
+            proc.kill()
+            proc.wait()
+            stdout, stderr = "", ""
+        raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr) from None
+    except BaseException:
+        stop_process_group(proc)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def _b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -762,6 +1072,11 @@ def _open_workbench(url: str) -> dict:
             return {"status": response.status, "title": title.group(1) if title else None}
     except OSError as exc:
         return {"status": None, "error": str(exc)}
+
+
+def workspace_descriptor_dir(workspace: Path) -> Path:
+    """Where the Viewer keeps its endpoint descriptor: <workspace>/.os-optics/run (the folder the Kit protects)."""
+    return workspace / ".os-optics" / "run"
 
 
 def _json_or_none(data: bytes):
@@ -822,6 +1137,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work", type=Path, help="where to unpack (default: a new temporary folder)")
     parser.add_argument("--report", type=Path, help="write the results as JSON")
     parser.add_argument("--offline", choices=("auto", "require", "off"), default="auto")
+    parser.add_argument("--sudo-netns", action="store_true",
+                        help="Linux, not root: disable the network in a namespace made with passwordless sudo, then "
+                             "run as this user (file ownership as it is), instead of a user namespace; when sudo "
+                             "cannot make it, the launch check fails (no fallback)")
+    parser.add_argument("--require-viewer", action="store_true",
+                        help="fail the launch and viewer-embed checks on a start without the embedded Viewer, even one "
+                             "the launcher may make (EMBED_ENDPOINT_UNPROTECTED in a folder that is not private); CI")
     parser.add_argument("--skip", action="append", default=[], choices=CHECKS)
     args = parser.parse_args(argv)
     work = Path(tempfile.mkdtemp(prefix="oso-smoke-", dir=args.work)) if args.work else Path(tempfile.mkdtemp(prefix="oso-smoke-"))
@@ -831,8 +1153,10 @@ def main(argv: list[str] | None = None) -> int:
         root = work / RELOCATED_NAME / args.bundle.name
         shutil.copytree(args.bundle, root, symlinks=True)
     print(f"[smoke] bundle at {root}", flush=True)
-    smoke = Smoke(root, args.offline)
-    print(f"[smoke] network disabled for the offline checks: {bool(smoke.netns)}", flush=True)
+    smoke = Smoke(root, args.offline, sudo_netns=args.sudo_netns, require_viewer=args.require_viewer)
+    print(f"[smoke] network disabled for the offline checks: {bool(smoke.netns)}"
+          f"{f' ({smoke.netns_mode} namespace, ownership {smoke.netns_owner_view})' if smoke.netns else ''}",
+          flush=True)
     for name in CHECKS:
         if name in args.skip:
             smoke.record(name, "SKIP", detail="--skip")
@@ -843,7 +1167,7 @@ def main(argv: list[str] | None = None) -> int:
             smoke.record(name, "FAIL", error=f"{type(exc).__name__}: {exc}")
     report = {"bundle": root.name, "target": smoke.info.get("target"), "release_grade": smoke.info.get("release_grade"),
               "host": {"platform": sys.platform, "machine": platform.machine(), "release": platform.release()},
-              "network_disabled": bool(smoke.netns), "results": smoke.results}
+              "network_disabled": bool(smoke.netns), "netns": smoke.netns_mode, "results": smoke.results}
     if args.report:
         args.report.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     failed = [r["check"] for r in smoke.results if r["status"] == "FAIL"]

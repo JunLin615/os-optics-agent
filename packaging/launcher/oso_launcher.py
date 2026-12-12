@@ -590,6 +590,23 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
         {"endpoint_file": str(expected)}
 
 
+def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -> bool:
+    """Remove the descriptor of a Viewer this launcher started and has stopped, if it still names that instance.
+    On Windows the stop is CTRL_BREAK (or TerminateProcess after the grace period), which the Viewer cannot answer
+    by retracting its own descriptor; elsewhere the Viewer normally retracted it already and this finds nothing."""
+    info = info or {}
+    if not info.get("instance_id") or not info.get("endpoint_file") or info.get("reused"):
+        return False
+    sys.path.insert(0, str(_site_packages(bundle)))
+    try:
+        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+    except ImportError:
+        return False
+    finally:
+        sys.path.pop(0)
+    return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=wait_s))
+
+
 def _site_packages(bundle: Bundle) -> Path:
     if bundle.windows:
         return bundle.root / "runtime" / "python" / "Lib" / "site-packages"
@@ -624,7 +641,8 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict)
         child.stop()
         code = (error or {}).get("code", "VIEWER_FAILED")
         message = (error or {}).get("message", "the Viewer exited before it was ready")
-        hint = " (IPv4 loopback 127.0.0.1 is required)" if str(code).startswith("EMBED_") else ""
+        hint = " (IPv4 loopback 127.0.0.1 is required)" \
+            if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
         raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
                           "\n".join(child.stderr[-20:]))
     if record.get("reused"):
@@ -636,6 +654,79 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict)
     except LaunchError:
         child.stop()
         raise
+
+
+#: Viewer startup errors after which OS Optics still starts, without the embedded Viewer: a folder above the
+#: workspace that another user owns or may write to (the Kit's endpoint rule, like ssh's StrictModes, refuses to
+#: publish the Viewer's private descriptor there). A folder ownership quirk must not stop the whole application; every
+#: other Viewer error still does.
+VIEWER_OPTIONAL_ERRORS = ("EMBED_ENDPOINT_UNPROTECTED",)
+_UNSAFE_ANCESTOR = re.compile(r"its ancestor (?P<folder>.+?) (?P<why>belongs to another user|is writable by other "
+                              r"users|is writable by its group)")
+_UNSAFE_AT = re.compile(r"cannot keep the viewer endpoint private at (?P<at>.+?): (?P<why>.+)$", re.S)
+
+
+def viewer_off(exc: LaunchError) -> dict:
+    """The launcher record of a start without the Viewer (``viewer`` in launcher.json and OSO_READY): the error
+    code, a plain-words reason and, when the Kit names it, the parent folder at fault."""
+    message = str(exc)
+    ancestor = _UNSAFE_ANCESTOR.search(message)
+    at = _UNSAFE_AT.search(message)
+    if ancestor:
+        why = {"belongs to another user": "belongs to another user"}.get(ancestor.group("why"),
+                                                                        "can be changed by other users")
+        reason = f"the parent folder {ancestor.group('folder')} {why}"
+    elif at:
+        reason = f"the folder {at.group('at')} cannot be kept private ({at.group('why').strip()})"
+    else:
+        reason = message
+    return {"disabled": exc.code, "reason": reason, "folder": ancestor.group("folder") if ancestor else None,
+            "message": message}
+
+
+def holds_bundle(folder: str | None, bundle: "Bundle | None") -> bool:
+    """Whether ``folder`` is the bundle's root or data folder or one of their parent folders (as given or resolved):
+    then other users can change OS Optics itself, not only the Viewer's folder."""
+    if not folder or bundle is None:
+        return False
+    named = {os.path.normcase(os.path.normpath(p)) for p in (os.path.abspath(folder), os.path.realpath(folder))}
+    for place in (bundle.root, bundle.data):
+        for form in (os.path.abspath(place), os.path.realpath(place)):
+            path = Path(form)
+            if any(os.path.normcase(os.path.normpath(p)) in named for p in (path, *path.parents)):
+                return True
+    return False
+
+
+def viewer_off_warning(info: dict, bundle: "Bundle | None" = None) -> str:
+    """The one-line warning of a start without the Viewer. When the unsafe folder holds the OS Optics folder itself
+    (holds_bundle), it does not say that everything else works: other users could change OS Optics' own files."""
+    start = (f"{PRODUCT}: the 3D viewer is off for this session because {info['reason']}, so {PRODUCT} cannot keep "
+             f"the viewer's connection details private.")
+    move = (f"move the {PRODUCT} folder (and your workspace, if it is elsewhere) into a folder only you own, such as "
+            f"your home folder, and start {PRODUCT} again. [{info['disabled']}]")
+    if holds_bundle(info.get("folder"), bundle):
+        return (f"{start} Other users can also change the {PRODUCT} folder itself ({bundle.root}), and with it the "
+                f"programs {PRODUCT} runs: that matters more than the 3D viewer. To be safe, {move}")
+    return f"{start} Everything else works. To turn the viewer on, {move}"
+
+
+def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
+                        warned: set | None = None) -> tuple[Child | None, dict]:
+    """``start_viewer``; a VIEWER_OPTIONAL_ERRORS refusal gives no Viewer (None) and its ``viewer_off`` record, after
+    a warning on stderr (once per reason in ``warned``). The workbench then shows that no Viewer runs for the
+    workspace: no descriptor is published."""
+    try:
+        return start_viewer(bundle, workspace, parent_origin, env)
+    except LaunchError as exc:
+        if exc.code not in VIEWER_OPTIONAL_ERRORS:
+            raise
+        info = viewer_off(exc)
+        if warned is None or info["reason"] not in warned:
+            print(viewer_off_warning(info, bundle), file=sys.stderr, flush=True)
+        if warned is not None:
+            warned.add(info["reason"])
+        return None, info
 
 
 # ------------------------------------------------------------------------------------------------- the workbench
@@ -687,6 +778,19 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
             return 0
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     viewer = workbench = None
+    viewer_info: dict = {}
+    warned: set[str] = set()
+
+    def retract_stopped(child: "Child | None", info: dict, wait_s: float = 2.0) -> None:
+        """After stopping a Viewer this launcher started: retract its descriptor, only once its process has exited
+        (a Viewer that survived its stop keeps the descriptor that lets the next --ensure find it)."""
+        if child is None:
+            return
+        with contextlib.suppress(Exception):
+            if child.proc.poll() is None:
+                child.proc.wait(1)
+            if child.proc.poll() is not None:
+                retract_descriptor(bundle, info, wait_s=wait_s)
 
     def stop_children(grace: float = 8.0) -> None:
         # reads the current viewer and workbench (a restarted Viewer included)
@@ -696,19 +800,21 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
         with contextlib.suppress(OSError, ValueError):
             if lock_file.is_file() and json.loads(lock_file.read_text(encoding="utf-8")).get("pid") == os.getpid():
                 lock_file.unlink()
+        retract_stopped(viewer, viewer_info, wait_s=0.5 if grace < 8.0 else 2.0)
 
     restore_signals = install_stop_handlers(on_console_close=lambda: stop_children(grace=2.0))
     try:
         for attempt in range(3):
             port = choose_port(state_file)
             origin = f"http://{LOOPBACK}:{port}"
-            viewer, viewer_info = start_viewer(bundle, workspace, origin, env)  # Viewer first
+            viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)  # Viewer first
             try:
                 workbench, url = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
                 break
             except LaunchError as exc:
                 if viewer is not None:
                     viewer.stop()
+                    retract_stopped(viewer, viewer_info)
                     viewer = None
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise
@@ -717,8 +823,9 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
                  "workbench_pid": workbench.proc.pid}
         write_private(lock_file, ready)
-        print(f"{PRODUCT} {bundle.version}: workbench {origin}/ (Viewer {viewer_info['url']}"
-              f"{', reused' if viewer_info.get('reused') else ''}); workspace {workspace}")
+        shown = "Viewer off" if viewer_info.get("disabled") else \
+            f"Viewer {viewer_info.get('url')}{', reused' if viewer_info.get('reused') else ''}"
+        print(f"{PRODUCT} {bundle.version}: workbench {origin}/ ({shown}); workspace {workspace}")
         if args.exit_after_ready:
             summary = {key: value for key, value in ready.items() if key != "url"}
             summary["workbench_http"] = probe_workbench(url)
@@ -729,7 +836,9 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
         while workbench.proc.poll() is None:
             if viewer is not None and viewer.proc.poll() is not None:
                 print("The Viewer stopped; restarting it.", file=sys.stderr)
-                viewer, viewer_info = start_viewer(bundle, workspace, origin, env)
+                viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
+                if viewer_info.get("disabled"):
+                    write_private(lock_file, ready | {"viewer": viewer_info})
             time.sleep(1.0)
         return workbench.proc.returncode or 0
     except KeyboardInterrupt:
@@ -947,7 +1056,17 @@ def check(bundle: Bundle) -> int:
     return 0 if not problems else 1
 
 
+def _tolerant_output() -> None:
+    """Folder names may hold any character (the smoke uses CJK and brackets), and on Windows a redirected stdout or
+    stderr uses the ANSI code page, where printing such a path raises UnicodeEncodeError. ``-I`` ignores
+    PYTHONIOENCODING, so make the streams escape what they cannot encode instead of stopping the launcher."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _tolerant_output()
     argv = list(sys.argv[1:] if argv is None else argv)
     rest: list[str] = []
     if "--headless" in argv:

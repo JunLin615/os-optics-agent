@@ -98,7 +98,7 @@
   "engine_range": "os-optics>=0.16,<0.17",
   "catalog": {
     "release": "2026-10-28.1",
-    "sha256": null,
+    "sha256": "7d7f5f0a6fa1db7ce32503a6a1d86c5bdcd167035782b47b73c2ac00fc1acf30",
     "note": "Pre-synced into data/opensci/catalog of the distribution (SHA-256 of releases/<release>.json). The beam-expander fixtures are catalog-free and run offline."
   },
   "tree_schema_version": 1,

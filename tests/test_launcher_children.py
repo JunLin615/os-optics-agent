@@ -679,3 +679,318 @@ def test_stop_handlers_are_restored(monkeypatch):
     assert signal.getsignal(signal.SIGINT) is oso_launcher._exit_on_signal
     restore()
     assert signal.getsignal(signal.SIGINT) is before
+
+
+# ------------------------------------------------------------------------------------------------- start without the Viewer
+
+#: The Kit's refusal when a parent folder of the workspace is not private (os-optics-kit viewer/endpoint.py
+#: _check_ancestors, as the linux-x64 and glibc 2.28 smokes of run 48900340487 saw it).
+UNPROTECTED = {"error": {"code": "EMBED_ENDPOINT_UNPROTECTED",
+                         "message": "cannot keep the viewer endpoint private at /home/u/OSO (1)/data/workspace/"
+                                    ".os-optics/run: its ancestor /home belongs to another user",
+                         "path": "/home/u/OSO (1)/data/workspace/.os-optics/run"}}
+
+
+def test_an_unprotected_endpoint_folder_starts_without_the_viewer(children, tmp_path, capsys):
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [], "returncode": 2, "stderr": [json.dumps(UNPROTECTED)]}}
+    child, info = oso_launcher.start_viewer_or_off(bundle, tmp_path, ORIGIN, {})
+    assert child is None and fake.instances[0].stopped >= 1
+    assert info["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and info["folder"] == "/home"
+    assert info["reason"] == "the parent folder /home belongs to another user"
+    assert "IPv4 loopback" not in info["message"]
+    warning = capsys.readouterr().err
+    assert warning.count("\n") == 1 and "3D viewer is off" in warning and "/home belongs to another user" in warning
+    assert "folder only you own, such as your home folder" in warning
+    assert "Everything else works" in warning and "folder itself" not in warning
+
+
+def test_the_warning_says_when_other_users_can_change_os_optics_itself(tmp_path):
+    """A parent folder of the bundle (or of its data folder) that others may change is worse than a Viewer that is
+    off: the warning must not say that everything else works."""
+    root = tmp_path / "shared" / "OSO (1)"
+    data = tmp_path / "elsewhere" / "data"
+    bundle = oso_launcher.Bundle(root, data)
+
+    def warning(folder):
+        return oso_launcher.viewer_off_warning({"disabled": "EMBED_ENDPOINT_UNPROTECTED", "folder": folder,
+                                                "reason": f"the parent folder {folder} can be changed by other users"},
+                                               bundle)
+
+    # the Kit names POSIX ancestors only (Windows uses ACLs), so "/" is a POSIX case
+    for folder in (root, root.parent, tmp_path, *([] if sys.platform == "win32" else [Path("/")]), data, data.parent):
+        text = warning(folder.as_posix())
+        assert "Everything else works" not in text, folder
+        assert f"Other users can also change the OS Optics folder itself ({root})" in text
+        assert "matters more than the 3D viewer" in text and "folder only you own" in text
+        assert text.startswith("OS Optics: the 3D viewer is off") and text.endswith("[EMBED_ENDPOINT_UNPROTECTED]")
+    for folder in (tmp_path / "workspaces", root / "workspace", None):
+        text = warning(folder.as_posix() if folder else None)
+        assert "Everything else works. To turn the viewer on, move the OS Optics folder" in text, folder
+        assert "folder itself" not in text
+    assert "Everything else works" in oso_launcher.viewer_off_warning(
+        {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "folder": "/", "reason": "r"})  # no bundle known
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege on Windows")
+def test_the_warning_compares_resolved_folders(tmp_path):
+    real = tmp_path / "real"
+    (real / "OSO").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    bundle = oso_launcher.Bundle(link / "OSO")
+    assert oso_launcher.holds_bundle(real.as_posix(), bundle) and oso_launcher.holds_bundle(link.as_posix(), bundle)
+    assert not oso_launcher.holds_bundle((tmp_path / "other").as_posix(), bundle)
+
+
+@pytest.mark.parametrize("why, plain", [
+    ("is writable by other users", "can be changed by other users"),
+    ("is writable by its group, which is not its owner's private group", "can be changed by other users")])
+def test_a_shared_parent_folder_is_named_in_plain_words(children, tmp_path, why, plain):
+    bundle, fake = children
+    error = {"error": {"code": "EMBED_ENDPOINT_UNPROTECTED",
+                       "message": f"cannot keep the viewer endpoint private at /srv/x/.os-optics/run: its ancestor "
+                                  f"/srv/shared dir {why}"}}
+    fake.script = {"viewer": {"lines": [json.dumps(error)], "returncode": 2}}
+    _child, info = oso_launcher.start_viewer_or_off(bundle, tmp_path, ORIGIN, {})
+    assert info["folder"] == "/srv/shared dir" and info["reason"] == f"the parent folder /srv/shared dir {plain}"
+
+
+def test_another_unprotected_cause_keeps_the_kit_reason(children, tmp_path):
+    bundle, fake = children
+    error = {"error": {"code": "EMBED_ENDPOINT_UNPROTECTED",
+                       "message": "cannot keep the viewer endpoint private at C:/OSO/w/.os-optics/run: the ACL grants "
+                                  "Everyone write access"}}
+    fake.script = {"viewer": {"lines": [json.dumps(error)], "returncode": 2}}
+    _child, info = oso_launcher.start_viewer_or_off(bundle, tmp_path, ORIGIN, {})
+    assert info["folder"] is None
+    assert info["reason"] == "the folder C:/OSO/w/.os-optics/run cannot be kept private (the ACL grants Everyone " \
+                             "write access)"
+
+
+@pytest.mark.parametrize("code", ["EMBED_BIND_FAILED", "EMBED_ENDPOINT_BUSY", "VIEW_INPUT"])
+def test_every_other_viewer_error_still_stops_the_start(children, tmp_path, capsys, code):
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [json.dumps({"error": {"code": code, "message": "no"}})], "returncode": 2}}
+    with pytest.raises(LaunchError) as caught:
+        oso_launcher.start_viewer_or_off(bundle, tmp_path, ORIGIN, {})
+    assert caught.value.code == code and "3D viewer" not in capsys.readouterr().err
+
+
+@pytest.fixture()
+def degraded_launch(children, monkeypatch, tmp_path):
+    """launch() with the Kit refusing the endpoint folder and a fake workbench that is up."""
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [json.dumps(UNPROTECTED)], "returncode": 2},
+                   "workbench": {"lines": ["dsh web: http://127.0.0.1:41000/?token=t"], "returncode": 0}}
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200, "title": "OS Optics"})
+    return bundle, fake
+
+
+def test_launch_runs_the_workbench_without_the_viewer(degraded_launch, tmp_path, capsys):
+    bundle, fake = degraded_launch
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=True)
+    assert oso_launcher.launch(bundle, args) == 0
+    out = capsys.readouterr()
+    ready = json.loads(next(line for line in out.out.splitlines() if line.startswith("OSO_READY "))[10:])
+    assert ready["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and ready["viewer"]["folder"] == "/home"
+    assert ready["workbench_http"]["status"] == 200
+    assert "(Viewer off)" in out.out and out.err.count("3D viewer is off") == 1
+    assert [c.name for c in fake.instances] == ["viewer", "workbench"]
+    assert not (tmp_path / "ws" / ".os-optics" / "run" / "viewer.json").exists()  # nothing for the plugin to frame
+
+
+def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(degraded_launch, monkeypatch, tmp_path,
+                                                                            capsys):
+    bundle, fake = degraded_launch
+    lock = bundle.data / "oso" / "run" / "launcher.json"
+    seen = {}
+    real_open = oso_launcher._open
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: seen.update(json.loads(lock.read_text())) or
+                        real_open(url, args))
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0  # the fake workbench has exited: the loop ends
+    assert seen["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and "url" not in seen["viewer"]
+    assert [c.name for c in fake.instances] == ["viewer", "workbench"]  # no restart of a Viewer that is off
+    assert not lock.exists()
+
+
+def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(children, monkeypatch, tmp_path,
+                                                                             capsys):
+    """The restart loop: a Viewer that stopped is started again; a refusal then turns it off (recorded in
+    launcher.json) instead of ending OS Optics."""
+    bundle, fake = children
+    lock = bundle.data / "oso" / "run" / "launcher.json"
+    starts = []
+
+    class Dead:
+        proc = FakeProc(returncode=1)
+
+        def stop(self, grace=8.0):
+            pass
+
+    def viewer(bundle_, workspace, origin, env):
+        starts.append(origin)
+        if len(starts) == 1:
+            return Dead(), {"url": "http://127.0.0.1:41001/"}
+        raise LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the "
+                          "viewer endpoint private at /x/.os-optics/run: its ancestor /x belongs to another user")
+
+    workbench_proc = FakeProc()
+    polls = iter([None, None, 0])
+    workbench_proc.poll = lambda: next(polls)
+    workbench = types.SimpleNamespace(proc=workbench_proc, stop=lambda grace=8.0: None)
+    recorded = []
+    real_write = oso_launcher.write_private
+    monkeypatch.setattr(oso_launcher, "write_private", lambda path, payload: recorded.append(payload) or
+                        real_write(path, payload))
+    monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
+    monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: (workbench, "http://127.0.0.1:41000/?t"))
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    assert len(starts) == 2
+    assert recorded[-1]["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and recorded[-1]["viewer"]["folder"] == "/x"
+    assert "3D viewer is off" in capsys.readouterr().err
+
+
+DEGRADED_SCRIPT = r"""
+import importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+root = Path(sys.argv[2])
+refusal = json.dumps({"error": {"code": "EMBED_ENDPOINT_UNPROTECTED", "message": sys.argv[3]}})
+fake_viewer = "import sys; print(sys.argv[1], file=sys.stderr); sys.exit(2)"
+
+def workbench(bundle, workspace, port, env, *, lan_only):
+    child = m.Child("workbench", [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"],
+                    env=None, cwd=workspace, log=root / "workbench.log")
+    return child, f"http://127.0.0.1:{port}/?token=t"
+
+m.check_ipv4_loopback = lambda: None
+m.viewer_target = lambda bundle, workspace, env: [str(workspace)]
+m.Bundle.tool = lambda self, name: [sys.executable, "-c", fake_viewer, refusal]
+m.start_workbench = workbench
+m.probe_workbench = lambda url: {"status": 200, "title": "OS Optics"}
+sys.exit(m.main(["--exit-after-ready", "--workspace", str(root / "ws")]))
+"""
+
+
+def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path):
+    """End to end through a real Viewer child that fails as the Kit does (the error on stderr, exit 2): exit 0, one
+    warning, and the start recorded without the Viewer."""
+    root = tmp_path / "OSO (1)"
+    (root / "data").mkdir(parents=True)
+    script = tmp_path / "run_launcher.py"
+    script.write_text(DEGRADED_SCRIPT)
+    message = (f"cannot keep the viewer endpoint private at {root.as_posix()}/ws/.os-optics/run: its ancestor "
+               f"{tmp_path.as_posix()} is writable by other users")
+    out = subprocess.run([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), message],
+                         env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root),
+                              # Windows sockets need SystemRoot (WinError 10106 without it)
+                              **{k: os.environ[k] for k in ("SystemRoot", "SYSTEMROOT", "WINDIR") if k in os.environ}},
+                         capture_output=True,
+                         text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    ready = json.loads(next(line for line in out.stdout.splitlines() if line.startswith("OSO_READY "))[10:])
+    assert ready["viewer"] == {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "folder": tmp_path.as_posix(),
+                               "reason": f"the parent folder {tmp_path.as_posix()} can be changed by other users",
+                               "message": f"the OS Optics Viewer could not start: {message}"}
+    assert out.stderr.count("3D viewer is off") == 1 and "could not start [" not in out.stderr
+    # the folder at fault holds the OS Optics folder itself
+    assert "Everything else works" not in out.stderr and "OS Optics folder itself" in out.stderr
+
+
+def test_launcher_output_never_fails_on_unencodable_folder_names(monkeypatch):
+    """A redirected stream in the ANSI code page must escape a CJK path instead of raising UnicodeEncodeError."""
+    import io
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(oso_launcher.sys, "stdout", out)
+    monkeypatch.setattr(oso_launcher.sys, "stderr", out)
+    oso_launcher._tolerant_output()
+    print("workspace D:/OS Optics 光学 smoke (1)", file=oso_launcher.sys.stdout)
+    out.flush()
+    assert b"\\u5149\\u5b66" in out.buffer.getvalue()
+
+
+def test_a_stopped_viewer_descriptor_is_retracted_by_instance(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeEndpoint:
+        @staticmethod
+        def retract(path, instance_id, wait_s=0):
+            calls.append((path, instance_id))
+            return True
+
+    import types
+    kit = types.ModuleType("os_optics_kit")
+    viewer = types.ModuleType("os_optics_kit.viewer")
+    viewer.endpoint = FakeEndpoint
+    kit.viewer = viewer
+    monkeypatch.setitem(sys.modules, "os_optics_kit", kit)
+    monkeypatch.setitem(sys.modules, "os_optics_kit.viewer", viewer)
+    monkeypatch.setitem(sys.modules, "os_optics_kit.viewer.endpoint", FakeEndpoint)
+    bundle = types.SimpleNamespace(windows=False, root=tmp_path)
+    info = {"instance_id": "abc", "endpoint_file": str(tmp_path / "viewer.json")}
+    assert oso_launcher.retract_descriptor(bundle, info) is True
+    assert calls == [(tmp_path / "viewer.json", "abc")]
+    assert oso_launcher.retract_descriptor(bundle, info | {"reused": True}) is False
+    assert oso_launcher.retract_descriptor(bundle, {"disabled": "EMBED_ENDPOINT_UNPROTECTED"}) is False
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, monkeypatch, tmp_path, reused):
+    """launch(): a port retry retracts the first Viewer (instance a) and the final stop the second (b), each after
+    its child stopped and exited; a reused Viewer (no child of ours) is never retracted."""
+    bundle, fake = children
+    events = []
+
+    class Started:
+        def __init__(self, name):
+            self.name, self.proc = name, FakeProc()
+            self.proc.poll = lambda: 0 if ("stop", self.name) in events else None
+            self.proc.wait = lambda timeout=None: 0
+
+        def stop(self, grace=8.0):
+            events.append(("stop", self.name))
+
+    names = iter("ab")
+
+    def viewer(bundle_, workspace, origin, env):
+        name = next(names)
+        info = {"instance_id": name, "endpoint_file": str(tmp_path / "viewer.json"), "reused": reused}
+        return (None, info) if reused else (Started(name), info)
+
+    busy = iter([True, False])
+    workbench = types.SimpleNamespace(proc=FakeProc(returncode=0), stop=lambda grace=8.0: None)
+    workbench.proc.poll = lambda: 0
+
+    def start_workbench(*a, **k):
+        if next(busy):
+            raise LaunchError("WORKBENCH_PORT_BUSY", "busy")
+        return workbench, "http://127.0.0.1:41000/?t"
+
+    monkeypatch.setattr(oso_launcher, "retract_descriptor",
+                        lambda bundle_, info, wait_s=2.0: events.append(("retract", info["instance_id"])) or True)
+    monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
+    monkeypatch.setattr(oso_launcher, "start_workbench", start_workbench)
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    if reused:
+        assert not [e for e in events if e[0] == "retract"]
+    else:
+        assert events == [("stop", "a"), ("retract", "a"), ("stop", "b"), ("retract", "b")]

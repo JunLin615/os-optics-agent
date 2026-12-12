@@ -197,3 +197,68 @@ def test_pins_files_parse():
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"
     assert "os-optics-kit" not in pins
+
+
+
+def short_lib_builder(tmp_path, windows, infos=1):
+    """A builder whose stage holds a site-packages with os-optics-lens; py() runs this interpreter with that
+    site-packages added the way site.py adds the bundled one (so the .pth line is read)."""
+    import subprocess
+
+    builder = oso_bundle.BundleBuilder.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.windows, builder.lock, builder.computed = tmp_path / "OSO", windows, LOCK, {}
+    site = builder.site_packages()
+    (site / "os_optics_lens").mkdir(parents=True)
+    (site / "os_optics_lens" / "__init__.py").write_text("", encoding="utf-8")
+    for n in range(infos):
+        info = site / f"os_optics_lens-0.2.{n}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: os-optics-lens\nVersion: 0.2.{n}\n",
+                                       encoding="utf-8")
+
+    def py(args, *, env=None, capture=False):
+        assert args[0] == "-c"
+        code = f"import site,sys;site.addsitedir({str(site)!r});{args[1]}"
+        return subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
+
+    builder.py = py
+    return builder, site
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_short_lib_moves_the_lens_distribution_and_adds_a_pth(tmp_path, windows):
+    builder, site = short_lib_builder(tmp_path, windows)
+    version = ".".join(LOCK["python"]["version"].split(".")[:2])
+    expected_site = "runtime/python/Lib/site-packages" if windows else f"runtime/python/lib/python{version}/site-packages"
+    assert site == builder.stage / expected_site
+    builder.short_lib()
+    short = builder.stage / oso_bundle.SHORT_LIB
+    assert sorted(p.name for p in short.iterdir()) == ["os_optics_lens", "os_optics_lens-0.2.0.dist-info"]
+    assert not (site / "os_optics_lens").exists()
+    pth = (site / oso_bundle.SHORT_LIB_PTH).read_bytes()
+    assert pth == ("../../../pylib\n" if windows else "../../../../pylib\n").encode()
+    assert builder.computed["short_lib"]["os-optics-lens"] == "0.2.0"
+
+
+@pytest.mark.parametrize("infos", [0, 2])
+def test_short_lib_needs_exactly_one_dist_info(tmp_path, infos):
+    builder, _ = short_lib_builder(tmp_path, False, infos=infos)
+    with pytest.raises(oso_bundle.BuildError, match="one .dist-info"):
+        builder.short_lib()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_deep_distributions_move_to_the_short_lib(tmp_path, windows):
+    """os-optics-lens's corpus paths do not fit under site-packages within the Windows budget (os-optics-agent#1):
+    the build moves it to runtime/pylib, which a relative .pth line in site-packages puts back on sys.path."""
+    assert oso_bundle.SHORT_LIB in oso_bundle.LAYOUT_COMMON
+    stage = tmp_path / "OSO"
+    site = stage / ("runtime/python/Lib/site-packages" if windows else "runtime/python/lib/python3.12/site-packages")
+    site.mkdir(parents=True)
+    rel = os.path.relpath(stage / oso_bundle.SHORT_LIB, site).replace(os.sep, "/")
+    assert os.path.normpath(os.path.join(site, rel)) == os.path.normpath(stage / oso_bundle.SHORT_LIB)
+    # a lens record path as the corpus names it: too long under site-packages on Windows, inside the budget here
+    record = ("os_optics_lens/_data/corpus/records/flaresim-fujifilm-x/flaresim-fujifilm-x-fujifilm-fujinon-xf50-140mm"
+              "-f2-8-r-lm-ois-wr-with-fujifilm-fujinon-xf1-4x-tc-wr/project.json")
+    assert len(f"runtime/python/Lib/site-packages/{record}") > oso_bundle.WINDOWS_MAX_RELATIVE
+    assert len(f"{oso_bundle.SHORT_LIB}/{record}") <= oso_bundle.WINDOWS_MAX_RELATIVE
