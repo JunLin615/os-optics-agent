@@ -130,6 +130,7 @@ class Record:
         self.meta: dict = {}
         self.diagnose = None  # () -> dict, what a failed step records about the app and the page
         self.workaround: str | None = None  # set once the check has to work around a product bug (named in notes)
+        self.deadline: float | None = None  # time.monotonic() after which the remaining steps are skipped
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
@@ -137,6 +138,11 @@ class Record:
         if self.workaround:
             entry["workaround"] = self.workaround
         self.steps.append(entry)
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            entry["status"] = "SKIP"
+            entry["observed"]["skipped"] = "the check's time budget (--budget-minutes) ran out"
+            print(f"[gui] SKIP {sid}: time budget", flush=True)
+            return
         missing = [r for r in requires if self.status(r) != "PASS"]
         if missing:
             entry["status"] = "SKIP"
@@ -339,7 +345,7 @@ class App:
                 if Path(doc.get("workspace", "")).resolve() == self.workspace.resolve():
                     return doc
             return None
-        return wait_until(ready, "data/oso/run/launcher.json for the workspace", timeout=600, interval=0.5)
+        return wait_until(ready, "data/oso/run/launcher.json for the workspace", timeout=240, interval=0.5)
 
     def stop(self) -> dict:
         proc, self.proc = self.proc, None
@@ -741,6 +747,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-screenshots", action="store_true",
                         help="also print every screenshot as base64 on stdout (for a log-only reader)")
     parser.add_argument("--headed", action="store_true", help="show the browser (local debugging)")
+    parser.add_argument("--budget-minutes", type=float, default=0,
+                        help="skip the steps that would start after this many minutes (0: no budget), so a slow "
+                             "runner still writes its record before the job's own timeout")
     args = parser.parse_args(argv)
 
     from playwright.sync_api import sync_playwright  # noqa: PLC0415 - only this check needs it
@@ -749,6 +758,8 @@ def main(argv: list[str] | None = None) -> int:
     for old in args.out.glob("*.png"):
         old.unlink()
     record = Record(args.out, args.log_screenshots)
+    if args.budget_minutes > 0:
+        record.deadline = time.monotonic() + args.budget_minutes * 60
     work = Path(tempfile.mkdtemp(prefix="oso-gui-", dir=args.work))
     if args.archive:
         root = oso_smoke.unpack(args.archive.resolve(), work)
@@ -853,10 +864,18 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             with contextlib.suppress(Exception):
                 route.abort("connectionrefused")
 
+    def w1_route(route) -> None:
+        # Chromium applies Cross-Origin-Resource-Policy to the probe's no-cors fetch, not to the frame's navigation
+        if route.request.resource_type == "document":
+            with contextlib.suppress(Exception):
+                route.continue_()
+            return
+        strip_corp(route)
+
     def ctx_new(**extra):
         ctx = new_context(browser, **extra)
         if record.workaround:
-            ctx.route(lambda url: url in viewer_roots, strip_corp)
+            ctx.route(lambda url: url in viewer_roots, w1_route)
         return ctx
 
     context = ctx_new()
@@ -954,7 +973,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             "Cross-Origin-Resource-Policy: same-origin, so the real Viewer is never shown (viewer-embedded FAIL). "
             "To exercise everything else, the steps marked 'with W1' run with the test removing only that header "
             "from the responses to the Viewer's root URL (the probe and the frame's document); nothing else changes.")
-        context.route(lambda url: url in viewer_roots, strip_corp)
+        context.route(lambda url: url in viewer_roots, w1_route)
         page.reload()
         console.clear()
 

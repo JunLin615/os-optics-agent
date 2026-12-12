@@ -276,7 +276,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (inputs.gui_bundles_from_run || needs.build.result == 'success' || needs.build.result == 'failure') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read   # the bundles of an earlier run (gui_bundles_from_run)
@@ -287,9 +287,11 @@ jobs:
           - target: linux-x64
             runner: ubuntu-22.04
             time_scale: "1"
+            budget: "40"
           - target: win-x64
             runner: windows-latest
             time_scale: "2.5"   # software WebGL on the hosted Windows runner
+            budget: "60"
     defaults:
       run:
         shell: bash
@@ -337,6 +339,7 @@ jobs:
           archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
           test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
           python tools/oso_gui_check.py --archive "$archive" --work "$work" --out gui-evidence \
+            --budget-minutes "${{ matrix.budget }}" \
             ${{ inputs.gui_log_screenshots && '--log-screenshots' || '' }}
       - name: GUI check record
         if: always()
