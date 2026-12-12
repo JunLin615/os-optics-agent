@@ -806,6 +806,40 @@ def http_status(url: str, timeout: float = 5) -> str:
         return f"{type(exc).__name__}: {exc}"
 
 
+SETTINGS_FILES = ("dsh/cordis.patch.yml", "dsh/profiles/web/cordis.patch.yml")
+
+
+def stored_settings(app: App) -> dict:
+    """The theme and locale entries of the profile's settings files (``- id: ui-theme`` / ``- id: locale`` blocks of
+    cordis.patch.yml), as lines; nothing else of the file."""
+    out: dict = {}
+    for rel in SETTINGS_FILES:
+        path = app.data / rel
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        blocks: dict = {}
+        current = None
+        for line in text.splitlines():
+            m = re.match(r"\s*-\s+id:\s*['\"]?([\w.-]+)", line)
+            if m:
+                current = m.group(1) if m.group(1) in ("ui-theme", "locale") else None
+            if current:
+                blocks.setdefault(current, []).append(line.strip()[:120])
+        if blocks:
+            out[rel] = {k: v[:12] for k, v in blocks.items()}
+    return out
+
+
+def persisted_prefs(app: App, lang: str, theme: str) -> bool:
+    """Whether a settings file's ui-theme entry holds ``preference: <theme>`` and its locale entry names ``lang``."""
+    for blocks in stored_settings(app).values():
+        theme_text = "\n".join(blocks.get("ui-theme", []))
+        locale_text = "\n".join(blocks.get("locale", []))
+        if (re.search(rf"preference:\s*['\"]?{theme}\b", theme_text)
+                and re.search(rf":\s*['\"]?{lang}(?:-\w+)?['\"]?\s*$", locale_text, re.M)):
+            return True
+    return False
+
+
 def live_run(app: App, case: str, n: int) -> dict:
     project = app.workspace / "deliverable" / "project.json"
     run_dir = app.workspace / "results" / f"gui-run-{n}"
@@ -1349,15 +1383,17 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.page = page
         wb.set_prefs("zh", "dark")
         wb.expect_viewer_prefs("zh", "dark", s, label="_before")
+        # The host saves a settings change asynchronously: wait (bounded, not asserted here) until the profile's
+        # settings file holds both, as a user who quits a few seconds later would have them, and record how long
+        # it took; the assertion is what the restarted app shows.
+        started = time.monotonic()
+        with contextlib.suppress(CheckFailed):
+            wait_until(lambda: persisted_prefs(app, "zh", "dark"), "the settings saved in the profile", 30)
+        saved = persisted_prefs(app, "zh", "dark")
+        s.observe("saved_before_stop", {"saved": saved, "seconds": round(time.monotonic() - started, 1)})
         context.close()
         s.observe("stop", app.stop())
-        stored = {}
-        for settings in (app.data / "dsh" / "cordis.patch.yml", app.data / "dsh" / "profiles" / "web" / "cordis.patch.yml"):
-            text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
-            lines = [line.strip() for line in text.splitlines() if re.search(r"locale|theme|lang", line, re.I)]
-            if lines:
-                stored[settings.relative_to(app.data).as_posix()] = lines[:20]
-        s.observe("stored_settings_lines", stored)
+        s.observe("stored_settings", stored_settings(app))
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
                                 "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})
