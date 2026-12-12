@@ -1196,10 +1196,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         wb.expect_viewer_prefs("zh", "dark", s, label="_before")
         context.close()
         s.observe("stop", app.stop())
-        settings = app.data / "dsh" / "cordis.patch.yml"
-        stored = settings.read_text(encoding="utf-8") if settings.is_file() else ""
-        s.observe("stored_settings_lines", [line.strip() for line in stored.splitlines()
-                                            if re.search(r"locale|preference|theme|ui-theme", line, re.I)][:20])
+        stored = {}
+        for settings in (app.data / "dsh" / "cordis.patch.yml", app.data / "dsh" / "profiles" / "web" / "cordis.patch.yml"):
+            text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+            lines = [line.strip() for line in text.splitlines() if re.search(r"locale|theme|lang", line, re.I)]
+            if lines:
+                stored[settings.relative_to(app.data).as_posix()] = lines[:20]
+        s.observe("stored_settings_lines", stored)
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
                                 "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})

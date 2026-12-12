@@ -56,6 +56,17 @@ def test_title_tool_call_then_final_with_tag(mock):
     assert "placeholder" not in (Path(mock._log_file).read_text(encoding="utf-8"))
 
 
+def test_a_later_turn_is_answered_by_its_own_markers():
+    """A follow-up in the same Session: the history carries the first turn's tag, the newest user message decides."""
+    history = [{"role": "user", "content": "First. [os-optics-mock-tag:alpha]"},
+               {"role": "assistant", "content": "done"},
+               {"role": "user", "content": "Again. [oso-gui-hold] [os-optics-mock-tag:held]"}]
+    c = oso_mock_model.classify({"messages": history})
+    assert (c["classification"], c["tag"], c["hold"]) == ("tool-call", "held", True)
+    c = oso_mock_model.classify({"messages": [*history, {"role": "tool", "content": "ok"}]})
+    assert (c["classification"], c["tag"], c["hold"]) == ("final", "held", True)
+
+
 def test_hold_waits_for_release(mock):
     brief = {"role": "user", "content": "Survey. [oso-gui-hold] [os-optics-mock-tag:held]"}
     result = {}

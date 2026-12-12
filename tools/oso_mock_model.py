@@ -62,7 +62,7 @@ def classify(body) -> dict:
     if re.search(r"concise title", system, re.I):
         return {"classification": "title", "tag": None, "hold": False, "fail_once": False, "last_role": last_role}
     tag, hold, fail_once = None, False, False
-    for m in messages:
+    for m in reversed(messages):  # the newest user message that carries a marker: the turn being answered
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
         text = content_text(m.get("content"))
