@@ -90,7 +90,7 @@
       "version": "0.7.0+git.0674b28",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.7.0+git.0674b28-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "18fac33c2bbdff544dd80ae2e0ca2cc75da805af78feae978ea052c507053207",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,7 +111,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": null,
+    "history_sha256": "682c906416029b38a9312931382a4e229c5cac37c8190ce216ed769ce48dbd2f",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
