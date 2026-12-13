@@ -771,6 +771,9 @@ def tree_listing(root: Path, skip=None) -> list[tuple[str, str]]:
                     target = os.readlink(path)
                 except OSError:
                     target = "?"
+                # Windows reports some link targets with the \\?\ prefix: list the plain path either way
+                if target.startswith("\\\\?\\"):
+                    target = target[4:]
                 entries.append((rel, f"link:{target}"))
             else:
                 entries.append((rel, file_sha256(path)))
