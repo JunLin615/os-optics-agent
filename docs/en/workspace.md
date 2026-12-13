@@ -14,7 +14,7 @@ later starts open the workspace you used last. Workspaces you added yourself sta
 | `deliverable/project.json` | the delivered design: the editable OS Optics Project with its requirements as targets |
 | `deliverable/outcome.json` | the outcome: status (`DELIVERED`, `INFEASIBLE`, `BLOCKED`), every requirement with its value, unit, assessment and reason, the assumptions, the design-tree nodes and the evidence |
 | `results/` | the runs of the engine (`results/runs/<name>/`), sweeps, optimization histories, plots and reports |
-| `.os-optics/` | the design tree: every accepted design state, with its metrics and evidence; `.os-optics/run/viewer.json` is the 3D viewer's connection record; `.os-optics/skills/` holds the project's private skills |
+| `.os-optics/` | the design tree: every accepted design state, with its metrics and evidence; `.os-optics/run/viewer.json` is the 3D viewer's connection record; `.os-optics/skills/` holds the project's private skills; `.os-optics/team/` is the design team's record (below) |
 | `scripts/` | helper scripts the agent uses (`evaluate.py`, `sweep.py`, `merit.py`, `post.py`, `outcome.py`) |
 | `schemas/` | the schema of `outcome.json` |
 | `AGENTS.md`, `CLAUDE.md` | the agent's working instructions (generated; edit `templates/workspace-instructions.md` in the os-optics-agent repository) |
@@ -68,6 +68,26 @@ Do not edit the official skills in `app/skills/`: a new version replaces them. T
 `data/dsh/skills/` under the same name; each start then says that your copy is used instead of the official one.
 Your skills in the data folder are OS Optics' own: a separate DeepSeek Harness installation keeps its skills in
 `~/.dsh/skills` and `~/.agents/skills`, which OS Optics never reads or changes.
+
+## Long designs: the design team
+
+For a long or hard brief, the workbench can work as a small design team: a resident lead keeps your goal and the
+strategy, short-lived staff give independent judgements, commanders carry out one route each, and a secretary keeps
+the record. The team's record lives in `.os-optics/team/`: your request word for word, the team's criteria and
+assumptions kept apart from your requirements, facts kept apart from opinions, the routes tried and stopped, and
+the independent reviews. A stopped route records a decision to stop investing, not proof that it cannot work.
+
+- Choose the **OS Optics lead** preset in the workbench's preset menu for such a brief. Its helpers start as
+  `os-optics-staff` (can read and run commands, cannot edit files or start helpers), `os-optics-commander` or
+  `os-optics-secretary`, up to three levels deep. Other presets work as before.
+- Nothing is required: a short brief needs no team, and the lead decides when reviews or helpers are worth it.
+- The record and the briefs come from `os-optics-kit team`, so another agent tool that opens the same workspace can
+  continue the team's work.
+
+What the team learns stays yours. `os-optics-kit team skill new NAME --scope task|project|user` turns a recorded
+lesson into a private skill, with its conditions, evidence and counterexamples: `task` scope in
+`.os-optics/team/skills/`, `project` scope in `.os-optics/skills/`, `user` scope in `data/dsh/skills/`, where
+every project sees it and `--import-data` carries it to a new version. Private skills are never published.
 
 ## More than one workspace
 
