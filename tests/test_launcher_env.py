@@ -118,6 +118,7 @@ def test_a_separate_dsh_npm_or_pnpm_setup_never_reaches_a_child():
     """Isolation from a separate DeepSeek Harness install: every inherited DSH_*, npm_config_* / NPM_CONFIG_* and
     PNPM_* variable is dropped; only the launcher's own DSH_* values are set."""
     inherited = {"DSH_HOME": "/home/u/.dsh", "DSH_PROFILE": "web", "DSH_AGENTS_HOME": "/home/u/.agents",
+                 "DSH_BUNDLED_SKILL_DIR": "/home/u/skills", "dsh_bundled_skill_dir": "/x",
                  "DSH_TELEMETRY_DISABLED": "0", "Dsh_Plugin_Dir": "/x", "npm_config_prefix": "/home/u/.npm-global",
                  "NPM_CONFIG_USERCONFIG": "/home/u/.npmrc", "npm_config_registry": "https://registry.example",
                  "PNPM_HOME": "/home/u/.local/share/pnpm", "pnpm_store_dir": "/x", "NODE_ENV": "production",
@@ -126,9 +127,20 @@ def test_a_separate_dsh_npm_or_pnpm_setup_never_reaches_a_child():
         env = env_for(inherited, os_name=os_name)
         dsh = {k: v for k, v in env.items() if k.upper().startswith("DSH_")}
         assert dsh == {"DSH_HOME": str(DATA / "dsh"), "DSH_AGENTS_HOME": str(DATA / "agents"),
+                       "DSH_BUNDLED_SKILL_DIR": str(ROOT / "app" / "skills"),
                        **oso_launcher.DEFAULT_CONTRACT["set"]}, os_name
         assert not [k for k in env if k.upper().startswith(("NPM_CONFIG_", "PNPM_"))], os_name
         assert env["NODE_ENV"] == "production"  # unrelated settings are kept
+
+
+def test_the_official_skills_are_the_bundled_skill_root_outside_the_data_folder():
+    """os-optics-agent#15: DSH reads the official skills from app/skills (its bundled root, after the project's, the
+    preset's and the user's skills); the user's skill folders stay in the data folder."""
+    for os_name in ("linux", "darwin", "win32"):
+        env = env_for({"DSH_BUNDLED_SKILL_DIR": "/elsewhere", "PATH": "/usr/bin"}, os_name=os_name)
+        assert env["DSH_BUNDLED_SKILL_DIR"] == str(ROOT / "app" / "skills"), os_name
+        assert not Path(env["DSH_BUNDLED_SKILL_DIR"]).is_relative_to(DATA)
+        assert [k for k in env if k.upper() == "DSH_BUNDLED_SKILL_DIR"] == ["DSH_BUNDLED_SKILL_DIR"]
 
 
 def test_windows_home_and_appdata_point_into_data():

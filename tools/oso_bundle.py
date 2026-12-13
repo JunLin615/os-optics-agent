@@ -74,10 +74,14 @@ LAYOUT_COMMON = (
     "runtime/node", "runtime/python", SHORT_LIB, "app/package.json", "app/package-lock.json", "app/node_modules",
     "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
     "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
-    "data/dsh/profiles/web/package.json", "data/agents/skills/optical-design/SKILL.md", "data/opensci/catalog",
-    "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS", "versions.lock.json",
-    "build-info.json",
+    "data/dsh/profiles/web/package.json", "app/skills/optical-design/SKILL.md", "data/agents/skills",
+    "data/opensci/catalog", "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS",
+    "versions.lock.json", "build-info.json",
 )
+#: The official skills ship in app/skills (DSH_BUNDLED_SKILL_DIR); data/agents/skills is the user's and ships empty
+#: (os-optics-agent#15).
+OFFICIAL_SKILLS = "app/skills"
+USER_SKILLS = "data/agents/skills"
 
 
 def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
@@ -89,6 +93,10 @@ def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
         ["runtime/node/bin/node", "runtime/python/bin/python3"]
     problems = [f"missing {rel}" for rel in wanted if not (stage / rel).exists()]
+    user_skills = stage / USER_SKILLS
+    if user_skills.is_dir() and any(user_skills.iterdir()):
+        problems.append(f"{USER_SKILLS} must ship empty: it holds the user's skills (official skills go in "
+                        f"{OFFICIAL_SKILLS})")
     others = sorted(set(TARGETS) - {target})
     for name in ("launch.cmd", "launch.sh", "launch.command"):
         if name not in TARGETS[target]["launchers"] and (stage / name).exists():
@@ -941,8 +949,8 @@ class BundleBuilder:
             self.python_packages()
             self.wrappers()
             self.catalog(catalog_file, no_catalog)
-            self.skill()
             self.node_app()
+            self.skill()
             self.plugin()
             self.composition_and_launchers()
             self.workspace_and_data()
@@ -1105,12 +1113,16 @@ class BundleBuilder:
         self.tool("os-optics", ["catalog", "verify"])
 
     def skill(self) -> None:
-        dest = self.stage / "data" / "agents" / "skills"
+        """The official skill goes to app/skills, the runtime's bundled skill root (the launcher sets
+        DSH_BUNDLED_SKILL_DIR), apart from the user's skills; the user's skill folder ships empty."""
+        dest = self.stage / OFFICIAL_SKILLS
         self.tool("os-optics-kit", ["skills", "install", "--dest", dest], capture=True)
+        (self.stage / USER_SKILLS).mkdir(parents=True, exist_ok=True)
         skill_dir = dest / self.lock["skill"]["name"]
         if not (skill_dir / "SKILL.md").is_file():
             raise BuildError(f"skills install wrote no {self.lock['skill']['name']}/SKILL.md")
         self.computed["skill_history_sha256"] = tree_digest(skill_dir)
+        self.computed["official_skills"] = OFFICIAL_SKILLS
         verify("skill.history_sha256", self.lock["skill"].get("history_sha256"),
                self.computed["skill_history_sha256"], self.dev)
 
@@ -1233,6 +1245,7 @@ class BundleBuilder:
         (data / "mpl").mkdir(exist_ok=True)
         (data / "oso").mkdir(exist_ok=True)
         (data / "oso" / "lan-model-hosts.txt").write_text(LAN_HOSTS, encoding="utf-8")
+        (data / "agents" / "skills").mkdir(parents=True, exist_ok=True)
         shutil.copy2(LOCK_FILE, self.stage / "versions.lock.json")
         self.remove_pycache()
 

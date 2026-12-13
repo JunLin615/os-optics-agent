@@ -370,3 +370,26 @@ def test_loopback_up_as_runs_the_program_as_the_user_with_its_umask_and_environm
     doc["env"].pop("LC_CTYPE", None)  # Python's own C locale coercion (PEP 538)
     assert doc["umask"] == 0o027 and doc["env"] == env and not doc["env_file_left"]
     assert doc["outside"] != "reached"
+
+
+def test_the_environment_check_wants_the_official_skill_in_app_and_an_empty_user_skill_folder(tmp_path):
+    """os-optics-agent#15: the launcher's child environment names app/skills as the bundled skill root, which holds
+    the official skill, and data/agents/skills (the user's) ships empty."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("oso_launcher_smoke",
+                                                  REPO / "packaging" / "launcher" / "oso_launcher.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    root = tmp_path / "OS Optics 光学 smoke (1)"
+    (root / "app" / "skills" / "optical-design").mkdir(parents=True)
+    (root / "app" / "skills" / "optical-design" / "SKILL.md").write_text("skill", encoding="utf-8")
+    (root / "data" / "agents" / "skills").mkdir(parents=True)
+    child = launcher.child_environment({"DSH_BUNDLED_SKILL_DIR": str(tmp_path / "other"), "PATH": "/usr/bin"},
+                                       root=root, data=root / "data", os_name=sys.platform)
+    assert oso_smoke.skill_layout_problems(root, child, "optical-design") == []
+    (root / "data" / "agents" / "skills" / "optical-design").mkdir()
+    problems = oso_smoke.skill_layout_problems(root, child | {"DSH_BUNDLED_SKILL_DIR": str(tmp_path / "other")},
+                                               "optical-design")
+    assert any("DSH_BUNDLED_SKILL_DIR" in p for p in problems)
+    assert any("data/agents/skills is not empty" in p for p in problems)
