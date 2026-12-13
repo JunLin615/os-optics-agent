@@ -90,19 +90,20 @@ A public name is never added automatically, since the proxy may be its only rout
 | --- | --- |
 | `launch.cmd`, `launch.sh`, `launch.command` | the launcher of the platform |
 | `runtime/` | the private Node.js and Python |
-| `app/` | the runtime (`node_modules`), its OS Optics composition and the launcher |
+| `app/` | the runtime (`node_modules`), its OS Optics composition, the launcher and the official skills (`app/skills`) |
 | `bin/` | `os-optics`, `os-optics-kit`, `os-optics-lens` with the bundled Python (for a terminal) |
 | `plugins/` | the OS Optics workbench plugin |
 | `wheels/` | the Python packages of this release, for offline repairs |
 | `workspace/` | the starter workspace; the first start copies it to `data/workspace` |
-| `data/` | everything that changes: settings, keys, sessions, catalog, skill, logs (`data/oso/logs`) |
+| `data/` | everything that changes: settings, keys, sessions, your skills, catalog, logs (`data/oso/logs`) |
 | `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
 
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
 file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
 
 Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
-`DSH_AGENTS_HOME=data/agents`, `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
+`DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills, searched after the
+project's and your own), `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
 `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `USERPROFILE=data/home`,
 `APPDATA=data/appdata` and `LOCALAPPDATA=data/localappdata`, so the runtime's plugin manager (pnpm) never writes
 into a separate DeepSeek Harness installation's folders. The runtime finds its home folder with Node's
@@ -112,7 +113,7 @@ known-folder lookups do not read these variables, so the Windows shell and other
 
 A separate DSH installation may also be configured through the environment. The launcher therefore drops every
 inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own
-`DSH_HOME`, `DSH_AGENTS_HOME` and telemetry values. Other variables, such as the caller's proxy settings, are kept.
+`DSH_HOME`, `DSH_AGENTS_HOME`, `DSH_BUNDLED_SKILL_DIR` and telemetry values. Other variables, such as the caller's proxy settings, are kept.
 
 The Viewer publishes its endpoint descriptor at `<workspace>/.os-optics/run/viewer.json`, the only place the workbench
 reads it. The launcher creates a design-tree store (`<workspace>/.os-optics/VERSION`) with the Kit's own API when the
@@ -132,16 +133,21 @@ window do the same.
 These paths differ on purpose from the `paths` block of the harness contract
 (`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
 installer that picks a per-user data directory, while this portable distribution follows the folder layout of
-os-optics-agent#1 (`data/dsh`, `data/agents`), into which the build pre-installs the workbench plugin and the skill.
+os-optics-agent#1 (`data/dsh`, `data/agents`), into which the build pre-installs the workbench plugin (the official
+skill ships in `app/skills`, os-optics-agent#15).
 The launcher applies the contract's `set`, `unset` and overlay order, not its `paths`; both layouts keep the runtime
 state out of the user's own home folder.
 
 ## Upgrading
 
-Extract the new version beside the old one, then copy these from the old `data/` folder into the new one before the
-first start: `dsh/.credentials.yaml`, `dsh/.env`, `dsh/profiles/web/cordis.patch.yml` (your Models settings),
-`dsh/sessions/`, `dsh/storages/`, `oso/lan-model-hosts.txt` and `workspace/`. Keep the new version's `dsh/profiles/web/package.json`
-and `node_modules`. Delete the old folder once the new one works.
+Extract the new version beside the old one, then run `launch.sh --import-data <old OS Optics folder>` (or
+`launch.cmd`/`launch.command`) once: it copies your keys, settings, sessions, skills, global instructions, LAN host
+list and workspace into the new data folder, never the product's own runtime files, keeps any file that differs (the
+old copy goes to `data/oso/i/<n>/c/`; the design tree is imported as one unit) and can be run again safely. A shared
+`OSO_DATA_DIR` needs no import: a start of the new version replaces the product-managed files there
+(`dsh/profiles/web/package.json`, `pnpm-lock.yaml`, `node_modules`) and moves the old ones to `oso/backup/<n>/`.
+Delete the old folder, and `oso/backup/`, once the new one works. Details and the manual list: [Upgrade and
+uninstall](en/upgrade-uninstall.md).
 
 ## Start options
 
@@ -149,6 +155,7 @@ and `node_modules`. Delete the old folder once the new one works.
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
 launch.sh --headless [runtime arguments]
+launch.sh --import-data OLD_FOLDER
 ```
 
 `--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the

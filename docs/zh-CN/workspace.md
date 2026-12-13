@@ -13,7 +13,7 @@
 | `deliverable/project.json` | 交付的设计：可编辑的 OS Optics 工程，指标以目标的形式写在其中 |
 | `deliverable/outcome.json` | 结果：状态（`DELIVERED`、`INFEASIBLE`、`BLOCKED`），每项指标的数值、单位、评估和原因，假设，设计树节点和证据 |
 | `results/` | 引擎的计算结果（`results/runs/<name>/`）、参数扫描、优化历史、图表和报告 |
-| `.os-optics/` | 设计树：每个被采纳的设计状态及其指标和证据；`.os-optics/run/viewer.json` 是 3D 查看器的连接记录 |
+| `.os-optics/` | 设计树：每个被采纳的设计状态及其指标和证据；`.os-optics/run/viewer.json` 是 3D 查看器的连接记录；`.os-optics/skills/` 存放项目私有技能 |
 | `scripts/` | 智能体使用的辅助脚本（`evaluate.py`、`sweep.py`、`merit.py`、`post.py`、`outcome.py`） |
 | `schemas/` | `outcome.json` 的格式定义 |
 | `AGENTS.md`、`CLAUDE.md` | 智能体的工作说明（自动生成；请修改 os-optics-agent 仓库中的 `templates/workspace-instructions.md`） |
@@ -30,13 +30,40 @@
 | `bin/` | 使用内置 Python 的 `os-optics`、`os-optics-kit`、`os-optics-lens`，供终端使用 |
 | `workspace/` | 初始工作区（只复制，不修改） |
 | `data/workspace/` | 你的工作区 |
-| `data/dsh/` | 工作台设置、密钥、会话 |
+| `data/dsh/` | 工作台设置、密钥、会话；`data/dsh/skills/` 存放你自己的技能 |
+| `data/agents/skills/` | 同样存放你自己的技能（随附时为空） |
 | `data/oso/logs/` | `viewer.log`、`workbench.log` |
 | `data/oso/run/launcher.json` | 正在运行的实例：地址、登录链接、查看器状态 |
+| `app/skills/` | 官方技能（`optical-design`），每个新版本都会替换 |
 | `runtime/`、`app/`、`plugins/`、`wheels/` | 内置的 Node.js、Python、运行时、工作台插件和 Python 包 |
 | `SHA256SUMS`、`versions.lock.json`、`build-info.json` | 校验和以及每个组件的确切版本 |
 
 完整表格和细节见[完整安装说明](install.md#folders)。
+
+## 技能
+
+技能是一个含有 `SKILL.md` 的文件夹。OS Optics 按以下顺序查找技能；两个位置有同名技能时，使用排在前面的：
+
+1. 项目共享技能：工作区中的 `.dsh/skills/` 和 `.agents/skills/`（其他智能体工具也会读取）；
+2. 当前智能体预设自带的技能；
+3. 你的 OS Optics 技能：`data/dsh/skills/`（`$DSH_HOME/skills`）和 `data/agents/skills/`（`$DSH_AGENTS_HOME/skills`）；
+4. `app/skills/` 中的 OS Optics 官方技能（`$DSH_BUNDLED_SKILL_DIR`）；
+5. 运行时的内置技能（Office 文档等）；
+6. 项目私有技能：工作区中的 `.os-optics/skills/`。只有在其他位置都没有使用该名称时才会使用；名称已被占用的私有技能会被跳过，
+   并记录在日志中。
+
+技能放在哪里：
+
+- 只用于一个项目的技能：`<工作区>/.os-optics/skills/<name>/SKILL.md`，名称不得与任何共享技能、用户技能或官方技能相同。普通的
+  DeepSeek Harness 或其他智能体工具打开同一文件夹时不会加载它。
+- 用于你所有项目的技能：`data/dsh/skills/<name>/SKILL.md`。它随你的数据文件夹保存，`--import-data` 会导入它（见
+  [升级与卸载](upgrade-uninstall.md)）。
+- 要与项目中其他智能体工具共享的技能：工作区中的 `.dsh/skills/` 或 `.agents/skills/`。它们排在最前面，因此其中与官方技能
+  同名的技能会在该项目中替代官方技能。
+
+不要修改 `app/skills/` 中的官方技能：新版本会替换它们。如需修改，请把它以同样的名称复制到 `data/dsh/skills/`；之后每次启动
+都会提示正在使用你的副本而不是官方技能。数据文件夹中的技能只属于 OS Optics：独立安装的 DeepSeek Harness 把技能保存在
+`~/.dsh/skills` 和 `~/.agents/skills`，OS Optics 从不读取或修改它们。
 
 ## 多个工作区
 

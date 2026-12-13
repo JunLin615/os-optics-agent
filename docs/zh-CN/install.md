@@ -88,18 +88,19 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 | --- | --- |
 | `launch.cmd`、`launch.sh`、`launch.command` | 对应平台的启动器 |
 | `runtime/` | 私有的 Node.js 和 Python |
-| `app/` | 运行时（`node_modules`）、它的 OS Optics 组合配置和启动器 |
+| `app/` | 运行时（`node_modules`）、它的 OS Optics 组合配置、启动器和官方技能（`app/skills`） |
 | `bin/` | 使用内置 Python 的 `os-optics`、`os-optics-kit`、`os-optics-lens`（供终端使用） |
 | `plugins/` | OS Optics 工作台插件 |
 | `wheels/` | 本版本的 Python 包，用于离线修复 |
 | `workspace/` | 初始工作区；首次启动时会复制到 `data/workspace` |
-| `data/` | 所有会变化的内容：设置、密钥、会话、元件目录、技能、日志（`data/oso/logs`） |
+| `data/` | 所有会变化的内容：设置、密钥、会话、你的技能、元件目录、日志（`data/oso/logs`） |
 | `SHA256SUMS`、`versions.lock.json`、`build-info.json` | 校验和以及每个组件的确切版本 |
 
 设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
 随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。
 
 每个 OS Optics 进程都在 `data/` 下获得私有的状态文件夹：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
+`DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，排在项目技能和你自己的技能之后查找）、
 `HOME=data/home`、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、
 `XDG_STATE_HOME=data/xdg/...`，在 Windows 上还有 `USERPROFILE=data/home`、`APPDATA=data/appdata` 和
 `LOCALAPPDATA=data/localappdata`，因此运行时的插件管理器（pnpm）绝不会写入另一份 DeepSeek Harness 安装的文件夹。运行时用
@@ -108,7 +109,7 @@ Node 的 `os.homedir()` 查找主文件夹，它在 Linux 和 macOS 上读取 `H
 （known folder）查询不读取这些变量，因此 Windows 外壳和其他程序不受影响。
 
 另一份 DSH 安装也可能通过环境变量进行配置。因此启动器会丢弃所有继承来的 `DSH_*`、`npm_config_*` / `NPM_CONFIG_*` 和
-`PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME` 和遥测相关的值。其他变量（例如调用方的代理
+`PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_BUNDLED_SKILL_DIR` 和遥测相关的值。其他变量（例如调用方的代理
 设置）会保留。
 
 3D 查看器把它的端点描述文件发布在 `<workspace>/.os-optics/run/viewer.json`，这是工作台读取它的唯一位置。当工作区还没有
@@ -125,16 +126,18 @@ Node 的 `os.homedir()` 查找主文件夹，它在 Linux 和 macOS 上读取 `H
 
 这些路径有意与 harness 契约的 `paths` 部分不同（`app/composition/launcher-environment.json`，
 `DSH_HOME=home/.os-optics/runtime`）：那一部分描述的是由安装程序选择每用户数据目录的方式，而本便携式发行版遵循
-os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时会把工作台插件和技能预先安装到其中。启动器应用契约中的
+os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时会把工作台插件预先安装到其中（官方技能随 `app/skills` 提供，os-optics-agent#15）。启动器应用契约中的
 `set`、`unset` 和叠加顺序，但不应用其 `paths`；两种布局都把运行时状态放在用户自己的主文件夹之外。
 
 <a id="upgrading"></a>
 ## 升级
 
-把新版本解压到旧版本旁边，然后在首次启动之前，把以下内容从旧的 `data/` 文件夹复制到新的文件夹中：
-`dsh/.credentials.yaml`、`dsh/.env`、`dsh/profiles/web/cordis.patch.yml`（你的“模型”设置）、`dsh/sessions/`、
-`dsh/storages/`、`oso/lan-model-hosts.txt` 和 `workspace/`。保留新版本的 `dsh/profiles/web/package.json` 和 `node_modules`。
-新版本运行正常后再删除旧文件夹。
+把新版本解压到旧版本旁边，然后运行一次 `launch.sh --import-data <旧版 OS Optics 文件夹>`（或 `launch.cmd`、
+`launch.command`）：它把你的密钥、设置、会话、技能、全局指令、局域网主机列表和工作区复制到新的数据文件夹，从不复制产品自己的
+运行时文件；内容不同的文件保持不变（旧副本放在 `data/oso/i/<n>/c/`；设计树作为一个整体导入），并且可以安全地重复运行。共享的
+`OSO_DATA_DIR` 不需要导入：新版本启动时会替换其中由产品管理的文件（`dsh/profiles/web/package.json`、`pnpm-lock.yaml`、
+`node_modules`），并把旧文件移到 `oso/backup/<n>/`。新版本运行正常后再删除旧文件夹和 `oso/backup/`。详细说明和手动复制清单见
+[升级与卸载](upgrade-uninstall.md)。
 
 <a id="start-options"></a>
 ## 启动选项
@@ -143,6 +146,7 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
 launch.sh --headless [runtime arguments]
+launch.sh --import-data OLD_FOLDER
 ```
 
 `--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证

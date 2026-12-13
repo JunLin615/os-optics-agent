@@ -7,6 +7,8 @@ verified design or a terminal outcome.
 
 ## Read the skill first
 - DSH: the `optical-design` skill lives in `.dsh/skills/optical-design/` (`os-optics-kit skills install --dest .dsh/skills`), or add its folder to `customSkillDirs`.
+- OS Optics ships its official skills in `app/skills` (replaced on upgrade): never edit them. Write a project-private skill
+  to `.os-optics/skills/<name>/SKILL.md` under a name no shared, user or official skill uses; a reusable one to `$DSH_HOME/skills`.
 - OpenCode: install the skill into the skills folder your OpenCode version reads (`os-optics-kit skills install --dest DIR`).
 - `os-optics-kit skills show` prints the skill entry on any host; read a page before its command (`commands.md`).
 - After kit#138, also follow `tools/context-budget.md` and `workflows/design-tree.md`; they win over this file.

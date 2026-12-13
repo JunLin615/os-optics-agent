@@ -53,6 +53,41 @@ def test_the_issue_layout_is_checked(tmp_path, target):
     assert any("does not belong" in p for p in found)
 
 
+def test_the_official_skill_ships_in_app_and_the_user_skill_folder_ships_empty(tmp_path):
+    """os-optics-agent#15: the official skill is in app/skills (the runtime's bundled skill root), not among the
+    user's skills in data/agents/skills, which ships as an empty folder."""
+    assert "app/skills/optical-design/SKILL.md" in oso_bundle.LAYOUT_COMMON
+    assert "data/agents/skills" in oso_bundle.LAYOUT_COMMON
+    assert not [rel for rel in oso_bundle.LAYOUT_COMMON if rel.startswith("data/agents/skills/")]
+    root = fake_bundle(tmp_path / "OSO-0.1.0-linux-x64", "linux-x64")
+    version = LOCK["harness"]["plugin"]["version"]
+    assert (root / "data" / "agents" / "skills").is_dir()
+    assert oso_bundle.layout_problems(root, "linux-x64", version) == []
+    (root / "data" / "agents" / "skills" / "optical-design").mkdir()
+    assert any("must ship empty" in p for p in oso_bundle.layout_problems(root, "linux-x64", version))
+
+
+def test_the_skill_step_installs_into_app_skills(tmp_path, monkeypatch):
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    unpinned = {**LOCK, "skill": {**LOCK["skill"], "history_sha256": None}}  # a dev build computes the digest
+    builder.stage, builder.lock, builder.computed, builder.dev = tmp_path / "OSO", unpinned, {}, True
+    calls = []
+
+    def tool(name, args, capture=False):
+        calls.append(args)
+        dest = args[args.index("--dest") + 1]
+        (dest / "optical-design").mkdir(parents=True)
+        (dest / "optical-design" / "SKILL.md").write_text("skill", encoding="utf-8")
+
+    builder.tool = tool
+    builder.skill()
+    assert calls[0][-1] == builder.stage / "app" / "skills"
+    assert (builder.stage / "app" / "skills" / "optical-design" / "SKILL.md").is_file()
+    assert (builder.stage / "data" / "agents" / "skills").is_dir()
+    assert not any((builder.stage / "data" / "agents" / "skills").iterdir())
+    assert builder.computed["official_skills"] == "app/skills"
+
+
 def test_each_target_ships_its_own_launcher_and_archive():
     assert oso_bundle.TARGETS["win-x64"]["launchers"] == ("launch.cmd",)
     assert oso_bundle.TARGETS["linux-x64"]["launchers"] == ("launch.sh",)

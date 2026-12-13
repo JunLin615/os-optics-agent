@@ -14,7 +14,7 @@ later starts open the workspace you used last. Workspaces you added yourself sta
 | `deliverable/project.json` | the delivered design: the editable OS Optics Project with its requirements as targets |
 | `deliverable/outcome.json` | the outcome: status (`DELIVERED`, `INFEASIBLE`, `BLOCKED`), every requirement with its value, unit, assessment and reason, the assumptions, the design-tree nodes and the evidence |
 | `results/` | the runs of the engine (`results/runs/<name>/`), sweeps, optimization histories, plots and reports |
-| `.os-optics/` | the design tree: every accepted design state, with its metrics and evidence; `.os-optics/run/viewer.json` is the 3D viewer's connection record |
+| `.os-optics/` | the design tree: every accepted design state, with its metrics and evidence; `.os-optics/run/viewer.json` is the 3D viewer's connection record; `.os-optics/skills/` holds the project's private skills |
 | `scripts/` | helper scripts the agent uses (`evaluate.py`, `sweep.py`, `merit.py`, `post.py`, `outcome.py`) |
 | `schemas/` | the schema of `outcome.json` |
 | `AGENTS.md`, `CLAUDE.md` | the agent's working instructions (generated; edit `templates/workspace-instructions.md` in the os-optics-agent repository) |
@@ -31,13 +31,43 @@ The 3D viewer shows `deliverable/project.json` once it exists, and the starter d
 | `bin/` | `os-optics`, `os-optics-kit`, `os-optics-lens` with the bundled Python, for a terminal |
 | `workspace/` | the starter workspace (copied, never changed) |
 | `data/workspace/` | your workspace |
-| `data/dsh/` | workbench settings, keys, sessions |
+| `data/dsh/` | workbench settings, keys, sessions; `data/dsh/skills/` holds your own skills |
+| `data/agents/skills/` | your own skills too (empty when shipped) |
 | `data/oso/logs/` | `viewer.log`, `workbench.log` |
 | `data/oso/run/launcher.json` | the running start: address, sign-in link, viewer state |
+| `app/skills/` | the official skills (`optical-design`), replaced by every new version |
 | `runtime/`, `app/`, `plugins/`, `wheels/` | the bundled Node.js, Python, runtime, workbench plugin and Python packages |
 | `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
 
 Full table and details: [docs/install.md](../install.md#folders).
+
+## Skills
+
+A skill is a folder with a `SKILL.md`. OS Optics finds skills in these places, in this order; when two places hold a
+skill of the same name, the earlier one is used:
+
+1. the project's shared skills: `.dsh/skills/` and `.agents/skills/` in the workspace (other agent tools read these
+   too);
+2. the skills of the agent preset in use;
+3. your OS Optics skills: `data/dsh/skills/` (`$DSH_HOME/skills`) and `data/agents/skills/` (`$DSH_AGENTS_HOME/skills`);
+4. the official OS Optics skills in `app/skills/` (`$DSH_BUNDLED_SKILL_DIR`);
+5. the runtime's built-in skills (Office documents and others);
+6. the project's private skills: `.os-optics/skills/` in the workspace. They are used only under names that no other
+   place uses; a private skill with a taken name is skipped and the skip is logged.
+
+Where to put a skill:
+
+- A skill for one project only: `<workspace>/.os-optics/skills/<name>/SKILL.md`, under a name that no shared, user or
+  official skill uses. A plain DeepSeek Harness, or another agent tool, that opens the same folder does not load it.
+- A skill for all your projects: `data/dsh/skills/<name>/SKILL.md`. It stays with your data folder and is imported by
+  `--import-data` ([Upgrade and uninstall](upgrade-uninstall.md)).
+- A skill to share with other agent tools in the project: `.dsh/skills/` or `.agents/skills/` in the workspace. These
+  come first, so a skill there with an official skill's name replaces the official one in that project.
+
+Do not edit the official skills in `app/skills/`: a new version replaces them. To change one, copy it to
+`data/dsh/skills/` under the same name; each start then says that your copy is used instead of the official one.
+Your skills in the data folder are OS Optics' own: a separate DeepSeek Harness installation keeps its skills in
+`~/.dsh/skills` and `~/.agents/skills`, which OS Optics never reads or changes.
 
 ## More than one workspace
 

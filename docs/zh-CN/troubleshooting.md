@@ -19,6 +19,7 @@ OS Optics 无法启动时，控制台窗口会输出三行：出了什么问题�
 | --- | --- | --- |
 | `IPV4_LOOPBACK_UNAVAILABLE` | 无法使用地址 `127.0.0.1` | 启用 IPv4；在防火墙或安全软件中放行 `127.0.0.1`。不支持仅有 IPv6 回环的环境 |
 | `WINDOWS_PATH_TOO_LONG` | 文件夹路径超过 60 个字符 | 把文件夹移到较短的路径，例如 `C:\OSO\`，或请管理员开启长路径支持（`LongPathsEnabled`） |
+| `WINDOWS_DATA_PATH_TOO_LONG` | `OSO_DATA_DIR` 的路径超过 50 个字符 | 把 `OSO_DATA_DIR` 设为较短的路径，例如 `C:\OSO-data`，或请管理员开启长路径支持（`LongPathsEnabled`） |
 | `WORKBENCH_PORT_BUSY` | 尝试三次后仍没有空闲的本地端口 | 关闭不需要的程序或重启电脑 |
 | `WORKBENCH_FAILED` | 工作台进程在启动过程中退出 | 运行 `--check`；查看 `workbench.log`；重新解压到新文件夹 |
 | `STARTUP_TIMEOUT` | 3D 查看器（120 秒）或工作台（90 秒）未能就绪 | 重新启动（首次启动、磁盘较慢或杀毒扫描都会变慢）；查看日志 |

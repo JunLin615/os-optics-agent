@@ -13,7 +13,8 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
   catalog        the pre-synced catalog verifies offline at the pinned release (SKIP in a dev build without one)
   kit-case       a Kit case runs with the bundled engine and renders an HTML page (render --html-only)
   lens           os-optics-lens hands off a native Project that the engine checks
-  environment    the launcher's child environment: private DSH_HOME, telemetry off, no PYTHONHOME, NO_PROXY merged
+  environment    the launcher's child environment: private DSH_HOME, telemetry off, no PYTHONHOME, NO_PROXY merged;
+                 the official skill in app/skills (DSH_BUNDLED_SKILL_DIR), the user's skill folder empty
   launch         launcher start in smoke mode, network disabled where the OS allows: the Viewer binds 127.0.0.1 and
                  publishes its descriptor, passes the HMAC instance check, the workbench serves "OS Optics", and no
                  loopback request went through the (recording) HTTP proxy. A start without the Viewer (the launcher's
@@ -390,7 +391,7 @@ class Smoke:
         env = self.env({"NO_PROXY": inherited, "PYTHONHOME": str(self.scratch / "bogus-python-home"),
                         "PYTHONPATH": str(self.scratch), "OSO_LAN_MODEL_HOSTS": "10.20.30.40,gpu-node",
                         "HTTPS_PROXY": "http://127.0.0.1:9", "DSH_HOME": other, "DSH_PROFILE": "web",
-                        "npm_config_prefix": other, "PNPM_HOME": other})
+                        "DSH_BUNDLED_SKILL_DIR": other, "npm_config_prefix": other, "PNPM_HOME": other})
         out = self.run(self.launch("--print-env"), env=env)
         child = _last_json(out.stdout) or {}
         data = (self.root / "data").resolve()
@@ -415,6 +416,7 @@ class Smoke:
                 problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
         if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
             problems.append(f"PIP_FIND_LINKS={child.get('PIP_FIND_LINKS')!r}")
+        problems += skill_layout_problems(self.root, child, self.lock.get("skill", {}).get("name", "optical-design"))
         # the shell launchers merge NO_PROXY the same way before Python starts
         dry = self.run(self.launch(), env=env | {"OSO_LAUNCH_DRY_RUN": "1"})
         shell = dict(line.split("=", 1) for line in dry.stdout.splitlines() if "=" in line)
@@ -803,6 +805,25 @@ class Smoke:
 
 
 # ------------------------------------------------------------------------------------------------- helpers
+
+def skill_layout_problems(root: Path, child: dict, name: str) -> list[str]:
+    """os-optics-agent#15: the official skill ships in app/skills, which the child environment names as the runtime's
+    bundled skill root (DSH_BUNDLED_SKILL_DIR, an inherited value replaced), and the user's skill folder
+    data/agents/skills ships empty."""
+    problems = []
+    official = root / "app" / "skills"
+    if not child.get("DSH_BUNDLED_SKILL_DIR") or \
+            Path(child["DSH_BUNDLED_SKILL_DIR"]).resolve() != official.resolve():
+        problems.append(f"DSH_BUNDLED_SKILL_DIR={child.get('DSH_BUNDLED_SKILL_DIR')!r}, expected {official}")
+    if not (official / name / "SKILL.md").is_file():
+        problems.append(f"app/skills/{name}/SKILL.md is missing")
+    user = root / "data" / "agents" / "skills"
+    if not user.is_dir():
+        problems.append("data/agents/skills (the user's skill folder) is missing")
+    elif any(user.iterdir()):
+        problems.append(f"data/agents/skills is not empty: {sorted(p.name for p in user.iterdir())[:5]}")
+    return problems
+
 
 LOOPBACK_UP = (
     "import fcntl, os, socket, struct, sys\n"

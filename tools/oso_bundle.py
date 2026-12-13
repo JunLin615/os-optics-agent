@@ -74,10 +74,14 @@ LAYOUT_COMMON = (
     "runtime/node", "runtime/python", SHORT_LIB, "app/package.json", "app/package-lock.json", "app/node_modules",
     "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
     "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
-    "data/dsh/profiles/web/package.json", "data/agents/skills/optical-design/SKILL.md", "data/opensci/catalog",
-    "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS", "versions.lock.json",
-    "build-info.json",
+    "data/dsh/profiles/web/package.json", "app/skills/optical-design/SKILL.md", "data/agents/skills",
+    "data/opensci/catalog", "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS",
+    "versions.lock.json", "build-info.json",
 )
+#: The official skills ship in app/skills (DSH_BUNDLED_SKILL_DIR); data/agents/skills is the user's and ships empty
+#: (os-optics-agent#15).
+OFFICIAL_SKILLS = "app/skills"
+USER_SKILLS = "data/agents/skills"
 
 
 def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
@@ -89,6 +93,10 @@ def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
         ["runtime/node/bin/node", "runtime/python/bin/python3"]
     problems = [f"missing {rel}" for rel in wanted if not (stage / rel).exists()]
+    user_skills = stage / USER_SKILLS
+    if user_skills.is_dir() and any(user_skills.iterdir()):
+        problems.append(f"{USER_SKILLS} must ship empty: it holds the user's skills (official skills go in "
+                        f"{OFFICIAL_SKILLS})")
     others = sorted(set(TARGETS) - {target})
     for name in ("launch.cmd", "launch.sh", "launch.command"):
         if name not in TARGETS[target]["launchers"] and (stage / name).exists():
@@ -535,6 +543,12 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
     if skill.get("name") != "optical-design":
         problems.append("skill.name must be optical-design")
     need(skill.get("history_sha256"), "skill.history_sha256")
+    # every official skill digest OS Optics ever released: the launcher recognises an unchanged legacy copy by it
+    released = skill.get("released_history_sha256")
+    if not isinstance(released, list) or not all(isinstance(d, str) and HEX64.fullmatch(d) for d in released):
+        problems.append("skill.released_history_sha256 must be a list of SHA-256 digests")
+    elif skill.get("history_sha256") is not None and skill["history_sha256"] not in released:
+        problems.append("skill.released_history_sha256 must list skill.history_sha256")
 
     identity = lock.get("identity", {})
     same_file(identity.get("overlay"), identity.get("overlay_sha256"), "identity.overlay_sha256")
@@ -941,8 +955,8 @@ class BundleBuilder:
             self.python_packages()
             self.wrappers()
             self.catalog(catalog_file, no_catalog)
-            self.skill()
             self.node_app()
+            self.skill()
             self.plugin()
             self.composition_and_launchers()
             self.workspace_and_data()
@@ -1105,12 +1119,16 @@ class BundleBuilder:
         self.tool("os-optics", ["catalog", "verify"])
 
     def skill(self) -> None:
-        dest = self.stage / "data" / "agents" / "skills"
+        """The official skill goes to app/skills, the runtime's bundled skill root (the launcher sets
+        DSH_BUNDLED_SKILL_DIR), apart from the user's skills; the user's skill folder ships empty."""
+        dest = self.stage / OFFICIAL_SKILLS
         self.tool("os-optics-kit", ["skills", "install", "--dest", dest], capture=True)
+        (self.stage / USER_SKILLS).mkdir(parents=True, exist_ok=True)
         skill_dir = dest / self.lock["skill"]["name"]
         if not (skill_dir / "SKILL.md").is_file():
             raise BuildError(f"skills install wrote no {self.lock['skill']['name']}/SKILL.md")
         self.computed["skill_history_sha256"] = tree_digest(skill_dir)
+        self.computed["official_skills"] = OFFICIAL_SKILLS
         verify("skill.history_sha256", self.lock["skill"].get("history_sha256"),
                self.computed["skill_history_sha256"], self.dev)
 
@@ -1233,6 +1251,7 @@ class BundleBuilder:
         (data / "mpl").mkdir(exist_ok=True)
         (data / "oso").mkdir(exist_ok=True)
         (data / "oso" / "lan-model-hosts.txt").write_text(LAN_HOSTS, encoding="utf-8")
+        (data / "agents" / "skills").mkdir(parents=True, exist_ok=True)
         shutil.copy2(LOCK_FILE, self.stage / "versions.lock.json")
         self.remove_pycache()
 
@@ -1335,8 +1354,15 @@ def is_macho(head: bytes) -> bool:
     return False
 
 
+#: Windows reparse points that redirect to another path (symbolic links, junctions and mount points); others, such as
+#: OneDrive Files-On-Demand placeholders or deduplicated files, are ordinary files and folders.
+LINK_REPARSE_TAGS = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+                     getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003))
+
+
 def is_link(path: Path) -> bool:
-    """A symbolic link, or a Windows junction or other directory reparse point (Path.is_symlink() misses those)."""
+    """A symbolic link, or a Windows junction or mount point (Path.is_symlink() misses those); not any other reparse
+    point (a OneDrive Files-On-Demand or deduplicated folder is a folder). The same test as the launcher's."""
     if os.path.islink(path):
         return True
     isjunction = getattr(os.path, "isjunction", None)
@@ -1346,7 +1372,12 @@ def is_link(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and bool(getattr(st, "st_file_attributes", 0) & 0x400)  # REPARSE_POINT
+    if not getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
+    tag = getattr(st, "st_reparse_tag", None)
+    if tag is None:  # a Python that cannot tell the kind: a directory reparse point is not followed
+        return stat.S_ISDIR(st.st_mode)
+    return tag in LINK_REPARSE_TAGS
 
 
 def find_links(root: Path) -> list[Path]:
@@ -1551,6 +1582,13 @@ def refresh_wheel_hashes(lock: dict, kit_wheel: Path | None, *, write: bool, rep
     return doc
 
 
+def add_released_skill(lock: dict, digest: str) -> None:
+    """Add an official skill digest to skill.released_history_sha256 (kept in release order, never shortened)."""
+    released = lock["skill"].setdefault("released_history_sha256", [])
+    if digest not in released:
+        released.append(digest)
+
+
 def set_dotted(doc: dict, dotted: str, value) -> None:
     keys = dotted.split(".")
     for key in keys[:-1]:
@@ -1652,6 +1690,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{name}: {state} (lock {pinned}, build {computed})")
                 if args.write and pinned != computed and (pinned is None or args.force):
                     set_dotted(lock, name, computed)
+                    if name == "skill.history_sha256":  # a new official skill is a released one from now on
+                        add_released_skill(lock, computed)
             if args.write:
                 LOCK_FILE.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             return 0

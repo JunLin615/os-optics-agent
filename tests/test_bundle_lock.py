@@ -79,6 +79,9 @@ def test_engine_pins():
     (lambda lock: lock.__setitem__("engine_range", "os-optics>=0.15,<0.16"), "outside engine_range"),
     (lambda lock: lock["dsh"].__setitem__("lockfile_sha256", "0" * 64), "packaging/app/package-lock.json has"),
     (lambda lock: lock["product"].__setitem__("targets", ["linux-x64"]), "product.targets"),
+    (lambda lock: lock["skill"].pop("released_history_sha256"), "released_history_sha256 must be a list"),
+    (lambda lock: lock["skill"].__setitem__("released_history_sha256", ["abc"]), "must be a list of SHA-256"),
+    (lambda lock: lock["skill"].__setitem__("released_history_sha256", ["d" * 64]), "must list skill.history_sha256"),
 ])
 def test_each_mismatch_is_refused(mutate, message):
     lock = copy.deepcopy(LOCK)
@@ -136,6 +139,14 @@ def test_lock_refresh_fills_computed_pins():
     lock = copy.deepcopy(LOCK)
     oso_bundle.set_dotted(lock, "skill.history_sha256", "c" * 64)
     assert lock["skill"]["history_sha256"] == "c" * 64
+    oso_bundle.add_released_skill(lock, "c" * 64)
+    oso_bundle.add_released_skill(lock, "c" * 64)
+    assert lock["skill"]["released_history_sha256"] == LOCK["skill"]["released_history_sha256"] + ["c" * 64]
+
+
+def test_the_released_skill_digests_keep_the_current_one():
+    released = LOCK["skill"]["released_history_sha256"]
+    assert LOCK["skill"]["history_sha256"] in released and len(set(released)) == len(released)
 
 
 def test_repository_file_pins_are_current():
