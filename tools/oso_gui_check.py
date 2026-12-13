@@ -162,6 +162,28 @@ def pumped(fn, what: str, timeout: float = 960):
     return box["value"]
 
 
+def top_processes(n: int = 8) -> list | str:
+    """The processes using the most CPU time, for a diagnosis of a slow machine (a few fields, no command lines)."""
+    try:
+        if WINDOWS:
+            command = ("Get-Process | Sort-Object CPU -Descending | Select-Object -First " + str(int(n)) + " Name,Id,"
+                       "@{n='CPU_s';e={[math]::Round($_.CPU,1)}},@{n='WS_MB';e={[math]::Round($_.WorkingSet64/1MB)}} "
+                       "| ConvertTo-Json -Compress")
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                                 capture_output=True, text=True, timeout=20, check=False)
+            if out.returncode != 0 or not out.stdout.strip():
+                return f"powershell exit {out.returncode}: {(out.stderr or '').strip()[:300]}"
+            rows = json.loads(out.stdout)
+            return rows if isinstance(rows, list) else [rows]  # ConvertTo-Json gives an object for one row
+        out = subprocess.run(["ps", "-eo", "pid,comm,pcpu,time,rss", "--sort=-pcpu"], capture_output=True, text=True,
+                             timeout=20, check=False)
+        if out.returncode != 0 or not out.stdout.strip():
+            return f"ps exit {out.returncode}: {(out.stderr or '').strip()[:300]}"
+        return out.stdout.splitlines()[: n + 1]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
 def redact(text: str) -> str:
     text = re.sub(r"([?&#]token=)[^\s&\"']+", r"\1<redacted>", str(text))
     return re.sub(r"(dsh-auth-)[^\s;\"']+", r"\1<redacted>", text)
@@ -1042,6 +1064,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             out["workbench_log_tail"] = [redact(line)[:300] for line in lines[-40:]
                                          if not re.search(r"cookie|authorization|api[_-]?key|secret|password", line,
                                                           re.I)]
+        vlog = app.data / "oso" / "logs" / "viewer.log"
+        with contextlib.suppress(OSError):
+            lines = vlog.read_text(encoding="utf-8", errors="replace").splitlines()
+            out["viewer_log_tail"] = [redact(line)[:300] for line in lines[-30:]
+                                      if not re.search(r"cookie|authorization|token|key|hmac|secret|password|nonce|proof",
+                                                       line, re.I)]
+        out["top_processes"] = top_processes()
         out["mock_tail"] = [{k: r.get(k) for k in ("seq", "classification", "tag", "hold", "fail_once", "last_role",
                                                     "answer", "released", "roles", "user_tags")} for r in mock.requests()[-12:]]
         return out
@@ -1192,9 +1221,24 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             run = pumped(lambda: live_run(app, state["case"], 2 + combos.index((lang, theme))), "the live run")
             s.observe("live_attempt", (run.get("live") or {}).get("attempt") if run["exit"] in (0, 1)
                       else f"exit {run['exit']}")
+            s.observe("top_processes_after_run", top_processes(5))
+            key_before = (wb.probe() or {}).get("frameKey")
             wb.set_prefs(lang, theme)
+            # A user acts on the Viewer once the workbench shows it connected. A busy machine may have made the Viewer
+            # slow (or briefly lost) during the run: the workbench must recover by itself and take its overlay down;
+            # the check waits for that, bounded, and records how long it took and whether the frame was reloaded
+            # (recovery re-challenges the same frame first; a reload is the workbench's last resort).
+            started = time.monotonic()
+            def _connected() -> bool:
+                st = wb.viewer_state()
+                return st.get("state") == "connected" and st.get("authenticated") == "true"
+            wait_until(_connected, "the Viewer connected and authenticated again (the workbench recovers by itself)",
+                       90)
+            s.observe("viewer_connected_after_s", round(time.monotonic() - started, 1))
+            key_after = (wb.probe() or {}).get("frameKey")
+            s.observe("viewer_frame_key", {"before": key_before, "after": key_after,
+                                           "reloaded": key_before is not None and key_after != key_before})
             wb.expect_viewer_prefs(lang, theme, s)
-            s.observe("viewer_frame_key", (wb.probe() or {}).get("frameKey"))
             wait_until(lambda: wb.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame",
                        60)
             frame = wb.viewer_frame()
