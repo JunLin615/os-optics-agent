@@ -85,12 +85,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "0674b28aec6f227fe630ab8476de781fda724700",
-      "note": "os-optics-kit main at 0674b28 (after PR #165: the embedded Viewer lets the workbench's liveness probe read the page, and PR #164: Light, Dark and System themes for the Live page; on top of #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.0674b28",
+      "commit": "788d021292d55d51806d0673f9b5de5c5cd4dd2f",
+      "note": "os-optics-kit main at 788d021 (after PR #166: a larger Viewer listen backlog so Windows does not refuse the Live page's asset requests, and Chinese render-source labels; PR #165: the embedded Viewer lets the workbench's liveness probe read the page, and PR #164: Light, Dark and System themes for the Live page; on top of #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.788d021",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.0674b28-py3-none-any.whl",
-      "sha256": "18fac33c2bbdff544dd80ae2e0ca2cc75da805af78feae978ea052c507053207",
+      "wheel": "os_optics_kit-0.7.0+git.788d021-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,7 +111,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "682c906416029b38a9312931382a4e229c5cac37c8190ce216ed769ce48dbd2f",
+    "history_sha256": null,
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
