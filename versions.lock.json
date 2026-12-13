@@ -90,7 +90,7 @@
       "version": "0.7.0+git.652fa78",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.7.0+git.652fa78-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "a87982297a809a18e92961a0f4c49b619b32d485d223c59bf8b91de50de239af",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,9 +111,10 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": null,
+    "history_sha256": "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
     "released_history_sha256": [
-      "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8"
+      "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
+      "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b"
     ],
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
@@ -128,9 +129,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": null,
+    "plugin_sha256": "cba083e8bd25c63fbddb1832a6dca8d6f4ec3522a4980017a77c40725a82bc30",
     "templates": "dsh/composition",
-    "templates_sha256": null,
+    "templates_sha256": "1f9de9ac82b5794d9f0e796924ae78cad26a1149426a92e318f969f4dd77e697",
     "runtime_overlay": {
       "linux-arm64": null
     }
