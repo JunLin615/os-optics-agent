@@ -421,7 +421,10 @@ class App:
         except subprocess.TimeoutExpired:
             clean = False
             if WINDOWS:
-                proc.kill()
+                # the launcher runs under cmd.exe: end the whole tree (node, the Viewer), not only cmd.exe
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+                with contextlib.suppress(OSError):
+                    proc.kill()
             else:
                 oso_smoke.stop_process_group(proc)
             proc.wait(10)
@@ -912,8 +915,16 @@ def main(argv: list[str] | None = None) -> int:
         record.meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record.write()
     failed = [s["id"] for s in record.steps if s["status"] == "FAIL"]
-    print(f"[gui] {'FAILED: ' + ', '.join(failed) if failed else 'no step failed'}; record in {args.out}", flush=True)
-    return 1 if failed else 0
+    # A step skipped because the time budget ran out was never checked, so the check must not read as passed.
+    out_of_time = [s["id"] for s in record.steps
+                   if s["status"] == "SKIP" and "budget" in str(s["observed"].get("skipped", ""))]
+    verdict = []
+    if failed:
+        verdict.append("FAILED: " + ", ".join(failed))
+    if out_of_time:
+        verdict.append("NOT CHECKED (time budget ran out): " + ", ".join(out_of_time))
+    print(f"[gui] {'; '.join(verdict) or 'no step failed'}; record in {args.out}", flush=True)
+    return 1 if failed or out_of_time else 0
 
 
 def new_context(browser, **extra):
@@ -959,6 +970,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             state["case"] = record.meta["case"] = FALLBACK_CASE
             run = live_run(app, state["case"], 1)
             s.observe("live_run_fallback", {k: v for k, v in run.items() if k != "run_dir"})
+        # The Engine exits 1 when a run completes with a target unmet (outcome FAIL) and 2 or more for errors and
+        # refusals; either completed outcome is a run to show. node commit below insists on a COMPLETED record.
         s.check(run["exit"] in (0, 1), f"live run exit {run['exit']}: {run['stderr']}")
         commit = app.kit("node", "commit", app.workspace / "deliverable" / "project.json", "--branch", "main",
                          "-m", f"{state['case']} baseline (packaged-GUI check)", "--run", run["run_dir"],
@@ -1383,7 +1396,10 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         saved = persisted_prefs(app, "zh", "dark")
         s.observe("saved_before_stop", {"saved": saved, "seconds": round(time.monotonic() - started, 1)})
         context.close()
-        s.observe("stop", app.stop())
+        stopped = app.stop()
+        s.observe("stop", stopped)
+        s.check(stopped.get("within_60s") is True and not stopped.get("launcher_json_left"),
+                f"the launcher did not stop cleanly: {stopped}")
         s.observe("stored_settings", stored_settings(app))
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
@@ -1405,6 +1421,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.shot("restart-zh-dark", page=p)
         state["final_stop"] = app.stop()
         s.observe("final_stop", state["final_stop"])
+        s.check(state["final_stop"].get("within_60s") is True and not state["final_stop"].get("launcher_json_left"),
+                f"the launcher did not stop cleanly after the restart: {state['final_stop']}")
         ctx.close()
     record.run("restart", "Preferences persist across a restart of the app",
                "after Chinese/dark is set, the launcher stops cleanly and starts again; a fresh browser profile "

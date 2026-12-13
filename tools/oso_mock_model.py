@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import re
 import socket
 import socketserver
@@ -38,7 +39,8 @@ TOOL = {"name": "todo_write", "args": {"todos": [{"content": "Record the OS Opti
 TAG_MARKER = re.compile(r"\[os-optics-mock-tag:([a-z0-9-]{1,32})\]", re.I)
 HOLD_MARKER = "[oso-gui-hold]"
 FAIL_ONCE_MARKER = "[oso-gui-fail-once]"
-HOLD_MAX_S = 300.0
+# How long a held reply may wait for its release; scaled like the check's own waits (OSO_GUI_TIME_SCALE).
+HOLD_MAX_S = 300.0 * max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 _CREATED = 1700000000
 
 
