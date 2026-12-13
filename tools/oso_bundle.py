@@ -1354,8 +1354,15 @@ def is_macho(head: bytes) -> bool:
     return False
 
 
+#: Windows reparse points that redirect to another path (symbolic links, junctions and mount points); others, such as
+#: OneDrive Files-On-Demand placeholders or deduplicated files, are ordinary files and folders.
+LINK_REPARSE_TAGS = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+                     getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003))
+
+
 def is_link(path: Path) -> bool:
-    """A symbolic link, or a Windows junction or other directory reparse point (Path.is_symlink() misses those)."""
+    """A symbolic link, or a Windows junction or mount point (Path.is_symlink() misses those); not any other reparse
+    point (a OneDrive Files-On-Demand or deduplicated folder is a folder). The same test as the launcher's."""
     if os.path.islink(path):
         return True
     isjunction = getattr(os.path, "isjunction", None)
@@ -1365,7 +1372,12 @@ def is_link(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and bool(getattr(st, "st_file_attributes", 0) & 0x400)  # REPARSE_POINT
+    if not getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        return False
+    tag = getattr(st, "st_reparse_tag", None)
+    if tag is None:  # a Python that cannot tell the kind: a directory reparse point is not followed
+        return stat.S_ISDIR(st.st_mode)
+    return tag in LINK_REPARSE_TAGS
 
 
 def find_links(root: Path) -> list[Path]:

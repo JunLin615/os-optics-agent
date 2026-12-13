@@ -99,12 +99,13 @@ def old_bundle(tmp_path) -> Path:
         "oso/state.json": "{\"workbench_port\": 41000}",
         "oso/logs/workbench.log": "log\n",
         "oso/run/launcher.json": "{}",
-        "workspace/AGENTS.md": "instructions 0.0.9\n",
+        "workspace/AGENTS.md": "instructions 0.0.9\nmy own rule\n",  # edited; scripts/ is the untouched starter
         "workspace/deliverable/project.json": "{\"design\": 1}",
         "workspace/results/runs/final/summary.json": "{}",
         "workspace/.os-optics/VERSION": "1\n",
         "workspace/.os-optics/nodes/n1.json": "{}",
         "workspace/.os-optics/run/viewer.json": "{}",
+        "workspace/scripts/evaluate.py": "# evaluate 0.0.9\n",
         "workspace/scripts/__pycache__/evaluate.cpython-312.pyc": "pyc",
     })
     write_tree(root / "data" / "agents" / "skills" / "optical-design", SKILL)  # the official copy, unchanged
@@ -232,27 +233,88 @@ def test_an_interrupted_refresh_is_resumed_safely(tmp_path, old_bundle, new_bund
     oso_launcher.Bundle(old_bundle, data).prepare_data()
     real_replace = os.replace
 
+    def interrupted_replace(src, dst):  # the process stops (closed window) as the last path is put in place
+        if Path(dst).name == "package.json":
+            raise KeyboardInterrupt
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(oso_launcher.os, "replace", interrupted_replace)
+    with pytest.raises(KeyboardInterrupt):
+        oso_launcher.Bundle(new_bundle, data).prepare_data()
+    pending = json.loads(read(data / "oso" / "managed.json"))["pending"]
+    assert pending["version"] == "0.1.0"
+    web = data / "dsh" / "profiles" / "web"
+    # node_modules went first: the new plugins never meet an older package.json's lockfile the other way round
+    assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
+    monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
+
+    report = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    assert report["refreshed"] == data / "oso" / "backup" / pending["backup"]  # the same backup folder
+    assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
+    assert read(web / "package.json") == read(new_bundle / "data/dsh/profiles/web/package.json")
+    backup = report["refreshed"] / "dsh" / "profiles" / "web"
+    assert sorted(p.name for p in backup.iterdir()) == ["node_modules", "package.json", "pnpm-lock.yaml"]
+    assert not [p for p in web.iterdir() if p.name.endswith(".new-oso")]
+    assert json.loads(read(backup / "package.json")) == {"version": "old"}  # the old copy, kept once
+    assert "pending" not in json.loads(read(data / "oso" / "managed.json"))
+
+
+def test_a_failed_swap_puts_the_old_copy_back_and_stops_before_the_rest(tmp_path, old_bundle, new_bundle, monkeypatch,
+                                                                       capsys):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    real_replace = os.replace
+
     def failing_replace(src, dst):
         if Path(dst).name == "node_modules":
             raise OSError("disk full")
         return real_replace(src, dst)
 
     monkeypatch.setattr(oso_launcher.os, "replace", failing_replace)
-    with pytest.raises(OSError, match="disk full"):
-        oso_launcher.Bundle(new_bundle, data).prepare_data()
-    pending = json.loads(read(data / "oso" / "managed.json"))["pending"]
-    assert pending["version"] == "0.1.0"
-    monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
-
-    report = oso_launcher.Bundle(new_bundle, data).prepare_data()
-    assert report["refreshed"] == data / "oso" / "backup" / pending["backup"]  # the same backup folder
+    bundle = oso_launcher.Bundle(new_bundle, data)
+    report = bundle.prepare_data()  # the start goes on
     web = data / "dsh" / "profiles" / "web"
-    assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
-    backup = report["refreshed"] / "dsh" / "profiles" / "web"
-    assert sorted(p.name for p in backup.iterdir()) == ["node_modules", "package.json", "pnpm-lock.yaml"]
+    assert report["refresh_failed"] == ["dsh/profiles/web/node_modules", "dsh/profiles/web/pnpm-lock.yaml",
+                                        "dsh/profiles/web/package.json"]
+    assert report["moved"] == [] and "disk full" in report["refresh_error"]
+    assert (web / "node_modules/@os-optics/dsh-plugin-os-optics/index-old.js").is_file()  # put back whole
+    assert json.loads(read(web / "package.json")) == {"version": "old"} and read(web / "pnpm-lock.yaml") == "lock old\n"
     assert not [p for p in web.iterdir() if p.name.endswith(".new-oso")]
-    assert json.loads(read(backup / "package.json")) == {"version": "old"}  # the old copy, kept once
-    assert "pending" not in json.loads(read(data / "oso" / "managed.json"))
+    oso_launcher.announce_data(bundle, report)
+    assert "tried again at the next start" in capsys.readouterr().out
+    monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
+    again = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    assert again["refresh_failed"] == [] and listing(web / "node_modules") == listing(
+        new_bundle / "data/dsh/profiles/web/node_modules")
+
+
+def test_a_staging_failure_changes_nothing_and_the_start_goes_on(tmp_path, old_bundle, new_bundle, monkeypatch, capsys):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    before = listing(data / "dsh")
+    real_copy = oso_launcher.copy_any
+
+    def failing_copy(src, dest):  # the last path to stage fails: the ones staged before it are dropped too
+        if Path(dest).name == "package.json.new-oso":
+            raise OSError(28, "No space left on device")
+        return real_copy(src, dest)
+
+    monkeypatch.setattr(oso_launcher, "copy_any", failing_copy)
+    bundle = oso_launcher.Bundle(new_bundle, data)
+    report = bundle.prepare_data()
+    assert set(report["refresh_failed"]) == {"dsh/profiles/web/node_modules", "dsh/profiles/web/pnpm-lock.yaml",
+                                             "dsh/profiles/web/package.json"}
+    assert "No space left" in report["refresh_error"] and not report["moved"] and report["refreshed"] is None
+    assert listing(data / "dsh") == before  # untouched, nothing staged left behind
+    assert not list((data / "oso" / "backup").glob("*/dsh"))  # nothing moved aside
+    record = json.loads(read(data / "oso" / "managed.json"))
+    assert record["version"] == "0.0.9"  # the refresh is still due
+    oso_launcher.announce_data(bundle, report)
+    assert "were not updated" in capsys.readouterr().out
+    monkeypatch.setattr(oso_launcher, "copy_any", real_copy)
+    again = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    assert again["refresh_failed"] == [] and sorted(again["moved"]) == sorted(
+        m.rstrip("/") for m in oso_launcher.MANAGED_PATHS)
 
 
 def test_a_running_start_defers_the_refresh(tmp_path, old_bundle, new_bundle, monkeypatch):
@@ -305,10 +367,14 @@ def test_import_copies_the_users_files_and_nothing_of_the_product(new_bundle, ol
         assert not (data / rel).exists(), rel
     assert report["retired_official_skills"] == ["optical-design"]
     assert not any(oso_launcher.is_managed(rel) for rel in report["copied"] + report["conflicts"])
-    # this version's starter files win; the old ones are kept as conflicts
+    # this version's starter files win; the old ones the user edited are kept as conflicts, untouched ones are old
+    # defaults (the old SHA256SUMS lists the starter workspace as workspace/<path>)
     assert read(data / "workspace/AGENTS.md") == "instructions 0.1.0\n"
     assert "workspace/AGENTS.md" in report["conflicts"]
-    assert read(Path(report["conflicts_folder"]) / "workspace" / "AGENTS.md") == "instructions 0.0.9\n"
+    assert read(Path(report["conflicts_folder"]) / "workspace" / "AGENTS.md") == "instructions 0.0.9\nmy own rule\n"
+    assert read(data / "workspace/scripts/evaluate.py") == "# evaluate 0.1.0\n"
+    assert "workspace/scripts/evaluate.py" in report["old_defaults_kept"]
+    assert "workspace/scripts/evaluate.py" not in report["conflicts"]
     assert listing(old_bundle) == source_before  # the source is only read
     doc = json.loads(read(Path(report["report"])))
     assert doc["status"] == "complete" and doc["schema"] == "os-optics-agent.import-report"
@@ -584,7 +650,7 @@ def test_moves_are_renames_only_and_a_skill_that_cannot_move_stays_whole(new_bun
     report = bundle.prepare_data()
     assert report["retired"] == [] and report["retire_failed"][0]["name"] == "optical-design"
     assert listing(data / "agents" / "skills" / "optical-design") == listing(new_bundle / "app/skills/optical-design")
-    assert not (data / "oso" / "backup").exists() or not any((data / "oso" / "backup").iterdir())
+    assert not list((data / "oso" / "backup").glob("*/dsh"))  # nothing moved aside
     oso_launcher.announce_data(bundle, report)
     assert "could not be moved" in capsys.readouterr().out
 
@@ -603,15 +669,20 @@ def test_a_runtime_file_in_use_stays_and_the_refresh_is_retried(tmp_path, old_bu
     bundle = oso_launcher.Bundle(new_bundle, data)
     report = bundle.prepare_data()
     web = data / "dsh" / "profiles" / "web"
-    assert report["refresh_failed"] == ["dsh/profiles/web/node_modules"]
+    # node_modules goes first; the package.json and lockfile after it stay too, so they keep matching it
+    assert report["refresh_failed"] == ["dsh/profiles/web/node_modules", "dsh/profiles/web/pnpm-lock.yaml",
+                                        "dsh/profiles/web/package.json"]
     assert (web / "node_modules/@os-optics/dsh-plugin-os-optics/index-old.js").is_file()  # whole, untouched
+    assert json.loads(read(web / "package.json")) == {"version": "old"}
     assert not [p for p in web.iterdir() if p.name.endswith(".new-oso")]
     assert "pending" in json.loads(read(data / "oso" / "managed.json"))
     oso_launcher.announce_data(bundle, report)
     assert "tried again at the next start" in capsys.readouterr().out
     monkeypatch.setattr(oso_launcher.os, "rename", real_rename)
     again = oso_launcher.Bundle(new_bundle, data).prepare_data()
-    assert again["refresh_failed"] == [] and again["moved"] == ["dsh/profiles/web/node_modules"]
+    assert again["refresh_failed"] == [] and again["moved"] == ["dsh/profiles/web/node_modules",
+                                                               "dsh/profiles/web/pnpm-lock.yaml",
+                                                               "dsh/profiles/web/package.json"]
     assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
 
 
@@ -664,6 +735,19 @@ def test_old_defaults_never_replace_this_versions_defaults(tmp_path, new_bundle)
     assert read(data / "dsh/.env") == "# defaults\n" and read(data / "oso/lan-model-hosts.txt") == "# LAN hosts\n"
     assert {"dsh/.env", "oso/lan-model-hosts.txt"} <= set(report["old_defaults_kept"])
     assert report["replaced_defaults"] == []
+
+
+def test_untouched_old_starter_files_are_old_defaults_not_conflicts(tmp_path, new_bundle, capsys, monkeypatch):
+    old = make_bundle(tmp_path / "旧版 起始", "0.0.9", plugin="old")
+    shutil.copytree(old / "workspace", old / "data" / "workspace")  # what the older version's first start did
+    report = run_import(new_bundle, old)
+    assert {"workspace/AGENTS.md", "workspace/scripts/evaluate.py"} <= set(report["old_defaults_kept"])
+    assert report["conflicts"] == [] and report["replaced_defaults"] == []
+    assert read(new_bundle / "data/workspace/AGENTS.md") == "instructions 0.1.0\n"
+    # this version's own starter files are never "defaults" an older edited copy may replace
+    assert "workspace/AGENTS.md" not in oso_launcher._shipped_digests(new_bundle)
+    assert oso_launcher._shipped_digests(new_bundle, workspace=True)["workspace/AGENTS.md"] == hashlib.sha256(
+        b"instructions 0.1.0\n").hexdigest()
 
 
 def test_an_old_lan_host_list_without_hosts_is_not_a_setting(tmp_path, new_bundle, old_bundle):
@@ -738,3 +822,175 @@ def test_staging_conflicts_and_backups_add_little_to_a_path(new_bundle, old_bund
     for key in ("staging", "conflicts_folder", "replaced_folder"):
         assert len(str(Path(report[key]).relative_to(data))) <= len("oso/i/99/s")
     assert Path(report["report"]).parent.parent == data / "oso" / "i"
+
+
+# ------------------------------------------------------------------------------------------------- second review
+
+class FakeStat:
+    def __init__(self, tag, directory=True):
+        import stat as st
+        self.st_mode = st.S_IFDIR | 0o755 if directory else st.S_IFREG | 0o644
+        self.st_file_attributes = 0x400 | (0x10 if directory else 0)
+        if tag is not None:
+            self.st_reparse_tag = tag
+
+
+@pytest.mark.parametrize("module", [oso_launcher, oso_bundle])
+@pytest.mark.parametrize("tag, link", [(0xA000000C, True), (0xA0000003, True), (0x9000601A, False),
+                                       (0x80000013, False), (None, True)])
+def test_only_symlinks_and_junctions_are_links_not_onedrive_or_dedup_folders(module, tag, link, monkeypatch):
+    # 0x9000601A: a OneDrive Files-On-Demand folder; 0x80000013: a deduplicated one; None: the kind is unknown
+    monkeypatch.setattr(module.os.path, "islink", lambda path: False)
+    monkeypatch.setattr(module.os.path, "isjunction", lambda path: False, raising=False)
+    monkeypatch.setattr(module.os, "lstat", lambda path: FakeStat(tag))
+    assert module.is_link("C:/Users/x/OneDrive/folder") is link
+
+
+def test_everything_the_import_leaves_out_is_named_in_the_summary(new_bundle, old_bundle, tmp_path, monkeypatch,
+                                                                  capsys):
+    data = old_bundle / "data"
+    elsewhere = tmp_path / "别处"
+    write_tree(elsewhere, {"tree/VERSION": "1\n", "tree/nodes/n9.json": "{}", "skill/SKILL.md": "# x\n"})
+    (data / "dsh" / "skills" / "linked skill").symlink_to(elsewhere / "skill", target_is_directory=True)
+    oso_launcher.remove_any(data / "workspace" / ".os-optics")
+    (data / "workspace" / ".os-optics").symlink_to(elsewhere / "tree", target_is_directory=True)
+    write_tree(data, {"dsh/profiles/mine/package.json": "{}", "dsh/profiles/mine/node_modules/x/index.js": "x"})
+    monkeypatch.setenv("OSO_ROOT", str(new_bundle))
+    monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    assert oso_launcher.main(["--import-data", str(old_bundle)]) == 0
+    out = capsys.readouterr().out
+    assert "dsh/skills/linked skill" in out and "links or junctions were not imported" in out
+    assert "workspace/.os-optics) is a link" in out
+    assert "profiles mine were not imported" in out
+    [report_file] = (new_bundle / "data" / "oso" / "i").glob("*/report.json")
+    doc = json.loads(read(report_file))
+    assert doc["tree"] == "linked" and "workspace/.os-optics" in doc["skipped_links"]
+    assert not (new_bundle / "data" / "workspace" / ".os-optics" / "nodes").exists()
+    for key in ("import.links", "import.tree_linked", "import.profile_plugins", "data.skill_retire_deferred"):
+        assert oso_launcher.MESSAGES["en"][key] != oso_launcher.MESSAGES["zh-CN"][key]
+
+
+def test_a_backup_is_an_exact_copy_with_its_empty_folders(tmp_path, old_bundle, new_bundle):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    (data / "dsh/profiles/web/node_modules/.bin").mkdir()  # an empty folder of the old runtime
+    old = listing(data / "dsh/profiles/web/node_modules")
+    report = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    kept = report["refreshed"] / "dsh/profiles/web/node_modules"
+    assert (kept / ".bin").is_dir() and listing(kept) == old
+
+
+def lock_of_another_process(data: Path, age: float = 0.0, pid: int | None = None) -> Path:
+    lock = data / "oso" / "run" / oso_launcher.DATA_LOCK
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"pid": os.getppid() if pid is None else pid, "created": 0}), encoding="utf-8")
+    os.utime(lock, (os.path.getmtime(lock) - age,) * 2)
+    return lock
+
+
+def test_the_data_lock_is_exclusive_reentrant_and_survives_no_crash(tmp_path):
+    data = tmp_path / "数据"
+    first, second = oso_launcher.DataLock(data), oso_launcher.DataLock(data)
+    assert first.acquire() and second.acquire()  # re-entrant within one process
+    second.release()
+    assert first.path.is_file()
+    first.release()
+    assert not first.path.exists()
+    lock = lock_of_another_process(data)
+    assert oso_launcher.DataLock(data).acquire() is False  # another live process holds it
+    lock_of_another_process(data, age=oso_launcher.DATA_LOCK_STALE_S + 60)  # held too long: its PID may be reused
+    with oso_launcher.DataLock(data) as locked:
+        assert locked and json.loads(read(lock))["pid"] == os.getpid()
+    lock_of_another_process(data, pid=2 ** 22 + 12345)  # its process is gone
+    with oso_launcher.DataLock(data) as locked:
+        assert locked
+    lock.write_text("", encoding="utf-8")  # created, never written: stale only after a while
+    assert oso_launcher.DataLock(data).acquire() is False
+    os.utime(lock, (os.path.getmtime(lock) - 120,) * 2)
+    with oso_launcher.DataLock(data) as locked:
+        assert locked
+
+
+def test_a_held_lock_defers_the_refresh_the_retirement_and_refuses_an_import(tmp_path, old_bundle, new_bundle,
+                                                                            monkeypatch, capsys):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()  # the 0.0.9 seed brings its official skill along
+    write_tree(data / "agents" / "skills" / "optical-design", SKILL)  # an unchanged legacy official skill
+    before = listing(data / "dsh") | {"skill:" + k: v for k, v in listing(data / "agents").items()}
+    lock_of_another_process(data)
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock_file: None)
+    bundle = oso_launcher.Bundle(new_bundle, data)
+    report = bundle.prepare_data()
+    assert report["deferred"] is True and report["retired"] == []
+    assert [item["name"] for item in report["retire_deferred"]] == ["optical-design"]
+    assert report["user_copies"] == []  # waiting to be retired, not the user's own copy
+    assert listing(data / "dsh") | {"skill:" + k: v for k, v in listing(data / "agents").items()} == before
+    oso_launcher.announce_data(bundle, report)
+    out = capsys.readouterr().out
+    assert "stays in your skills folder until the next start" in out and "updated at the next start" in out
+    monkeypatch.setenv("OSO_ROOT", str(new_bundle))
+    monkeypatch.setenv("OSO_DATA_DIR", str(data))
+    assert oso_launcher.main(["--import-data", str(old_bundle)]) == 3
+    assert "IMPORT_RUNNING" in capsys.readouterr().err
+
+
+def test_a_running_start_defers_the_retirement_too(new_bundle, monkeypatch):
+    write_tree(new_bundle / "data" / "agents" / "skills" / "optical-design", SKILL)
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock_file: {"url": "http://127.0.0.1:1/"})
+    report = oso_launcher.Bundle(new_bundle).prepare_data()
+    assert report["retired"] == [] and report["retire_deferred"]
+    assert (new_bundle / "data" / "agents" / "skills" / "optical-design" / "SKILL.md").is_file()
+
+
+def test_an_old_headless_record_with_a_reused_pid_does_not_hold_the_folder(tmp_path, monkeypatch):
+    data = tmp_path / "数据"
+    marker = data / "oso" / "run" / oso_launcher.HEADLESS_RECORD.format(pid=os.getppid())
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"pid": os.getppid()}), encoding="utf-8")  # a live process...
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock_file: None)
+    assert oso_launcher.data_in_use(data)
+    os.utime(marker, (os.path.getmtime(marker) - oso_launcher.HEADLESS_STALE_S - 1,) * 2)
+    assert not oso_launcher.data_in_use(data)  # ...but the record has not been touched by a run for too long
+    stop = __import__("threading").Event()
+    oso_launcher._keep_touching(marker, stop, every=0.05)
+    __import__("time").sleep(0.3)
+    stop.set()
+    assert oso_launcher.data_in_use(data)  # a running headless run keeps its record fresh
+
+
+def sqlite_store(store: Path, rows: int) -> None:
+    import sqlite3
+    write_tree(store, {"VERSION": "1\n"})
+    connection = sqlite3.connect(store / "tree.sqlite")
+    connection.execute("CREATE TABLE meta (key TEXT, value TEXT)")
+    connection.execute("INSERT INTO meta VALUES ('schema', '1')")
+    connection.execute("CREATE TABLE nodes (id TEXT)")
+    connection.executemany("INSERT INTO nodes VALUES (?)", [(f"n{i}",) for i in range(rows)])
+    connection.commit()
+    connection.close()
+
+
+def test_a_store_without_design_nodes_is_fresh_even_after_the_viewer_wrote_to_it(tmp_path):
+    store = tmp_path / "工作 区" / ".os-optics"
+    sqlite_store(store, rows=0)
+    digest = oso_launcher.store_digest(store)
+    assert oso_launcher.tree_store_state(store, "0" * 64) == "fresh"  # the recorded digest no longer matches
+    before = listing(store)
+    used = tmp_path / "其他" / ".os-optics"
+    sqlite_store(used, rows=1)
+    assert oso_launcher.tree_store_state(used, None) == "used"
+    assert oso_launcher.tree_store_state(used, oso_launcher.store_digest(used)) == "fresh"  # as recorded
+    write_tree(store, {"events/1.json": "{}"})
+    assert oso_launcher.tree_store_state(store, digest) == "used"  # any other file is work
+    assert {k: v for k, v in listing(store).items() if not k.startswith("events/")} == before  # read only
+    (store / "events" / "1.json").unlink()
+    (store / "tree.sqlite").write_bytes(b"not a database")
+    assert oso_launcher.tree_store_state(store, None) == "used"
+
+
+def test_backups_and_staged_copies_stay_within_windows_max_path():
+    bundle_path = oso_launcher.WINDOWS_ROOT_MAX + 1 + oso_bundle.WINDOWS_MAX_RELATIVE  # the build's deepest path
+    deepest_under_data = oso_bundle.WINDOWS_MAX_RELATIVE - len("data/")
+    worst = oso_launcher.WINDOWS_DATA_MAX + 1 + oso_launcher.DATA_PATH_EXTRA + deepest_under_data
+    assert worst <= bundle_path < 260
+    assert oso_launcher.DATA_PATH_EXTRA >= max(len(oso_launcher.STAGED_SUFFIX), len("oso/i/999/s/"))

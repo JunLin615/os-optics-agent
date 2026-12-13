@@ -31,7 +31,8 @@ comes with every new version. Older versions installed it in `data/agents/skills
 unchanged copy from there to `data/oso/backup/<n>/` (`<n>` is a number), so the new version's official skill is used. A
 copy you changed stays where it is, and each start says that it is used instead of the official skill; so does any
 skill of yours under that name, also a flat `<name>.md` file or a linked folder. If the unchanged copy cannot be moved
-(a file in use), it stays whole where it is, the start says so, and the next start tries again.
+(a file in use), it stays whole where it is, the start says so, and the next start tries again; so it does while
+another start or a `--headless` run uses the data folder.
 
 ## Upgrade
 
@@ -58,7 +59,7 @@ What the import does:
 - A default that the new version shipped and that you have not changed yet (`dsh/.env`, the Models settings,
   `oso/lan-model-hosts.txt`) is replaced by yours; the default is kept in `data/oso/i/<n>/r/`. An old file that is
   still the old version's own unchanged default (known when you import from the old OS Optics folder, whose
-  `SHA256SUMS` lists what it shipped) is not imported, so an older default never replaces a newer one; the summary
+  `SHA256SUMS` lists what it shipped, its starter workspace's `AGENTS.md` and `scripts/` included) is not imported, so an older default never replaces a newer one; the summary
   lists these files. `oso/lan-model-hosts.txt` replaces the new default only when it lists at least one host.
 - Any other file that exists and differs is kept as it is, and the old copy is saved as `data/oso/i/<n>/c/<path>`. The
   summary lists these files. This way the new version's own workspace files win over the old ones: if you edited the
@@ -68,12 +69,19 @@ What the import does:
   one unit, never merged file by file. When the new workspace has no design tree yet, or only the empty one that its
   first start created, the old tree is put in place whole (an empty one goes to `r/`). When the new workspace's tree
   already holds work, it stays as it is and the old tree is kept whole in `data/oso/i/<n>/c/workspace/.os-optics/`;
-  the summary says so. The viewer's runtime folder `.os-optics/run/` is never imported.
+  the summary says so. The viewer's runtime folder `.os-optics/run/` is never imported. A tree counts as empty when it
+  holds exactly what the launcher created, or only its `VERSION` file and SQLite databases without a design node (the
+  launcher reads them without the Kit: an empty `nodes` table, or no rows at all); the store format is the Kit's, so
+  anything else counts as work, and a replaced empty tree is kept in `r/` in any case.
+- Links and junctions are never followed or imported, nor is a design tree that is a link; the summary names them
+  (the report too), so you can copy what they point to by hand. Folders that only look like links to Windows, such as
+  OneDrive Files-On-Demand or deduplicated folders, are imported as folders.
 - SQLite sidecar files (`*-wal`, `*-shm`, `*-journal`) are never imported. A database whose log still holds data was
   not closed cleanly and is not imported (for the design tree: the whole tree); the summary names it. Start the old
   version once, stop it, and import again.
 - The product's files, caches, logs and the old official skill (when unchanged) are never imported. Plugins you added
-  to the old `web` profile are listed in the summary and the report: add them again.
+  to the old `web` profile are listed in the summary and the report: add them again. So are the profiles whose
+  installed plugins (`node_modules`) were not imported.
 - Every file is first copied to `data/oso/i/<n>/s/` (staging) and then moved into place;
   `data/oso/i/<n>/report.json` records what happened. The folder names are short so that paths stay within Windows'
   limit. If the import stops (a full disk, a file in use), run the same command again: it continues, and files already
@@ -90,12 +98,18 @@ replaces the product's files there with its own and moves the old ones to `<OSO_
 files stay as they are, and the start lists what it moved and any plugins you added to the `web` profile. A product
 file that is missing is put back at the next start. `oso/managed.json` records the version that did this; an
 interrupted update, or one where a file was in use and stayed as it was, is completed at the next start, and nothing
-changes while another start or a `--headless` run (of this version or later) uses the folder. Delete `oso/backup/`
+changes while another start or a `--headless` run (of this version or later) uses the folder. The new files are all
+copied (staged as `<name>.new-oso`) before any old one moves, and `node_modules` is swapped first; if copying fails (a
+full disk) nothing changes, and if a file is in use it and the files after it stay as they are. Either way the start
+goes on with the files it has, says so, and the next start tries again. Starts and imports take turns through
+`oso/run/data.lock` (a lock left by a crash is removed when its process is gone or after three hours). Delete
+`oso/backup/`
 once the new version works. You can also give the new version a new, empty `OSO_DATA_DIR` and import the old one with
 `--import-data`.
 
-On Windows, keep the `OSO_DATA_DIR` path at most 65 characters (for example `C:\OSO-data`), as long as the OS Optics
-folder's own `data` folder may be, unless long paths are enabled; the launcher refuses a longer one with
+On Windows, keep the `OSO_DATA_DIR` path at most 50 characters (for example `C:\OSO-data`) unless long paths are
+enabled: 15 characters shorter than the OS Optics folder's own `data` folder may be, which leaves room for the
+backups (`oso/backup/<n>/`) and staged copies of the deepest product files. The launcher refuses a longer one with
 `WINDOWS_DATA_PATH_TOO_LONG`.
 
 ### Copying by hand
