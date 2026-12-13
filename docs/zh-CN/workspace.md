@@ -13,7 +13,7 @@
 | `deliverable/project.json` | 交付的设计：可编辑的 OS Optics 工程，指标以目标的形式写在其中 |
 | `deliverable/outcome.json` | 结果：状态（`DELIVERED`、`INFEASIBLE`、`BLOCKED`），每项指标的数值、单位、评估和原因，假设，设计树节点和证据 |
 | `results/` | 引擎的计算结果（`results/runs/<name>/`）、参数扫描、优化历史、图表和报告 |
-| `.os-optics/` | 设计树：每个被采纳的设计状态及其指标和证据；`.os-optics/run/viewer.json` 是 3D 查看器的连接记录；`.os-optics/skills/` 存放项目私有技能 |
+| `.os-optics/` | 设计树：每个被采纳的设计状态及其指标和证据；`.os-optics/run/viewer.json` 是 3D 查看器的连接记录；`.os-optics/skills/` 存放项目私有技能；`.os-optics/team/` 是设计团队的记录（见下文） |
 | `scripts/` | 智能体使用的辅助脚本（`evaluate.py`、`sweep.py`、`merit.py`、`post.py`、`outcome.py`） |
 | `schemas/` | `outcome.json` 的格式定义 |
 | `AGENTS.md`、`CLAUDE.md` | 智能体的工作说明（自动生成；请修改 os-optics-agent 仓库中的 `templates/workspace-instructions.md`） |
@@ -64,6 +64,23 @@
 不要修改 `app/skills/` 中的官方技能：新版本会替换它们。如需修改，请把它以同样的名称复制到 `data/dsh/skills/`；之后每次启动
 都会提示正在使用你的副本而不是官方技能。数据文件夹中的技能只属于 OS Optics：独立安装的 DeepSeek Harness 把技能保存在
 `~/.dsh/skills` 和 `~/.agents/skills`，OS Optics 从不读取或修改它们。
+
+## 长任务：设计团队
+
+对于长期或困难的设计任务，工作台可以像一个小型设计团队那样工作：常驻的主导者（lead）掌握你的目标和战略，临时参谋（staff）
+给出独立判断，指挥官（commander）各自执行一条路线，秘书（secretary）整理记录。团队记录保存在 `.os-optics/team/`：你的原始
+需求（逐字保存）、与你的需求分开保存的团队评价标准和假设、与观点分开保存的事实、尝试过和停止的路线，以及独立评审。停止一条
+路线只表示决定不再投入，并不证明它不可行。
+
+- 遇到这类任务时，在工作台的预设菜单中选择 **OS Optics lead**。它的子智能体以 `os-optics-staff`（可以读取和运行命令，
+  没有文件编辑工具，也不能再启动子智能体）、`os-optics-commander` 或 `os-optics-secretary` 启动，最多三层；未指定预设
+  的子智能体沿用主导者的预设。预设用于引导团队分工，不是安全边界。其他预设不受影响。
+- 这些都不是必需的：简短的任务不需要团队，是否值得评审或启动子智能体由主导者决定。
+- 记录和简报由 `os-optics-kit team` 生成，因此打开同一工作区的其他智能体工具也能继续团队的工作。
+
+团队学到的东西归你所有。`os-optics-kit team skill new NAME --scope task|project|user` 把记录下来的经验变成私有技能，并附上
+适用条件、证据和反例：`task` 级保存在 `.os-optics/team/skills/`，`project` 级保存在 `.os-optics/skills/`，`user` 级保存在
+`data/dsh/skills/`，所有项目都能看到，`--import-data` 会把它带到新版本。私有技能永远不会被公开发布。
 
 ## 多个工作区
 

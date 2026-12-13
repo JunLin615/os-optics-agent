@@ -62,7 +62,7 @@ DEFAULT_CONTRACT = {
     "set": {"DSH_TELEMETRY_DISABLED": "1", "DSH_TELEMETRY_MODE": "DISABLED"},
     "unset": ["DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL", "DSH_PRODUCT_ANALYTICS_OTLP_URL", "PI_CACHE_RETENTION",
               "XDG_RUNTIME_DIR"],
-    "overlays": {"common": ["os-optics.patch.yml"], "gui": ["os-optics-gui.patch.yml"],
+    "overlays": {"common": ["os-optics.patch.yml"], "gui": ["os-optics-gui.patch.yml", "os-optics-team-gui.patch.yml"],
                  "lanOnly": ["lan-only.patch.yml"], "lanOnlyGui": ["lan-only-gui.patch.yml"]},
     "overlayOrder": ["common", "gui", "lanOnly", "lanOnlyGui"],
 }
@@ -83,6 +83,9 @@ OFFICIAL_SKILLS = ("app", "skills")
 #: The user's own skill folders in the data folder (``$DSH_HOME/skills``, ``$DSH_AGENTS_HOME/skills``): a skill there
 #: with an official skill's name is used instead of the official one.
 USER_SKILL_DIRS = ("dsh/skills", "agents/skills")
+#: Where the Kit writes the user's own private skills (``os-optics-kit team skill new --scope user``, os-optics-agent
+#: #12): the runtime's user skill folder, so the runtime lists them and every upgrade keeps them.
+KIT_USER_SKILLS = "dsh/skills"
 #: Where builds before os-optics-agent#15 installed the official skill, among the user's skills.
 LEGACY_SKILL_DIR = "agents/skills"
 #: Product-managed paths in the data folder (a trailing "/" marks a folder): the workbench profile's runtime, which the
@@ -600,7 +603,7 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     env = dict(inherited)
     for name in list(env):
         upper = name.upper()
-        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY",) or \
+        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY", "OS_OPTICS_USER_SKILLS") or \
                 upper.startswith(SCRUBBED_PREFIXES):
             del env[name]
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
@@ -631,6 +634,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "OS_OPTICS_PRODUCT": PRODUCT,
         "OS_OPTICS_ROOT": str(root),
         "OS_OPTICS_DATA": str(data),
+        # the Kit's user-scope private skills: the runtime's user skill folder in the data folder (#12)
+        "OS_OPTICS_USER_SKILLS": str(data.joinpath(*KIT_USER_SKILLS.split("/"))),
         "NO_PROXY": no_proxy,
     })
     if version:

@@ -143,6 +143,17 @@ def test_the_official_skills_are_the_bundled_skill_root_outside_the_data_folder(
         assert [k for k in env if k.upper() == "DSH_BUNDLED_SKILL_DIR"] == ["DSH_BUNDLED_SKILL_DIR"]
 
 
+def test_the_kits_user_skills_are_the_runtimes_user_skill_folder():
+    """os-optics-agent#12: ``os-optics-kit team skill new --scope user`` writes where the runtime lists the user's own
+    skills, in the data folder that upgrades keep; a caller's own setting never redirects it."""
+    for os_name in ("linux", "darwin", "win32"):
+        env = env_for({"OS_OPTICS_USER_SKILLS": "/elsewhere", "os_optics_user_skills": "/x", "PATH": "/usr/bin"},
+                      os_name=os_name)
+        assert env["OS_OPTICS_USER_SKILLS"] == str(DATA / "dsh" / "skills") == str(Path(env["DSH_HOME"]) / "skills")
+        assert [k for k in env if k.upper() == "OS_OPTICS_USER_SKILLS"] == ["OS_OPTICS_USER_SKILLS"], os_name
+        assert oso_launcher.KIT_USER_SKILLS in oso_launcher.USER_SKILL_DIRS
+
+
 def test_windows_home_and_appdata_point_into_data():
     """Node's os.homedir() reads USERPROFILE on Windows; npm and pnpm keep global state under (LOCAL)APPDATA."""
     env = env_for({"UserProfile": r"C:\Users\u", "AppData": r"C:\Users\u\AppData\Roaming",
@@ -168,8 +179,8 @@ def test_the_linux_runtime_overlay_only_when_present(tmp_path):
 def test_overlays_follow_the_harness_contract(tmp_path):
     contract = oso_launcher.DEFAULT_CONTRACT
     web = oso_launcher.overlay_files(tmp_path, contract, profile="web", lan_only=True)
-    assert [p.name for p in web] == ["os-optics.patch.yml", "os-optics-gui.patch.yml", "lan-only.patch.yml",
-                                     "lan-only-gui.patch.yml", "os-optics-identity.patch.yml"]
+    assert [p.name for p in web] == ["os-optics.patch.yml", "os-optics-gui.patch.yml", "os-optics-team-gui.patch.yml",
+                                     "lan-only.patch.yml", "lan-only-gui.patch.yml", "os-optics-identity.patch.yml"]
     headless = oso_launcher.overlay_files(tmp_path, contract, profile="headless", lan_only=False)
     assert [p.name for p in headless] == ["os-optics.patch.yml"]
 
