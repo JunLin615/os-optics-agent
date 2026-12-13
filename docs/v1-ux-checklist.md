@@ -18,6 +18,28 @@ Windows, Chinese render-source labels); agent #13 (the launcher opens its worksp
 packaged-GUI check, the zh-CN install guide, kit pinned at 788d021). The packaged-GUI check drives the built app
 headlessly with a scripted mock model; a real model, OS display scaling, clean machines and macOS stay unverified.
 
+Final revision (Dec 13, 2026), after an intermittent Windows Viewer disconnect in the packaged-GUI check and hidden
+theme/language controls on narrow Live pages:
+
+- Root cause: on a CPU-starved Windows runner (software WebGL) every request to the Viewer took tens of seconds,
+  although the Viewer itself answers in milliseconds. The workbench treated two 2.5 s probe timeouts as a dead
+  Viewer, showed the disconnected overlay and reloaded the frame, which on that machine took 30-56 s and fed the
+  next timeout; the Viewer's bridge also started a new config request every second while earlier ones were still
+  waiting; and the check clicked the tree button without waiting for the Viewer to reconnect.
+- DONE harness #18 (05c7d46): a slow answer is not a dead Viewer (three timeouts plus a 15 s grace before the overlay;
+  a refused connection still counts at once); recovery first re-challenges the same frame with a fresh nonce, so the
+  design, selection, camera, conversation and running task stay as they were; a reload only if that fails. Auth,
+  origin, instance and workspace checks are unchanged.
+- DONE kit #168 (c30e571): the bridge sends one config request at a time with a 10 s timeout, and a message still goes
+  to the parent only after a request started after it names the authenticated instance.
+- DONE kit #167 (f73c2df): a compact Settings menu (Appearance, Language) on Live pages at 900 px and narrower, keyboard
+  accessible; hidden when embedded, where the workbench sets both; browser tests at 375-1920 px in all four combinations.
+- DONE agent: the packaged-GUI check waits for the Viewer to reconnect by itself after each preference change (no forced
+  clicks, no longer timeouts) and records the reconnect time, frame reloads, the Viewer log tail and the busiest
+  processes; pins kit c30e571 and harness 05c7d46.
+- Acceptance: five consecutive Windows packaged-GUI runs and a Linux run on one final build of main; the run links
+  and results are in the completion report.
+
 - DONE kit: classic page Light/Dark/System (stored, applied before first paint by `prefs.js`, visible focus ring,
   reduced motion); Live page in Simplified Chinese and English, switched in place, standalone 中文/EN button; Live
   stage stays dark; WebGL-unavailable message; reduced motion starts the camera fixed wide; `os-optics.locale`
