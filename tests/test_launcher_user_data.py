@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -244,7 +245,7 @@ def test_an_interrupted_refresh_is_resumed_safely(tmp_path, old_bundle, new_bund
     monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
 
     report = oso_launcher.Bundle(new_bundle, data).prepare_data()
-    assert report["refreshed"] == data / "oso" / "backup" / pending["stamp"]  # the same backup folder
+    assert report["refreshed"] == data / "oso" / "backup" / pending["backup"]  # the same backup folder
     web = data / "dsh" / "profiles" / "web"
     assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
     backup = report["refreshed"] / "dsh" / "profiles" / "web"
@@ -293,7 +294,7 @@ def test_import_copies_the_users_files_and_nothing_of_the_product(new_bundle, ol
     for rel in ("dsh/.env", "dsh/profiles/web/cordis.patch.yml", "oso/lan-model-hosts.txt"):
         assert read(data / rel) == read(old_bundle / "data" / rel), rel
         assert rel in report["replaced_defaults"]
-    assert read(Path(report["report"]).parent / "replaced" / "dsh" / ".env") == "# defaults\n"
+    assert read(Path(report["report"]).parent / "r" / "dsh" / ".env") == "# defaults\n"
     # the product's runtime, caches, leases, per-start state and the old official skill are not imported
     assert json.loads(read(data / "dsh/profiles/web/package.json")) == {"version": "new"}
     assert read(data / "dsh/profiles/web/pnpm-lock.yaml") == "lock new\n"
@@ -335,7 +336,7 @@ def test_import_twice_reports_everything_as_already_present(new_bundle, old_bund
     assert oso_launcher.main(["--import-data", str(old_bundle)]) == 0
     second = capsys.readouterr().out
     assert "nothing was copied" in second and "kept as they are" not in second
-    reports = sorted((new_bundle / "data" / "oso" / "imports").glob("*/report.json"))
+    reports = sorted((new_bundle / "data" / "oso" / "i").glob("*/report.json"))
     assert len(reports) == 2
     doc = json.loads(read(reports[-1]))
     assert doc["copied"] == doc["replaced_defaults"] == doc["conflicts"] == []
@@ -387,7 +388,7 @@ def test_a_failed_import_leaves_a_report_and_no_half_written_file_and_can_be_run
         run_import(new_bundle, old_bundle)
     assert caught.value.code == "IMPORT_FAILED"
     data = new_bundle / "data"
-    [report_file] = (data / "oso" / "imports").glob("*/report.json")
+    [report_file] = (data / "oso" / "i").glob("*/report.json")
     doc = json.loads(read(report_file))
     assert doc["status"] == "failed" and "file in use" in doc["error"]
     assert not (data / "dsh/sessions/项目 一/session-1.jsonl").exists()
@@ -434,7 +435,7 @@ def test_import_refuses_this_os_optics_own_folder(new_bundle, which, monkeypatch
     source = new_bundle if which == "bundle" else new_bundle / "data"
     assert oso_launcher.main(["--import-data", str(source)]) == 3
     assert "[IMPORT_SAME]" in capsys.readouterr().err
-    assert not (new_bundle / "data" / "oso" / "imports").exists()
+    assert not (new_bundle / "data" / "oso" / "i").exists()
 
 
 def test_import_refuses_a_folder_that_is_not_os_optics(tmp_path, new_bundle, monkeypatch, capsys):
@@ -480,3 +481,260 @@ def test_the_import_summary_is_bilingual():
 def test_sha256_helper_matches_hashlib(tmp_path):
     (tmp_path / "文件 a").write_bytes(b"abc")
     assert oso_launcher.file_sha256(tmp_path / "文件 a") == hashlib.sha256(b"abc").hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------- review follow-ups
+
+def fake_kit_env(tmp_path: Path) -> dict:
+    """An os_optics_kit whose open_store(create=True) writes VERSION and an (empty) database, as a store would."""
+    pkg = tmp_path / "fakekit" / "os_optics_kit"
+    (pkg / "tree").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "tree" / "__init__.py").write_text("")
+    (pkg / "tree" / "store.py").write_text(
+        "import pathlib\n"
+        "def open_store(workspace, *, create=False):\n"
+        "    root = pathlib.Path(workspace) / '.os-optics'\n"
+        "    root.mkdir(exist_ok=True)\n"
+        "    (root / 'VERSION').write_text('1\\n')\n"
+        "    (root / 'tree.sqlite').write_bytes(b'SQLite format 3\\x00 empty')\n")
+    return {"PYTHONPATH": str(pkg.parent), "PATH": os.environ.get("PATH", "")}
+
+
+def first_start(new_bundle: Path, tmp_path: Path, monkeypatch) -> oso_launcher.Bundle:
+    """What the new version's first start does to the data folder and the default workspace (store created)."""
+    monkeypatch.setattr(oso_launcher.Bundle, "python", property(lambda self: Path(sys.executable)))
+    bundle = oso_launcher.Bundle(new_bundle)
+    bundle.prepare_data()
+    workspace = bundle.default_workspace()
+    assert oso_launcher.ensure_tree_store(bundle, workspace, fake_kit_env(tmp_path)) is True
+    return bundle
+
+
+def test_import_after_the_first_start_takes_the_design_tree_whole(new_bundle, old_bundle, tmp_path, monkeypatch):
+    bundle = first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    (store / "run").mkdir()
+    (store / "run" / "viewer.json").write_text("{}")  # the new Viewer's runtime file does not make it used
+    created = listing(store)
+    report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(old_bundle))
+    assert report["tree"] == "imported"
+    incoming = {rel: d for rel, d in listing(old_bundle / "data/workspace/.os-optics").items()
+                if not rel.startswith("run/")}
+    assert listing(store) == incoming and sorted(incoming) == ["VERSION", "nodes/n1.json"]
+    assert listing(Path(report["replaced_folder"]) / "workspace" / ".os-optics") == created  # the fresh store, kept
+    assert "workspace/.os-optics/nodes/n1.json" in report["copied"]
+    assert not (Path(report["conflicts_folder"]) / "workspace" / ".os-optics").exists()
+
+
+def test_a_used_design_tree_keeps_and_the_incoming_tree_goes_whole_to_conflicts(new_bundle, old_bundle, tmp_path,
+                                                                               monkeypatch, capsys):
+    first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    write_tree(store, {"nodes/mine.json": "{\"mine\": 1}"})
+    before = listing(store)
+    monkeypatch.setenv("OSO_ROOT", str(new_bundle))
+    monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    assert oso_launcher.main(["--import-data", str(old_bundle)]) == 0
+    out = capsys.readouterr().out
+    assert listing(store) == before  # nothing merged into the user's tree
+    [report_file] = (new_bundle / "data" / "oso" / "i").glob("*/report.json")
+    doc = json.loads(read(report_file))
+    assert doc["tree"] == "conflict" and not any(rel.startswith("workspace/.os-optics") for rel in doc["copied"])
+    kept = Path(doc["conflicts_folder"]) / "workspace" / ".os-optics"
+    assert sorted(listing(kept)) == ["VERSION", "nodes/n1.json"]  # whole, without run/
+    assert "kept whole in" in out and str(kept) in out
+
+
+def test_sqlite_sidecars_are_never_imported_and_an_unclean_database_waits(new_bundle, old_bundle):
+    data = old_bundle / "data"
+    write_tree(data, {"dsh/storages/state.db": "db", "dsh/storages/state.db-shm": "shm",
+                      "dsh/storages/state.db-wal": "", "dsh/storages/busy.db": "db",
+                      "dsh/storages/busy.db-wal": "unwritten pages", "dsh/storages/notes-wal": "a user file"})
+    report = run_import(new_bundle, old_bundle)
+    target = new_bundle / "data" / "dsh" / "storages"
+    assert read(target / "state.db") == "db" and read(target / "notes-wal") == "a user file"
+    for name in ("state.db-shm", "state.db-wal", "busy.db", "busy.db-wal"):
+        assert not (target / name).exists(), name
+    assert report["unclean_databases"] == ["dsh/storages/busy.db"]
+    assert set(report["skipped_sidecars"]) == {"dsh/storages/state.db-shm", "dsh/storages/state.db-wal",
+                                               "dsh/storages/busy.db-wal"}
+
+
+def test_a_design_tree_with_an_unwritten_log_is_not_imported(new_bundle, old_bundle):
+    write_tree(old_bundle / "data" / "workspace" / ".os-optics", {"tree.sqlite": "db", "tree.sqlite-wal": "pages"})
+    report = run_import(new_bundle, old_bundle)
+    assert report["tree"] == "unclean" and report["tree_unclean"] == ["workspace/.os-optics/tree.sqlite-wal"]
+    assert not (new_bundle / "data" / "workspace" / ".os-optics").exists()
+
+
+def test_moves_are_renames_only_and_a_skill_that_cannot_move_stays_whole(new_bundle, monkeypatch, capsys):
+    data = new_bundle / "data"
+    write_tree(data / "agents" / "skills" / "optical-design", SKILL)
+    monkeypatch.setattr(oso_launcher.shutil, "move", lambda *a: pytest.fail("copy-and-delete move"))
+    real_rename = os.rename
+
+    def failing_rename(src, dst):
+        if Path(src).name == "optical-design":
+            raise PermissionError("in use")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(oso_launcher.os, "rename", failing_rename)
+    bundle = oso_launcher.Bundle(new_bundle)
+    report = bundle.prepare_data()
+    assert report["retired"] == [] and report["retire_failed"][0]["name"] == "optical-design"
+    assert listing(data / "agents" / "skills" / "optical-design") == listing(new_bundle / "app/skills/optical-design")
+    assert not (data / "oso" / "backup").exists() or not any((data / "oso" / "backup").iterdir())
+    oso_launcher.announce_data(bundle, report)
+    assert "could not be moved" in capsys.readouterr().out
+
+
+def test_a_runtime_file_in_use_stays_and_the_refresh_is_retried(tmp_path, old_bundle, new_bundle, monkeypatch, capsys):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    real_rename = os.rename
+
+    def failing_rename(src, dst):
+        if Path(src).name == "node_modules":
+            raise PermissionError("in use")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(oso_launcher.os, "rename", failing_rename)
+    bundle = oso_launcher.Bundle(new_bundle, data)
+    report = bundle.prepare_data()
+    web = data / "dsh" / "profiles" / "web"
+    assert report["refresh_failed"] == ["dsh/profiles/web/node_modules"]
+    assert (web / "node_modules/@os-optics/dsh-plugin-os-optics/index-old.js").is_file()  # whole, untouched
+    assert not [p for p in web.iterdir() if p.name.endswith(".new-oso")]
+    assert "pending" in json.loads(read(data / "oso" / "managed.json"))
+    oso_launcher.announce_data(bundle, report)
+    assert "tried again at the next start" in capsys.readouterr().out
+    monkeypatch.setattr(oso_launcher.os, "rename", real_rename)
+    again = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    assert again["refresh_failed"] == [] and again["moved"] == ["dsh/profiles/web/node_modules"]
+    assert listing(web / "node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
+
+
+def test_a_missing_managed_path_is_restored(tmp_path, new_bundle):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(new_bundle, data).prepare_data()
+    oso_launcher.remove_any(data / "dsh/profiles/web/node_modules")
+    report = oso_launcher.Bundle(new_bundle, data).prepare_data()
+    assert listing(data / "dsh/profiles/web/node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
+    assert report["moved"] == [] and report["refresh_failed"] == []
+
+
+def test_plugins_added_to_the_web_profile_are_reported(tmp_path, old_bundle, new_bundle, capsys):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    (data / "dsh/profiles/web/package.json").write_text(json.dumps(
+        {"dependencies": {"@os-optics/dsh-plugin-os-optics": "x", "github-review": "1.0"}}), encoding="utf-8")
+    seed = new_bundle / "data/dsh/profiles/web/package.json"
+    seed.write_text(json.dumps({"dependencies": {"@os-optics/dsh-plugin-os-optics": "y"}}), encoding="utf-8")
+    bundle = oso_launcher.Bundle(new_bundle, data)
+    report = bundle.prepare_data()
+    assert report["dropped_plugins"] == ["github-review"]
+    oso_launcher.announce_data(bundle, report)
+    out = capsys.readouterr().out
+    assert "github-review" in out and "dsh/profiles/web/package.json" in out
+
+
+def test_import_reports_web_plugins_and_takes_other_profiles_plugin_lists(new_bundle, old_bundle):
+    write_tree(old_bundle / "data", {
+        "dsh/profiles/web/package.json": json.dumps({"dependencies": {"github-review": "1.0"},
+                                                     "dsh": {"profile": {"bundles": ["github-review"]}}}),
+        "dsh/profiles/mine/package.json": "{\"dependencies\": {}}",
+        "dsh/profiles/mine/pnpm-lock.yaml": "lock\n",
+        "dsh/profiles/mine/node_modules/.pnpm/x/index.js": "x",
+        "dsh/profiles/mine/.plugin-manager/run.json": "{}"})
+    report = run_import(new_bundle, old_bundle)
+    assert report["web_plugins_not_imported"] == ["github-review"]
+    assert {"dsh/profiles/web/package.json", "dsh/profiles/web/node_modules",
+            "dsh/profiles/mine/node_modules"} <= set(report["skipped_product_files"])
+    assert {"dsh/profiles/mine/package.json", "dsh/profiles/mine/pnpm-lock.yaml"} <= set(report["copied"])
+    for rel in ("dsh/profiles/mine/.plugin-manager", "dsh/profiles/mine/node_modules"):
+        assert not (new_bundle / "data" / rel).exists(), rel
+
+
+def test_old_defaults_never_replace_this_versions_defaults(tmp_path, new_bundle):
+    old = make_bundle(tmp_path / "旧版 默认", "0.0.9", plugin="old",
+                      extra_data={"data/dsh/.env": "# old defaults\n", "data/oso/lan-model-hosts.txt": "# old\n"})
+    report = run_import(new_bundle, old)
+    data = new_bundle / "data"
+    assert read(data / "dsh/.env") == "# defaults\n" and read(data / "oso/lan-model-hosts.txt") == "# LAN hosts\n"
+    assert {"dsh/.env", "oso/lan-model-hosts.txt"} <= set(report["old_defaults_kept"])
+    assert report["replaced_defaults"] == []
+
+
+def test_an_old_lan_host_list_without_hosts_is_not_a_setting(tmp_path, new_bundle, old_bundle):
+    data = tmp_path / "新的 数据"  # an OSO_DATA_DIR source has no SHA256SUMS to tell its defaults
+    (old_bundle / "data/oso/lan-model-hosts.txt").write_text("# an older comment\n", encoding="utf-8")
+    source = tmp_path / "旧 数据"
+    shutil.copytree(old_bundle / "data", source)
+    report = run_import(new_bundle, source, data)
+    assert read(data / "oso/lan-model-hosts.txt") == "# LAN hosts\n"
+    assert "oso/lan-model-hosts.txt" not in report["replaced_defaults"]
+
+
+def test_every_released_official_skill_is_recognised(tmp_path):
+    old = tmp_path / "old skill"
+    write_tree(old, OLD_SKILL)
+    root = make_bundle(tmp_path / "新版", "0.1.0", plugin="new")
+    lock = json.loads(read(root / "versions.lock.json"))
+    lock["skill"].update(history_sha256="e" * 64, released_history_sha256=[oso_launcher.tree_digest(old), "e" * 64])
+    (root / "versions.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    write_tree(root / "data" / "agents" / "skills" / "optical-design", OLD_SKILL)
+    retired, failed = oso_launcher.Bundle(root).retire_legacy_skills()
+    assert [r["name"] for r in retired] == ["optical-design"] and failed == []
+
+
+def test_flat_and_linked_skills_shadow_an_official_one_by_their_frontmatter_name(new_bundle, tmp_path):
+    data = new_bundle / "data"
+    write_tree(data / "dsh" / "skills", {"lens-notes.md": "---\nname: optical-design\ndescription: x\n---\nbody\n",
+                                         "other.md": "---\nname: other\ndescription: x\n---\n"})
+    elsewhere = tmp_path / "别处 技能"
+    write_tree(elsewhere, {"SKILL.md": "---\nname: \"optical-design\"\ndescription: x\n---\n"})
+    (data / "agents" / "skills" / "linked").symlink_to(elsewhere, target_is_directory=True)
+    copies = oso_launcher.Bundle(new_bundle).prepare_data()["user_copies"]
+    assert copies == [data / "dsh" / "skills" / "lens-notes.md", data / "agents" / "skills" / "linked"]
+    assert oso_launcher.skill_name(copies[0]) == "optical-design"
+
+
+def test_links_are_detected_with_the_bundle_tools_helper(tmp_path):
+    write_tree(tmp_path / "真 目录", {"a.txt": "a"})
+    (tmp_path / "链接").symlink_to(tmp_path / "真 目录", target_is_directory=True)
+    assert oso_launcher.is_link(tmp_path / "链接") and oso_bundle.is_link(tmp_path / "链接")
+    assert not oso_launcher.is_link(tmp_path / "真 目录")
+    digest = oso_launcher.file_sha256(tmp_path / "真 目录/a.txt")
+    assert oso_launcher.tree_listing(tmp_path) == [("真 目录/a.txt", digest), ("链接", f"link:{tmp_path / '真 目录'}")]
+
+
+def test_a_running_headless_profile_defers_the_refresh(tmp_path, old_bundle, new_bundle, monkeypatch):
+    data = tmp_path / "数据 目录"
+    oso_launcher.Bundle(old_bundle, data).prepare_data()
+    marker = data / "oso" / "run" / oso_launcher.HEADLESS_RECORD.format(pid=os.getppid())
+    marker.write_text(json.dumps({"pid": os.getppid()}), encoding="utf-8")
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock_file: None)
+    assert oso_launcher.data_in_use(data)
+    assert oso_launcher.Bundle(new_bundle, data).prepare_data()["deferred"] is True
+    marker.write_text(json.dumps({"pid": 0}), encoding="utf-8")  # a record left by a run that ended
+    assert not oso_launcher.data_in_use(data)
+
+
+def test_a_long_data_folder_is_refused_on_windows_like_a_long_root(tmp_path):
+    root = Path("C:/OSO/OSO-0.1.0-win-x64")
+    assert oso_launcher.windows_data_problem(root / "data", root, False) is None
+    assert oso_launcher.windows_data_problem(Path("C:/OSO-data"), root, False) is None
+    long_data = Path("C:/Users/someone/Documents/a rather long folder name/OS Optics data folder")
+    assert "LongPathsEnabled" in oso_launcher.windows_data_problem(long_data, root, False)
+    assert oso_launcher.windows_data_problem(long_data, root, True) is None
+    assert oso_launcher.error_texts("WINDOWS_DATA_PATH_TOO_LONG") == ("WINDOWS_DATA_PATH_TOO_LONG.what",
+                                                                      "WINDOWS_DATA_PATH_TOO_LONG.hint")
+
+
+def test_staging_conflicts_and_backups_add_little_to_a_path(new_bundle, old_bundle):
+    report = run_import(new_bundle, old_bundle)
+    data = new_bundle / "data"
+    for key in ("staging", "conflicts_folder", "replaced_folder"):
+        assert len(str(Path(report[key]).relative_to(data))) <= len("oso/i/99/s")
+    assert Path(report["report"]).parent.parent == data / "oso" / "i"

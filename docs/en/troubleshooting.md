@@ -21,6 +21,7 @@ detail. On Windows the window then waits for a key, so the message stays readabl
 | --- | --- | --- |
 | `IPV4_LOOPBACK_UNAVAILABLE` | the address `127.0.0.1` cannot be used | enable IPv4; allow `127.0.0.1` in the firewall or security software. An IPv6-only loopback is not supported |
 | `WINDOWS_PATH_TOO_LONG` | the folder path is longer than 60 characters | move the folder to a short path such as `C:\OSO\`, or have an administrator enable long paths (`LongPathsEnabled`) |
+| `WINDOWS_DATA_PATH_TOO_LONG` | the `OSO_DATA_DIR` path is longer than 65 characters | set `OSO_DATA_DIR` to a short path such as `C:\OSO-data`, or have an administrator enable long paths (`LongPathsEnabled`) |
 | `WORKBENCH_PORT_BUSY` | no free local port after three tries | close programs you do not need or restart the computer |
 | `WORKBENCH_FAILED` | the workbench process stopped during start | run `--check`; read `workbench.log`; extract again into a new folder |
 | `STARTUP_TIMEOUT` | the viewer (120 s) or the workbench (90 s) did not become ready | start again (a first start, a slow disk or an antivirus scan can take longer); read the logs |

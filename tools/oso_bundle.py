@@ -543,6 +543,12 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
     if skill.get("name") != "optical-design":
         problems.append("skill.name must be optical-design")
     need(skill.get("history_sha256"), "skill.history_sha256")
+    # every official skill digest OS Optics ever released: the launcher recognises an unchanged legacy copy by it
+    released = skill.get("released_history_sha256")
+    if not isinstance(released, list) or not all(isinstance(d, str) and HEX64.fullmatch(d) for d in released):
+        problems.append("skill.released_history_sha256 must be a list of SHA-256 digests")
+    elif skill.get("history_sha256") is not None and skill["history_sha256"] not in released:
+        problems.append("skill.released_history_sha256 must list skill.history_sha256")
 
     identity = lock.get("identity", {})
     same_file(identity.get("overlay"), identity.get("overlay_sha256"), "identity.overlay_sha256")
@@ -1564,6 +1570,13 @@ def refresh_wheel_hashes(lock: dict, kit_wheel: Path | None, *, write: bool, rep
     return doc
 
 
+def add_released_skill(lock: dict, digest: str) -> None:
+    """Add an official skill digest to skill.released_history_sha256 (kept in release order, never shortened)."""
+    released = lock["skill"].setdefault("released_history_sha256", [])
+    if digest not in released:
+        released.append(digest)
+
+
 def set_dotted(doc: dict, dotted: str, value) -> None:
     keys = dotted.split(".")
     for key in keys[:-1]:
@@ -1665,6 +1678,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{name}: {state} (lock {pinned}, build {computed})")
                 if args.write and pinned != computed and (pinned is None or args.force):
                     set_dotted(lock, name, computed)
+                    if name == "skill.history_sha256":  # a new official skill is a released one from now on
+                        add_released_skill(lock, computed)
             if args.write:
                 LOCK_FILE.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             return 0

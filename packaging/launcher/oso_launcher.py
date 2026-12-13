@@ -18,7 +18,7 @@ NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are n
 
 The data folder holds two kinds of files (os-optics-agent#15). Product-managed runtime files (``MANAGED_PATHS``) belong
 to this version: a separate data folder (OSO_DATA_DIR) gets them refreshed from the bundle when the version changes,
-the replaced copies moved to ``oso/backup/<time>/``. Everything else is the user's and is never overwritten. The
+the replaced copies moved to ``oso/backup/<n>/``. Everything else is the user's and is never overwritten. The
 official skills live in ``app/skills`` (``DSH_BUNDLED_SKILL_DIR``), outside the data folder; ``--import-data`` copies
 the user's files of an older OS Optics into this one. A separate DeepSeek Harness installation (``~/.dsh``,
 ``~/.agents``) is never read or changed.
@@ -36,6 +36,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -94,12 +95,38 @@ MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.ya
 MANAGED_RECORD = "oso/managed.json"
 #: The parts of an older data folder that --import-data copies (files, or folders with everything below them)...
 IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only")
-#: ...except these: the runtime files of every profile (MANAGED_PATHS and their counterparts in other profiles, the
-#: plugin manager's run state, a refresh's staged copy), caches, session leases and folders being created, the old
-#: Viewer's descriptor and Python caches.
-IMPORT_EXCLUDED = re.compile(r"^dsh/profiles/[^/]+/(package\.json|pnpm-lock\.yaml|node_modules|\.plugin-manager)(/|$)"
+#: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
+#: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
+#: copied; the profile's package.json and lockfile are imported), every profile's plugin-manager run state, a
+#: refresh's staged copy, caches, session leases and folders being created, Python caches, and the workspace's OS
+#: Optics folder, which is imported as one unit (TREE_STORE_REL).
+IMPORT_EXCLUDED = re.compile(r"^dsh/profiles/web/(package\.json|pnpm-lock\.yaml)(/|$)"
+                             r"|^dsh/profiles/[^/]+/(node_modules|\.plugin-manager)(/|$)"
                              r"|^dsh/cache(/|$)|(^|/)session\.lock$|(^|/)\.dsh-mkdir-[^/]*(/|$)"
-                             r"|^workspace/\.os-optics/run(/|$)|(^|/)__pycache__(/|$)|\.new-oso(/|$)")
+                             r"|^workspace/\.os-optics(/|$)|(^|/)__pycache__(/|$)|\.new-oso(/|$)")
+#: The workspace's OS Optics folder: the design-tree store (VERSION, the Kit's database and objects), the agent's
+#: presentation events, project skills (.os-optics/skills). --import-data treats it as one unit, without its runtime
+#: folder (the Viewer's descriptor in run/) and without SQLite sidecar files.
+TREE_STORE_REL = "workspace/.os-optics"
+TREE_STORE_RUNTIME = ("run",)
+#: SQLite's sidecar files: never copied on their own. A database whose write-ahead log or rollback journal holds data
+#: was not closed cleanly, and is not imported without them.
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+SQLITE_DATA_SIDECARS = ("-wal", "-journal")
+#: Where the launcher records the design-tree stores it created ({workspace: listing digest}), so that a store nobody
+#: has used since counts as fresh for --import-data.
+TREE_STORES_RECORD = "oso/tree-stores.json"
+#: --import-data's folders, kept short for Windows' MAX_PATH: oso/i/<n>/ holds report.json and s/ (staging),
+#: c/ (conflicts: the imported copies that were not put in place) and r/ (replaced: the defaults or the fresh design
+#: tree that the import replaced). Backups of a refresh or a retired skill go to oso/backup/<n>/.
+IMPORTS_DIR = "oso/i"
+BACKUP_DIR = "oso/backup"
+#: Windows: a separate data folder (OSO_DATA_DIR) may be as long as the bundle's own data folder (WINDOWS_ROOT_MAX plus
+#: "\data") unless long paths are enabled; the files under it, its backups and the import folders need the rest.
+WINDOWS_DATA_MAX = WINDOWS_ROOT_MAX + len("\\data")
+#: Running headless profiles record themselves here (oso/run/headless-<pid>.json), so that a refresh or an import
+#: waits for them as for a workbench start (oso/run/launcher.json).
+HEADLESS_RECORD = "headless-{pid}.json"
 
 
 class LaunchError(Exception):
@@ -221,6 +248,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "WINDOWS_PATH_TOO_LONG.what": "the OS Optics folder path is too long for Windows.",
         "WINDOWS_PATH_TOO_LONG.hint": "move the folder to a short path such as C:\\OSO\\ (at most 60 characters), or "
                                       "ask an administrator to enable Windows long paths (LongPathsEnabled).",
+        "WINDOWS_DATA_PATH_TOO_LONG.what": "the data folder (OSO_DATA_DIR) path is too long for Windows.",
+        "WINDOWS_DATA_PATH_TOO_LONG.hint": "set OSO_DATA_DIR to a short path such as C:\\OSO-data\\ (at most 65 "
+                                           "characters), or ask an administrator to enable Windows long paths "
+                                           "(LongPathsEnabled).",
         "STARTUP_TIMEOUT.what": "a part of OS Optics did not finish starting in time.",
         "STARTUP_TIMEOUT.hint": "start OS Optics again: a first start, a slow disk or a virus scan can make it slower. "
                                 "If it keeps happening, look at the logs.",
@@ -251,11 +282,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
-                          "the replaced copies are in {backup}.",
+                          "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
+        "data.refresh_incomplete": "{product}: the workbench runtime files {paths} could not be moved aside ({error}); "
+                                   "they stay as they are and the update is tried again at the next start.",
+        "data.web_plugins": "{product}: the plugins {names} that were added to the workbench's web profile belong to "
+                            "the replaced runtime files and are no longer installed; add them again.",
         "data.refresh_deferred": "{product}: another start uses this data folder, so its workbench runtime files are "
                                  "updated at the next start.",
         "data.skill_retired": "{product}: the earlier official skill {name} was moved out of your skills folder to "
                               "{backup}; this version's official skill is used.",
+        "data.skill_retire_failed": "{product}: the earlier official skill {name} could not be moved out of your "
+                                    "skills folder ({error}); it stays and is used instead of this version's official "
+                                    "skill.",
         "data.skill_user_copy": "{product}: your own copy of the skill {names} ({paths}) is used instead of the "
                                 "official one, and upgrades do not update it. Rename or remove it to use the official "
                                 "skill.",
@@ -264,8 +302,17 @@ MESSAGES: dict[str, dict[str, str]] = {
                           "copied.",
         "import.conflicts": "{count} files differ from the ones already here and were kept as they are; the imported "
                             "copies are in {folder}: {paths}",
-        "import.tree": "The design tree of the workspace differs from the imported one and was not merged; the "
-                       "imported files are in {folder}.",
+        "import.tree": "The workspace already holds a design tree with work in it, so the imported design tree "
+                       "(workspace/.os-optics) was not used or merged; it is kept whole in {folder}.",
+        "import.tree_unclean": "The design tree of the older OS Optics was not imported: its database was not closed "
+                               "cleanly ({paths}). Start the older OS Optics once, stop it, then import again.",
+        "import.unclean": "{count} database files were not imported because they were not closed cleanly: {paths}. "
+                          "Start the older OS Optics once, stop it, then import again.",
+        "import.web_plugins": "The plugins {names} that were added to the older workbench's web profile were not "
+                              "imported (the profile's runtime belongs to each version); add them again.",
+        "import.old_defaults": "Unchanged defaults of the older OS Optics were not imported; this version's are kept: "
+                               "{paths}",
+        "import.not_moved": "{count} files could not be put in place and were kept in {folder} instead: {paths}",
         "import.retired": "The earlier official skill {names} was not imported: this version ships its own.",
         "import.report": "Report: {report}",
         "IMPORT_SOURCE.what": "the folder to import from is not an OS Optics folder or data folder.",
@@ -316,6 +363,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "WINDOWS_PATH_TOO_LONG.what": "OS Optics 文件夹的路径对 Windows 来说太长。",
         "WINDOWS_PATH_TOO_LONG.hint": "把文件夹移到较短的路径，例如 C:\\OSO\\（不超过 60 个字符），或请管理员开启 Windows "
                                       "长路径支持（LongPathsEnabled）。",
+        "WINDOWS_DATA_PATH_TOO_LONG.what": "数据文件夹（OSO_DATA_DIR）的路径对 Windows 来说太长。",
+        "WINDOWS_DATA_PATH_TOO_LONG.hint": "把 OSO_DATA_DIR 设为较短的路径，例如 C:\\OSO-data\\（不超过 65 个字符），或请"
+                                           "管理员开启 Windows 长路径支持（LongPathsEnabled）。",
         "STARTUP_TIMEOUT.what": "OS Optics 的某个组件没有在规定时间内完成启动。",
         "STARTUP_TIMEOUT.hint": "重新启动 OS Optics：首次启动、磁盘较慢或杀毒软件扫描都会让启动变慢。如果反复出现，请查看日志。",
         "WORKBENCH_PORT_BUSY.what": "尝试三次后仍未找到可供工作台使用的本地端口。",
@@ -340,15 +390,27 @@ MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
-        "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件保存在 {backup}。",
+        "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
+                          "确认本版本工作正常后可删除该文件夹。",
+        "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 无法移走（{error}），保持原样；下次启动时会再次尝试更新。",
+        "data.web_plugins": "{product}：你添加到工作台 web 配置的插件 {names} 属于被替换的运行时文件，现已不再安装；请重新添加。",
         "data.refresh_deferred": "{product}：另一个实例正在使用此数据文件夹，工作台运行时文件将在下次启动时更新。",
         "data.skill_retired": "{product}：旧版官方技能 {name} 已从你的技能文件夹移到 {backup}；现在使用本版本的官方技能。",
+        "data.skill_retire_failed": "{product}：旧版官方技能 {name} 无法移出你的技能文件夹（{error}）；它保留在原处，并会代替"
+                                    "本版本的官方技能被使用。",
         "data.skill_user_copy": "{product}：正在使用你自己的技能副本 {names}（{paths}），而不是官方技能，升级不会更新它。"
                                 "如需使用官方技能，请将其重命名或删除。",
         "import.done": "{product}：已从 {source} 导入 {copied} 个文件到 {data}；另有 {present} 个文件已经存在。",
         "import.nothing": "{product}：{source} 中的内容已全部存在于 {data}（{present} 个文件），未复制任何文件。",
         "import.conflicts": "有 {count} 个文件与现有文件不同，现有文件保持不变；导入的副本保存在 {folder}：{paths}",
-        "import.tree": "工作区的设计树与导入的设计树不同，未进行合并；导入的文件保存在 {folder}。",
+        "import.tree": "工作区中已有包含工作内容的设计树，因此导入的设计树（workspace/.os-optics）未被使用或合并；它被完整保存在 "
+                       "{folder}。",
+        "import.tree_unclean": "旧版 OS Optics 的设计树未导入：其数据库未正常关闭（{paths}）。请启动一次旧版 OS Optics 并将其停止，"
+                               "然后重新导入。",
+        "import.unclean": "{count} 个数据库文件因未正常关闭而未导入：{paths}。请启动一次旧版 OS Optics 并将其停止，然后重新导入。",
+        "import.web_plugins": "你添加到旧版工作台 web 配置的插件 {names} 未导入（该配置的运行时文件属于各个版本）；请重新添加。",
+        "import.old_defaults": "旧版 OS Optics 未修改过的默认文件未导入，保留本版本的默认文件：{paths}",
+        "import.not_moved": "有 {count} 个文件无法放到位，已改为保存在 {folder}：{paths}",
         "import.retired": "未导入旧版官方技能 {names}：本版本自带该技能。",
         "import.report": "报告：{report}",
         "IMPORT_SOURCE.what": "要导入的文件夹不是 OS Optics 文件夹或数据文件夹。",
@@ -576,6 +638,30 @@ def redact_token(text: str) -> str:
 
 # ------------------------------------------------------------------------------------------------- data ownership
 
+def windows_data_problem(data: Path, root: Path, long_paths_enabled: bool) -> str | None:
+    """A separate data folder (OSO_DATA_DIR) longer than the bundle's own data folder may be (WINDOWS_DATA_MAX):
+    refused like a long bundle root, because its files, backups and import folders would pass MAX_PATH."""
+    if long_paths_enabled or len(str(data)) <= WINDOWS_DATA_MAX or Path(data) == Path(root) / "data":
+        return None
+    return (f"the data folder (OSO_DATA_DIR) path is {len(str(data))} characters long; keep it at most "
+            f"{WINDOWS_DATA_MAX} (for example C:\\OSO-data) or enable Windows long paths (LongPathsEnabled)")
+
+
+def is_link(path: Path | str) -> bool:
+    """A symbolic link, or a Windows junction or other directory reparse point (os.path.islink() misses those); the
+    same test as tools/oso_bundle.py."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and bool(getattr(st, "st_file_attributes", 0) & 0x400)  # REPARSE_POINT
+
+
 def is_managed(rel: str) -> bool:
     """Whether ``rel`` (a POSIX path relative to the data folder) is a product-managed path or lies inside one."""
     for managed in MANAGED_PATHS:
@@ -594,16 +680,52 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def tree_listing(root: Path) -> list[tuple[str, str]]:
-    """(relative POSIX path, sha256 or 'link:<target>') of every file and symbolic link under ``root``, sorted; the
-    same listing as tools/oso_bundle.py, which pins the official skill by its digest (versions.lock.json)."""
+def sqlite_sidecar(path: Path) -> bool:
+    """Whether ``path`` is a SQLite sidecar file (<database>-wal, -shm or -journal beside its database)."""
+    name = path.name
+    for suffix in SQLITE_SIDECARS:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            base = path.with_name(name[:-len(suffix)])
+            return base.is_file() and not is_link(base)
+    return False
+
+
+def unclean_database(path: Path) -> list[Path]:
+    """The sidecars of the database ``path`` that still hold data (a write-ahead log or a rollback journal that is not
+    empty): the database was not closed cleanly and is not complete without them."""
+    found = []
+    for suffix in SQLITE_DATA_SIDECARS:
+        side = path.with_name(path.name + suffix)
+        with contextlib.suppress(OSError):
+            if side.is_file() and side.stat().st_size > 0:
+                found.append(side)
+    return found
+
+
+def tree_listing(root: Path, skip=None) -> list[tuple[str, str]]:
+    """(relative POSIX path, sha256 or 'link:<target>') of every file and link under ``root``, sorted, never
+    following a link (or junction); the same listing as tools/oso_bundle.py, which pins the official skill by its
+    digest (versions.lock.json). ``skip(rel, path)`` leaves out a file or folder and everything below it."""
     entries = []
     for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath)
         dirnames.sort()
-        for name in filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
-            path = Path(dirpath) / name
+        links = [d for d in dirnames if is_link(base / d)]
+        dirnames[:] = [d for d in dirnames if d not in links
+                       and not (skip and skip((base / d).relative_to(root).as_posix(), base / d))]
+        for name in filenames + links:
+            path = base / name
             rel = path.relative_to(root).as_posix()
-            entries.append((rel, f"link:{os.readlink(path)}" if path.is_symlink() else file_sha256(path)))
+            if skip and skip(rel, path):
+                continue
+            if is_link(path):
+                try:
+                    target = os.readlink(path)
+                except OSError:
+                    target = "?"
+                entries.append((rel, f"link:{target}"))
+            else:
+                entries.append((rel, file_sha256(path)))
     return sorted(entries)
 
 
@@ -613,10 +735,59 @@ def tree_digest(root: Path) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _store_skip(rel: str, path: Path) -> bool:
+    return rel.split("/", 1)[0] in TREE_STORE_RUNTIME or sqlite_sidecar(path)
+
+
+def store_listing(store: Path) -> list[tuple[str, str]]:
+    """The content of a workspace's OS Optics folder: tree_listing without its runtime folder and SQLite sidecars."""
+    if not store.is_dir() or is_link(store):
+        return []
+    return tree_listing(store, _store_skip)
+
+
+def store_unclean(store: Path) -> list[Path]:
+    """The data-holding sidecars of the databases in a workspace's OS Optics folder (see unclean_database)."""
+    return [side for rel, _ in store_listing(store) for side in unclean_database(store / rel)]
+
+
+def store_digest(store: Path) -> str:
+    text = "".join(f"{digest}  {rel}\n" for rel, digest in store_listing(store))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tree_store_state(store: Path, created_digest: str | None = None) -> str:
+    """'missing', 'fresh' or 'used': a workspace's OS Optics folder is fresh when it holds nothing but the design-tree
+    store's VERSION file, or exactly what it held when the launcher created it (``created_digest``), and no database
+    in it holds unwritten data; anything else in it (nodes, events, project skills) is the user's work."""
+    if not (store.exists() or is_link(store)):
+        return "missing"
+    if is_link(store) or not store.is_dir():
+        return "used"
+    listing = store_listing(store)
+    if not listing:
+        return "missing"
+    if store_unclean(store):
+        return "used"
+    if {rel for rel, _ in listing} <= {"VERSION"}:
+        return "fresh"
+    return "fresh" if created_digest and store_digest(store) == created_digest else "used"
+
+
+def copy_store(src: Path, dest: Path) -> None:
+    """Copy a workspace's OS Optics folder without its runtime folder and SQLite sidecars."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel, _digest in store_listing(src):
+        copy_any(src / rel, dest / rel)
+
+
 def same_content(a: Path, b: Path) -> bool:
     """Whether two files, two folders or two symbolic links hold the same content."""
-    if a.is_symlink() or b.is_symlink():
-        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+    if is_link(a) or is_link(b):
+        try:
+            return is_link(a) and is_link(b) and os.readlink(a) == os.readlink(b)
+        except OSError:
+            return False
     if a.is_file() and b.is_file():
         return a.stat().st_size == b.stat().st_size and filecmp.cmp(a, b, shallow=False)
     if a.is_dir() and b.is_dir():
@@ -628,8 +799,26 @@ def time_stamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
 
+def new_numbered_folder(parent: Path) -> Path:
+    """A new, empty folder ``parent/<n>`` with the next free number: a short name, for Windows' MAX_PATH."""
+    parent.mkdir(parents=True, exist_ok=True)
+    numbers = [int(p.name) for p in parent.iterdir() if p.name.isdigit()]
+    number = max(numbers, default=0) + 1
+    while True:
+        try:
+            (parent / str(number)).mkdir()
+            return parent / str(number)
+        except FileExistsError:
+            number += 1
+
+
 def remove_any(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
+    if is_link(path):
+        try:
+            path.unlink()
+        except (IsADirectoryError, PermissionError):
+            os.rmdir(path)  # a Windows junction or directory link
+    elif path.is_file():
         path.unlink()
     elif path.is_dir():
         shutil.rmtree(path)
@@ -637,21 +826,22 @@ def remove_any(path: Path) -> None:
 
 def copy_any(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if src.is_dir() and not src.is_symlink():
+    if src.is_dir() and not is_link(src):
         shutil.copytree(src, dest, symlinks=True)
     else:
         shutil.copy2(src, dest, follow_symlinks=False)
 
 
 def move_aside(path: Path, dest: Path) -> Path:
-    """Move ``path`` to ``dest``, or to ``dest.2``, ``dest.3``... when that is taken; returns where it went. Inside one
-    volume (the data folder) this is a rename, so a file or folder is never left half moved."""
+    """Move ``path`` to ``dest``, or to ``dest.2``, ``dest.3``... when that is taken; returns where it went. Only a
+    rename (backups and staging live inside the data folder, on its volume), never a copy and delete, so a file or
+    folder is either moved whole or left where it was: an OSError means nothing moved."""
     candidate, number = dest, 1
-    while candidate.exists() or candidate.is_symlink():
+    while candidate.exists() or is_link(candidate):
         number += 1
         candidate = dest.with_name(f"{dest.name}.{number}")
     candidate.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(path), str(candidate))
+    os.rename(path, candidate)
     return candidate
 
 
@@ -663,12 +853,98 @@ def read_json(path: Path) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
+def frontmatter_name(skill_file: Path) -> str | None:
+    """The ``name`` of a skill file's YAML frontmatter (the name DSH loads it by), read without a YAML parser: the
+    first ``name:`` line between the opening and closing ``---``. None when there is none."""
+    try:
+        with open(skill_file, encoding="utf-8", errors="replace") as handle:
+            if handle.readline().strip() != "---":
+                return None
+            for _ in range(200):
+                line = handle.readline()
+                if not line or line.strip() == "---":
+                    return None
+                match = re.match(r"name\s*:\s*(.+?)\s*$", line)
+                if match:
+                    value = match.group(1)
+                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                        value = value[1:-1]
+                    return value.strip() or None
+    except OSError:
+        return None
+    return None
+
+
+def skill_name(path: Path) -> str:
+    """The name DSH loads a skill folder or a flat skill file by (see skill_folders)."""
+    if path.is_dir():
+        return frontmatter_name(path / "SKILL.md") or path.name
+    return frontmatter_name(path) or (path.name[:-3] if path.name.endswith(".md") else path.name)
+
+
 def skill_folders(folder: Path) -> dict[str, Path]:
-    """The skills in a skills folder: {name: folder} of its sub-folders that hold a SKILL.md."""
+    """The skills in a skills folder as DSH finds them: {name: path} of its sub-folders holding a SKILL.md and its
+    flat ``<name>.md`` files, links to either included. The name is the frontmatter's ``name`` (what DSH uses), else
+    the folder name or the file stem; the first entry in name order wins, as in DSH."""
     if not folder.is_dir():
         return {}
-    return {child.name: child for child in sorted(folder.iterdir())
-            if child.is_dir() and not child.is_symlink() and (child / "SKILL.md").is_file()}
+    skills: dict[str, Path] = {}
+    for child in sorted(folder.iterdir(), key=lambda p: p.name):
+        if child.is_dir() and (child / "SKILL.md").is_file() or child.is_file() and child.name.endswith(".md"):
+            skills.setdefault(skill_name(child), child)
+    return skills
+
+
+def profile_plugins(package_json: Path) -> set[str]:
+    """The plugins of a DSH profile: the dependencies of its package.json and the bundles it registers."""
+    doc = read_json(package_json)
+    names = set(doc.get("dependencies") or {}) if isinstance(doc.get("dependencies"), dict) else set()
+    bundles = (doc.get("dsh") or {}).get("profile", {}).get("bundles") if isinstance(doc.get("dsh"), dict) else None
+    if isinstance(bundles, list):
+        names |= {b for b in bundles if isinstance(b, str)}
+    return names
+
+
+def lock_skill_digests(lock: dict) -> set[str]:
+    """The official skill digests a versions.lock.json names: every released one (skill.released_history_sha256) and
+    the pinned one (skill.history_sha256)."""
+    skill = lock.get("skill") if isinstance(lock.get("skill"), dict) else {}
+    released = skill.get("released_history_sha256")
+    digests = {d for d in released if isinstance(d, str) and d} if isinstance(released, list) else set()
+    if isinstance(skill.get("history_sha256"), str) and skill["history_sha256"]:
+        digests.add(skill["history_sha256"])
+    return digests
+
+
+def prune_empty(folder: Path) -> None:
+    """Remove ``folder`` and the folders below it that hold no file (what a failed or empty move leaves)."""
+    if not folder.is_dir() or is_link(folder):
+        return
+    with contextlib.suppress(OSError):
+        for child in folder.iterdir():
+            if child.is_dir() and not is_link(child):  # never into a link or junction
+                prune_empty(child)
+        os.rmdir(folder)
+
+
+def workspace_key(workspace: Path) -> str:
+    return os.path.normcase(os.path.realpath(workspace))
+
+
+def data_in_use(data: Path) -> bool:
+    """Whether an OS Optics start runs from the data folder: a workbench start (oso/run/launcher.json) or a headless
+    run (oso/run/headless-<pid>.json whose process is alive)."""
+    run = data / "oso" / "run"
+    if running_instance(run / "launcher.json") is not None:
+        return True
+    for record in run.glob(HEADLESS_RECORD.format(pid="*")) if run.is_dir() else ():
+        try:
+            pid = int(read_json(record).get("pid", 0))
+        except (TypeError, ValueError):
+            continue
+        if pid != os.getpid() and _alive(pid):
+            return True
+    return False
 
 
 # ------------------------------------------------------------------------------------------------- the bundle
@@ -726,12 +1002,11 @@ class Bundle:
         return skill_folders(self.official_skills_dir)
 
     def known_official_digests(self, *extra_records: dict) -> set[str]:
-        """Digests of official skill folders that OS Optics shipped: this version's, the pinned one, and the ones the
-        data folder's managed.json (or another record given) has seen."""
-        digests = {tree_digest(path) for path in self.official_skills().values()}
-        pinned = self.lock.get("skill", {}).get("history_sha256")
-        if isinstance(pinned, str) and pinned:
-            digests.add(pinned)
+        """Digests of official skill folders that OS Optics shipped: this version's, every released one the lock
+        lists (skill.released_history_sha256, and the pinned skill.history_sha256), and the ones the data folder's
+        managed.json (or another record given) has seen."""
+        digests = {tree_digest(path) for path in self.official_skills().values() if path.is_dir()}
+        digests |= lock_skill_digests(self.lock)
         for record in (read_json(self.data / MANAGED_RECORD), *extra_records):
             digests.update(d for d in record.get("official_skill_digests", []) if isinstance(d, str))
         return digests
@@ -742,12 +1017,13 @@ class Bundle:
         Returns what the start should tell the user (announce_data)."""
         for sub in PRIVATE_DIRS:
             (self.data / sub).mkdir(parents=True, exist_ok=True)
-        report: dict = {"refreshed": None, "deferred": False, "retired": [], "user_copies": []}
+        report: dict = {"refreshed": None, "deferred": False, "moved": [], "dropped_plugins": [],
+                        "refresh_failed": [], "retired": [], "retire_failed": [], "user_copies": []}
         seed = self.root / "data"
         if self.data.resolve() != seed.resolve() and seed.is_dir():
             self._copy_missing(seed)
             report.update(self.refresh_managed())
-        report["retired"] = self.retire_legacy_skills()
+        report["retired"], report["retire_failed"] = self.retire_legacy_skills()
         report["user_copies"] = self.user_skill_copies()
         self._remember_official_skills()
         return report
@@ -762,7 +1038,7 @@ class Bundle:
             (self.data / base.relative_to(seed)).mkdir(parents=True, exist_ok=True)
             for name in filenames:
                 dest = self.data / base.relative_to(seed) / name
-                if not is_managed(prefix + name) and not (dest.exists() or dest.is_symlink()):
+                if not is_managed(prefix + name) and not (dest.exists() or is_link(dest)):
                     shutil.copy2(base / name, dest, follow_symlinks=False)
 
     def managed_fingerprint(self) -> str:
@@ -787,28 +1063,41 @@ class Bundle:
 
     def refresh_managed(self) -> dict:
         """Replace the product-managed paths (MANAGED_PATHS) of a separate data folder with this bundle's seed when
-        the version or the seed's fingerprint differs from oso/managed.json. A replaced copy is moved to
-        oso/backup/<time>/, never deleted; the new copy is staged beside it (<name>.new-oso: one volume, and paths only
-        a few characters longer, for Windows' MAX_PATH) and renamed into place.
+        the version or the seed's fingerprint differs from oso/managed.json, or a managed path the seed has is
+        missing. A replaced copy is moved (renamed) to oso/backup/<n>/, never deleted; the new copy is staged beside it
+        (<name>.new-oso: one volume, and paths only a few characters longer, for Windows' MAX_PATH) and renamed into
+        place. A path that cannot be moved aside stays as it is and is reported; the refresh then stays pending.
         The record names the refresh while it runs, so an interrupted refresh resumes with the same backup folder: a
         path already identical to the seed is skipped. Nothing changes while another start uses the data folder."""
         record_file = self.data / MANAGED_RECORD
         record = read_json(record_file)
         fingerprint = self.managed_fingerprint()
         pending = record.get("pending") if isinstance(record.get("pending"), dict) else None
-        if pending is None and record.get("version") == self.version and record.get("fingerprint") == fingerprint:
-            return {}
-        if running_instance(self.data / "oso" / "run" / "launcher.json") is not None:
-            return {"deferred": True}
-        stamp = str((pending or {}).get("stamp") or time_stamp())
-        record["pending"] = {"stamp": stamp, "version": self.version, "fingerprint": fingerprint}
-        write_private(record_file, record)
         seed = self.root / "data"
-        backup = self.data / "oso" / "backup" / stamp
+        missing = [m for m in MANAGED_PATHS if (seed / m.rstrip("/")).exists()
+                   and not ((self.data / m.rstrip("/")).exists() or is_link(self.data / m.rstrip("/")))]
+        if pending is None and not missing and record.get("version") == self.version \
+                and record.get("fingerprint") == fingerprint:
+            return {}
+        if data_in_use(self.data):
+            return {"deferred": True}
+        name = str((pending or {}).get("backup") or "")
+        if name.isdigit():
+            backup = self.data / BACKUP_DIR / name
+            backup.mkdir(parents=True, exist_ok=True)
+        else:
+            backup = new_numbered_folder(self.data / BACKUP_DIR)
+        record["pending"] = {"backup": backup.name, "version": self.version, "fingerprint": fingerprint}
+        write_private(record_file, record)
+        web_package = self.data / "dsh" / "profiles" / "web" / "package.json"
+        old_plugins = profile_plugins(web_package)
+        moved: list[str] = []
+        failed: list[str] = []
+        error = ""
         for managed in MANAGED_PATHS:
             rel = managed.rstrip("/")
             src, dest = seed / rel, self.data / rel
-            src_there, dest_there = src.exists(), dest.exists() or dest.is_symlink()
+            src_there, dest_there = src.exists(), dest.exists() or is_link(dest)
             if not src_there and not dest_there or src_there and dest_there and same_content(src, dest):
                 continue
             staged = dest.with_name(dest.name + ".new-oso")
@@ -816,42 +1105,65 @@ class Bundle:
                 remove_any(staged)
                 copy_any(src, staged)
             if dest_there:
-                move_aside(dest, backup / rel)
+                try:
+                    move_aside(dest, backup / rel)
+                except OSError as exc:  # a file in use: the old copy stays whole, the refresh stays pending
+                    failed.append(rel)
+                    error = error or f"{type(exc).__name__}: {exc}"
+                    with contextlib.suppress(OSError):
+                        remove_any(staged)
+                    continue
+                moved.append(rel)
             if src_there:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(staged, dest)
-        record.pop("pending", None)
-        record.update({"schema": "os-optics-agent.managed-data", "schema_version": 1, "version": self.version,
-                       "fingerprint": fingerprint, "managed_paths": list(MANAGED_PATHS), "refreshed_at": stamp})
-        write_private(record_file, record)
-        return {"refreshed": backup if backup.is_dir() else None}
+        dropped = sorted(old_plugins - profile_plugins(seed / "dsh" / "profiles" / "web" / "package.json")) \
+            if "dsh/profiles/web/package.json" in moved else []
+        prune_empty(backup)
+        if not failed:
+            record.pop("pending", None)
+            record.update({"schema": "os-optics-agent.managed-data", "schema_version": 1, "version": self.version,
+                           "fingerprint": fingerprint, "managed_paths": list(MANAGED_PATHS),
+                           "refreshed_at": time_stamp()})
+            write_private(record_file, record)
+        return {"refreshed": backup if backup.is_dir() else None, "moved": moved, "dropped_plugins": dropped,
+                "refresh_failed": failed, "refresh_error": error}
 
-    def retire_legacy_skills(self) -> list[dict]:
-        """Move an official skill that an older build installed among the user's skills (agents/skills/<name>) to
-        oso/backup/<time>/ when its content is exactly a copy OS Optics shipped; a changed copy stays (it is the
-        user's now, and user_skill_copies reports it)."""
+    def retire_legacy_skills(self) -> tuple[list[dict], list[dict]]:
+        """Move an official skill that an older build installed among the user's skills (agents/skills/<folder>) to
+        oso/backup/<n>/ when its content is exactly a copy OS Optics shipped; a changed copy stays (it is the user's
+        now, and user_skill_copies reports it). Only a rename: a skill that cannot be moved stays whole and is
+        reported. Returns (retired, failed)."""
         retired: list[dict] = []
-        official = self.official_skills()
+        failed: list[dict] = []
         known: set[str] | None = None
-        for name in official:
-            legacy = self.data / LEGACY_SKILL_DIR / name
-            if legacy.is_symlink() or not legacy.is_dir():
+        backup: Path | None = None
+        for name, official in self.official_skills().items():
+            legacy = self.data / LEGACY_SKILL_DIR / official.name
+            if is_link(legacy) or not legacy.is_dir() or not official.is_dir():
                 continue
             known = self.known_official_digests() if known is None else known
             if tree_digest(legacy) in known:
-                backup = self.data / "oso" / "backup" / time_stamp() / LEGACY_SKILL_DIR / name
-                retired.append({"name": name, "backup": move_aside(legacy, backup)})
-        return retired
+                backup = backup or new_numbered_folder(self.data / BACKUP_DIR)
+                try:
+                    moved = move_aside(legacy, backup / LEGACY_SKILL_DIR / legacy.name)
+                    retired.append({"name": name, "backup": moved})
+                except OSError as exc:
+                    failed.append({"name": name, "path": legacy, "error": f"{type(exc).__name__}: {exc}"})
+        if backup is not None:
+            prune_empty(backup)
+        return retired, failed
 
     def user_skill_copies(self) -> list[Path]:
-        """The user's skills (dsh/skills, agents/skills) named like an official skill: DSH uses them instead."""
+        """The user's skills (dsh/skills, agents/skills: folders, flat <name>.md files and links to either) named like
+        an official skill: DSH uses them instead."""
         official = self.official_skills()
         return [path for sub in USER_SKILL_DIRS for name, path in skill_folders(self.data / sub).items()
                 if name in official]
 
     def _remember_official_skills(self) -> None:
         """Record the digests of this version's official skills, so a later version recognises an unchanged copy."""
-        digests = sorted(tree_digest(path) for path in self.official_skills().values())
+        digests = sorted(tree_digest(path) for path in self.official_skills().values() if path.is_dir())
         if not digests:
             return
         record_file = self.data / MANAGED_RECORD
@@ -860,6 +1172,19 @@ class Bundle:
         if not set(digests) <= set(seen):
             record["official_skill_digests"] = sorted(set(seen) | set(digests))
             write_private(record_file, record)
+
+    def created_tree_stores(self) -> dict:
+        """{workspace key: store digest} of the design-tree stores the launcher created (TREE_STORES_RECORD)."""
+        stores = read_json(self.data / TREE_STORES_RECORD).get("stores")
+        return stores if isinstance(stores, dict) else {}
+
+    def remember_created_store(self, workspace: Path) -> None:
+        """Record what a store the launcher just created holds, so that --import-data sees it as fresh while nobody
+        has used it."""
+        stores = self.created_tree_stores()
+        stores[workspace_key(workspace)] = store_digest(workspace / ".os-optics")
+        write_private(self.data / TREE_STORES_RECORD, {"schema": "os-optics-agent.tree-stores", "schema_version": 1,
+                                                       "stores": stores})
 
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"
@@ -1043,7 +1368,11 @@ def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     if out.returncode != 0 or doc is None:
         raise LaunchError("TREE_STORE", f"could not create the design-tree store of the workspace {workspace}",
                           out.stderr[-2000:])
-    return doc.get("store") == "ok" and (workspace / ".os-optics" / "VERSION").is_file()
+    created = doc.get("store") == "ok" and (workspace / ".os-optics" / "VERSION").is_file()
+    if created:
+        with contextlib.suppress(OSError):
+            bundle.remember_created_store(workspace)  # --import-data may replace it while nobody has used it
+    return created
 
 
 def kit_workspace_of(bundle: Bundle, path: Path) -> Path | None:
@@ -1696,16 +2025,24 @@ def _open(url: str, args: argparse.Namespace) -> None:
 
 def announce_data(bundle: Bundle, report: dict, file=None) -> None:
     """The notices of prepare_data, one line each (stdout; the headless profile's JSON events keep it, so stderr)."""
-    if report.get("refreshed"):
-        say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"])
+    if report.get("refreshed") and report.get("moved"):
+        say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"],
+            paths=", ".join(report["moved"]))
+    if report.get("dropped_plugins"):
+        say("data.web_plugins", file=file, product=PRODUCT, names=", ".join(report["dropped_plugins"]))
+    if report.get("refresh_failed"):
+        say("data.refresh_incomplete", file=file, product=PRODUCT, paths=", ".join(report["refresh_failed"]),
+            error=report.get("refresh_error", ""))
     if report.get("deferred"):
         say("data.refresh_deferred", file=file, product=PRODUCT)
     for retired in report.get("retired", ()):
         say("data.skill_retired", file=file, product=PRODUCT, name=retired["name"], backup=retired["backup"])
+    for failed in report.get("retire_failed", ()):
+        say("data.skill_retire_failed", file=file, product=PRODUCT, name=failed["name"], error=failed["error"])
     copies = report.get("user_copies") or []
     if copies:
-        say("data.skill_user_copy", file=file, product=PRODUCT, names=", ".join(sorted({p.name for p in copies})),
-            paths=", ".join(str(p) for p in copies))
+        names = ", ".join(sorted({skill_name(p) for p in copies}))
+        say("data.skill_user_copy", file=file, product=PRODUCT, names=names, paths=", ".join(str(p) for p in copies))
 
 
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
@@ -1717,10 +2054,22 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
                             lan_only=lan_only)
     argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
             *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
-    return subprocess.run(argv, env=env, cwd=str(workspace), stdin=subprocess.DEVNULL).returncode
+    marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
+    write_private(marker, {"pid": os.getpid(), "started_at": time_stamp()})  # data_in_use: refreshes and imports wait
+    try:
+        return subprocess.run(argv, env=env, cwd=str(workspace), stdin=subprocess.DEVNULL).returncode
+    finally:
+        with contextlib.suppress(OSError):
+            marker.unlink()
 
 
 # ------------------------------------------------------------------------------------------------- --import-data
+
+#: The profiles' runtime files that --import-data leaves out and lists (skipped_product_files).
+WEB_RUNTIME = re.compile(r"^dsh/profiles/(web/(package\.json|pnpm-lock\.yaml)|[^/]+/node_modules)$")
+#: A default whose shipped copy holds no setting of its own: replaced by an older copy only when that copy has some.
+LAN_HOSTS_REL = "oso/lan-model-hosts.txt"
+
 
 def import_source_data(source: Path) -> Path:
     """The data folder of ``source``: an OS Optics folder (its ``data/``) or a data folder itself (``data/`` of an
@@ -1742,27 +2091,27 @@ def _same_or_nested(a: Path, b: Path) -> bool:
 def _source_records(data: Path) -> list[dict]:
     """What the source says about the official skills it shipped: its bundle's lock and its managed.json."""
     records = [read_json(data / MANAGED_RECORD)]
-    lock = read_json(data.parent / "versions.lock.json")
-    pinned = lock.get("skill", {}).get("history_sha256") if isinstance(lock.get("skill"), dict) else None
-    if isinstance(pinned, str):
-        records.append({"official_skill_digests": [pinned]})
+    digests = lock_skill_digests(read_json(data.parent / "versions.lock.json"))
+    if digests:
+        records.append({"official_skill_digests": sorted(digests)})
     return records
 
 
 def _incoming_files(source: Path, official: dict[str, Path], known: set[str]) -> tuple[list[str], dict]:
-    """The files of ``source`` that --import-data considers (IMPORT_ROOTS minus IMPORT_EXCLUDED), never following a
-    link, and what it leaves out: links, and unchanged legacy official skills."""
+    """The files of ``source`` that --import-data considers one by one (IMPORT_ROOTS minus IMPORT_EXCLUDED), never
+    following a link or junction, and what it leaves out: links, unchanged legacy official skills, the web profile's
+    runtime, SQLite sidecars and databases that were not closed cleanly."""
     files: list[str] = []
-    skipped: dict = {"links": [], "retired_skills": []}
+    skipped: dict = {"links": [], "retired_skills": [], "product_files": [], "sidecars": [], "unclean": []}
     retired = set()
-    for name in official:
-        legacy = source / LEGACY_SKILL_DIR / name
-        if legacy.is_dir() and not legacy.is_symlink() and tree_digest(legacy) in known:
-            retired.add(f"{LEGACY_SKILL_DIR}/{name}")
+    for name, path in official.items():
+        legacy = source / LEGACY_SKILL_DIR / path.name
+        if legacy.is_dir() and not is_link(legacy) and tree_digest(legacy) in known:
+            retired.add(f"{LEGACY_SKILL_DIR}/{path.name}")
             skipped["retired_skills"].append(name)
     for top in IMPORT_ROOTS:
         start = source / top
-        if start.is_symlink():
+        if is_link(start):
             skipped["links"].append(top)
             continue
         if start.is_file():
@@ -1773,24 +2122,34 @@ def _incoming_files(source: Path, official: dict[str, Path], known: set[str]) ->
             keep = []
             for name in sorted(dirnames):
                 rel = f"{base}/{name}"
-                if os.path.islink(os.path.join(dirpath, name)):
+                if is_link(Path(dirpath) / name):
                     skipped["links"].append(rel)
-                elif not IMPORT_EXCLUDED.search(rel) and rel not in retired:
+                elif IMPORT_EXCLUDED.search(rel):
+                    if WEB_RUNTIME.match(rel):
+                        skipped["product_files"].append(rel)
+                elif rel not in retired:
                     keep.append(name)
             dirnames[:] = keep
             for name in sorted(filenames):
-                rel = f"{base}/{name}"
-                if os.path.islink(os.path.join(dirpath, name)):
+                rel, path = f"{base}/{name}", Path(dirpath) / name
+                if is_link(path):
                     skipped["links"].append(rel)
-                elif not IMPORT_EXCLUDED.search(rel):
+                elif IMPORT_EXCLUDED.search(rel):
+                    if WEB_RUNTIME.match(rel):
+                        skipped["product_files"].append(rel)
+                elif sqlite_sidecar(path):
+                    skipped["sidecars"].append(rel)
+                elif unclean_database(path):
+                    skipped["unclean"].append(rel)
+                else:
                     files.append(rel)
     return files, skipped
 
 
-def _shipped_digests(bundle: Bundle) -> dict[str, str]:
-    """{path under data/: sha256} of the files this bundle shipped in data/ (SHA256SUMS): a target file still equal
-    to its shipped copy is a default the user never changed."""
-    sums = bundle.root / "SHA256SUMS"
+def _shipped_digests(root: Path) -> dict[str, str]:
+    """{path under data/: sha256} of the files a bundle shipped in data/ (its SHA256SUMS): a file still equal to its
+    shipped copy is a default the user never changed."""
+    sums = root / "SHA256SUMS"
     shipped: dict[str, str] = {}
     if sums.is_file():
         for line in sums.read_text(encoding="utf-8").splitlines():
@@ -1803,81 +2162,144 @@ def _shipped_digests(bundle: Bundle) -> dict[str, str]:
 def import_user_data(bundle: Bundle, source: Path) -> dict:
     """Copy the user-owned files of an older OS Optics data folder ``source`` into ``bundle.data``; the report.
 
-    A file missing here is copied; an identical one is skipped; one that is still this bundle's shipped default
-    (``.env``, the Models settings) is replaced, the default kept in replaced/; any other that differs stays as it
-    is and the incoming copy goes to conflicts/<path> (and counts as present when an earlier import already kept
-    the same copy). Product-managed paths, caches and unchanged legacy official skills are never imported, links are
-    never followed and the source is only read. Every file is first copied into oso/imports/<time>/staging, then
-    renamed into place; report.json there says how far it got, so a failed import can simply be run again."""
+    A file missing here is copied; an identical one is skipped; an unchanged default of the older version (its
+    SHA256SUMS) is not imported; one that is still this bundle's shipped default (``.env``, the Models settings, and
+    ``oso/lan-model-hosts.txt`` when the older copy lists hosts) is replaced, the default kept in r/; any other that
+    differs stays as it is and the incoming copy goes to c/<path> (and counts as present when an earlier import
+    already kept the same copy). The workspace's OS Optics folder (TREE_STORE_REL, the design tree) is one unit: it is
+    imported whole when this workspace has none or a fresh one (tree_store_state; the fresh one goes to r/), else kept
+    whole in c/. Product-managed paths, caches, SQLite sidecars and unchanged legacy official skills are never
+    imported, links are never followed and the source is only read. Everything is first copied into oso/i/<n>/s
+    (staging), then renamed into place; oso/i/<n>/report.json says how far it got, so a failed import can simply be
+    run again. A file or folder that cannot be moved aside is left as it is and its incoming copy kept in c/."""
     data = bundle.data
-    imports = data / "oso" / "imports"
-    stamp = time_stamp()
-    folder, number = imports / stamp, 1
-    while folder.exists():
-        number += 1
-        folder = imports / f"{stamp}-{number}"
-    staging, conflicts, replaced = folder / "staging", folder / "conflicts", folder / "replaced"
-    earlier = [p for p in sorted(imports.iterdir()) if p.is_dir()] if imports.is_dir() else []
-    for old in earlier:  # what a failed import left in its staging folder is a copy of the (unchanged) source
+    imports = data / IMPORTS_DIR
+    earlier_folders = [p for p in sorted(imports.iterdir()) if p.is_dir()] if imports.is_dir() else []
+    for old in earlier_folders:  # what a failed import left in its staging folder is a copy of the (unchanged) source
         with contextlib.suppress(OSError):
-            remove_any(old / "staging")
-    earlier = [old / "conflicts" for old in earlier]
-    folder.mkdir(parents=True)
+            remove_any(old / "s")
+    earlier = [old / "c" for old in earlier_folders]
+    folder = new_numbered_folder(imports)
+    staging, conflicts, replaced = folder / "s", folder / "c", folder / "r"
     official = bundle.official_skills()
     known = bundle.known_official_digests(*_source_records(source))
-    shipped = _shipped_digests(bundle)
+    shipped = _shipped_digests(bundle.root)
+    source_shipped = _shipped_digests(source.parent) if source.name == "data" else {}
     seed = bundle.root / "data"
     separate_seed = seed.is_dir() and not _same_or_nested(seed, data)
-    report: dict = {"schema": "os-optics-agent.import-report", "schema_version": 1, "product": PRODUCT,
-                    "version": bundle.version, "source": str(source), "target": str(data), "started_at": stamp,
+    report: dict = {"schema": "os-optics-agent.import-report", "schema_version": 2, "product": PRODUCT,
+                    "version": bundle.version, "source": str(source), "target": str(data), "started_at": time_stamp(),
                     "status": "planning", "copied": [], "replaced_defaults": [], "conflicts": [],
-                    "already_kept_conflicts": [], "identical": 0, "skipped_links": [], "retired_official_skills": [],
-                    "staging": str(staging), "conflicts_folder": str(conflicts)}
+                    "already_kept_conflicts": [], "identical": 0, "old_defaults_kept": [], "not_moved": [],
+                    "tree": None, "tree_unclean": [], "skipped_links": [], "skipped_product_files": [],
+                    "web_plugins_not_imported": [], "skipped_sidecars": [], "unclean_databases": [],
+                    "retired_official_skills": [], "staging": str(staging), "conflicts_folder": str(conflicts),
+                    "replaced_folder": str(replaced)}
     report_file = folder / "report.json"
 
     def save(status: str, **extra) -> None:
         report.update(status=status, **extra)
         write_private(report_file, report)
 
-    def is_default(rel: str, target: Path) -> bool:
+    def is_default(rel: str, target: Path, incoming: Path) -> bool:
+        if rel == LAN_HOSTS_REL:  # an older copy without hosts is only its own comment text: keep this version's
+            with contextlib.suppress(OSError):
+                if not read_host_list(incoming.read_text(encoding="utf-8", errors="replace")):
+                    return False
         if rel in shipped and file_sha256(target) == shipped[rel]:
             return True
         return separate_seed and (seed / rel).is_file() and same_content(seed / rel, target)
+
+    def keep_as_conflict(staged: Path, rel: str, exc: OSError) -> None:
+        dest = conflicts / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staged, dest)
+        report["not_moved"].append({"path": rel, "error": f"{type(exc).__name__}: {exc}"})
 
     try:
         if not (data / "workspace").exists():
             bundle.default_workspace()  # this version's starter files win over the old copies (kept as conflicts)
         files, skipped = _incoming_files(source, official, known)
-        report["skipped_links"], report["retired_official_skills"] = skipped["links"], skipped["retired_skills"]
+        report.update(skipped_links=skipped["links"], retired_official_skills=skipped["retired_skills"],
+                      skipped_product_files=skipped["product_files"], skipped_sidecars=skipped["sidecars"],
+                      unclean_databases=skipped["unclean"])
+        web_package = "dsh/profiles/web/package.json"
+        if (source / web_package).is_file():
+            here = data / web_package if (data / web_package).is_file() else seed / web_package
+            report["web_plugins_not_imported"] = sorted(profile_plugins(source / web_package) - profile_plugins(here))
         plan: list[tuple[str, str]] = []
         for rel in files:
             incoming, target = source / rel, data / rel
             if is_managed(rel):
                 continue
-            if not (target.exists() or target.is_symlink()):
+            if not (target.exists() or is_link(target)):
                 plan.append(("copy", rel))
             elif target.is_file() and same_content(incoming, target):
                 report["identical"] += 1
-            elif target.is_file() and not target.is_symlink() and is_default(rel, target):
+            elif rel in source_shipped and file_sha256(incoming) == source_shipped[rel]:
+                report["old_defaults_kept"].append(rel)
+            elif target.is_file() and not is_link(target) and is_default(rel, target, incoming):
                 plan.append(("replace", rel))
             elif any(same_content(incoming, old / rel) for old in earlier if (old / rel).is_file()):
                 report["already_kept_conflicts"].append(rel)
             else:
                 copy_any(incoming, conflicts / rel)
                 report["conflicts"].append(rel)
+
+        tree_src, tree_target = source / TREE_STORE_REL, data / TREE_STORE_REL
+        incoming_tree = store_listing(tree_src)
+        tree_action = None
+        if incoming_tree:
+            unclean = store_unclean(tree_src)
+            created = bundle.created_tree_stores().get(workspace_key(data / "workspace"))
+            state = tree_store_state(tree_target, created)
+            if unclean:
+                report["tree"] = "unclean"
+                report["tree_unclean"] = [p.relative_to(source).as_posix() for p in unclean]
+            elif state != "missing" and store_listing(tree_target) == incoming_tree:
+                report["tree"] = "identical"
+                report["identical"] += len(incoming_tree)
+            elif state in ("missing", "fresh"):
+                tree_action = state
+            elif any(store_listing(old / TREE_STORE_REL) == incoming_tree for old in earlier):
+                report["tree"] = "already_kept"
+            else:
+                copy_store(tree_src, conflicts / TREE_STORE_REL)
+                report["tree"] = "conflict"
+
         save("staging")
         for _action, rel in plan:
             copy_any(source / rel, staging / rel)
             if not same_content(source / rel, staging / rel):
                 raise OSError(f"the staged copy of {rel} differs from the source")
+        if tree_action:
+            copy_store(tree_src, staging / TREE_STORE_REL)
+            if store_listing(staging / TREE_STORE_REL) != incoming_tree:
+                raise OSError(f"the staged copy of {TREE_STORE_REL} differs from the source")
         save("moving")
         for action, rel in plan:
             target = data / rel
             if action == "replace":
-                move_aside(target, replaced / rel)
+                try:
+                    move_aside(target, replaced / rel)
+                except OSError as exc:  # in use: the default stays, the incoming copy is kept in c/
+                    keep_as_conflict(staging / rel, rel, exc)
+                    continue
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staging / rel, target)
             report["replaced_defaults" if action == "replace" else "copied"].append(rel)
+        if tree_action:
+            report["tree"] = "imported"
+            if tree_target.exists() or is_link(tree_target):  # a fresh store (or only its runtime folder)
+                try:
+                    move_aside(tree_target, replaced / TREE_STORE_REL)
+                except OSError as exc:
+                    keep_as_conflict(staging / TREE_STORE_REL, TREE_STORE_REL, exc)
+                    report["tree"] = "not_moved"
+            if report["tree"] == "imported":
+                tree_target.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(staging / TREE_STORE_REL, tree_target)
+                report["copied"] += [f"{TREE_STORE_REL}/{rel}" for rel, _ in incoming_tree]
         remove_any(staging)
         save("complete", finished_at=time_stamp())
     except Exception as exc:
@@ -1889,6 +2311,10 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
     return report
 
 
+def _listed(paths: list[str], limit: int = 10) -> str:
+    return ", ".join(paths[:limit] + (["..."] if len(paths) > limit else []))
+
+
 def import_data(bundle: Bundle, source: Path) -> int:
     """--import-data: check the source and that no OS Optics runs on either folder, prepare this data folder, import
     the source's user data and print a short summary; the workbench is not started."""
@@ -1896,7 +2322,7 @@ def import_data(bundle: Bundle, source: Path) -> int:
     if _same_or_nested(source_data, bundle.data):
         raise LaunchError("IMPORT_SAME", f"{source_data} is, or overlaps, this OS Optics' data folder {bundle.data}")
     for data in (bundle.data, source_data):
-        if running_instance(data / "oso" / "run" / "launcher.json") is not None:
+        if data_in_use(data):
             raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {data}")
     step("step.data", data=bundle.data)
     announce_data(bundle, bundle.prepare_data())
@@ -1905,14 +2331,24 @@ def import_data(bundle: Bundle, source: Path) -> int:
     present = report["identical"] + len(report["already_kept_conflicts"])
     if imported:
         say("import.done", product=PRODUCT, copied=imported, source=source_data, data=bundle.data, present=present)
-    elif not report["conflicts"]:
+    elif not report["conflicts"] and report["tree"] != "conflict":
         say("import.nothing", product=PRODUCT, source=source_data, data=bundle.data, present=present)
     if report["conflicts"]:
-        listed = report["conflicts"][:10] + (["..."] if len(report["conflicts"]) > 10 else [])
         say("import.conflicts", count=len(report["conflicts"]), folder=report["conflicts_folder"],
-            paths=", ".join(listed))
-        if any(rel.startswith("workspace/.os-optics/") for rel in report["conflicts"]):
-            say("import.tree", folder=Path(report["conflicts_folder"]) / "workspace" / ".os-optics")
+            paths=_listed(report["conflicts"]))
+    if report["tree"] == "conflict":
+        say("import.tree", folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL))
+    if report["tree"] == "unclean":
+        say("import.tree_unclean", paths=_listed(report["tree_unclean"]))
+    if report["unclean_databases"]:
+        say("import.unclean", count=len(report["unclean_databases"]), paths=_listed(report["unclean_databases"]))
+    if report["not_moved"]:
+        paths = [item["path"] for item in report["not_moved"]]
+        say("import.not_moved", count=len(paths), folder=report["conflicts_folder"], paths=_listed(paths))
+    if report["old_defaults_kept"]:
+        say("import.old_defaults", paths=_listed(report["old_defaults_kept"]))
+    if report["web_plugins_not_imported"]:
+        say("import.web_plugins", names=", ".join(report["web_plugins_not_imported"]))
     if report["retired_official_skills"]:
         say("import.retired", names=", ".join(report["retired_official_skills"]))
     say("import.report", report=report["report"])
@@ -1999,9 +2435,13 @@ def main(argv: list[str] | None = None) -> int:
     bundle = Bundle(root, data)
     try:
         if sys.platform == "win32":
-            problem = windows_root_problem(root, long_paths_enabled())
+            long_paths = long_paths_enabled()
+            problem = windows_root_problem(root, long_paths)
             if problem:
                 raise LaunchError("WINDOWS_PATH_TOO_LONG", problem)
+            problem = windows_data_problem(bundle.data, root, long_paths)
+            if problem:
+                raise LaunchError("WINDOWS_DATA_PATH_TOO_LONG", problem)
         if args.print_env:
             print(json.dumps(bundle.environment(), indent=1, sort_keys=True))
             return 0

@@ -134,9 +134,9 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 
 把新版本解压到旧版本旁边，然后运行一次 `launch.sh --import-data <旧版 OS Optics 文件夹>`（或 `launch.cmd`、
 `launch.command`）：它把你的密钥、设置、会话、技能、全局指令、局域网主机列表和工作区复制到新的数据文件夹，从不复制产品自己的
-运行时文件；内容不同的文件保持不变（旧副本放在 `data/oso/imports/<时间>/conflicts/`），并且可以安全地重复运行。共享的
+运行时文件；内容不同的文件保持不变（旧副本放在 `data/oso/i/<n>/c/`；设计树作为一个整体导入），并且可以安全地重复运行。共享的
 `OSO_DATA_DIR` 不需要导入：新版本启动时会替换其中由产品管理的文件（`dsh/profiles/web/package.json`、`pnpm-lock.yaml`、
-`node_modules`），并把旧文件移到 `oso/backup/<时间>/`。新版本运行正常后再删除旧文件夹。详细说明和手动复制清单见
+`node_modules`），并把旧文件移到 `oso/backup/<n>/`。新版本运行正常后再删除旧文件夹和 `oso/backup/`。详细说明和手动复制清单见
 [升级与卸载](upgrade-uninstall.md)。
 
 <a id="start-options"></a>

@@ -21,11 +21,17 @@ The data folder holds two kinds of files.
   `workspace/.os-optics/`) and the logs. OS Optics never overwrites them.
 - **The product's.** The workbench runtime of the `web` profile: `dsh/profiles/web/package.json`, its lockfile
   `pnpm-lock.yaml` and `dsh/profiles/web/node_modules/`. They belong to one version and the next version replaces them.
+  A plugin you added to the `web` profile yourself lives in these files, so it is not carried over: the new version
+  names it when it replaces them, and the import names it too. Add such plugins again after an upgrade. A profile you
+  created yourself is yours: the import copies its plugin list (`package.json`, `pnpm-lock.yaml`) but not its installed
+  plugins (`node_modules`), so install those again in the new version.
 
 The official `optical-design` skill is not in the data folder: it ships in `app/skills/` of the OS Optics folder and
 comes with every new version. Older versions installed it in `data/agents/skills/optical-design`. A start moves an
-unchanged copy from there to `data/oso/backup/<time>/`, so the new version's official skill is used. A copy you
-changed stays where it is, and each start says that it is used instead of the official skill.
+unchanged copy from there to `data/oso/backup/<n>/` (`<n>` is a number), so the new version's official skill is used. A
+copy you changed stays where it is, and each start says that it is used instead of the official skill; so does any
+skill of yours under that name, also a flat `<name>.md` file or a linked folder. If the unchanged copy cannot be moved
+(a file in use), it stays whole where it is, the start says so, and the next start tries again.
 
 ## Upgrade
 
@@ -43,30 +49,54 @@ changed stays where it is, and each start says that it is used instead of the of
    `OSO_DATA_DIR`. It copies your files (the list above) into the new data folder, prints a short summary and exits;
    it does not start the workbench.
 4. Start the new version and check that your models, sessions, skills and workspace are there.
-5. Delete the old folder once the new one works.
+5. Delete the old folder once the new one works. You can also delete `data/oso/backup/` (the replaced product files
+   and retired official skills) and `data/oso/i/` (the import folders, see below) once you no longer need them.
 
 What the import does:
 
-- A file the new data folder lacks is copied. An identical file is skipped. A default that the new version shipped and
-  that you have not changed yet (`dsh/.env`, the Models settings, `oso/lan-model-hosts.txt`) is replaced by yours; the
-  default is kept in `data/oso/imports/<time>/replaced/`.
-- Any other file that exists and differs is kept as it is, and the old copy is saved as
-  `data/oso/imports/<time>/conflicts/<path>`. The summary lists these files. This way the new version's own workspace
-  files (`AGENTS.md`, `scripts/`) win over the old ones, and your old copies stay available.
-- The product's files, caches, logs and the old official skill (when unchanged) are never imported.
-- Every file is first copied to `data/oso/imports/<time>/staging` and then moved into place;
-  `data/oso/imports/<time>/report.json` records what happened. If the import stops (a full disk, a file in use), run
-  the same command again: it continues, and files already there are reported as present. Running it twice is safe.
-- The old folder is only read. The import refuses to run while either OS Optics is running, when the folder is this
-  OS Optics' own data folder, and when it is not an OS Optics folder.
+- A file the new data folder lacks is copied. An identical file is skipped.
+- A default that the new version shipped and that you have not changed yet (`dsh/.env`, the Models settings,
+  `oso/lan-model-hosts.txt`) is replaced by yours; the default is kept in `data/oso/i/<n>/r/`. An old file that is
+  still the old version's own unchanged default (known when you import from the old OS Optics folder, whose
+  `SHA256SUMS` lists what it shipped) is not imported, so an older default never replaces a newer one; the summary
+  lists these files. `oso/lan-model-hosts.txt` replaces the new default only when it lists at least one host.
+- Any other file that exists and differs is kept as it is, and the old copy is saved as `data/oso/i/<n>/c/<path>`. The
+  summary lists these files. This way the new version's own workspace files win over the old ones: if you edited the
+  workspace's `AGENTS.md` or `scripts/`, your edited copies are in `c/` and are no longer in effect; compare them with
+  the new files and copy back what you need.
+- The design tree (`workspace/.os-optics/`: the tree store, its events and the project's private skills) is imported as
+  one unit, never merged file by file. When the new workspace has no design tree yet, or only the empty one that its
+  first start created, the old tree is put in place whole (an empty one goes to `r/`). When the new workspace's tree
+  already holds work, it stays as it is and the old tree is kept whole in `data/oso/i/<n>/c/workspace/.os-optics/`;
+  the summary says so. The viewer's runtime folder `.os-optics/run/` is never imported.
+- SQLite sidecar files (`*-wal`, `*-shm`, `*-journal`) are never imported. A database whose log still holds data was
+  not closed cleanly and is not imported (for the design tree: the whole tree); the summary names it. Start the old
+  version once, stop it, and import again.
+- The product's files, caches, logs and the old official skill (when unchanged) are never imported. Plugins you added
+  to the old `web` profile are listed in the summary and the report: add them again.
+- Every file is first copied to `data/oso/i/<n>/s/` (staging) and then moved into place;
+  `data/oso/i/<n>/report.json` records what happened. The folder names are short so that paths stay within Windows'
+  limit. If the import stops (a full disk, a file in use), run the same command again: it continues, and files already
+  there are reported as present. Running it twice is safe. A file that cannot be moved aside is left as it is and the
+  old copy goes to `c/`.
+- The old folder is only read. The import refuses to run while either OS Optics is running (a workbench, or a
+  `--headless` run of this version or later), when the folder is this OS Optics' own data folder, and when it is not an
+  OS Optics folder.
 
 ### With `OSO_DATA_DIR`
 
 If you keep your data elsewhere with `OSO_DATA_DIR`, the new version can use the same folder. At its first start it
-replaces the product's files there with its own and moves the old ones to `<OSO_DATA_DIR>/oso/backup/<time>/`; your
-files stay as they are. `oso/managed.json` records the version that did this, and an interrupted update is completed
-at the next start. You can also give the new version a new, empty `OSO_DATA_DIR` and import the old one with
+replaces the product's files there with its own and moves the old ones to `<OSO_DATA_DIR>/oso/backup/<n>/`; your
+files stay as they are, and the start lists what it moved and any plugins you added to the `web` profile. A product
+file that is missing is put back at the next start. `oso/managed.json` records the version that did this; an
+interrupted update, or one where a file was in use and stayed as it was, is completed at the next start, and nothing
+changes while another start or a `--headless` run (of this version or later) uses the folder. Delete `oso/backup/`
+once the new version works. You can also give the new version a new, empty `OSO_DATA_DIR` and import the old one with
 `--import-data`.
+
+On Windows, keep the `OSO_DATA_DIR` path at most 65 characters (for example `C:\OSO-data`), as long as the OS Optics
+folder's own `data` folder may be, unless long paths are enabled; the launcher refuses a longer one with
+`WINDOWS_DATA_PATH_TOO_LONG`.
 
 ### Copying by hand
 
@@ -92,7 +122,7 @@ by hand if you need them.
 
 The old folder keeps working until you delete it: stop the new version and start the old one. The import did not
 change it. With a shared `OSO_DATA_DIR`, versions from this one on put their own product files back at their start; for
-an older version, first move the files under `oso/backup/<time>/` back to their places.
+an older version, first move the files under `oso/backup/<n>/` back to their places.
 
 ## Uninstall
 

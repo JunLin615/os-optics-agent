@@ -141,12 +141,13 @@ state out of the user's own home folder.
 ## Upgrading
 
 Extract the new version beside the old one, then run `launch.sh --import-data <old OS Optics folder>` (or
-`launch.cmd`/`launch.command`) once: it copies your keys, settings, sessions, skills, global instructions, LAN host list
-and workspace into the new data folder, never the product's own runtime files, keeps any file that differs (the old
-copy goes to `data/oso/imports/<time>/conflicts/`) and can be run again safely. A shared `OSO_DATA_DIR` needs no import:
-a start of the new version replaces the product-managed files there (`dsh/profiles/web/package.json`, `pnpm-lock.yaml`,
-`node_modules`) and moves the old ones to `oso/backup/<time>/`. Delete the old folder once the new one works. Details
-and the manual list: [Upgrade and uninstall](en/upgrade-uninstall.md).
+`launch.cmd`/`launch.command`) once: it copies your keys, settings, sessions, skills, global instructions, LAN host
+list and workspace into the new data folder, never the product's own runtime files, keeps any file that differs (the
+old copy goes to `data/oso/i/<n>/c/`; the design tree is imported as one unit) and can be run again safely. A shared
+`OSO_DATA_DIR` needs no import: a start of the new version replaces the product-managed files there
+(`dsh/profiles/web/package.json`, `pnpm-lock.yaml`, `node_modules`) and moves the old ones to `oso/backup/<n>/`.
+Delete the old folder, and `oso/backup/`, once the new one works. Details and the manual list: [Upgrade and
+uninstall](en/upgrade-uninstall.md).
 
 ## Start options
 
