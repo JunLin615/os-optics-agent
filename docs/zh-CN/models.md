@@ -75,7 +75,7 @@ SGLang 需 `--tool-call-parser ...`，解析器要与模型系列匹配。部分
 | `data/dsh/.env` | 可选的 `NAME=value` 行，例如无界面模式（`launch --headless`）使用的密钥 |
 | `data/oso/lan-model-hosts.txt` | 需要绕过代理的额外主机 |
 
-设置了 `OSO_DATA_DIR` 时，这些文件位于该文件夹而不是 `data/` 中。升级时请复制它们（见 [升级与卸载](upgrade-uninstall.md)），
+设置了 `OSO_DATA_DIR` 时，这些文件位于该文件夹而不是 `data/` 中。升级时 `--import-data` 会把它们带到新版本（见 [升级与卸载](upgrade-uninstall.md)），
 并妥善保管：其中包含你的密钥。
 
 ## 模型没有响应时

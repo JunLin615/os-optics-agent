@@ -80,7 +80,7 @@ connection may leave the computer, enforce it with firewall rules or a network w
 | `data/dsh/.env` | optional `NAME=value` lines, for example keys for the headless profile (`launch --headless`) |
 | `data/oso/lan-model-hosts.txt` | extra hosts that bypass the proxy |
 
-With `OSO_DATA_DIR` set, these are under that folder instead of `data/`. Copy them when you upgrade
+With `OSO_DATA_DIR` set, these are under that folder instead of `data/`. `--import-data` brings them to a new version
 ([Upgrade and uninstall](upgrade-uninstall.md)); keep them private, as they hold your keys.
 
 ## When the model does not answer

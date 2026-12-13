@@ -55,3 +55,13 @@ def test_the_agent_answers_in_the_users_language():
     for name in ("AGENTS.md", "CLAUDE.md"):
         text = (REPO / "workspace" / name).read_text(encoding="utf-8")
         assert "Simplified Chinese if the brief is written in Chinese" in text and "otherwise English" in text, name
+
+
+def test_the_dsh_instructions_say_where_new_skills_go():
+    """os-optics-agent#15: project-private skills in .os-optics/skills, reusable ones in $DSH_HOME/skills, and the
+    official skills in app/skills are never edited."""
+    agents = (REPO / "workspace" / "AGENTS.md").read_text(encoding="utf-8")
+    claude = (REPO / "workspace" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert ".os-optics/skills/<name>/SKILL.md" in agents and "$DSH_HOME/skills" in agents
+    assert "`app/skills`" in agents and "never edit them" in agents
+    assert ".os-optics/skills" not in claude
