@@ -37,8 +37,8 @@ theme/language controls on narrow Live pages:
 - DONE agent: the packaged-GUI check waits for the Viewer to reconnect by itself after each preference change (no forced
   clicks, no longer timeouts) and records the reconnect time, frame reloads, the Viewer log tail and the busiest
   processes; pins kit c30e571 and harness 05c7d46.
-- Acceptance: five consecutive Windows packaged-GUI runs and a Linux run on one final build of main; the run links
-  and results are in the completion report.
+- Acceptance (pending when this section was written): five consecutive Windows packaged-GUI runs and a Linux run on
+  one final build of main; the run links and results go in the completion report.
 
 - DONE kit: classic page Light/Dark/System (stored, applied before first paint by `prefs.js`, visible focus ring,
   reduced motion); Live page in Simplified Chinese and English, switched in place, standalone 中文/EN button; Live

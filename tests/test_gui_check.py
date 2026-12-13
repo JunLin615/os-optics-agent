@@ -159,4 +159,6 @@ def test_prefs_steps_wait_for_the_viewer_to_reconnect_before_using_it():
     src = (Path(oso_gui_check.__file__)).read_text(encoding="utf-8")
     step = src[src.index("def _step_5("):src.index('frame.locator("#treebtn").click()')]
     assert "the Viewer connected and authenticated again" in step
+    # the reconnect comes before the Viewer frame is read for the new look
+    assert step.index("the Viewer connected and authenticated again") < step.index("wb.expect_viewer_prefs(")
     assert "force=True" not in src
