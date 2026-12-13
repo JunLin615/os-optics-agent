@@ -78,8 +78,9 @@ assumptions kept apart from your requirements, facts kept apart from opinions, t
 the independent reviews. A stopped route records a decision to stop investing, not proof that it cannot work.
 
 - Choose the **OS Optics lead** preset in the workbench's preset menu for such a brief. Its helpers start as
-  `os-optics-staff` (can read and run commands, cannot edit files or start helpers), `os-optics-commander` or
-  `os-optics-secretary`, up to three levels deep. Other presets work as before.
+  `os-optics-staff` (read and run commands, with no file-editing tools and no helpers of their own),
+  `os-optics-commander` or `os-optics-secretary`, up to three levels deep; a helper started without a preset gets
+  the lead's. Presets guide the team; they are not a security boundary. Other presets work as before.
 - Nothing is required: a short brief needs no team, and the lead decides when reviews or helpers are worth it.
 - The record and the briefs come from `os-optics-kit team`, so another agent tool that opens the same workspace can
   continue the team's work.

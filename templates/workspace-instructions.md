@@ -17,7 +17,7 @@ verified design or a terminal outcome.
 - OpenCode: install the skill into the skills folder your OpenCode version reads (`os-optics-kit skills install --dest DIR`).
 <!-- /host -->
 - `os-optics-kit skills show` prints the skill entry on any host; read a page before its command (`commands.md`).
-- Also follow `workflows/design-tree.md`; it wins over this file.
+- Also follow `guides/context-budget.md` and `workflows/design-tree.md`; they win over this file.
 - Start with `os-optics doctor` and `os-optics-kit --help`. Never write your own ray tracer or Gaussian propagator.
 
 ## Run without stopping
