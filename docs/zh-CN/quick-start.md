@@ -4,7 +4,7 @@
 
 OS Optics Agent 是在你自己电脑上运行的光学设计智能体。你用一段简短的设计需求描述想要的光学系统，智能体使用内置的光学引擎和
 设计工具完成设计和验证，交付可编辑的工程文件及其证据；如果指标无法实现，它会说明原因。本页带你从下载走到第一个设计。完整的
-安装说明见 [docs/install.md](../install.md)（英文）。
+安装说明见[完整安装说明](install.md)。
 
 ## 1. 下载并校验
 
@@ -33,7 +33,7 @@ Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell
 | --- | --- |
 | Windows | 双击 `launch.cmd`（SmartScreen 可能提示：点 **更多信息 -> 仍要运行**） |
 | Linux | `./OSO-<version>-linux-x64/launch.sh` |
-| macOS | 打开 `launch.command`（首次：按住 Control 点按 -> **打开**，见 [Gatekeeper](../install.md#macos-and-gatekeeper)） |
+| macOS | 打开 `launch.command`（首次：按住 Control 点按 -> **打开**，见 [Gatekeeper](install.md#macos-and-gatekeeper)） |
 
 控制台窗口会逐行显示 OS Optics 正在做的事：
 
@@ -92,4 +92,4 @@ OS Optics 需要一个大语言模型。在工作台中打开 **Settings -> Mode
 
 - [模型配置](models.md) · [示例](examples.md) · [故障排除](troubleshooting.md)
 - [升级与卸载](upgrade-uninstall.md) · [已知限制](limitations.md) · [工作区结构](workspace.md)
-- [光学术语表](glossary.md) · [完整安装说明（英文）](../install.md)
+- [光学术语表](glossary.md) · [完整安装说明](install.md)

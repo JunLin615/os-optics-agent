@@ -12,6 +12,12 @@ iframe on the classic page is outside Kit and Harness.
 Merged after an independent review and green CI: kit #163 (11ee45d), harness #17 (04a5dc5), agent #9 (92b83bc);
 pins moved in the repin PR that carries this section.
 
+Acceptance follow-up (Dec 13, 2026), after the acceptance report of Dec 12: kit #164 (Live page Light/Dark/System),
+#165 (the embedded Viewer can be probed by the workbench, so the real Viewer connects), #166 (listen backlog for
+Windows, Chinese render-source labels); agent #13 (the launcher opens its workspace on first start) and #11 (the
+packaged-GUI check, the zh-CN install guide, kit pinned at 788d021). The packaged-GUI check drives the built app
+headlessly with a scripted mock model; a real model, OS display scaling, clean machines and macOS stay unverified.
+
 - DONE kit: classic page Light/Dark/System (stored, applied before first paint by `prefs.js`, visible focus ring,
   reduced motion); Live page in Simplified Chinese and English, switched in place, standalone 中文/EN button; Live
   stage stays dark; WebGL-unavailable message; reduced motion starts the camera fixed wide; `os-optics.locale`

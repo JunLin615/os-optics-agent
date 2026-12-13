@@ -24,7 +24,7 @@ start clears the download quarantine (see Gatekeeper in the guide). The workbenc
 | Known limitations | [limitations](docs/en/limitations.md) | [已知限制](docs/zh-CN/limitations.md) |
 | Workspace layout | [workspace](docs/en/workspace.md) | [工作区结构](docs/zh-CN/workspace.md) |
 | Optics glossary | [glossary](docs/en/glossary.md) | [光学术语表](docs/zh-CN/glossary.md) |
-| Full installation guide | [install](docs/install.md) | |
+| Full installation guide | [install](docs/install.md) | [完整安装说明](docs/zh-CN/install.md) |
 
 The v1.0 user-experience work is tracked in [docs/v1-ux-checklist.md](docs/v1-ux-checklist.md).
 
@@ -42,7 +42,7 @@ The v1.0 user-experience work is tracked in [docs/v1-ux-checklist.md](docs/v1-ux
 | `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check; `tools/score_run.py`, `audit_trace.py` and `check_contamination.py` |
 | `benchmarks/` | workflow evaluation cases (briefs and `task.json`), the deterministic scorers, the trace auditor and the bench record writer; see [`benchmarks/README.md`](benchmarks/README.md) |
 | `versions.lock.json` | every pinned input: the engine, kit, lens, catalog, runtime, Node.js, Python and harness versions and hashes (C9) |
-| `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build and its offline smoke test ([docs/install.md](docs/install.md)) |
+| `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `tools/oso_gui_check.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build, its offline smoke test and its packaged-GUI check ([docs/install.md](docs/install.md)) |
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 
 The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).
@@ -50,4 +50,4 @@ The distribution combines the [optical engine](https://github.com/JunLin615/os-o
 ---
 
 本仓负责 OS Optics 光学智能体的独立安装与发布、工作区模板和工作流评测。用户配置模型后提交设计需求，任务自主运行至结果交付。
-中文文档：[快速入门](docs/zh-CN/quick-start.md) · [模型配置](docs/zh-CN/models.md) · [示例](docs/zh-CN/examples.md) · [故障排除](docs/zh-CN/troubleshooting.md)。
+中文文档：[快速入门](docs/zh-CN/quick-start.md) · [完整安装说明](docs/zh-CN/install.md) · [模型配置](docs/zh-CN/models.md) · [示例](docs/zh-CN/examples.md) · [故障排除](docs/zh-CN/troubleshooting.md)。
