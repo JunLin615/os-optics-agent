@@ -17,7 +17,7 @@ verified design or a terminal outcome.
 - OpenCode: install the skill into the skills folder your OpenCode version reads (`os-optics-kit skills install --dest DIR`).
 <!-- /host -->
 - `os-optics-kit skills show` prints the skill entry on any host; read a page before its command (`commands.md`).
-- After kit#138, also follow `tools/context-budget.md` and `workflows/design-tree.md`; they win over this file.
+- Also follow `workflows/design-tree.md`; it wins over this file.
 - Start with `os-optics doctor` and `os-optics-kit --help`. Never write your own ray tracer or Gaussian propagator.
 
 ## Run without stopping
@@ -52,7 +52,8 @@ verified design or a terminal outcome.
   `PARTIAL` are not passes. After any edit, rerun before you quote a value (`os-optics results freshness`).
 - Commit a node after every accepted result and cite its id: `python scripts/evaluate.py P.json --branch NAME -m MSG`
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
-- Until kit#137 ships `os-optics-kit node`, the helpers record the commit in `results/pending-nodes.jsonl` and go on.
+- A long or hard brief: work as a team (`os-optics-kit skills show design-team`; helpers get `team brief ROLE`), have
+  the route and your criteria reviewed independently, and keep trying new starts while a target is unmet.
 - `python scripts/post.py RUN [--mtf PLANE]` writes summary, monitor table, layout pictures and MTF as evidence;
   attach them with `--artifact ROLE=FILE`.
 
