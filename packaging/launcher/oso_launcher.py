@@ -352,7 +352,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "IMPORT_SAME.what": "the folder to import from is this OS Optics' own data folder.",
         "IMPORT_SAME.hint": "give the folder of the older OS Optics, or its data folder, not this one.",
         "IMPORT_RUNNING.what": "OS Optics is running from one of the two data folders, so its files may be changing.",
-        "IMPORT_RUNNING.hint": "stop every OS Optics (Ctrl+C in its window, or close the window), then import again.",
+        "IMPORT_RUNNING.hint": "stop every OS Optics (Ctrl+C in its window, or close the window), then import again. "
+                               "If none is running, a crashed start may have left oso/run/data.lock in the data "
+                               "folder: delete that file and import again.",
+        "IMPORTING.what": "an import into this data folder (--import-data) is still running.",
+        "IMPORTING.hint": "wait until the import has printed its summary, then start OS Optics again.",
         "IMPORT_FAILED.what": "the import stopped before it finished; the files already moved into place are complete, "
                               "the rest stayed in the import's staging folder.",
         "IMPORT_FAILED.hint": "fix the cause shown below (often a full disk or a file in use), then run the same "
@@ -457,7 +461,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "IMPORT_SAME.what": "要导入的文件夹就是本 OS Optics 自己的数据文件夹。",
         "IMPORT_SAME.hint": "请指定旧版 OS Optics 的文件夹或它的数据文件夹，而不是本文件夹。",
         "IMPORT_RUNNING.what": "有 OS Optics 正在使用这两个数据文件夹之一，其中的文件可能正在变化。",
-        "IMPORT_RUNNING.hint": "停止所有 OS Optics（在其窗口中按 Ctrl+C，或关闭窗口），然后重新导入。",
+        "IMPORT_RUNNING.hint": "停止所有 OS Optics（在其窗口中按 Ctrl+C，或关闭窗口），然后重新导入。"
+                               "如果没有正在运行的 OS Optics，可能是之前异常退出的启动在数据文件夹中留下了 oso/run/data.lock："
+                               "删除该文件后重新导入。",
+        "IMPORTING.what": "仍有导入（--import-data）正在向这个数据文件夹写入。",
+        "IMPORTING.hint": "等导入打印出摘要后，再重新启动 OS Optics。",
         "IMPORT_FAILED.what": "导入在完成前中止；已移到位的文件是完整的，其余文件仍在本次导入的暂存文件夹中。",
         "IMPORT_FAILED.hint": "排除下面显示的原因（通常是磁盘已满或文件被占用），然后再次运行同样的导入：它会从中断处继续。",
     },
@@ -1068,10 +1076,20 @@ class DataLock:
     already holds it goes ahead. ``acquire()`` never waits: it says whether this process now holds the lock. A lock
     left by a process that is gone, or older than DATA_LOCK_STALE_S, is removed first."""
 
-    def __init__(self, data: Path) -> None:
+    def __init__(self, data: Path, kind: str = "start") -> None:
         self.path = Path(data) / "oso" / "run" / DATA_LOCK
         self.key = os.path.normcase(os.path.abspath(self.path))
+        self.kind = kind
         self.holding = False
+
+    def held_by_import(self) -> bool:
+        """Whether another live process holds this lock for an import (a start must not run beside one)."""
+        try:
+            doc = json.loads(self.path.read_text(encoding="utf-8"))
+            pid = int(doc.get("pid", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
+        return doc.get("kind") == "import" and pid > 0 and pid != os.getpid() and _alive(pid)
 
     def acquire(self) -> bool:
         if self.holding:
@@ -1091,7 +1109,7 @@ class DataLock:
             except OSError:
                 return False
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"pid": os.getpid(), "created": time.time()}, handle)
+                json.dump({"pid": os.getpid(), "created": time.time(), "kind": self.kind}, handle)
             _HELD_LOCKS[self.key] = 1
             self.holding = True
             return True
@@ -2024,7 +2042,8 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     step("step.checking")
     check_ipv4_loopback()
     hold = DataLock(bundle.data)  # until this start has recorded itself in launcher.json (data_in_use)
-    hold.acquire()
+    if not hold.acquire() and hold.held_by_import():
+        raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
     try:
         return _launch(bundle, args, hold)
     finally:
@@ -2301,7 +2320,10 @@ def announce_data(bundle: Bundle, report: dict, file=None) -> None:
 
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
-    with DataLock(bundle.data):  # until the record below is written (data_in_use)
+    lock = DataLock(bundle.data)
+    if not lock.acquire() and lock.held_by_import():
+        raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
+    with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
         workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
@@ -2340,6 +2362,10 @@ def import_source_data(source: Path) -> Path:
         return source
     raise LaunchError("IMPORT_SOURCE", f"{source} is neither an OS Optics folder nor an OS Optics data folder "
                       "(one with dsh/ and oso/ or agents/)")
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 def _same_or_nested(a: Path, b: Path) -> bool:
@@ -2437,9 +2463,16 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
     data = bundle.data
     imports = data / IMPORTS_DIR
     earlier_folders = [p for p in sorted(imports.iterdir()) if p.is_dir()] if imports.is_dir() else []
-    for old in earlier_folders:  # what a failed import left in its staging folder is a copy of the (unchanged) source
-        with contextlib.suppress(OSError):
-            remove_any(old / "s")
+    for old in earlier_folders:
+        # What a failed import left in its staging folder is a copy of its source. Clear it only when that source is
+        # this one and still exists; otherwise it may be the last copy (the old folder was deleted), so keep it.
+        try:
+            earlier_source = json.loads((old / "report.json").read_text(encoding="utf-8")).get("source")
+        except (OSError, ValueError, AttributeError):
+            earlier_source = None
+        if earlier_source and source.is_dir() and _same_path(Path(earlier_source), source):
+            with contextlib.suppress(OSError):
+                remove_any(old / "s")
     earlier = [old / "c" for old in earlier_folders]
     folder = new_numbered_folder(imports)
     staging, conflicts, replaced = folder / "s", folder / "c", folder / "r"
@@ -2447,7 +2480,8 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
     known = bundle.known_official_digests(*_source_records(source))
     shipped = _shipped_digests(bundle.root)
     # the older version's untouched defaults, its starter workspace included (this version's starter files win)
-    source_shipped = _shipped_digests(source.parent, workspace=True) if source.name == "data" else {}
+    source_shipped = _shipped_digests(source.parent, workspace=True) \
+        if source.name == "data" and (source.parent / "versions.lock.json").is_file() else {}
     seed = bundle.root / "data"
     separate_seed = seed.is_dir() and not _same_or_nested(seed, data)
     report: dict = {"schema": "os-optics-agent.import-report", "schema_version": 2, "product": PRODUCT,
@@ -2550,6 +2584,9 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
                 except OSError as exc:  # in use: the default stays, the incoming copy is kept in c/
                     keep_as_conflict(staging / rel, rel, exc)
                     continue
+            elif target.exists() or is_link(target):  # created since planning (a start running meanwhile): keep it
+                keep_as_conflict(staging / rel, rel, FileExistsError(f"{rel} appeared during the import"))
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staging / rel, target)
             report["replaced_defaults" if action == "replace" else "copied"].append(rel)
@@ -2588,7 +2625,7 @@ def import_data(bundle: Bundle, source: Path) -> int:
         raise LaunchError("IMPORT_SAME", f"{source_data} is, or overlaps, this OS Optics' data folder {bundle.data}")
     if data_in_use(source_data):
         raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {source_data}")
-    with DataLock(bundle.data) as locked:  # the source is only read, so it gets no lock file
+    with DataLock(bundle.data, kind="import") as locked:  # the source is only read, so it gets no lock file
         if not locked or data_in_use(bundle.data):
             raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {bundle.data}")
         step("step.data", data=bundle.data)

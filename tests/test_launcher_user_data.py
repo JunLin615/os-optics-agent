@@ -8,8 +8,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import argparse
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -994,3 +996,51 @@ def test_backups_and_staged_copies_stay_within_windows_max_path():
     worst = oso_launcher.WINDOWS_DATA_MAX + 1 + oso_launcher.DATA_PATH_EXTRA + deepest_under_data
     assert worst <= bundle_path < 260
     assert oso_launcher.DATA_PATH_EXTRA >= max(len(oso_launcher.STAGED_SUFFIX), len("oso/i/999/s/"))
+
+
+def test_a_start_refuses_while_an_import_holds_the_data_folder(new_bundle, monkeypatch, capsys):
+    data = new_bundle / "data"
+    lock = data / "oso" / "run" / "data.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"pid": os.getppid(), "created": time.time(), "kind": "import"}), encoding="utf-8")
+    monkeypatch.setattr(oso_launcher, "_alive", lambda pid: True)
+    bundle = oso_launcher.Bundle(new_bundle)
+    with pytest.raises(oso_launcher.LaunchError) as caught:
+        oso_launcher.launch(bundle, argparse.Namespace())
+    assert caught.value.code == "IMPORTING"
+    assert oso_launcher.DataLock(data).held_by_import()
+    lock.write_text(json.dumps({"pid": os.getppid(), "created": time.time(), "kind": "start"}), encoding="utf-8")
+    assert not oso_launcher.DataLock(data).held_by_import(), "another start's lock is not an import"
+
+
+def test_an_earlier_staging_folder_is_cleared_only_for_the_same_existing_source(tmp_path, new_bundle, old_bundle):
+    imports = new_bundle / "data" / "oso" / "i"
+    gone = imports / "1"
+    write_tree(gone / "s", {"dsh/sessions/唯一 副本.jsonl": "only copy"})
+    (gone / "report.json").write_text(json.dumps({"source": str(tmp_path / "已删除 的 旧版" / "data")}), encoding="utf-8")
+    same = imports / "2"
+    write_tree(same / "s", {"leftover.txt": "x"})
+    (same / "report.json").write_text(json.dumps({"source": str(oso_launcher.import_source_data(old_bundle))}),
+                                      encoding="utf-8")
+    run_import(new_bundle, old_bundle)
+    assert (gone / "s" / "dsh" / "sessions" / "唯一 副本.jsonl").read_text(encoding="utf-8") == "only copy"
+    assert not (same / "s").exists()
+
+
+def test_a_file_that_appears_during_the_import_is_kept(new_bundle, old_bundle, monkeypatch):
+    data = new_bundle / "data"
+    # a start writes the credentials after the import planned its copy (the first look at that path is the move)
+    original = oso_launcher.is_link
+    created = {"done": False}
+
+    def is_link(path):
+        if not created["done"] and Path(path) == data / "dsh" / ".credentials.yaml":
+            created["done"] = True
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text("entered meanwhile", encoding="utf-8")
+        return original(path)
+
+    monkeypatch.setattr(oso_launcher, "is_link", is_link)
+    report = run_import(new_bundle, old_bundle)
+    assert (data / "dsh" / ".credentials.yaml").read_text(encoding="utf-8") == "entered meanwhile"
+    assert any(item["path"] == "dsh/.credentials.yaml" for item in report["not_moved"])
