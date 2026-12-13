@@ -146,3 +146,17 @@ def test_record_files(tmp_path):
     markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
     assert "secret" not in markdown and "secret" not in json.dumps(doc)
     assert "| two: Second | FAIL |" in markdown and "a note" in markdown
+
+
+def test_top_processes_names_a_few_processes_without_command_lines():
+    rows = oso_gui_check.top_processes(3)
+    assert isinstance(rows, list) and rows, rows
+    assert len(rows) <= 4  # a header line on POSIX, at most n processes
+    assert not any("--" in str(r) for r in rows)  # names only, never arguments (they may carry a token)
+
+
+def test_prefs_steps_wait_for_the_viewer_to_reconnect_before_using_it():
+    src = (Path(oso_gui_check.__file__)).read_text(encoding="utf-8")
+    step = src[src.index("def _step_5("):src.index('frame.locator("#treebtn").click()')]
+    assert "the Viewer connected and authenticated again" in step
+    assert "force=True" not in src
