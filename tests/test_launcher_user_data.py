@@ -748,8 +748,9 @@ def test_untouched_old_starter_files_are_old_defaults_not_conflicts(tmp_path, ne
     assert read(new_bundle / "data/workspace/AGENTS.md") == "instructions 0.1.0\n"
     # this version's own starter files are never "defaults" an older edited copy may replace
     assert "workspace/AGENTS.md" not in oso_launcher._shipped_digests(new_bundle)
-    assert oso_launcher._shipped_digests(new_bundle, workspace=True)["workspace/AGENTS.md"] == hashlib.sha256(
-        b"instructions 0.1.0\n").hexdigest()
+    # (the digest of the file as written: text mode writes CRLF on Windows)
+    assert oso_launcher._shipped_digests(new_bundle, workspace=True)["workspace/AGENTS.md"] == \
+        oso_launcher.file_sha256(new_bundle / "workspace" / "AGENTS.md")
 
 
 def test_an_old_lan_host_list_without_hosts_is_not_a_setting(tmp_path, new_bundle, old_bundle):
@@ -1029,7 +1030,7 @@ def test_an_earlier_staging_folder_is_cleared_only_for_the_same_existing_source(
 
 def test_a_file_that_appears_during_the_import_is_kept(new_bundle, old_bundle, monkeypatch):
     data = new_bundle / "data"
-    # a start writes the credentials after the import planned its copy (the first look at that path is the move)
+    # a start writes the credentials after the import planned its copy (is_link runs on that path only after the copy was planned)
     original = oso_launcher.is_link
     created = {"done": False}
 
