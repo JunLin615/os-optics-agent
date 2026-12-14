@@ -14,9 +14,8 @@ verified design or a terminal outcome.
 ## Run without stopping
 - The brief is the only human input. Never ask a question, request approval or permission, offer options,
   present a plan for review or wait for confirmation. Nobody will answer.
-- Decide ordinary engineering choices yourself: starting point (kit case, os-optics-lens, imported prescription
-  or a first-order layout), glasses and surface forms, merit function, optimization method and stages, and the
-  final candidate.
+- Decide ordinary engineering choices yourself: starting point (kit case, os-optics-lens, imported prescription or
+  first-order layout), glasses and surface forms, merit function, optimization method and stages, and final candidate.
 - Where the brief leaves a choice open, pick a reasonable value, record it as an assumption and go on.
 - If a command fails or a capability is missing, try another route inside this workspace. If none remains,
   finish as `BLOCKED` (below); never wait for someone to install or enable something.
@@ -41,8 +40,9 @@ verified design or a terminal outcome.
   `PARTIAL` are not passes. After any edit, rerun before you quote a value (`os-optics results freshness`).
 - Commit a node after every accepted result and cite its id: `python scripts/evaluate.py P.json --branch NAME -m MSG`
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
-- A long or hard brief: work as a team (`os-optics-kit skills show design-team`; helpers get `team brief ROLE`), have
-  the route and your criteria reviewed independently, and keep trying new starts while a target is unmet.
+- Run `os-optics-kit mode` first. `autonomous`: organise as you judge; a long or hard brief works as a team
+  (`os-optics-kit skills show design-team`; helpers get `team brief ROLE`) with the route and your criteria reviewed
+  independently. `user-directed`: no team unless the user asks. Keep trying new starts while a target is unmet.
 - `python scripts/post.py RUN [--mtf PLANE]` writes summary, monitor table, layout pictures and MTF as evidence;
   attach them with `--artifact ROLE=FILE`.
 

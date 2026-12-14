@@ -98,6 +98,7 @@ def old_bundle(tmp_path) -> Path:
         "agents/AGENTS.md": "shared rules\n",
         "agents/skills/镜头 skill/SKILL.md": "# lens\n",
         "oso/lan-model-hosts.txt": "# LAN hosts\n10.0.0.5\n",
+        "oso/settings.json": "{\"design_mode\": \"user-directed\"}\n",
         "oso/state.json": "{\"workbench_port\": 41000}",
         "oso/logs/workbench.log": "log\n",
         "oso/run/launcher.json": "{}",
@@ -351,7 +352,7 @@ def test_import_copies_the_users_files_and_nothing_of_the_product(new_bundle, ol
                 "dsh/attachments/v1/objects/ab/abcd", "dsh/AGENTS.md", "dsh/skills/我的 技能/SKILL.md",
                 "agents/AGENTS.md", "agents/skills/镜头 skill/SKILL.md", "dsh/profiles/web/github-review/cordis.yml",
                 "workspace/deliverable/project.json", "workspace/results/runs/final/summary.json",
-                "workspace/.os-optics/VERSION", "workspace/.os-optics/nodes/n1.json"):
+                "workspace/.os-optics/VERSION", "workspace/.os-optics/nodes/n1.json", "oso/settings.json"):
         assert read(data / rel) == read(old_bundle / "data" / rel), rel
         assert rel in report["copied"], rel
     # the defaults this version shipped are replaced by the user's settings (the defaults are kept)

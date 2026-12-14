@@ -858,7 +858,8 @@ def load_sources(path: Path, lock: dict, dev: bool) -> dict:
 
 POSIX_WRAPPER = """#!/bin/sh
 # OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
-# folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings) unless they are set.
+# folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
+# settings such as the design mode) unless they are set.
 unset PYTHONHOME PYTHONPATH
 self=$(realpath -- "$0" 2>/dev/null || printf '%s' "$0")
 root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd -P)
@@ -866,11 +867,14 @@ data=${{OS_OPTICS_DATA:-$root/data}}
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
 export OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-0}}"
 export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
+export OS_OPTICS_USER_SKILLS="${{OS_OPTICS_USER_SKILLS:-$data/dsh/skills}}"
+export OS_OPTICS_USER_SETTINGS="${{OS_OPTICS_USER_SETTINGS:-$data/oso/settings.json}}"
 exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"
 """
 WINDOWS_WRAPPER = """@echo off
 rem OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
-rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings) unless they are set.
+rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
+rem settings such as the design mode) unless they are set.
 rem The folder may be named like "OS Optics (1)": every path is quoted, and none is expanded inside a ( ... ) block.
 rem Delayed expansion stays off whatever the registry says, so a "!" in a path or an argument is kept.
 rem A program that runs this file through cmd with a quoted path and quoted arguments uses cmd /d /s /c and quotes
@@ -885,6 +889,8 @@ if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\open
 if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
 if not defined MPLBACKEND set "MPLBACKEND=Agg"
 if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
+if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"
+if not defined OS_OPTICS_USER_SETTINGS set "OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"
 set "PYTHONNOUSERSITE=1"
 "%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*
 exit /b %ERRORLEVEL%

@@ -27,6 +27,7 @@ start clears the download quarantine (see Gatekeeper in the guide). The workbenc
 | Full installation guide | [install](docs/install.md) | [完整安装说明](docs/zh-CN/install.md) |
 
 The v1.0 user-experience work is tracked in [docs/v1-ux-checklist.md](docs/v1-ux-checklist.md).
+The workbench header's **Design mode** (Autonomous by default, or User-Directed; [workspace layout](docs/en/workspace.md#design-mode)) decides whether the agent adopts the design team on its own.
 Long designs can run as a design team (lead, staff, commanders, secretaries; [workspace layout](docs/en/workspace.md#long-designs-the-design-team)), following the
 [issue 12](https://github.com/JunLin615/os-optics-agent/issues/12) constitution; implementation notes proposing
 changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/issue-12-constitution-proposals.md).

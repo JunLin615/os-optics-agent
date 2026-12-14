@@ -86,13 +86,18 @@ USER_SKILL_DIRS = ("dsh/skills", "agents/skills")
 #: Where the Kit writes the user's own private skills (``os-optics-kit team skill new --scope user``, os-optics-agent
 #: #12): the runtime's user skill folder, so the runtime lists them and every upgrade keeps them.
 KIT_USER_SKILLS = "dsh/skills"
+#: The Kit's user settings file (``os-optics-kit mode``: the design mode, os-optics-agent#12), which the workbench
+#: header's Design mode setting also writes: in the data folder, so every upgrade and --import-data keeps it.
+KIT_USER_SETTINGS = "oso/settings.json"
+#: Caller variables that would point the Kit elsewhere or override the user's saved design mode in every child.
+KIT_SCRUBBED = ("OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS", "OS_OPTICS_DESIGN_MODE")
 #: Where builds before os-optics-agent#15 installed the official skill, among the user's skills.
 LEGACY_SKILL_DIR = "agents/skills"
 #: Product-managed paths in the data folder (a trailing "/" marks a folder): the workbench profile's runtime, which the
 #: bundle seeds and each version replaces. Everything else in the data folder is the user's: credentials, .env, the
 #: Models settings (dsh/profiles/web/cordis.patch.yml), sessions, storages, attachments, skills, AGENTS.md, agents/,
-#: oso/lan-model-hosts.txt, the workspace, logs. The pre-synced catalog is copied when missing and then left to the
-#: user (catalog sync).
+#: oso/lan-model-hosts.txt, oso/settings.json, the workspace, logs. The pre-synced catalog is copied when missing and
+#: then left to the user (catalog sync).
 MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.yaml", "dsh/profiles/web/node_modules/")
 #: The order in which a refresh swaps them: the installed plugins first, so that a refresh that stops halfway never
 #: leaves a new package.json or lockfile beside an older node_modules (only the reverse, which the next start completes).
@@ -103,7 +108,7 @@ STAGED_SUFFIX = ".new-oso"
 #: What the data folder last received of MANAGED_PATHS (version and fingerprint) and the official skills it has seen.
 MANAGED_RECORD = "oso/managed.json"
 #: The parts of an older data folder that --import-data copies (files, or folders with everything below them)...
-IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only")
+IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", KIT_USER_SETTINGS)
 #: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
 #: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
 #: copied; the profile's package.json and lockfile are imported), every profile's plugin-manager run state, a
@@ -603,7 +608,7 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     env = dict(inherited)
     for name in list(env):
         upper = name.upper()
-        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY", "OS_OPTICS_USER_SKILLS") or \
+        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY", *KIT_SCRUBBED) or \
                 upper.startswith(SCRUBBED_PREFIXES):
             del env[name]
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
@@ -636,6 +641,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "OS_OPTICS_DATA": str(data),
         # the Kit's user-scope private skills: the runtime's user skill folder in the data folder (#12)
         "OS_OPTICS_USER_SKILLS": str(data.joinpath(*KIT_USER_SKILLS.split("/"))),
+        # the user's design mode (Autonomous or User-Directed), shared by the workbench header and the Kit (#12)
+        "OS_OPTICS_USER_SETTINGS": str(data.joinpath(*KIT_USER_SETTINGS.split("/"))),
         "NO_PROXY": no_proxy,
     })
     if version:
