@@ -180,7 +180,13 @@ def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
     assert len(commands) == 1 and ".claude/hooks/ask_gate.py" in commands[0]
     only_python3 = tmp_path / "bin"
     only_python3.mkdir()
-    (only_python3 / "python3").symlink_to(sys.executable)
+    from pathlib import Path
+
+    def wrapper(path):  # a shell script, not a symlink: Git Bash on Windows runs it too
+        path.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8")
+        path.chmod(0o755)
+
+    wrapper(only_python3 / "python3")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
 
@@ -199,6 +205,6 @@ def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
     broken.unlink()
     broken.write_text("#!/bin/sh\necho 'Python was not found' >&2\nexit 49\n", encoding="utf-8")
     broken.chmod(0o755)
-    (only_python3 / "python").symlink_to(sys.executable)
+    wrapper(only_python3 / "python")
     assert gate("autonomous").returncode == 2
     assert gate("user-directed").returncode == 0
