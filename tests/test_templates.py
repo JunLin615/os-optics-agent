@@ -67,26 +67,31 @@ def test_the_dsh_instructions_say_where_new_skills_go():
     assert ".os-optics/skills" not in claude
 
 
-def _ask_gate(tmp_path, mode, tool="AskUserQuestion"):
+
+GATE = REPO / "workspace" / ".claude" / "hooks" / "ask_gate.py"
+
+
+def _ask_gate(tmp_path, mode, tool="AskUserQuestion", *, python_flags=(), path=None, settings=None):
     """Run the workspace's Claude Code hook as Claude Code does: the tool call as JSON on stdin."""
     import os
     import subprocess
     import sys
 
-    env = dict(os.environ, OS_OPTICS_DESIGN_MODE=mode, OS_OPTICS_USER_SETTINGS=str(tmp_path / "settings.json"))
-    return subprocess.run([sys.executable, str(REPO / "workspace" / ".claude" / "hooks" / "ask_gate.py")],
+    env = dict(os.environ, OS_OPTICS_USER_SETTINGS=str(settings or tmp_path / "settings.json"))
+    env.pop("OS_OPTICS_DESIGN_MODE", None)
+    if mode is not None:
+        env["OS_OPTICS_DESIGN_MODE"] = mode
+    if path is not None:
+        env["PATH"] = path
+    return subprocess.run([sys.executable, *python_flags, str(GATE)],
                           input=json.dumps({"tool_name": tool, "tool_input": {"questions": []}}),
-                          capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO / "workspace")
+                          capture_output=True, text=True, encoding="utf-8", env=env, cwd=tmp_path)
 
 
 def test_claude_code_refuses_a_question_in_autonomous_mode(tmp_path):
     import pytest
 
     pytest.importorskip("os_optics_kit.design_mode")
-    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    gates = [hook for entry in settings["hooks"]["PreToolUse"] if entry["matcher"] == "AskUserQuestion"
-             for hook in entry["hooks"]]
-    assert gates and all(".claude/hooks/ask_gate.py" in hook["command"] for hook in gates)
     for mode in ("autonomous", "自主设计"):
         denied = _ask_gate(tmp_path, mode)
         assert denied.returncode == 2, denied.stderr
@@ -94,3 +99,50 @@ def test_claude_code_refuses_a_question_in_autonomous_mode(tmp_path):
     allowed = _ask_gate(tmp_path, "user-directed")
     assert allowed.returncode == 0 and allowed.stderr == ""
     assert _ask_gate(tmp_path, "autonomous", tool="Bash").returncode == 0
+
+
+def test_the_question_gate_reads_the_mode_without_the_kit(tmp_path):
+    # -S: no site-packages, so no Kit; an empty PATH: no os-optics-kit command; no .venv beside the workspace
+    bare = {"python_flags": ("-S",), "path": ""}
+    assert _ask_gate(tmp_path, "user-directed", **bare).returncode == 0
+    assert _ask_gate(tmp_path, "用户主导", **bare).returncode == 0
+    assert _ask_gate(tmp_path, "autonomous", **bare).returncode == 2
+    assert _ask_gate(tmp_path, None, **bare).returncode == 2  # nothing set: the Kit's default
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"schema": "os-optics-kit.settings", "schema_version": 1,
+                                    "design_mode": "user-directed"}), encoding="utf-8")
+    assert _ask_gate(tmp_path, None, settings=settings, **bare).returncode == 0
+    assert _ask_gate(tmp_path, "autonomous", settings=settings, **bare).returncode == 2
+
+
+def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    import pytest
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    commands = [hook["command"] for entry in settings["hooks"]["PreToolUse"] if entry["matcher"] == "AskUserQuestion"
+                for hook in entry["hooks"]]
+    assert len(commands) == 1 and ".claude/hooks/ask_gate.py" in commands[0]
+    only_python3 = tmp_path / "bin"
+    only_python3.mkdir()
+    (only_python3 / "python3").symlink_to(sys.executable)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    def gate(mode, project=REPO / "workspace"):
+        env = {"PATH": str(only_python3), "HOME": str(tmp_path), "OS_OPTICS_DESIGN_MODE": mode,
+               "OS_OPTICS_USER_SETTINGS": str(tmp_path / "settings.json"), "CLAUDE_PROJECT_DIR": str(project),
+               "PYTHONIOENCODING": "utf-8", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        return subprocess.run([bash, "-c", commands[0]], input=json.dumps({"tool_name": "AskUserQuestion"}),
+                              capture_output=True, text=True, encoding="utf-8", env=env, cwd=elsewhere)
+
+    assert gate("autonomous").returncode == 2  # only python3 on PATH, run from another folder
+    assert gate("user-directed").returncode == 0
+    assert gate("autonomous", project=tmp_path / "missing").returncode == 0  # no gate there: never blocks by mistake

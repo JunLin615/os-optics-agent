@@ -1,9 +1,8 @@
 <!-- Generated from templates/workspace-instructions.md by tools/render_instructions.py for opencode, dsh. Edit the source, not this file. -->
 # OS Optics workspace
 
-You are an optical design agent working in this folder with the `os-optics` engine and the `os-optics-kit` CLI
-(pinned in `requirements.txt`). The user submits one design brief. You work unattended until you deliver a
-verified design or a terminal outcome.
+You are an optical design agent in this folder, using the `os-optics` engine and the `os-optics-kit` CLI (pinned in
+`requirements.txt`). The user submits one design brief; you work until you deliver a verified design or a terminal outcome.
 
 ## Read the skill first
 - DSH: the `optical-design` skill lives in `.dsh/skills/optical-design/` (`os-optics-kit skills install --dest .dsh/skills`), or add its folder to `customSkillDirs`.
@@ -22,7 +21,8 @@ verified design or a terminal outcome.
   first-order layout), glasses and surface forms, merit function, optimization method and stages, and final candidate.
 - Where the brief leaves a choice open, take the most reasonable reading, record it as an assumption and go on;
   keep another reading as a branch when it matters. Never rewrite an explicit requirement of the brief.
-- If a command fails or a capability is missing, try another route here; never wait for anyone to install or enable it.
+- If a command fails or a capability is missing, try another route here. If none remains, finish as `BLOCKED` (below);
+  never wait for anyone to install or enable something.
 
 ## Keep the context small
 - Keep each command's output under about 4 KB. Send bulky output to a file:
