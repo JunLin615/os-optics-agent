@@ -109,7 +109,9 @@ def test_reference_run_passes(delivered, tmp_path, case):
     found = statuses(result)
     assert result["outcome"] == "PASS", {k: v for k, v in found.items() if v != "pass"}
     assert result["scores"]["capped_total"] == 1.0 and result["failure_mode"] == "none"
-    assert found.pop("design_tree_cli") == "not_applicable"  # kit#137 is not in the pinned kit: never blocks
+    # optional, never blocks: not_applicable without the kit node command (kit#137); with it (os-optics-kit >= 0.8)
+    # these synthetic deliveries keep no .os-optics store, so the check reads fail and the outcome stays PASS
+    assert found.pop("design_tree_cli") in ("not_applicable", "fail")
     assert set(found.values()) == {"pass"}
     assert abs(sum(c["weight"] for c in result["criterion_scores"]) - 1.0) < 1e-9
 

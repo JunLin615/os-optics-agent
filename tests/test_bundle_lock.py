@@ -44,7 +44,7 @@ def test_a_release_build_refuses_every_null_pin():
     nulls = sorted(p.split(" is not pinned")[0] for p in found if "is not pinned" in p)
     assert len(nulls) == len(found), found
     expected = sorted(name for name, value in (
-        ("builds.os-optics-kit.sha256", LOCK["builds"]["os-optics-kit"]["sha256"]),
+        *((("builds.os-optics-kit.sha256", LOCK["builds"]["os-optics-kit"]["sha256"]),) if "builds" in LOCK else ()),
         ("catalog.sha256", LOCK["catalog"]["sha256"]),
         ("harness.plugin_sha256", LOCK["harness"]["plugin_sha256"]),
         ("harness.templates_sha256", LOCK["harness"]["templates_sha256"]),
