@@ -85,12 +85,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "f85cfd0d59b7121fd7d609b36e163de164d94353",
-      "note": "os-optics-kit main at f85cfd0 (after PR #170: the user's design mode, `os-optics-kit mode`; #169: the design team of os-optics-agent#12, `os-optics-kit team` record, briefs, independent optical and mission reviews and private skills; on top of #168 Viewer bridge pacing, #167 compact Live menu, #166 listen backlog, #165 liveness probe, #164 Live themes, #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.f85cfd0",
+      "commit": "abde5139a825e4592c7c542b3bab4639c34843d8",
+      "note": "os-optics-kit main at abde513 (after PR #171: Autonomous mode works unattended, every agent and helper brief settles ambiguity itself and never waits for an answer; #170: the user's design mode, `os-optics-kit mode`; #169: the design team of os-optics-agent#12, `os-optics-kit team` record, briefs, independent optical and mission reviews and private skills; on top of #168 Viewer bridge pacing, #167 compact Live menu, #166 listen backlog, #165 liveness probe, #164 Live themes, #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.abde513",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.f85cfd0-py3-none-any.whl",
-      "sha256": "ad8bf150f5825f341434734e3ff6c1d6edd5bee5619039fdbe86f9931300f25b",
+      "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl",
+      "sha256": "9f95d7a616bcddbf3b8da1de4aa0017072a5a1c097859772ed05e18eebfd27c7",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -111,18 +111,19 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
+    "history_sha256": "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
     "released_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
-      "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03"
+      "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
+      "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581"
     ],
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "3f78ac9acd1084bfd71637fd5841d6cc6b7828ca",
+    "commit": "488c158d718a676fad986f0e744e6302b0caf4ec",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -130,9 +131,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": "970c777db4157c92e1b10bedf0453322fb569efbfb5cf3a24d59f590e34db0c1",
+    "plugin_sha256": "b348193db17df03f3a360d3e54127d36b3a04a6f36f6f37eef637902f1603883",
     "templates": "dsh/composition",
-    "templates_sha256": "fe53c119a3e34be1c7caddb8bc8971ed59ba1031599145c3aedd3d0338b81fca",
+    "templates_sha256": "9c176220c1b20d588718057142cc6d1b0e0e760fdcb24e413fd517e5e4b32abe",
     "runtime_overlay": {
       "linux-arm64": null
     }
