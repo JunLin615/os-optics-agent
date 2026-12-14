@@ -85,12 +85,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "652fa789bdd87b7404956900226b5d47849b1243",
-      "note": "os-optics-kit main at 652fa78 (after PR #169: the design team of os-optics-agent#12, `os-optics-kit team` record, briefs, independent optical and mission reviews and private skills; on top of #168 Viewer bridge pacing, #167 compact Live menu, #166 listen backlog, #165 liveness probe, #164 Live themes, #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.652fa78",
+      "commit": "f85cfd0d59b7121fd7d609b36e163de164d94353",
+      "note": "os-optics-kit main at f85cfd0 (after PR #170: the user's design mode, `os-optics-kit mode`; #169: the design team of os-optics-agent#12, `os-optics-kit team` record, briefs, independent optical and mission reviews and private skills; on top of #168 Viewer bridge pacing, #167 compact Live menu, #166 listen backlog, #165 liveness probe, #164 Live themes, #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.7.0+git.f85cfd0",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.652fa78-py3-none-any.whl",
-      "sha256": "a87982297a809a18e92961a0f4c49b619b32d485d223c59bf8b91de50de239af",
+      "wheel": "os_optics_kit-0.7.0+git.f85cfd0-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -121,7 +121,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "0d9570e7aa10b7524c97182788bf2a026e25f606",
+    "commit": "3f78ac9acd1084bfd71637fd5841d6cc6b7828ca",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -129,9 +129,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": "cba083e8bd25c63fbddb1832a6dca8d6f4ec3522a4980017a77c40725a82bc30",
+    "plugin_sha256": null,
     "templates": "dsh/composition",
-    "templates_sha256": "1f9de9ac82b5794d9f0e796924ae78cad26a1149426a92e318f969f4dd77e697",
+    "templates_sha256": null,
     "runtime_overlay": {
       "linux-arm64": null
     }
