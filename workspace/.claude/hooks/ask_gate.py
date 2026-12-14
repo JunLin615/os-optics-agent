@@ -42,9 +42,10 @@ def read_directly() -> str:
     override = normalize(os.environ.get("OS_OPTICS_DESIGN_MODE"))
     if override:
         return override
-    path = os.environ.get("OS_OPTICS_USER_SETTINGS") or str(Path.home() / ".os-optics" / "settings.json")
+    named = os.environ.get("OS_OPTICS_USER_SETTINGS", "")
+    path = Path(named).expanduser() if named.strip() else Path.home() / ".os-optics" / "settings.json"
     try:
-        saved = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("design_mode")
+        saved = json.loads(path.read_text(encoding="utf-8-sig")).get("design_mode")
     except (OSError, ValueError, AttributeError):
         saved = None
     return normalize(saved) or "autonomous"
@@ -61,21 +62,23 @@ def _run(command: list[str]) -> str | None:
 def mode() -> str:
     try:
         from os_optics_kit import design_mode
-        return design_mode.current()
+        return design_mode.current()  # a Kit without design_mode raises ImportError: next source
     except Exception:  # noqa: BLE001 - no Kit (or an older one) here: try the workspace's environment
         pass
     for python in (WORKSPACE / ".venv" / "bin" / "python", WORKSPACE / ".venv" / "Scripts" / "python.exe"):
         if python.is_file():
-            out = _run([str(python), "-c", PROBE])
-            if out and out.strip():
-                return out.strip()
+            found = normalize(_run([str(python), "-c", PROBE]))
+            if found:
+                return found
     kit = shutil.which("os-optics-kit")
     if kit:
         out = _run([kit, "mode"])
         try:
-            return json.loads(out or "")["mode"]
+            found = normalize(json.loads(out or "")["mode"])
         except (ValueError, KeyError, TypeError):
-            pass
+            found = None
+        if found:
+            return found
     return read_directly()
 
 
