@@ -90,7 +90,7 @@
       "version": "0.7.0+git.abde513",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "9f95d7a616bcddbf3b8da1de4aa0017072a5a1c097859772ed05e18eebfd27c7",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -131,9 +131,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": null,
+    "plugin_sha256": "b348193db17df03f3a360d3e54127d36b3a04a6f36f6f37eef637902f1603883",
     "templates": "dsh/composition",
-    "templates_sha256": null,
+    "templates_sha256": "9c176220c1b20d588718057142cc6d1b0e0e760fdcb24e413fd517e5e4b32abe",
     "runtime_overlay": {
       "linux-arm64": null
     }
