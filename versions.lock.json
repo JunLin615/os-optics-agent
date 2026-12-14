@@ -111,12 +111,12 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "4922cc3d90965a54c319d465c31e1bda577b97759d907f6d4e4ae91a0a9a2b82",
+    "history_sha256": "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
     "released_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
       "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
-      "4922cc3d90965a54c319d465c31e1bda577b97759d907f6d4e4ae91a0a9a2b82"
+      "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581"
     ],
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
