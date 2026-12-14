@@ -76,7 +76,7 @@ choice is saved (in `data/oso/settings.json`) and kept across restarts and upgra
 
 | Mode | What the agent does |
 | --- | --- |
-| **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset. The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, starts the design team below, with independent reviews. |
+| **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset, unless you chose another default preset in Settings. The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, starts the design team below, with independent reviews. |
 | **User-Directed** | The agent does not adopt the design team on its own; it follows you. Every tool, skill and preset, the team presets included, stays available for you to choose. |
 
 The mode applies to sessions started after the change; a running session keeps its preset. It is the same setting as

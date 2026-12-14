@@ -109,6 +109,17 @@ def test_the_bin_wrappers_are_relocatable():
     assert "/home" not in posix and "C:\\" not in windows
 
 
+def test_the_bin_wrappers_use_the_data_folders_kit_settings():
+    # `bin/os-optics-kit mode set ...` from a terminal changes the same file as the workbench header and the launcher.
+    posix = oso_bundle.POSIX_WRAPPER.format(name="os-optics-kit", module="os_optics_kit")
+    assert 'export OS_OPTICS_USER_SETTINGS="${OS_OPTICS_USER_SETTINGS:-$data/oso/settings.json}"' in posix
+    assert 'export OS_OPTICS_USER_SKILLS="${OS_OPTICS_USER_SKILLS:-$data/dsh/skills}"' in posix
+    windows = oso_bundle.WINDOWS_WRAPPER.format(name="os-optics-kit", module="os_optics_kit")
+    assert ('if not defined OS_OPTICS_USER_SETTINGS set '
+            '"OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"') in windows
+    assert 'if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"' in windows
+
+
 def test_pip_launchers_get_the_relocatable_trampoline():
     line = oso_bundle.PBS_TRAMPOLINE.format(python="python3.12")
     assert line.startswith("#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/python3.12\"")
