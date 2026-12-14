@@ -47,5 +47,19 @@
       "Bash(pip install:*)",
       "Bash(python -m pip install:*)"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 .claude/hooks/ask_gate.py || python .claude/hooks/ask_gate.py",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
   }
 }

@@ -77,7 +77,17 @@ choice is saved (in `data/oso/settings.json`) and kept across restarts and upgra
 | Mode | What the agent does |
 | --- | --- |
 | **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset, unless you chose another default preset in Settings. The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, starts the design team below, with independent reviews. |
-| **User-Directed** | The agent does not adopt the design team on its own; it follows you. Every tool, skill and preset, the team presets included, stays available for you to choose. |
+| **User-Directed** | The agent does not adopt the design team on its own; it follows you. Every tool, skill and preset, the team presets included, stays available for you to choose. The agent may ask you when a choice is yours. |
+
+In Autonomous mode nobody needs to be at the screen. The agent and every helper it starts settle ordinary ambiguity
+themselves, record each assumption and keep going; none of them asks you to confirm, approve or choose. The workbench
+enforces this: while the mode is Autonomous, a question tool call from any agent (the lead, a helper, a workflow step
+or code it runs) is refused and the agent carries on, and the Claude Code hook in `.claude/hooks/ask_gate.py` does the
+same for Claude Code. You can still step in at any time: a message you send reaches the running design, and your
+instructions win. A run ends `INFEASIBLE` or `BLOCKED` only with evidence or a missing essential capability, never
+for ordinary uncertainty or a failed optimization. A person is still needed for actions only you may authorise (the
+agent leaves them undone and names them, such as publishing a case under your GitHub account), for plan mode and
+goals you start yourself, and for a question that was already waiting when you switched to Autonomous.
 
 The mode applies to sessions started after the change; a running session keeps its preset. It is the same setting as
 `os-optics-kit mode`, so another agent tool working in this workspace reads it too (`os-optics-kit mode set

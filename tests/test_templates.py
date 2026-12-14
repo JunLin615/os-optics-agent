@@ -65,3 +65,32 @@ def test_the_dsh_instructions_say_where_new_skills_go():
     assert ".os-optics/skills/<name>/SKILL.md" in agents and "$DSH_HOME/skills" in agents
     assert "`app/skills`" in agents and "never edit them" in agents
     assert ".os-optics/skills" not in claude
+
+
+def _ask_gate(tmp_path, mode, tool="AskUserQuestion"):
+    """Run the workspace's Claude Code hook as Claude Code does: the tool call as JSON on stdin."""
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, OS_OPTICS_DESIGN_MODE=mode, OS_OPTICS_USER_SETTINGS=str(tmp_path / "settings.json"))
+    return subprocess.run([sys.executable, str(REPO / "workspace" / ".claude" / "hooks" / "ask_gate.py")],
+                          input=json.dumps({"tool_name": tool, "tool_input": {"questions": []}}),
+                          capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO / "workspace")
+
+
+def test_claude_code_refuses_a_question_in_autonomous_mode(tmp_path):
+    import pytest
+
+    pytest.importorskip("os_optics_kit.design_mode")
+    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    gates = [hook for entry in settings["hooks"]["PreToolUse"] if entry["matcher"] == "AskUserQuestion"
+             for hook in entry["hooks"]]
+    assert gates and all(".claude/hooks/ask_gate.py" in hook["command"] for hook in gates)
+    for mode in ("autonomous", "自主设计"):
+        denied = _ask_gate(tmp_path, mode)
+        assert denied.returncode == 2, denied.stderr
+        assert "nobody is waiting to answer" in denied.stderr and "continue the design" in denied.stderr
+    allowed = _ask_gate(tmp_path, "user-directed")
+    assert allowed.returncode == 0 and allowed.stderr == ""
+    assert _ask_gate(tmp_path, "autonomous", tool="Bash").returncode == 0
