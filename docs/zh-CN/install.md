@@ -7,6 +7,7 @@
 OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的一切都在其中：私有的 Node.js 和 Python、内置的运行时、
 光学引擎、设计工具和 3D 查看器（Viewer）、初始光学设计（prescription）、optical-design 技能以及预先同步的光学元件目录。
 不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
+压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。
 
 | 压缩包 | 平台 | 最低要求 |
 | --- | --- | --- |
@@ -95,6 +96,7 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 | `workspace/` | 初始工作区；首次启动时会复制到 `data/workspace` |
 | `data/` | 所有会变化的内容：设置、密钥、会话、你的技能、元件目录、日志（`data/oso/logs`） |
 | `SHA256SUMS`、`versions.lock.json`、`build-info.json` | 校验和以及每个组件的确切版本 |
+| `LICENSE`、`THIRD_PARTY_NOTICES.md` | OS Optics 的许可证（MIT）及所含第三方软件的许可证 |
 
 设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
 随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。

@@ -238,7 +238,7 @@ def test_tree_digest_is_order_and_time_independent(tmp_path):
 
 def test_pins_files_parse():
     pins = oso_bundle.read_pins(REPO / "packaging" / "constraints.txt")
-    assert pins["os-optics"] == "0.16.0" and pins["os-optics-lens"] == "0.2.0"
+    assert pins["os-optics"] == "0.17.0" and pins["os-optics-lens"] == "0.3.0"
     lines = [line for line in (REPO / "packaging" / "constraints.txt").read_text().splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"

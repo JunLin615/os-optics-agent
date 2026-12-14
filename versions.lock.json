@@ -4,7 +4,7 @@
   "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`.",
   "product": {
     "name": "OS Optics",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "archive_name": "OSO-{version}-{target}",
     "targets": [
       "win-x64",
@@ -64,38 +64,24 @@
     "npm": "@deepseek-ai/dsh",
     "version": "0.2.2-rc.5",
     "manifest": "packaging/app/package.json",
-    "manifest_sha256": "9378b6236947793c7c5beea3460bf9a6b13ab80c87cab944e7ff8e39352d7135",
+    "manifest_sha256": "e84b72e5d2a317e64bd084f94cbfb2a267f8a727b9b0576364c44d2a862784a8",
     "lockfile": "packaging/app/package-lock.json",
-    "lockfile_sha256": "77163e8c58b2a395c650b57f5f10a05378972e5c140effacbce3e4da083c28ca"
+    "lockfile_sha256": "62867efc5cb8d158d714827b2a3916cc11265ebb3b3318a18f3285e136ba23ea"
   },
   "wheels": {
-    "os-optics": "0.16.0",
-    "os-optics-kit": "0.7.0",
-    "os-optics-lens": "0.2.0",
+    "os-optics": "0.17.0",
+    "os-optics-kit": "0.8.0",
+    "os-optics-lens": "0.3.0",
     "kit_extras": [
       "plot",
       "image"
     ],
     "constraints": "packaging/constraints.txt",
-    "constraints_sha256": "3e49d422d511f6cc187d8c9453febcfb5ede4172873b8308bf87b2b9ea2c7ac3",
+    "constraints_sha256": "19c2d03da9e2246de6a6510316f2894ae8a60f4438bc2228cfdfc288849ac952",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "adb660db31c20a46bd87cf723d896f6985a0ff348efa1e7fa8917ffb9a626783"
+    "hashes_sha256": "8099a6767ec4698c3bfed23b38da60ad63a0f3bed5735b6489936952d61374aa"
   },
-  "builds": {
-    "os-optics-kit": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "abde5139a825e4592c7c542b3bab4639c34843d8",
-      "note": "os-optics-kit main at abde513 (after PR #171: Autonomous mode works unattended, every agent and helper brief settles ambiguity itself and never waits for an answer; #170: the user's design mode, `os-optics-kit mode`; #169: the design team of os-optics-agent#12, `os-optics-kit team` record, briefs, independent optical and mission reviews and private skills; on top of #168 Viewer bridge pacing, #167 compact Live menu, #166 listen backlog, #165 liveness probe, #164 Live themes, #163 Viewer themes and Simplified Chinese Live page, #161 view --tree and #162 Viewer embedding). To switch to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.7.0+git.abde513",
-      "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl",
-      "sha256": "9f95d7a616bcddbf3b8da1de4aa0017072a5a1c097859772ed05e18eebfd27c7",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
-    }
-  },
-  "engine_range": "os-optics>=0.16,<0.17",
+  "engine_range": "os-optics>=0.17,<0.18",
   "catalog": {
     "release": "2026-10-28.1",
     "sha256": "7d7f5f0a6fa1db7ce32503a6a1d86c5bdcd167035782b47b73c2ac00fc1acf30",
@@ -111,7 +97,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
+    "history_sha256": null,
     "released_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
@@ -123,7 +109,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "488c158d718a676fad986f0e744e6302b0caf4ec",
+    "commit": "cb6dac426439ca5fb83a237a09455bd591b818bc",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -131,7 +117,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
     },
-    "plugin_sha256": "b348193db17df03f3a360d3e54127d36b3a04a6f36f6f37eef637902f1603883",
+    "plugin_sha256": null,
     "templates": "dsh/composition",
     "templates_sha256": "9c176220c1b20d588718057142cc6d1b0e0e760fdcb24e413fd517e5e4b32abe",
     "runtime_overlay": {

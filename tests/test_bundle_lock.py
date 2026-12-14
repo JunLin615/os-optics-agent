@@ -60,16 +60,18 @@ def test_the_four_targets_and_the_deferred_one():
 
 
 def test_engine_pins():
-    assert LOCK["wheels"]["os-optics"] == "0.16.0"
-    assert LOCK["engine_range"] == "os-optics>=0.16,<0.17"
-    kit = LOCK["builds"]["os-optics-kit"]
+    assert LOCK["wheels"]["os-optics"] == "0.17.0"
+    assert LOCK["engine_range"] == "os-optics>=0.17,<0.18"
+    kit = LOCK.get("builds", {}).get("os-optics-kit")
+    if kit is None:  # the published os-optics-kit wheel from PyPI (wheels.os-optics-kit)
+        return
     assert kit["version"].startswith(LOCK["wheels"]["os-optics-kit"] + "+git.")
     assert kit["version"].endswith(kit["commit"][:7])
     assert kit["wheel"] == f"os_optics_kit-{kit['version']}-py3-none-any.whl"
 
 
 @pytest.mark.parametrize("mutate, message", [
-    (lambda lock: lock["wheels"].__setitem__("os-optics", "0.15.0"), "pins os-optics==0.16.0"),
+    (lambda lock: lock["wheels"].__setitem__("os-optics", "0.15.0"), "pins os-optics==0.17.0"),
     (lambda lock: lock["dsh"].__setitem__("version", "0.2.3"), "resolves @deepseek-ai/dsh"),
     (lambda lock: lock["node"]["sha256"].__setitem__("win-x64", "abc"), "not a valid digest"),
     (lambda lock: lock["python"]["sha256"].__setitem__("linux-x64", None), "python.sha256.linux-x64 is not pinned"),
@@ -85,6 +87,8 @@ def test_engine_pins():
 ])
 def test_each_mismatch_is_refused(mutate, message):
     lock = copy.deepcopy(LOCK)
+    if "builds" not in lock and ("40-digit commit" in message or "local build" in message):
+        pytest.skip("os-optics-kit is the published wheel: no builds.os-optics-kit to mutate")
     mutate(lock)
     found = problems(lock, strict=True)
     assert any(message in p for p in found), found
@@ -99,7 +103,7 @@ def test_edited_repository_files_are_refused(repo):
 
 def test_requirements_must_match_the_lock(repo):
     req = repo / "workspace" / "requirements.txt"
-    req.write_text(req.read_text().replace("os-optics-kit==0.7.0", "os-optics-kit==0.6.0"), encoding="utf-8")
+    req.write_text(req.read_text().replace("os-optics-kit==0.8.0", "os-optics-kit==0.6.0"), encoding="utf-8")
     assert any("workspace/requirements.txt pins os-optics-kit==0.6.0" in p for p in problems(repo_dir=repo, strict=False))
 
 
@@ -156,8 +160,8 @@ def test_repository_file_pins_are_current():
 
 def test_release_notes_name_every_component():
     notes = oso_bundle.release_notes(LOCK, [])
-    for text in ("os-optics (engine) | 0.16.0", "os-optics-lens | 0.2.0", "2026-10-28.1", "@deepseek-ai/dsh 0.2.2-rc.5",
-                 "24.24.0", "3.12.16", LOCK["harness"]["commit"][:12], LOCK["builds"]["os-optics-kit"]["commit"][:12]):
+    for text in ("os-optics (engine) | 0.17.0", "os-optics-lens | 0.3.0", "os-optics-kit | 0.8.0", "2026-10-28.1",
+                 "@deepseek-ai/dsh 0.2.2-rc.5", "24.24.0", "3.12.16", LOCK["harness"]["commit"][:12]):
         assert text in notes
 
 
