@@ -6,7 +6,8 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 
 ## Install
 
-Download the archive for your platform, extract it to a folder you own and start `launch.cmd` (Windows),
+Download the archive for your platform from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) (each archive has a `.sha256` file;
+`SHA256SUMS` covers all four), extract it to a folder you own and start `launch.cmd` (Windows),
 `launch.sh` (Linux) or `launch.command` (macOS). Windows: keep the folder path at most 60 characters (for example
 `C:\OSO\`) unless long paths are enabled. Linux needs glibc 2.28 or newer. macOS needs 13.5 or newer; the first
 start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
@@ -50,6 +51,11 @@ changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/i
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 
 The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).
+
+## License
+
+MIT ([LICENSE](LICENSE)). The standalone distribution also contains third-party software under its own licenses,
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and shipped in every archive.
 
 ---
 

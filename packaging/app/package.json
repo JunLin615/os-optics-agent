@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "OS Optics standalone distribution: the private pinned runtime the launcher starts.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.5",
     "pnpm": "10.34.10"

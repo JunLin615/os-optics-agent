@@ -76,7 +76,7 @@ LAYOUT_COMMON = (
     "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
     "data/dsh/profiles/web/package.json", "app/skills/optical-design/SKILL.md", "data/agents/skills",
     "data/opensci/catalog", "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS",
-    "versions.lock.json", "build-info.json",
+    "versions.lock.json", "build-info.json", "LICENSE", "THIRD_PARTY_NOTICES.md",
 )
 #: The official skills ship in app/skills (DSH_BUNDLED_SKILL_DIR); data/agents/skills is the user's and ships empty
 #: (os-optics-agent#15).
@@ -1259,6 +1259,8 @@ class BundleBuilder:
         (data / "oso" / "lan-model-hosts.txt").write_text(LAN_HOSTS, encoding="utf-8")
         (data / "agents" / "skills").mkdir(parents=True, exist_ok=True)
         shutil.copy2(LOCK_FILE, self.stage / "versions.lock.json")
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            shutil.copy2(REPO / name, self.stage / name)
         self.remove_pycache()
 
     def remove_pycache(self) -> None:

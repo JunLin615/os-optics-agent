@@ -9,7 +9,7 @@ download to the first design. The full installation guide is [docs/install.md](.
 
 ## 1. Download and check
 
-Download the archive for your platform (`OSO-<version>-win-x64.zip`, `OSO-<version>-linux-x64.tar.gz`,
+Download the archive for your platform from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) (`OSO-<version>-win-x64.zip`, `OSO-<version>-linux-x64.tar.gz`,
 `OSO-<version>-darwin-arm64.tar.gz` or `OSO-<version>-darwin-x64.tar.gz`) and its `.sha256` file. Check the archive
 before extracting it: `sha256sum -c` (Linux), `shasum -a 256 -c` (macOS) or `Get-FileHash` in PowerShell (Windows).
 

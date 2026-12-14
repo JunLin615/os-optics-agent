@@ -16,7 +16,7 @@ downloaded at start, and it coexists with any other Python, Node.js or DeepSeek 
 | `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 |
 | `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 |
 
-Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
+Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
 extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell).
 
 ## Requirements on every platform
@@ -97,6 +97,7 @@ A public name is never added automatically, since the proxy may be its only rout
 | `workspace/` | the starter workspace; the first start copies it to `data/workspace` |
 | `data/` | everything that changes: settings, keys, sessions, your skills, catalog, logs (`data/oso/logs`) |
 | `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
+| `LICENSE`, `THIRD_PARTY_NOTICES.md` | the OS Optics license (MIT) and the licenses of the bundled third-party software |
 
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
 file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.

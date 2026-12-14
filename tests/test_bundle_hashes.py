@@ -20,12 +20,28 @@ import oso_bundle  # noqa: E402
 
 LOCK = oso_bundle.load_lock()
 HASHES = json.loads((REPO / LOCK["wheels"]["hashes"]).read_text(encoding="utf-8"))
-RUNTIME_PINS = oso_bundle.read_pins(REPO / LOCK["wheels"]["constraints"])
-BUILD_PINS = oso_bundle.read_pins(REPO / LOCK["builds"]["os-optics-kit"]["build_constraints"])
+#: os-optics-kit built from git (builds.os-optics-kit): the lock's own entry, else a sample one for the tests below that
+#: exercise that path. A release pins the published wheel instead (wheels.os-optics-kit, hashed like any other wheel).
+KIT_BUILT = "os-optics-kit" in LOCK.get("builds", {})
+GIT_KIT = LOCK["builds"]["os-optics-kit"] if KIT_BUILT else {
+    "source": "git", "repo": "https://github.com/JunLin615/os-optics-kit.git",
+    "commit": "abde5139a825e4592c7c542b3bab4639c34843d8", "version": "0.7.0+git.abde513",
+    "version_file": "tools/os_optics_kit/_version.py", "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl",
+    "sha256": "9f95d7a616bcddbf3b8da1de4aa0017072a5a1c097859772ed05e18eebfd27c7",
+    "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None}
+RUNTIME_PINS = oso_bundle.read_pins(REPO / LOCK["wheels"]["constraints"]) | \
+    ({} if KIT_BUILT else {"os-optics-kit": LOCK["wheels"]["os-optics-kit"]})
+BUILD_PINS = oso_bundle.read_pins(REPO / GIT_KIT["build_constraints"]) if KIT_BUILT else {}
+
+
+def git_kit_lock():
+    lock = copy.deepcopy(LOCK)
+    lock.setdefault("builds", {})["os-optics-kit"] = copy.deepcopy(GIT_KIT)
+    return lock
 
 
 def hash_problems(doc, **kwargs):
-    options = {"kit_built": True, "targets": list(oso_bundle.TARGETS), "all_targets": True} | kwargs
+    options = {"kit_built": KIT_BUILT, "targets": list(oso_bundle.TARGETS), "all_targets": True} | kwargs
     return oso_bundle.wheel_hash_problems(doc, RUNTIME_PINS, BUILD_PINS, **options)
 
 
@@ -36,8 +52,9 @@ def test_every_target_pins_every_wheel_by_sha256():
     for target in oso_bundle.TARGETS:
         runtime = HASHES["runtime"][target]
         assert {"os-optics", "os-optics-lens", "numpy", "scipy", "cadquery-ocp-novtk"} <= set(runtime)
-        assert "os-optics-kit" not in runtime  # built from git, pinned by builds.os-optics-kit.sha256
-        assert set(HASHES["build"][target]) == set(BUILD_PINS)
+        # built from git: pinned by builds.os-optics-kit.sha256; published: hashed here like every wheel
+        assert ("os-optics-kit" in runtime) is not KIT_BUILT
+        assert set(HASHES["build"].get(target) or {}) == set(BUILD_PINS)
     assert LOCK["wheels"]["hashes_sha256"] == oso_bundle.sha256_file(REPO / LOCK["wheels"]["hashes"])
 
 
@@ -61,7 +78,6 @@ def test_the_pinned_wheels_fit_each_targets_oldest_supported_os():
     (lambda d: d["runtime"]["darwin-x64"]["numpy"].__setitem__("file", "scipy-1.18.1-py3-none-any.whl"), "names the file"),
     (lambda d: d["runtime"]["linux-x64"].pop("os-optics"), "os-optics is missing"),
     (lambda d: d["runtime"].pop("darwin-arm64"), "runtime.darwin-arm64: no wheel hashes"),
-    (lambda d: d["build"]["win-x64"].pop("hatchling"), "exactly the build constraints"),
     (lambda d: d["runtime"]["linux-x64"].__setitem__("requests", {"version": "2", "file": "x.whl", "sha256": "0" * 64}),
      "requests is not pinned"),
     (lambda d: d.__setitem__("index", "https://mirror.example/simple"), "index must be"),
@@ -136,7 +152,7 @@ def mini_repo(tmp_path, constraints: str, build: str = "hatchling==1.0\n") -> tu
     (tmp_path / "packaging").mkdir()
     (tmp_path / "packaging" / "constraints.txt").write_text(constraints, encoding="utf-8")
     (tmp_path / "packaging" / "build-constraints.txt").write_text(build, encoding="utf-8")
-    lock = copy.deepcopy(LOCK)
+    lock = git_kit_lock()
     lock["builds"]["os-optics-kit"]["sha256"] = None
     return lock, tmp_path
 
@@ -182,9 +198,9 @@ def test_a_constraint_outside_a_requirement_stops_lock_refresh(tmp_path):
 
 def test_lock_refresh_needs_the_kit_wheel_it_pins(tmp_path):
     with pytest.raises(oso_bundle.BuildError, match="--kit-wheel"):
-        oso_bundle.compute_wheel_hashes(LOCK, REPO, kit_wheel=None, release=lambda *a: pytest.fail("no PyPI"))
+        oso_bundle.compute_wheel_hashes(git_kit_lock(), REPO, kit_wheel=None, release=lambda *a: pytest.fail("no PyPI"))
     with pytest.raises(oso_bundle.BuildError, match="not the pinned os-optics-kit wheel"):
-        oso_bundle.compute_wheel_hashes(LOCK, REPO, kit_wheel=kit_wheel(tmp_path, []),
+        oso_bundle.compute_wheel_hashes(git_kit_lock(), REPO, kit_wheel=kit_wheel(tmp_path, []),
                                         release=lambda *a: pytest.fail("no PyPI"))
 
 
@@ -300,3 +316,10 @@ def test_junctions_are_detected_by_their_reparse_attribute(monkeypatch, tmp_path
     monkeypatch.setattr(oso_bundle.os, "lstat", lambda p: Stat(real_lstat(p)) if Path(p) == folder else real_lstat(p))
     assert oso_bundle.is_link(folder)
     assert not oso_bundle.is_link(tmp_path)
+
+
+@pytest.mark.skipif(not KIT_BUILT, reason="the lock pins the published os-optics-kit wheel: no build constraints")
+def test_build_hashes_cover_exactly_the_build_constraints():
+    doc = copy.deepcopy(HASHES)
+    doc["build"]["win-x64"].pop("hatchling")
+    assert any("exactly the build constraints" in p for p in hash_problems(doc))
