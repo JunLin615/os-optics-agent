@@ -154,6 +154,19 @@ def test_the_kits_user_skills_are_the_runtimes_user_skill_folder():
         assert oso_launcher.KIT_USER_SKILLS in oso_launcher.USER_SKILL_DIRS
 
 
+def test_the_design_mode_is_the_data_folders_kit_settings():
+    """os-optics-agent#12: the workbench header and ``os-optics-kit mode`` share one settings file in the data folder,
+    which upgrades and --import-data keep; a caller's own file or a forced mode never reaches a child."""
+    for os_name in ("linux", "darwin", "win32"):
+        env = env_for({"OS_OPTICS_USER_SETTINGS": "/elsewhere.json", "os_optics_design_mode": "user-directed",
+                       "OS_OPTICS_DESIGN_MODE": "autonomous", "PATH": "/usr/bin"}, os_name=os_name)
+        assert env["OS_OPTICS_USER_SETTINGS"] == str(DATA / "oso" / "settings.json"), os_name
+        assert [k for k in env if k.upper() == "OS_OPTICS_USER_SETTINGS"] == ["OS_OPTICS_USER_SETTINGS"], os_name
+        assert not [k for k in env if k.upper() == "OS_OPTICS_DESIGN_MODE"], os_name
+    assert oso_launcher.KIT_USER_SETTINGS in oso_launcher.IMPORT_ROOTS
+    assert not oso_launcher.is_managed(oso_launcher.KIT_USER_SETTINGS)
+
+
 def test_windows_home_and_appdata_point_into_data():
     """Node's os.homedir() reads USERPROFILE on Windows; npm and pnpm keep global state under (LOCAL)APPDATA."""
     env = env_for({"UserProfile": r"C:\Users\u", "AppData": r"C:\Users\u\AppData\Roaming",

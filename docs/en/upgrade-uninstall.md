@@ -17,7 +17,7 @@ The data folder holds two kinds of files.
 - **Yours.** Everything you create or change: API keys (`dsh/.credentials.yaml`), `dsh/.env`, the Models settings
   (`dsh/profiles/web/cordis.patch.yml`), sessions (`dsh/sessions/`, `dsh/storages/`, `dsh/attachments/`), your global
   instructions (`dsh/AGENTS.md`, `agents/AGENTS.md`), your skills (`dsh/skills/`, `agents/skills/`), other files under
-  `dsh/` and `agents/`, `oso/lan-model-hosts.txt`, the workspace (`workspace/`, with its design tree in
+  `dsh/` and `agents/`, `oso/lan-model-hosts.txt`, your design mode (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
   `workspace/.os-optics/`) and the logs. OS Optics never overwrites them.
 - **The product's.** The workbench runtime of the `web` profile: `dsh/profiles/web/package.json`, its lockfile
   `pnpm-lock.yaml` and `dsh/profiles/web/node_modules/`. They belong to one version and the next version replaces them.
@@ -126,6 +126,7 @@ start:
 | `dsh/AGENTS.md`, `agents/AGENTS.md` | your global instructions, if you wrote any |
 | `dsh/skills/`, `agents/skills/` | your own skills (leave out `agents/skills/optical-design` unless you changed it) |
 | `oso/lan-model-hosts.txt` | LAN model hosts that bypass the proxy |
+| `oso/settings.json` | your design mode (Autonomous or User-Directed), if you changed it |
 | `workspace/` | your designs, runs, deliverables and design tree |
 
 Keep the new version's `dsh/profiles/web/package.json`, `pnpm-lock.yaml` and `node_modules`: they belong to the new

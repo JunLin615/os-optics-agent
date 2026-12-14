@@ -43,8 +43,8 @@ verified design or a terminal outcome.
   `PARTIAL` are not passes. After any edit, rerun before you quote a value (`os-optics results freshness`).
 - Commit a node after every accepted result and cite its id: `python scripts/evaluate.py P.json --branch NAME -m MSG`
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
-- A long or hard brief: work as a team (`os-optics-kit skills show design-team`; helpers get `team brief ROLE`), have
-  the route and your criteria reviewed independently, and keep trying new starts while a target is unmet.
+- Run `os-optics-kit mode` first. `autonomous`: organise as you judge; a long or hard brief works as a team
+  (`os-optics-kit skills show design-team`; helpers get `team brief ROLE`), reviewed independently. `user-directed`: no team unless the user asks. Keep trying new starts while a target is unmet.
 - `python scripts/post.py RUN [--mtf PLANE]` writes summary, monitor table, layout pictures and MTF as evidence;
   attach them with `--artifact ROLE=FILE`.
 

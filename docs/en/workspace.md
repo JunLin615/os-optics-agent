@@ -69,6 +69,20 @@ Do not edit the official skills in `app/skills/`: a new version replaces them. T
 Your skills in the data folder are OS Optics' own: a separate DeepSeek Harness installation keeps its skills in
 `~/.dsh/skills` and `~/.agents/skills`, which OS Optics never reads or changes.
 
+## Design mode
+
+The **Design mode** setting in the workbench header decides how far the agent organises a design on its own. Your
+choice is saved (in `data/oso/settings.json`) and kept across restarts and upgrades.
+
+| Mode | What the agent does |
+| --- | --- |
+| **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset. The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, starts the design team below, with independent reviews. |
+| **User-Directed** | The agent does not adopt the design team on its own; it follows you. Every tool, skill and preset, the team presets included, stays available for you to choose. |
+
+The mode applies to sessions started after the change; a running session keeps its preset. It is the same setting as
+`os-optics-kit mode`, so another agent tool working in this workspace reads it too (`os-optics-kit mode set
+user-directed` changes it from a terminal, and the header follows within a second or so).
+
 ## Long designs: the design team
 
 For a long or hard brief, the workbench can work as a small design team: a resident lead keeps your goal and the
@@ -77,7 +91,8 @@ the record. The team's record lives in `.os-optics/team/`: your request word for
 assumptions kept apart from your requirements, facts kept apart from opinions, the routes tried and stopped, and
 the independent reviews. A stopped route records a decision to stop investing, not proof that it cannot work.
 
-- Choose the **OS Optics lead** preset in the workbench's preset menu for such a brief. Its helpers start as
+- In the Autonomous design mode (above), new sessions start on the **OS Optics lead** preset; in User-Directed mode,
+  choose it in the workbench's preset menu when you want a team. Its helpers start as
   `os-optics-staff` (read and run commands, with no file-editing tools and no helpers of their own),
   `os-optics-commander` or `os-optics-secretary`, up to three levels deep; a helper started without a preset gets
   the lead's. Presets guide the team; they are not a security boundary. Other presets work as before.
