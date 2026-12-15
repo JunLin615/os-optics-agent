@@ -1060,3 +1060,19 @@ def test_a_file_that_appears_during_the_import_is_kept(new_bundle, old_bundle, m
     report = run_import(new_bundle, old_bundle)
     assert (data / "dsh" / ".credentials.yaml").read_text(encoding="utf-8") == "entered meanwhile"
     assert any(item["path"] == "dsh/.credentials.yaml" for item in report["not_moved"])
+
+
+def test_the_starter_workspace_gets_its_empty_folders(tmp_path):
+    """The bundle ships no placeholder files (a desktop packager drops .gitkeep), so the launcher creates the starter
+    workspace's empty folders when it copies the starter workspace. STARTER_FOLDERS are exactly the repository
+    workspace's folders that hold nothing but such placeholders."""
+    repo_workspace = Path(__file__).resolve().parents[1] / "workspace"
+    placeholders_only = sorted(p.parent.relative_to(repo_workspace).as_posix() for p in repo_workspace.rglob(".gitkeep")
+                               if all(c.name == ".gitkeep" for c in p.parent.iterdir()))
+    assert sorted(oso_launcher.STARTER_FOLDERS) == placeholders_only
+    root = make_bundle(tmp_path / "OS Optics", "0.1.0", plugin="new")
+    for folder in oso_launcher.STARTER_FOLDERS:
+        assert not (root / "workspace" / folder).exists()
+    workspace = oso_launcher.Bundle(root).default_workspace()
+    for folder in oso_launcher.STARTER_FOLDERS:
+        assert (workspace / folder).is_dir() and not any((workspace / folder).iterdir())

@@ -190,6 +190,10 @@ DESKTOP_PARENT_ORIGIN = "dsh-app://app"
 DESKTOP_DATA_NAMES = {"win32": "OS Optics", "darwin": "OS Optics", "linux": "os-optics"}
 #: Files that hold secrets: owner-only (0600) after every import.
 SECRET_FILES = ("dsh/.credentials.yaml",)
+#: The starter workspace's own empty folders (the agent's deliverable and results; workspace/scripts and the
+#: instructions write there). The bundle ships no placeholder files in them, so the launcher creates them when it
+#: copies the starter workspace.
+STARTER_FOLDERS = ("deliverable", "results")
 #: Running headless profiles record themselves here (oso/run/headless-<pid>.json), so that a refresh or an import
 #: waits for them as for a workbench start (oso/run/launcher.json). The run touches its record every
 #: HEADLESS_HEARTBEAT_S; a record not touched for HEADLESS_STALE_S is left over from a run that ended (its process ID
@@ -1777,6 +1781,8 @@ class Bundle:
         workspace = self.data / "workspace"
         if not workspace.exists() and (self.root / "workspace").is_dir():
             shutil.copytree(self.root / "workspace", workspace)
+            for folder in STARTER_FOLDERS:  # empty in the bundle, so not shipped (a desktop packager drops them)
+                (workspace / folder).mkdir(exist_ok=True)
         workspace.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             self.remember_workspace_location()
@@ -3045,6 +3051,66 @@ def _unique(items) -> list:
     return [item for item in items if not (item in seen or seen.add(item))]
 
 
+_CREDENTIAL_TOP = re.compile(r"^(version|refs|records):(.*)$")
+_CREDENTIAL_REF = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*): ([^|>\s].*)$")
+
+
+def _credential_sections(text: str) -> dict | None:
+    """The top-level sections of a runtime credentials file (dsh/.credentials.yaml) as line lists, or None when it is
+    not the plain layout the runtime writes (version 1, then refs/records blocks indented by two spaces)."""
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        top = _CREDENTIAL_TOP.match(line)
+        if top:
+            current = top.group(1)
+            if current in sections or (current == "version" and top.group(2).strip() != "1") \
+                    or (current != "version" and top.group(2).strip() not in ("", "{}")):
+                return None
+            sections[current] = []
+        elif current in ("refs", "records") and line.startswith("  "):
+            sections[current].append(line)
+        else:
+            return None
+    return sections if sections.get("version") == [] else None
+
+
+def merge_credentials(target: str, incoming: str) -> tuple[str, list[str], list[str]] | None:
+    """This folder's credentials file with the older folder's API-key references (``refs``) added: (text, names
+    added, names whose value differs, which keep this folder's value). The ``records`` are this installation's own
+    (browser-session grants and the like) and stay as they are. When nothing is added the text is ``target``
+    unchanged. None when either file is not the plain layout: the caller then treats the file as a whole (a conflict
+    kept in c/)."""
+    mine, theirs = _credential_sections(target), _credential_sections(incoming)
+    if mine is None or theirs is None:
+        return None
+    refs: dict[str, str] = {}
+    for side in (mine, theirs):
+        for line in side.get("refs", []):
+            if not _CREDENTIAL_REF.match(line):
+                return None  # a quoted multi-line value or other layout this text merge does not read
+    for line in mine.get("refs", []):
+        name, value = _CREDENTIAL_REF.match(line).groups()
+        refs[name] = value
+    added, differing = [], []
+    for line in theirs.get("refs", []):
+        name, value = _CREDENTIAL_REF.match(line).groups()
+        if name not in refs:
+            refs[name] = value
+            added.append(name)
+        elif refs[name] != value:
+            differing.append(name)
+    if not added:
+        return target, added, differing  # nothing to add: the caller keeps this folder's file as it is
+    lines = ["version: 1"]
+    if mine.get("records"):
+        lines += ["records:"] + mine["records"]
+    lines += ["refs:"] + [f"  {name}: {value}" for name, value in refs.items()]
+    return "\n".join(lines) + "\n", added, differing
+
+
 def merge_workspace_lists(target: dict | None, incoming: dict | None,
                           moves: list[tuple[str, str]]) -> tuple[dict, dict]:
     """The runtime's workspace list after an import: the records of ``target`` (this data folder's list, None when it
@@ -3372,6 +3438,23 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     report["workspace_list"]["status"] = "merged" if target_doc is not None else "copied"
                 else:
                     report["identical"] += 1
+        for rel in SECRET_FILES:  # API-key references merge by name: a start always writes this folder's own records
+            target_file, incoming_file = data / rel, source / rel
+            if rel in files and target_file.is_file() and not is_link(target_file) \
+                    and not same_content(incoming_file, target_file):
+                merged = merge_credentials(target_file.read_text(encoding="utf-8", errors="replace"),
+                                           incoming_file.read_text(encoding="utf-8", errors="replace"))
+                if merged is not None:
+                    files.remove(rel)
+                    if merged[1]:
+                        written[rel] = merged[0].encode("utf-8")
+                        plan.append(("write", rel))
+                    else:  # every older reference is already here (a repeated import): nothing to write
+                        report["identical"] += 1
+                    report["credentials"] = {"path": rel, "added_refs": merged[1], "kept_refs": merged[2]}
+                    if merged[2]:  # names only, never values: the older copy is kept whole in c/
+                        copy_any(incoming_file, conflicts / rel)
+                        report["conflicts"].append(rel)
         if desktop and DESKTOP_PROFILE_PATCH not in files and (source / WEB_PROFILE_PATCH).is_file():
             target_file = data / DESKTOP_PROFILE_PATCH
             mapped = map_web_to_desktop(
@@ -3432,7 +3515,10 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         for action, rel in plan:
             if action == "write":
                 (staging / rel).parent.mkdir(parents=True, exist_ok=True)
-                (staging / rel).write_bytes(written[rel])
+                fd = os.open(staging / rel, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                             0o600 if rel in SECRET_FILES else 0o666)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(written[rel])
                 continue
             copy_any(source / rel, staging / rel)
             if not same_content(source / rel, staging / rel):

@@ -102,6 +102,12 @@ PRUNED_APP_PATHS = (
     "node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/models/issues_manager/descriptions",
 )
 TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
+#: File names a packager drops whatever its filter says. Measured limit, observed on builder-util 26.16.0 (the
+#: electron-builder copy the os-optics-harness desktop build uses for the payload; out/fs.js walk): a bundle file of
+#: one of these names is missing from the installed desktop app, which then fails its own SHA256SUMS check
+#: (`launch --check`: DAMAGED). The starter workspace ships without them (its empty folders are created by the
+#: launcher) and check_paths refuses any that remain. Revisit when the desktop packager changes.
+PACKAGER_DROPPED_NAMES = (".gitkeep", ".DS_Store")
 PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/{python}\" \"$0\" \"$@\"\n' '''\n"
 
 
@@ -1720,7 +1726,7 @@ class BundleBuilder:
 
     def workspace_and_data(self) -> None:
         shutil.copytree(REPO / "workspace", self.stage / "workspace",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "runs"))
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "runs", *PACKAGER_DROPPED_NAMES))
         data = self.stage / "data"
         (data / "dsh").mkdir(parents=True, exist_ok=True)
         (data / "dsh" / ".env").write_text(DOTENV, encoding="utf-8")
@@ -1758,6 +1764,11 @@ class BundleBuilder:
         rels = [p.relative_to(self.stage).as_posix() for p in self.stage.rglob("*")]
         deepest = max(rels, key=len, default="")
         self.computed["max_relative_path"] = len(deepest)
+        dropped = sorted(r for r in rels if r.rsplit("/", 1)[-1] in PACKAGER_DROPPED_NAMES)
+        if dropped:
+            raise BuildError(f"{len(dropped)} bundle files have a name the desktop packager drops "
+                             f"({', '.join(PACKAGER_DROPPED_NAMES)}), so the desktop app would fail its own "
+                             f"SHA256SUMS check: {'; '.join(dropped[:5])}")
         over = sorted((r for r in rels if len(r) > WINDOWS_MAX_RELATIVE), key=len, reverse=True)
         if self.windows and over:
             raise BuildError(f"{len(over)} paths inside the bundle are longer than {WINDOWS_MAX_RELATIVE} characters, "

@@ -339,3 +339,28 @@ def test_pruned_app_folders_leave_the_bundle_and_the_measured_depth(tmp_path):
     builder.check_paths()
     assert builder.computed["max_relative_path"] == max(len(p.relative_to(stage).as_posix()) for p in stage.rglob("*"))
     assert builder.computed["max_relative_path"] < deepest_before
+
+
+def test_names_the_desktop_packager_drops_are_refused_and_the_starter_workspace_ships_none(tmp_path):
+    """A file named like PACKAGER_DROPPED_NAMES is missing from the installed desktop app (its packager skips it), so
+    the app would fail its own SHA256SUMS check: check_paths refuses such a file anywhere in the bundle, and the starter
+    workspace the build copies holds none (its folders that only held one are created by the launcher instead)."""
+    stage = tmp_path / "OSO"
+    (stage / "app" / "node_modules" / "pkg").mkdir(parents=True)
+    (stage / "app" / "node_modules" / "pkg" / "index.js").write_text("x", encoding="utf-8")
+    builder = oso_bundle.BundleBuilder.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.windows, builder.computed = stage, False, {}
+    builder.check_paths()  # nothing dropped: passes
+    for name in oso_bundle.PACKAGER_DROPPED_NAMES:
+        (stage / "workspace" / "results").mkdir(parents=True, exist_ok=True)
+        placeholder = stage / "workspace" / "results" / name
+        placeholder.write_text("", encoding="utf-8")
+        with pytest.raises(oso_bundle.BuildError, match="the desktop packager drops"):
+            builder.check_paths()
+        placeholder.unlink()
+
+    builder.stage = tmp_path / "staged"
+    builder.workspace_and_data()
+    assert (builder.stage / "workspace" / "scripts").is_dir()
+    assert not [p for p in builder.stage.rglob("*") if p.name in oso_bundle.PACKAGER_DROPPED_NAMES]
+    builder.check_paths()
