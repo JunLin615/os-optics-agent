@@ -596,6 +596,47 @@ def test_import_after_the_first_start_takes_the_design_tree_whole(new_bundle, ol
     assert not (Path(report["conflicts_folder"]) / "workspace" / ".os-optics").exists()
 
 
+def test_an_import_keeps_this_folders_live_channel_beside_the_imported_tree(new_bundle, old_bundle, tmp_path,
+                                                                          monkeypatch):
+    """A store holding only VERSION and an agent-run Live channel is fresh, so the import takes the older design tree
+    whole; the Live channel is this workspace's Live history (part of neither tree) and stays in the workspace."""
+    bundle = first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    write_tree(store, {"live/designs/demo/case.json": "{\"case\": \"demo\"}", "live/designs/demo/attempts/1.json": "{}",
+                       "run/viewer.json": "{}"})
+    live = listing(store / "live")
+    report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(old_bundle))
+    assert report["tree"] == "imported" and "workspace/.os-optics/nodes/n1.json" in report["copied"]
+    assert listing(store / "live") == live and report["tree_runtime_kept"] == ["live"]
+    aside = Path(report["replaced_folder"]) / "workspace" / ".os-optics"
+    assert not (aside / "live").exists() and (aside / "run" / "viewer.json").is_file()  # run/ is rewritten at start
+    assert sorted(rel for rel in listing(store) if not rel.startswith("live/")) == ["VERSION", "nodes/n1.json"]
+
+
+def test_a_live_channel_that_cannot_be_put_back_is_named_with_where_it_is(new_bundle, old_bundle, tmp_path,
+                                                                          monkeypatch, capsys):
+    first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    write_tree(store, {"live/designs/demo/case.json": "{}"})
+    rename = os.rename
+
+    def refuse_live(src, dst, *args, **kwargs):
+        if Path(src).name == "live":
+            raise PermissionError("in use")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(oso_launcher.os, "rename", refuse_live)
+    monkeypatch.setenv("OSO_ROOT", str(new_bundle))
+    monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    assert oso_launcher.main(["--import-data", str(old_bundle)]) == 0
+    out = capsys.readouterr().out
+    doc = json.loads(read(sorted((new_bundle / "data" / "oso" / "i").glob("*/report.json"))[-1]))
+    assert doc["tree"] == "imported" and doc["tree_runtime_kept"] == []
+    aside = Path(doc["tree_runtime_aside"][0]["path"])
+    assert set(listing(aside)) == {"designs/demo/case.json"} and not (store / "live").exists()
+    assert "Live history could not be put back" in out and str(aside) in out
+
+
 def test_a_used_design_tree_keeps_and_the_incoming_tree_goes_whole_to_conflicts(new_bundle, old_bundle, tmp_path,
                                                                                monkeypatch, capsys):
     first_start(new_bundle, tmp_path, monkeypatch)

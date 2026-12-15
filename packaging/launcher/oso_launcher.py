@@ -153,6 +153,9 @@ IMPORT_EXCLUDED = re.compile(r"^dsh/profiles/web/(package\.json|pnpm-lock\.yaml)
 #: so a store that holds only VERSION and a Live channel is still fresh and an import does not set the older tree aside).
 TREE_STORE_REL = "workspace/.os-optics"
 TREE_STORE_RUNTIME = ("run", "live")
+#: Runtime folders of this data folder's store that stay in its workspace when an import replaces a fresh store with the
+#: older design tree: the Live channel is this workspace's Live history (agent-run runs), part of neither tree.
+TREE_STORE_KEPT_ON_IMPORT = ("live",)
 #: SQLite's sidecar files: never copied on their own. A database whose write-ahead log or rollback journal holds data
 #: was not closed cleanly, and is not imported without them.
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
@@ -192,6 +195,13 @@ DESKTOP_PARENT_ORIGIN = "dsh-app://app"
 DESKTOP_DATA_NAMES = {"win32": "OS Optics", "darwin": "OS Optics", "linux": "os-optics"}
 #: Files that hold secrets: owner-only (0600) after every import.
 SECRET_FILES = ("dsh/.credentials.yaml",)
+#: Scopes of the credential records (``records:`` in dsh/.credentials.yaml, keyed ``<scope>/<id>``) that belong to the
+#: installation rather than to the user: the signing keys of its browser sign-in and its device-login journals, which
+#: every start writes (observed on dsh 0.3.0-rc.2: authentication-token browser-auth.ts and login-store.ts,
+#: remote-connection remote-auth.ts and remote-credentials.ts). An import keeps this folder's and never takes the
+#: older folder's: with them the new folder would accept the browser sessions the older one signed. Every other
+#: record (a provider sign-in or API key saved in Models, an MCP sign-in) is the user's and is imported.
+INSTALLATION_RECORD_SCOPES = ("client-connection", "client-remote-connection", "host-authentication-token")
 #: The starter workspace's own empty folders (the agent's deliverable and results; workspace/scripts and the
 #: instructions write there). The bundle ships no placeholder files in them, so the launcher creates them when it
 #: copies the starter workspace.
@@ -405,6 +415,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                        "(workspace/.os-optics) was not used or merged; it is kept whole in {folder}.",
         "import.tree_unclean": "The design tree of the older OS Optics was not imported: its database was not closed "
                                "cleanly ({paths}). Start the older OS Optics once, stop it, then import again.",
+        "import.tree_runtime_aside": "This workspace's Live history could not be put back beside the imported design "
+                                     "tree; it is kept whole in {path}. Move that folder into {workspace} by hand.",
         "import.unclean": "{count} database files were not imported because they were not closed cleanly: {paths}. "
                           "Start the older OS Optics once, stop it, then import again.",
         "import.web_plugins": "The plugins {names} that were added to the older workbench's web profile were not "
@@ -549,6 +561,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                        "{folder}。",
         "import.tree_unclean": "旧版 OS Optics 的设计树未导入：其数据库未正常关闭（{paths}）。请启动一次旧版 OS Optics 并将其停止，"
                                "然后重新导入。",
+        "import.tree_runtime_aside": "本工作区的 Live 历史未能放回到导入的设计树旁；它被完整保存在 {path}。请手动把该文件夹移到 "
+                                     "{workspace} 中。",
         "import.unclean": "{count} 个数据库文件因未正常关闭而未导入：{paths}。请启动一次旧版 OS Optics 并将其停止，然后重新导入。",
         "import.web_plugins": "你添加到旧版工作台 web 配置的插件 {names} 未导入（该配置的运行时文件属于各个版本）；请重新添加。",
         "import.old_defaults": "旧版 OS Optics 未修改过的默认文件未导入，保留本版本的默认文件：{paths}",
@@ -3055,62 +3069,114 @@ def _unique(items) -> list:
 
 _CREDENTIAL_TOP = re.compile(r"^(version|refs|records):(.*)$")
 _CREDENTIAL_REF = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*): ([^|>\s].*)$")
+#: A record's first line: its key (the runtime's ``<scope>/<id>`` grammar, never quoted), then its value below it or,
+#: in flow style, on the same line.
+_CREDENTIAL_RECORD = re.compile(r"^  ([a-z][a-z0-9-]*)/([a-z][a-z0-9-]*):(?: (.*))?$")
+#: A block scalar header (``key: |``, ``- >-``): its lines may hold blank or ``#`` lines that are content.
+_BLOCK_SCALAR = re.compile(r"(?:^|:\s|^-\s)\s*[|>][1-9+-]{0,2}\s*(?:#.*)?$")
 
 
 def _credential_sections(text: str) -> dict | None:
     """The top-level sections of a runtime credentials file (dsh/.credentials.yaml) as line lists, or None when it is
-    not the plain layout the runtime writes (version 1, then refs/records blocks indented by two spaces)."""
+    not the plain layout the runtime writes (version 1, then refs/records blocks indented by two spaces). Blank and
+    comment lines are left out; where one could be part of a record's value (a comment-like line indented into a
+    record, or a blank line followed by more of a record) the layout is not read (None)."""
     sections: dict[str, list[str]] = {}
     current = None
+    gap = False
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
+            if current == "records" and sections["records"]:
+                if line.strip() and line[:3].isspace():
+                    return None
+                gap = True
             continue
         top = _CREDENTIAL_TOP.match(line)
         if top:
-            current = top.group(1)
+            current, gap = top.group(1), False
             if current in sections or (current == "version" and top.group(2).strip() != "1") \
                     or (current != "version" and top.group(2).strip() not in ("", "{}")):
                 return None
             sections[current] = []
         elif current in ("refs", "records") and line.startswith("  "):
+            if gap and current == "records" and line.startswith("   "):
+                return None
+            gap = False
             sections[current].append(line)
         else:
             return None
     return sections if sections.get("version") == [] else None
 
 
-def merge_credentials(target: str, incoming: str) -> tuple[str, list[str], list[str]] | None:
-    """This folder's credentials file with the older folder's API-key references (``refs``) added: (text, names
-    added, names whose value differs, which keep this folder's value). The ``records`` are this installation's own
-    (browser-session grants and the like) and stay as they are. When nothing is added the text is ``target``
-    unchanged. None when either file is not the plain layout: the caller then treats the file as a whole (a conflict
-    kept in c/)."""
+def _credential_records(lines: list[str]) -> dict[str, list[str]] | None:
+    """The ``records`` section as {key: its lines}, in order, or None when a line is not a record's first line or an
+    indented line of one, a key repeats, or a value is a block scalar (its text is not merged line by line)."""
+    records: dict[str, list[str]] = {}
+    current = None
+    for line in lines:
+        head = _CREDENTIAL_RECORD.match(line)
+        if head:
+            current = f"{head.group(1)}/{head.group(2)}"
+            if current in records:
+                return None
+            records[current] = []
+        elif current is None or not line.startswith("    "):
+            return None
+        if _BLOCK_SCALAR.search(line.strip()):
+            return None
+        records[current].append(line)
+    return records
+
+
+def merge_credentials(target: str, incoming: str) -> dict | None:
+    """This folder's credentials file with what the older folder's adds, merged by name: its API-key references
+    (``refs``) and its credential records (``records``: provider sign-ins and API keys saved in Models, MCP sign-ins)
+    that this folder lacks. Records of INSTALLATION_RECORD_SCOPES stay this folder's own. A name both have with
+    another value keeps this folder's value. Returns {"text", "added_refs", "kept_refs", "added_records",
+    "kept_records", "installation_records"} (names only: added, kept with this folder's value, and the older folder's
+    installation records not imported); ``text`` is ``target`` unchanged when nothing is added. None when either
+    file is not the plain layout: the caller then treats the file as a whole (a conflict kept in c/)."""
     mine, theirs = _credential_sections(target), _credential_sections(incoming)
     if mine is None or theirs is None:
         return None
-    refs: dict[str, str] = {}
     for side in (mine, theirs):
         for line in side.get("refs", []):
             if not _CREDENTIAL_REF.match(line):
                 return None  # a quoted multi-line value or other layout this text merge does not read
+    my_records, their_records = _credential_records(mine.get("records", [])), \
+        _credential_records(theirs.get("records", []))
+    if my_records is None or their_records is None:
+        return None
+    refs: dict[str, str] = {}
     for line in mine.get("refs", []):
         name, value = _CREDENTIAL_REF.match(line).groups()
         refs[name] = value
-    added, differing = [], []
+    result: dict = {"added_refs": [], "kept_refs": [], "added_records": [], "kept_records": [],
+                    "installation_records": []}
     for line in theirs.get("refs", []):
         name, value = _CREDENTIAL_REF.match(line).groups()
         if name not in refs:
             refs[name] = value
-            added.append(name)
+            result["added_refs"].append(name)
         elif refs[name] != value:
-            differing.append(name)
-    if not added:
-        return target, added, differing  # nothing to add: the caller keeps this folder's file as it is
-    lines = ["version: 1"]
-    if mine.get("records"):
-        lines += ["records:"] + mine["records"]
-    lines += ["refs:"] + [f"  {name}: {value}" for name, value in refs.items()]
-    return "\n".join(lines) + "\n", added, differing
+            result["kept_refs"].append(name)
+    records = dict(my_records)
+    for key, lines in their_records.items():
+        if key.split("/", 1)[0] in INSTALLATION_RECORD_SCOPES:
+            result["installation_records"].append(key)
+        elif key not in records:
+            records[key] = lines
+            result["added_records"].append(key)
+        elif records[key] != lines:
+            result["kept_records"].append(key)
+    if not (result["added_refs"] or result["added_records"]):
+        return {"text": target, **result}  # nothing to add: the caller keeps this folder's file as it is
+    text = ["version: 1"]
+    if records:
+        text += ["records:"] + [line for lines in records.values() for line in lines]
+    if refs:
+        text += ["refs:"] + [f"  {name}: {value}" for name, value in refs.items()]
+    return {"text": "\n".join(text) + "\n", **result}
 
 
 def merge_workspace_lists(target: dict | None, incoming: dict | None,
@@ -3322,8 +3388,9 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     ``oso/lan-model-hosts.txt`` when the older copy lists hosts) is replaced, the default kept in r/; any other that
     differs stays as it is and the incoming copy goes to c/<path> (and counts as present when an earlier import
     already kept the same copy). The workspace's OS Optics folder (TREE_STORE_REL, the design tree) is one unit: it is
-    imported whole when this workspace has none or a fresh one (tree_store_state; the fresh one goes to r/), else kept
-    whole in c/. Product-managed paths, caches, SQLite sidecars and unchanged legacy official skills are never
+    imported whole when this workspace has none or a fresh one (tree_store_state; the fresh one goes to r/ without its
+    Live channel, TREE_STORE_KEPT_ON_IMPORT, which stays beside the imported tree), else kept whole in c/. The
+    credentials file merges by name (merge_credentials). Product-managed paths, caches, SQLite sidecars and unchanged legacy official skills are never
     imported, links are never followed and the source is only read. Everything is first copied into oso/i/<n>/s
     (staging), then renamed into place; oso/i/<n>/report.json says how far it got, so a failed import can simply be
     run again. A file or folder that cannot be moved aside is left as it is and its incoming copy kept in c/.
@@ -3370,8 +3437,9 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     "already_kept_conflicts": [], "identical": 0, "old_defaults_kept": [], "not_moved": [],
                     "tree": None, "tree_unclean": [], "skipped_links": [], "skipped_product_files": [],
                     "web_plugins_not_imported": [], "skipped_sidecars": [], "unclean_databases": [],
-                    "retired_official_skills": [], "staging": str(staging), "conflicts_folder": str(conflicts),
-                    "replaced_folder": str(replaced), "workspace_list": None, "desktop_profile": None}
+                    "retired_official_skills": [], "tree_runtime_kept": [], "tree_runtime_aside": [],
+                    "staging": str(staging), "conflicts_folder": str(conflicts), "replaced_folder": str(replaced),
+                    "workspace_list": None, "desktop_profile": None}
     report_file = folder / "report.json"
 
     def save(status: str, **extra) -> None:
@@ -3440,7 +3508,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     report["workspace_list"]["status"] = "merged" if target_doc is not None else "copied"
                 else:
                     report["identical"] += 1
-        for rel in SECRET_FILES:  # API-key references merge by name: a start always writes this folder's own records
+        for rel in SECRET_FILES:  # merged by name: a start always writes this folder's own installation records
             target_file, incoming_file = data / rel, source / rel
             if rel in files and target_file.is_file() and not is_link(target_file) \
                     and not same_content(incoming_file, target_file):
@@ -3448,15 +3516,20 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                                            incoming_file.read_text(encoding="utf-8", errors="replace"))
                 if merged is not None:
                     files.remove(rel)
-                    if merged[1]:
-                        written[rel] = merged[0].encode("utf-8")
+                    added = merged["added_refs"] or merged["added_records"]
+                    kept = merged["kept_refs"] or merged["kept_records"]
+                    if added:
+                        written[rel] = merged["text"].encode("utf-8")
                         plan.append(("write", rel))
-                    else:  # every older reference is already here (a repeated import): nothing to write
+                    elif not kept:  # everything the older file holds is already here (a repeated import)
                         report["identical"] += 1
-                    report["credentials"] = {"path": rel, "added_refs": merged[1], "kept_refs": merged[2]}
-                    if merged[2]:  # names only, never values: the older copy is kept whole in c/
-                        copy_any(incoming_file, conflicts / rel)
-                        report["conflicts"].append(rel)
+                    report["credentials"] = {"path": rel} | {k: v for k, v in merged.items() if k != "text"}
+                    if kept:  # names only, never values: the older copy is kept whole in c/
+                        if any(same_content(incoming_file, old / rel) for old in earlier if (old / rel).is_file()):
+                            report["already_kept_conflicts"].append(rel)
+                        else:
+                            copy_any(incoming_file, conflicts / rel)
+                            report["conflicts"].append(rel)
         if desktop and DESKTOP_PROFILE_PATCH not in files and (source / WEB_PROFILE_PATCH).is_file():
             target_file = data / DESKTOP_PROFILE_PATCH
             mapped = map_web_to_desktop(
@@ -3549,15 +3622,26 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     os.chmod(target, 0o600)
         if tree_action:
             report["tree"] = "imported"
+            aside = None
             if tree_target.exists() or is_link(tree_target):  # a fresh store (or only its runtime folder)
                 try:
-                    move_aside(tree_target, replaced / TREE_STORE_REL)
+                    aside = move_aside(tree_target, replaced / TREE_STORE_REL)
                 except OSError as exc:
                     keep_as_conflict(staging / TREE_STORE_REL, TREE_STORE_REL, exc)
                     report["tree"] = "not_moved"
             if report["tree"] == "imported":
                 tree_target.parent.mkdir(parents=True, exist_ok=True)
                 os.rename(staging / TREE_STORE_REL, tree_target)
+                for name in TREE_STORE_KEPT_ON_IMPORT if aside is not None and not is_link(aside) else ():
+                    kept = aside / name  # the staged store never holds it (copy_store leaves runtime folders out)
+                    if (kept.exists() or is_link(kept)) and not (tree_target / name).exists():
+                        try:  # only a rename: on failure it stays whole in r/, and the summary says where
+                            os.rename(kept, tree_target / name)
+                        except OSError as exc:
+                            report["tree_runtime_aside"].append({"name": name, "path": str(kept),
+                                                                 "error": f"{type(exc).__name__}: {exc}"})
+                        else:
+                            report["tree_runtime_kept"].append(name)
                 report["copied"] += [f"{TREE_STORE_REL}/{rel}" for rel, _ in incoming_tree]
         incoming_stores = read_json(source / TREE_STORES_RECORD)
         if incoming_stores or report["tree"] == "imported":
@@ -3617,6 +3701,8 @@ def import_data(bundle: Bundle, source: Path, desktop: bool = False) -> int:
         say("import.tree", folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL))
     if report["tree"] == "unclean":
         say("import.tree_unclean", paths=_listed(report["tree_unclean"]))
+    for item in report["tree_runtime_aside"]:
+        say("import.tree_runtime_aside", path=item["path"], workspace=bundle.data / TREE_STORE_REL)
     if report["unclean_databases"]:
         say("import.unclean", count=len(report["unclean_databases"]), paths=_listed(report["unclean_databases"]))
     if report["not_moved"]:

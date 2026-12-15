@@ -69,6 +69,10 @@ What the import does:
   summary lists these files. This way the new version's own workspace files win over the old ones: if you edited the
   workspace's `AGENTS.md` or `scripts/`, your edited copies are in `c/` and are no longer in effect; compare them with
   the new files and copy back what you need.
+- The keys file (`dsh/.credentials.yaml`) is merged by name, because every start writes its own browser sign-in
+  key into it: the API keys and the model sign-ins saved in the old folder that the new one lacks are added. The new
+  folder's own sign-in keys stay. When a key or sign-in is in both with different values, the new folder's value stays,
+  the old file is kept in `c/`, and the report names it (names only, never values).
 - The workbench's workspace list (`dsh/storages/workspace.json`) names workspaces by their full path. The import
   merges the old list into the new one and renames the old folder's workspace, wherever it was (also before a move),
   to the new `data/workspace`; entries that then name the same folder become one, with all their conversations.
@@ -79,7 +83,9 @@ What the import does:
   one unit, never merged file by file. When the new workspace has no design tree yet, or only the empty one that its
   first start created, the old tree is put in place whole (an empty one goes to `r/`). When the new workspace's tree
   already holds work, it stays as it is and the old tree is kept whole in `data/oso/i/<n>/c/workspace/.os-optics/`;
-  the summary says so. The viewer's runtime folder `.os-optics/run/` is never imported. A tree counts as empty when it
+  the summary says so. The runtime folders `.os-optics/run/` (the viewer's) and `.os-optics/live/` (the Live
+  history of the workspace) are never imported, and the new workspace keeps its own Live history when the old tree is
+  put in place. A tree counts as empty when it
   holds exactly what the launcher created, or only its `VERSION` file and SQLite databases without a design node (the
   launcher reads them without the Kit: an empty `nodes` table, or no rows at all); the store format is the Kit's, so
   anything else counts as work, and a replaced empty tree is kept in `r/` in any case.
