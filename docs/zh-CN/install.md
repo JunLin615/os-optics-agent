@@ -7,7 +7,7 @@
 OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的一切都在其中：私有的 Node.js 和 Python、内置的运行时、
 光学引擎、设计工具和 3D 查看器（Viewer）、初始光学设计（prescription）、optical-design 技能以及预先同步的光学元件目录。
 不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
-压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。在发布页面上，文件列在页面底部的 **Assets** 部分，点击文件名即可下载。
+压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。
 
 | 压缩包 | 平台 | 最低要求 |
 | --- | --- | --- |

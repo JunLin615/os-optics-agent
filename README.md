@@ -19,7 +19,8 @@ Newer versions appear on the [latest release](https://github.com/JunLin615/os-op
 
 ## Install
 
-Download the archive for your platform (above) and check it against its `.sha256` file, extract it to a folder you own and start `launch.cmd` (Windows),
+Download the archive for your platform (above), check it against its `.sha256` file, extract it to a folder you own
+and start `launch.cmd` (Windows),
 `launch.sh` (Linux) or `launch.command` (macOS). Windows: keep the folder path at most 60 characters (for example
 `C:\OSO\`) unless long paths are enabled. Linux needs glibc 2.28 or newer. macOS needs 13.5 or newer; the first
 start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
