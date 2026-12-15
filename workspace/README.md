@@ -1,6 +1,8 @@
 # OS Optics starter workspace
 
-Copy this folder, give an agent one design brief, and let it run. `AGENTS.md` (OpenCode, DSH) and `CLAUDE.md`
+Copy this folder and give an agent your design brief. In the Autonomous design mode (`os-optics-kit mode`, the
+default) it works to the end on its own; in User-Directed mode it follows you and asks when a choice is yours. Your
+explicit decisions win in both. `AGENTS.md` (OpenCode, DSH) and `CLAUDE.md`
 (Claude Code) tell the agent how to work here; both are generated from `templates/workspace-instructions.md` in
 the os-optics-agent repository, so edit that source and run `python tools/render_instructions.py`.
 

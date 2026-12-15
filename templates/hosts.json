@@ -2,8 +2,10 @@
   "schema": "os-optics-agent.instruction-hosts",
   "schema_version": 1,
   "source": "templates/workspace-instructions.md",
-  "max_lines": 64,
   "max_bytes": 65535,
+  "max_bytes_basis": "host limit: DSH agent-instructions truncates each instruction chain above maxBytes 65536 UTF-8 bytes (@deepseek-ai/dsh packages/bundle/base/cordis.patch.yml, observed on 0.2.2-rc.5 and 0.3.0-rc.2); stay strictly below it",
+  "max_lines": 100,
+  "max_lines_basis": "review budget, not a host limit (replaced the 64-line cap on 2026-12-15, which was issue #2's 'about 60 lines' turned into a gate and left no room for safeguards): past about 1.5x the 2026-12 size (64 lines, 5.5 KB) move detail into the optical-design skill pages instead of growing this file",
   "outputs": [
     {"path": "workspace/AGENTS.md", "hosts": ["opencode", "dsh"]},
     {"path": "workspace/CLAUDE.md", "hosts": ["claude"]}

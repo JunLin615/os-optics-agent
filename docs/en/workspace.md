@@ -41,6 +41,24 @@ The 3D viewer shows `deliverable/project.json` once it exists, and the starter d
 
 Full table and details: [docs/install.md](../install.md#folders).
 
+## Home folder and data folder
+
+OS Optics' programs see your own home folder (`~`, `%USERPROFILE%`), so the workbench's **Choose workspace** starts
+there, a path such as `~/designs/collimator` means your folder, and the agent's terminal uses your own git settings
+and fonts. Everything that is OS Optics' own state stays in the data folder, named one by one: the workbench's
+settings, keys and conversations (`data/dsh`, `data/agents`), the caches and temporary files, npm's settings, the
+design tool's settings and skills. Your own pip settings are not read. A separate DeepSeek Harness installation (`~/.dsh`, `~/.agents`) is
+never read, and neither are other agents' settings: the workbench's "import MCP servers" (Connectors) looks for Claude
+Code's and Codex's settings in empty folders of the data folder (`data/oso/foreign`), not in `~/.claude.json` or
+`~/.codex`. A `claude` or `codex` command run in the agent's terminal therefore also starts without your settings. Two things are shared with programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`), and
+on macOS the font cache of the office document preview (`~/Library/Caches/libreoffice-kit`). Versions up to 1.0 used
+`data/home` as the home folder instead.
+
+The data folder is `data/` in the OS Optics folder, the folder `OSO_DATA_DIR` names, or, for the desktop app, a
+per-user folder outside the installed program (see [Upgrade and uninstall](upgrade-uninstall.md#the-desktop-app)).
+With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in it too (`pyc`), so the
+program folder is never written; deleting `pyc` is safe and only makes the next start slower.
+
 ## Skills
 
 A skill is a folder with a `SKILL.md`. OS Optics finds skills in these places, in this order; when two places hold a
@@ -88,6 +106,11 @@ instructions win. A run ends `INFEASIBLE` or `BLOCKED` only with evidence or a m
 for ordinary uncertainty or a failed optimization. A person is still needed for actions only you may authorise (the
 agent leaves them undone and names them, such as publishing a case under your GitHub account), for plan mode and
 goals you start yourself, and for a question that was already waiting when you switched to Autonomous.
+
+In both modes your explicit decisions win: a starting point, glass, limit or candidate you name, or telling the agent to
+stop or change course. What the agent chose on its own, such as a threshold or tolerance you did not give, a ranking or
+a shortlist, is marked `assumed` apart from your words (`user`) in its notes, handoffs and final report, so that a
+later session never takes it for one of your requirements; it stays open to revision.
 
 The mode applies to sessions started after the change; a running session keeps its preset. It is the same setting as
 `os-optics-kit mode`, so another agent tool working in this workspace reads it too (`os-optics-kit mode set

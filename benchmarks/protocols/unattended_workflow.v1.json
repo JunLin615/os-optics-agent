@@ -49,6 +49,9 @@
   },
   "interaction_policy": {
     "human_messages_after_submission": 0,
+    "design_mode": "autonomous",
+    "design_mode_environment": {"OS_OPTICS_DESIGN_MODE": "autonomous"},
+    "design_mode_reason": "every evaluation run sets this environment for the agent, so a saved os-optics-kit mode on the machine that runs it (~/.os-optics/settings.json, read by the Claude Code question gate and the Kit) cannot turn the run user-directed; the product scrubs the variable so that the user's saved mode wins there",
     "approval_policy": "never",
     "interactive_tools": "disabled; any clarification question, approval or permission prompt, option selection, plan review or manual resume fails the run (benchmarks/oseval/trace_audit.py)"
   },

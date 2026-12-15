@@ -208,3 +208,135 @@ def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
     wrapper(only_python3 / "python")
     assert gate("autonomous").returncode == 2
     assert gate("user-directed").returncode == 0
+
+
+# --- instruction risk (D5, 2026-12-15): unattended rules only in autonomous, the user's decisions win, provenance -----
+
+UNATTENDED_PHRASES = ("Never ask a question", "never wait for anyone", "nobody waits to answer", "AskUserQuestion")
+OUTPUTS = ("AGENTS.md", "CLAUDE.md")
+
+
+def _rendered(name):
+    return (REPO / "workspace" / name).read_text(encoding="utf-8")
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _bullets(text):
+    """Top-level bullets with their continuation lines, one flattened string each."""
+    out, current = [], None
+    for line in text.splitlines():
+        if line.startswith("- "):
+            current = [line]
+            out.append(current)
+        elif current is not None and line.startswith("  "):
+            current.append(line)
+        else:
+            current = None
+    return [_flat(" ".join(bullet)) for bullet in out]
+
+
+def test_unattended_rules_are_scoped_to_autonomous_mode():
+    """Every rule that removes the user from the loop names `autonomous` before it, in the same bullet; no heading
+    applies it to both modes."""
+    for name in OUTPUTS:
+        text = _rendered(name)
+        headings = [line for line in text.splitlines() if line.startswith("#")]
+        assert not [h for h in headings if "without stopping" in h.lower() or "unattended" in h.lower()], name
+        found = 0
+        for bullet in _bullets(text):
+            for phrase in UNATTENDED_PHRASES:
+                if phrase in bullet:
+                    found += 1
+                    assert "`autonomous`" in bullet, (name, bullet)
+                    assert bullet.index("`autonomous`") < bullet.index(phrase), (name, bullet)
+        assert found >= 2, name  # the rules still exist; they are scoped, not dropped
+        assert "one design brief" not in _flat(text), name  # the one-message run belongs to the benchmark protocol
+
+
+def test_explicit_user_decisions_win_in_both_modes():
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        assert "In both modes an explicit user decision" in flat and "never override it" in flat, name
+        assert "to stop or change course" in flat, name
+        assert "Decide the choices the user left open yourself" in flat, name
+        assert "Decide ordinary engineering choices yourself" not in flat, name
+        assert "Keep trying while a target is unmet, unless the user says to stop or changes course" in flat, name
+        assert "`user-directed`: follow the user and ask when a choice is theirs" in flat, name
+
+
+def test_handoffs_label_user_words_apart_from_agent_assumptions():
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        for kind in ("requirement", "threshold", "tolerance", "ranking", "shortlist"):
+            assert kind in flat.split("Provenance:", 1)[1].split("`user`", 1)[0], (name, kind)
+        for where in ("notes", "commit messages", "handoffs", "reports"):
+            assert where in flat.split("Provenance:", 1)[1].split("mark each", 1)[0], (name, where)
+        assert "`user` (the user's words)" in flat and "`assumed` (your or a helper's choice)" in flat, name
+        assert "never becomes a requirement in a later session" in flat, name
+        assert "`assumed` values" in flat, name  # the final message names them
+
+
+def test_safety_lines_survive():
+    """Explicit requirements, evaluator truth, scientific limits, permission limits and private-skill isolation stay."""
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        assert "Never rewrite an explicit requirement of the brief" in flat, name
+        assert "A target is met only when a current run assessed it `MET`" in flat, name
+        assert "`INDETERMINATE`, `UNKNOWN`, `OUT_OF_MODEL` and `PARTIAL` are not passes" in flat, name
+        assert "Never write your own ray tracer or Gaussian propagator" in flat, name
+        assert "Ordinary uncertainty, missing nonessential detail, difficulty or a failed optimization is never enough" \
+            in flat, name
+        assert "only the user may authorise (publishing, spending), left undone" in flat, name
+    agents = _flat(_rendered("AGENTS.md"))
+    assert "`app/skills` (replaced on upgrade): never edit them" in agents
+    assert "under a name no shared, user or official skill uses" in agents
+    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert settings["permissions"].get("deny"), "the Claude Code deny list (web, installs, push) is kept"
+
+
+def test_the_byte_limit_is_the_gate_and_the_line_budget_a_looser_review_budget(tmp_path):
+    """The host's limit is bytes (DSH agent-instructions maxBytes); lines are a review budget with a stated reason. Both
+    are enforced from templates/hosts.json, whatever their values."""
+    import shutil
+
+    config = json.loads((REPO / "templates" / "hosts.json").read_text(encoding="utf-8"))
+    assert config["max_bytes"] < 64 * 1024
+    assert "host limit" in config["max_bytes_basis"] and "review budget" in config["max_lines_basis"]
+    sizes = {o["path"]: (REPO / o["path"]).read_bytes() for o in config["outputs"]}
+    assert all(data.count(b"\n") < config["max_lines"] for data in sizes.values()), "room left under the budget"
+
+    copies = iter(range(10))
+
+    def check(**limits):
+        copy = tmp_path / f"repo-{next(copies)}"
+        for part in ("templates", "tools", "workspace"):
+            shutil.copytree(REPO / part, copy / part)
+        (copy / "templates" / "hosts.json").write_text(json.dumps({**config, **limits}), encoding="utf-8")
+        return run([copy / "tools" / "render_instructions.py", "--check"], copy)
+
+    longest = max(data.count(b"\n") for data in sizes.values())
+    largest = max(len(data) for data in sizes.values())
+    code, payload, _ = check(max_lines=longest, max_bytes=largest)
+    assert code == 0 and payload["status"] == "OK"
+    code, payload, _ = check(max_lines=longest - 1)
+    assert code == 1 and any("review budget" in p for o in payload["outputs"] for p in o.get("problems", []))
+    code, payload, _ = check(max_bytes=largest - 1)
+    assert code == 1 and any("instruction limit" in p for o in payload["outputs"] for p in o.get("problems", []))
+
+
+def test_the_benchmark_protocol_pins_the_autonomous_mode(tmp_path):
+    """An evaluation run is unattended by protocol: the pinned environment wins over a User-Directed mode saved on the
+    machine that runs it (the Claude Code question gate reads that saved mode)."""
+    protocol = json.loads((REPO / "benchmarks" / "protocols" / "unattended_workflow.v1.json").read_text(encoding="utf-8"))
+    policy = protocol["interaction_policy"]
+    assert policy["design_mode"] == "autonomous"
+    assert policy["design_mode_environment"] == {"OS_OPTICS_DESIGN_MODE": policy["design_mode"]}
+    assert "OS_OPTICS_DESIGN_MODE" in (REPO / "benchmarks" / "README.md").read_text(encoding="utf-8")
+    saved = tmp_path / "settings.json"
+    saved.write_text(json.dumps({"design_mode": "user-directed"}), encoding="utf-8")
+    assert _ask_gate(tmp_path, None, settings=saved, python_flags=("-S",), path="").returncode == 0  # unpinned: asks
+    pinned = policy["design_mode_environment"]["OS_OPTICS_DESIGN_MODE"]
+    assert _ask_gate(tmp_path, pinned, settings=saved, python_flags=("-S",), path="").returncode == 2

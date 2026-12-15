@@ -42,6 +42,11 @@ handoff note is a summary.
 Proposal: allow handoff notes for orientation only: they should cite nodes, runs and ledger entries, and the
 successor should take facts from the ledger and the design tree, not from the note.
 
+Note 2026-12-15: Kit `main` (after 0.8.0) labels a handoff note in the successor's brief as written for orientation
+(its rankings, shortlists, thresholds and "ruled out" are its author's views under its criteria, not the user's
+requirements and not proof of infeasibility; facts come from the ledger, the design tree and the runs it cites). The
+constitution text is unchanged; the proposal itself is still open.
+
 ## 5. Make "never fully stop" observable without a quota (principle 12)
 
 Implementation: `team status` reports commits since the newest route and branches without a route, as
@@ -74,3 +79,15 @@ not to read `.os-optics/team/` before their first judgement.
 
 Proposal: state this as the rule that prevents an information monopoly: secretaries organize, but no role depends
 on a secretary's summary to reach the record.
+
+## 9. Mark who chose each number (principle 15, practice comment items 1 and 4; added 2026-12-15)
+
+Implementation: the workspace instructions ask the agent to mark each requirement, threshold, tolerance, ranking or
+shortlist `user` (the user's words) or `assumed` (its own or a helper's choice) in notes, commit messages, handoffs
+and reports; on Kit `main` (after 0.8.0) the briefs label the lead's mandates, the team's criteria and open tasks as
+the team's revisable views, and `team skill new --from` carries criteria and assumptions only as labelled context.
+Unattended rules apply in the Autonomous design mode only; in both modes an explicit user decision wins.
+
+Proposal: say in principle 15 that every internal threshold, weight, ranking or shortlist carries its origin
+wherever it is written down (script, memory, Skill, handoff), so that a later instance can tell it from a user
+requirement.
