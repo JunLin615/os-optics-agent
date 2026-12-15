@@ -291,6 +291,55 @@ def test_the_plan_command_writes_workflow_outputs(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["desktop"] == json.loads(values["desktop"])
 
 
+#: The desktop build interface (spec D3, os-optics-harness desktop/scripts/lib/targets.mjs): the app of a platform is
+#: the portable archive's base name with this suffix, by operating system.
+DESKTOP_SUFFIX = {"win32": "-setup.exe", "darwin": ".dmg"}
+
+
+def test_the_desktop_jobs_build_each_selected_app_under_its_interface_name_on_its_own_host():
+    lock = example_lock()
+    version = lock["product"]["version"]
+    planned = oso_bundle.plan(lock, HOSTS)
+    assert [e["target"] for e in planned["build"]] == lock["release"]["portable"] == list(oso_bundle.TARGETS)
+    assert [e["target"] for e in planned["desktop"]] == lock["release"]["desktop"]
+    for entry in planned["desktop"]:
+        target = entry["target"]
+        os_name = lock["platforms"][target]["os"]
+        assert entry["artifact"] == oso_bundle.archive_base(lock, version, target) + DESKTOP_SUFFIX[os_name]
+        assert entry == {"target": target, **{k: v for k, v in HOSTS["platforms"][target]["desktop"].items()
+                                              if k != "note"}, "artifact": entry["artifact"]}
+    # the draft's asset list is the portable archives and exactly these apps
+    desktop_assets = [a for a in planned["assets"] if a not in {e["file"] for e in oso_bundle.release_artifacts(lock)
+                                                               if e["kind"] == "portable"}]
+    assert desktop_assets == [e["artifact"] for e in planned["desktop"]]
+
+
+def linux_desktop_targets(lock: dict) -> list[str]:
+    return [t for t, spec in lock["platforms"].items() if isinstance(spec, dict) and spec.get("os") == "linux"
+            and spec.get("status") == "available"]
+
+
+@pytest.mark.parametrize("flip_status", [False, True], ids=["as-committed", "status-flipped-to-available"])
+def test_a_linux_desktop_app_is_never_planned(flip_status):
+    """Linux desktop is not a release target (owner, 2026-12-15): selecting it is refused with the lock's reason, and
+    even a lock that marks it available finds no desktop host to build it on."""
+    targets = linux_desktop_targets(LOCK)
+    assert targets
+    for target in targets:
+        lock = example_lock()
+        reason = lock["platforms"][target]["desktop"]["reason"]
+        assert lock["platforms"][target]["desktop"]["status"] != "available" and reason
+        if flip_status:
+            lock["platforms"][target]["desktop"]["status"] = "available"
+        lock["release"]["desktop"].append(target)
+        with pytest.raises(oso_bundle.BuildError) as raised:
+            oso_bundle.plan(lock, HOSTS)
+        message = str(raised.value)
+        assert f"{target} is selected (release.desktop) and has no desktop runner" in message
+        if not flip_status:
+            assert f"release.desktop selects {target}, whose desktop build is" in message and reason in message
+
+
 # ------------------------------------------------------------------------------------------------- the draft release
 
 def fake_dist(tmp_path: Path, lock: dict, lock_file: Path) -> Path:
@@ -309,9 +358,41 @@ def fake_dist(tmp_path: Path, lock: dict, lock_file: Path) -> Path:
                 "name": name, "target": artifact["target"], "release_grade": True, "computed": {},
                 "lock_sha256": oso_bundle.sha256_file(lock_file)})
         else:
-            write_json(dist / f"{artifact['file']}.desktop-build-info.json", {
-                "schema": oso_bundle.DESKTOP_INFO_SCHEMA, "artifact": artifact["file"], "sha256": digest})
+            write_json(dist / f"{artifact['file']}.desktop-build-info.json",
+                       desktop_info(lock, artifact["target"], digest, oso_bundle.sha256_file(lock_file)))
     return dist
+
+
+#: The Windows profile-name requirement of a fixture record (desktop/product.json windowsProfileNameBudget there).
+REQUIRED_PROFILE_NAME = 30
+
+
+def desktop_info(lock: dict, target: str, digest: str, lock_sha: str, **changes) -> dict:
+    """A desktop-build-info.json as os-optics-harness desktop/scripts/build.mjs writes it for a release build of
+    ``target``: from a fresh, verified extract of the portable archive of this lock (shape observed on harness
+    desktop/ at the dsh-v0.3.0-rc.2 pin)."""
+    version = lock["product"]["version"]
+    windows = lock["platforms"][target]["os"] == "win32"
+    info = {
+        "schema": oso_bundle.DESKTOP_INFO_SCHEMA, "schema_version": 1, "product": lock["product"]["name"],
+        "version": version, "target": target, "unsigned": True, "interim_payload": False,
+        "upstream": {"repository": "https://example.invalid/upstream", "tag": "dsh-vX", "commit": "0" * 40},
+        "electron": "0.0.0", "app_id": "example.app",
+        "artifact": next(a["file"] for a in oso_bundle.release_artifacts(lock)
+                         if a["kind"] == "desktop" and a["target"] == target),
+        "sha256": digest,
+        "payload": {"name": oso_bundle.archive_base(lock, version, target), "version": version, "target": target,
+                    "agent_commit": "1" * 40, "harness_commit": lock["harness"]["commit"], "release_grade": True,
+                    "build_info_sha256": "2" * 64, "lock_sha256": lock_sha, "sha256sums_sha256": "3" * 64,
+                    "sums_verified": True, "files": 3, "interim": False, "interim_note": None},
+        "windows_paths": {"max_path": 259, "payload_deepest": 140, "app_deepest": 170, "binding": "app",
+                          "max_profile_name": REQUIRED_PROFILE_NAME + 1, "required_profile_name": REQUIRED_PROFILE_NAME,
+                          "fits": True} if windows else None,
+        "patches": [],
+    }
+    for dotted, value in changes.items():
+        oso_bundle.set_dotted(info, dotted, value)
+    return info
 
 
 def lock_file_of(tmp_path: Path, lock: dict) -> Path:
@@ -376,26 +457,163 @@ def test_the_draft_refuses_another_tag(tmp_path):
         oso_bundle.release_assets(LOCK, fake_dist(tmp_path, LOCK, lock_file), "v0.0.0-other", lock_file)
 
 
+def desktop_build_out(tmp_path: Path, lock: dict, target: str, lock_file: Path, **changes) -> Path:
+    """build.mjs --out: the app and its desktop-build-info.json."""
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    expected = next(a["file"] for a in oso_bundle.release_artifacts(lock)
+                    if a["kind"] == "desktop" and a["target"] == target)
+    (out / expected).write_bytes(f"app {target}".encode())
+    info = desktop_info(lock, target, oso_bundle.sha256_file(out / expected), oso_bundle.sha256_file(lock_file),
+                        **changes)
+    write_json(out / "desktop-build-info.json", info)
+    return out
+
+
+@pytest.mark.parametrize("target", example_lock()["release"]["desktop"])
+def test_a_desktop_build_of_a_fresh_verified_payload_is_recorded(tmp_path, target):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    out = desktop_build_out(tmp_path, lock, target, lock_file)
+    app = oso_bundle.desktop_record(lock, target, out, tmp_path / "dest", lock_file)
+    info = json.loads((out / "desktop-build-info.json").read_text(encoding="utf-8"))
+    assert app.name == info["artifact"]
+    assert sorted(p.name for p in app.parent.iterdir()) == sorted(
+        [app.name, f"{app.name}.sha256", f"{app.name}.desktop-build-info.json"])
+    assert (app.parent / f"{app.name}.sha256").read_text(encoding="utf-8") == f"{info['sha256']}  {app.name}\n"
+    summary = oso_bundle.desktop_summary(info)
+    assert app.name in summary and info["payload"]["name"] in summary
+    windows = lock["platforms"][target]["os"] == "win32"
+    assert (f"up to {REQUIRED_PROFILE_NAME + 1} characters" in summary) == windows
+
+
+WINDOWS_DESKTOP = next(t for t in example_lock()["release"]["desktop"] if LOCK["platforms"][t]["os"] == "win32")
+MAC_DESKTOP = next(t for t in example_lock()["release"]["desktop"] if LOCK["platforms"][t]["os"] == "darwin")
+
+
+@pytest.mark.parametrize("target, changes, message", [
+    (MAC_DESKTOP, {"interim_payload": True}, "interim payload"),
+    (MAC_DESKTOP, {"payload.interim": True}, "interim payload"),
+    (MAC_DESKTOP, {"interim_payload": None}, "interim payload"),
+    (MAC_DESKTOP, {"payload.version": MOVED}, "its payload is"),
+    (MAC_DESKTOP, {"payload.target": WINDOWS_DESKTOP}, "its payload is"),
+    (MAC_DESKTOP, {"version": MOVED}, "the record is for"),
+    (MAC_DESKTOP, {"payload.sums_verified": False}, "SHA256SUMS"),
+    (MAC_DESKTOP, {"payload.lock_sha256": "0" * 64}, "another versions.lock.json"),
+    (MAC_DESKTOP, {"artifact": "OSO-other.dmg"}, "the lock expects"),
+    (WINDOWS_DESKTOP, {"windows_paths.fits": False}, "path budget"),
+    (WINDOWS_DESKTOP, {"windows_paths.max_profile_name": REQUIRED_PROFILE_NAME - 1}, "path budget"),
+    (WINDOWS_DESKTOP, {"windows_paths": None}, "path budget"),
+], ids=lambda v: v if isinstance(v, str) else None)
+def test_a_desktop_build_that_is_not_releasable_is_refused(tmp_path, target, changes, message):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    out = desktop_build_out(tmp_path, lock, target, lock_file, **changes)
+    with pytest.raises(oso_bundle.BuildError, match=message):
+        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest", lock_file)
+    assert not (tmp_path / "dest").exists()
+
+
 def test_the_desktop_record_must_name_the_expected_app(tmp_path):
     lock = example_lock()
     target = lock["release"]["desktop"][0]
-    expected = next(a["file"] for a in oso_bundle.release_artifacts(lock) if a["kind"] == "desktop")
-    out = tmp_path / "out"
-    out.mkdir()
-    (out / expected).write_bytes(b"app")
-    info = {"schema": oso_bundle.DESKTOP_INFO_SCHEMA, "artifact": expected, "sha256": oso_bundle.sha256_file(out / expected)}
-    write_json(out / "desktop-build-info.json", info)
-    oso_bundle.desktop_record(lock, target, out, tmp_path / "dest")
-    sha = (tmp_path / "dest" / f"{expected}.sha256").read_text(encoding="utf-8")
-    assert sha == f"{info['sha256']}  {expected}\n"
-    write_json(out / "desktop-build-info.json", {**info, "artifact": "OSO-other.dmg"})
-    with pytest.raises(oso_bundle.BuildError, match="the lock expects"):
-        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest2")
+    lock_file = lock_file_of(tmp_path, lock)
+    out = desktop_build_out(tmp_path, lock, target, lock_file)
+    info = json.loads((out / "desktop-build-info.json").read_text(encoding="utf-8"))
     write_json(out / "desktop-build-info.json", {**info, "sha256": "0" * 64})
     with pytest.raises(oso_bundle.BuildError, match="differs from the SHA-256"):
-        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest3")
+        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest3", lock_file)
     with pytest.raises(oso_bundle.BuildError, match="not in release.desktop"):
-        oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest4")
+        oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest4", lock_file)
+    (out / "desktop-build-info.json").unlink()
+    with pytest.raises(oso_bundle.BuildError, match="wrote no record"):
+        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest5", lock_file)
+
+
+def test_the_desktop_record_command_writes_the_summary(tmp_path, capsys):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    out = desktop_build_out(tmp_path, lock, WINDOWS_DESKTOP, lock_file)
+    summary = tmp_path / "summary.md"
+    argv = ["desktop-record", "--lock", str(lock_file), "--target", WINDOWS_DESKTOP, "--build-out", str(out),
+            "--dest", str(tmp_path / "dest"), "--summary", str(summary)]
+    assert oso_bundle.main(argv) == 0
+    info = json.loads((out / "desktop-build-info.json").read_text(encoding="utf-8"))
+    assert capsys.readouterr().out.strip().endswith(info["artifact"])
+    assert summary.read_text(encoding="utf-8") == oso_bundle.desktop_summary(info)
+
+
+# the draft with desktop apps: the set is the selection, each app is a releasable build
+
+DESKTOP_SPOILS = {
+    # an app of a platform the selection does not name (Linux desktop is a harness smoke build only)
+    "extra-linux-app": lambda dist, lock: (dist / (oso_bundle.archive_base(lock, lock["product"]["version"],
+                                                                          linux_desktop_targets(lock)[0]) + ".AppImage")
+                                           ).write_bytes(b"x"),
+    # an interim build of a selected platform, under build.mjs's interim name
+    "extra-interim-app": lambda dist, lock: (
+        dist / (oso_bundle.archive_base(lock, lock["product"]["version"], WINDOWS_DESKTOP)
+                + f"-interim{DESKTOP_SUFFIX['win32']}")).write_bytes(b"x"),
+}
+
+
+@pytest.mark.parametrize("spoil", sorted(DESKTOP_SPOILS))
+def test_an_extra_desktop_app_fails_the_draft(tmp_path, spoil):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    dist = fake_dist(tmp_path, lock, lock_file)
+    DESKTOP_SPOILS[spoil](dist, lock)
+    with pytest.raises(oso_bundle.BuildError, match="does not name"):
+        oso_bundle.release_assets(lock, dist, f"v{lock['product']['version']}", lock_file)
+
+
+@pytest.mark.parametrize("target, changes, message", [
+    (MAC_DESKTOP, {"interim_payload": True}, "interim payload"),
+    (MAC_DESKTOP, {"payload.sums_verified": False}, "SHA256SUMS"),
+    (MAC_DESKTOP, {"payload.release_grade": False}, "not a release build"),
+    (MAC_DESKTOP, {"payload.lock_sha256": "0" * 64}, "another versions.lock.json"),
+    (MAC_DESKTOP, {"sha256": "0" * 64}, "another SHA-256"),
+    (WINDOWS_DESKTOP, {"windows_paths.fits": False}, "path budget"),
+], ids=lambda v: v if isinstance(v, str) else None)
+def test_a_desktop_app_that_is_not_releasable_fails_the_draft(tmp_path, target, changes, message):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    dist = fake_dist(tmp_path, lock, lock_file)
+    file = next(a["file"] for a in oso_bundle.release_artifacts(lock)
+                if a["kind"] == "desktop" and a["target"] == target)
+    record = dist / f"{file}.desktop-build-info.json"
+    info = json.loads(record.read_text(encoding="utf-8"))
+    for dotted, value in changes.items():
+        oso_bundle.set_dotted(info, dotted, value)
+    write_json(record, info)
+    with pytest.raises(oso_bundle.BuildError, match=message):
+        oso_bundle.release_assets(lock, dist, f"v{lock['product']['version']}", lock_file)
+
+
+def test_the_draft_records_the_desktop_builds_in_its_manifest_and_notes(tmp_path):
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    dist = fake_dist(tmp_path, lock, lock_file)
+    tag = f"v{lock['product']['version']}"
+    oso_bundle.release_assets(lock, dist, tag, lock_file)
+    manifest = json.loads((dist / "release-manifest.json").read_text(encoding="utf-8"))
+    desktop = {a["target"]: a for a in manifest["artifacts"] if a["kind"] == "desktop"}
+    assert list(desktop) == lock["release"]["desktop"]
+    for target, entry in desktop.items():
+        build = entry["desktop_build"]
+        assert build["artifact"] == entry["filename"] and build["sha256"] == entry["sha256"]
+        assert build["payload"]["target"] == target and build["payload"]["interim"] is False
+        windows = lock["platforms"][target]["os"] == "win32"
+        expected_limit = REQUIRED_PROFILE_NAME + 1 if windows else None
+        assert (build["windows_paths"] or {}).get("max_profile_name") == expected_limit
+    assert all("desktop_build" not in a for a in manifest["artifacts"] if a["kind"] == "portable")
+    # the release command's notes read each kind's own record (a desktop record has no Python packages)
+    notes = tmp_path / "notes.md"
+    assert oso_bundle.main(["release", "--lock", str(lock_file), "--dist", str(dist), "--tag", tag,
+                            "--notes", str(notes)]) == 0
+    text = notes.read_text(encoding="utf-8")
+    assert "## Desktop apps" in text and all(entry["filename"] in text for entry in desktop.values())
+    assert f"up to {REQUIRED_PROFILE_NAME + 1} characters ({REQUIRED_PROFILE_NAME} required)" in text
 
 
 def test_unpack_gives_the_bundle_folder(tmp_path):

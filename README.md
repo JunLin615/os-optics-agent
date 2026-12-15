@@ -68,6 +68,12 @@ place that disagrees with it.
   --write` rewrites the download and platform tables of this README and the guides.
 - A tag `v<product.version>` builds, smoke-tests and drafts exactly that selection; the draft fails when an artifact
   is missing.
+- **Desktop apps** (`release.desktop`; Linux desktop is not a release target): each is built on its own OS by
+  os-optics-harness `desktop/scripts/build.mjs` (at the lock's `harness.commit`) from a fresh extract of the
+  smoke-tested portable archive, unsigned and never with `--interim-payload`. `python tools/oso_bundle.py
+  desktop-record` and the draft refuse an app whose `desktop-build-info.json` is interim, is from another payload
+  version, target or lock, has unverified payload files, or (Windows) does not fit the profile-name path budget; the
+  Windows limit goes into the job summary, `release-manifest.json` and the notes.
 
 ## Layout
 

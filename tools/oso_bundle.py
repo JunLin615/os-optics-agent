@@ -8,8 +8,8 @@
     python tools/oso_bundle.py lock-refresh --wheels --kit-wheel WHEEL [--write]
     python tools/oso_bundle.py notes [--build-info FILE]...
     python tools/oso_bundle.py plan [--hosts FILE] [--lock FILE] [--github-output FILE]
-    python tools/oso_bundle.py release --dist DIR --tag vX.Y.Z [--notes FILE]
-    python tools/oso_bundle.py desktop-record --target T --build-out DIR --dest DIR
+    python tools/oso_bundle.py release --dist DIR --tag vX.Y.Z [--notes FILE] [--assets-list FILE] [--lock FILE]
+    python tools/oso_bundle.py desktop-record --target T --build-out DIR --dest DIR [--summary FILE] [--lock FILE]
     python tools/oso_bundle.py unpack --archive FILE --dest DIR
     python tools/oso_bundle.py docs (--check | --write)
 
@@ -2055,7 +2055,7 @@ def not_shipped(lock: dict) -> list[str]:
     return [t for t in platform_table(lock) if t not in selection(lock, "portable")]
 
 
-def release_notes(lock: dict, infos: list[dict]) -> str:
+def release_notes(lock: dict, infos: list[dict], desktop_infos: list[dict] = ()) -> str:
     kit, harness = lock.get("builds", {}).get("os-optics-kit"), lock["harness"]
     kit_row = (f"{kit['version']} (built from {kit['repo'].removesuffix('.git')} @ {kit['commit'][:12]})" if kit
                else lock["wheels"]["os-optics-kit"])
@@ -2080,6 +2080,16 @@ def release_notes(lock: dict, infos: list[dict]) -> str:
             pkgs = ", ".join(f"{k} {v}" for k, v in info["computed"].get("python_packages", {}).items()
                              if k in ("numpy", "scipy", "matplotlib", "shapely", "cadquery-ocp-novtk", "pydantic"))
             text += f"| {info['target']} | {info['name']} | {pkgs} |\n"
+    if desktop_infos:
+        text += ("\n## Desktop apps\n\n| Target | App | Signed | Built on | Windows profile folder names |\n"
+                 "| --- | --- | --- | --- | --- |\n")
+        for info in desktop_infos:
+            facts = desktop_evidence(info)
+            paths = facts["windows_paths"]
+            limit = (f"up to {paths['max_profile_name']} characters ({paths['required_profile_name']} required)"
+                     if paths else "")
+            text += (f"| {facts['payload']['target']} | {facts['artifact']} | {'no' if facts['unsigned'] else 'yes'} | "
+                     f"{(facts['upstream'] or {}).get('tag')}, Electron {facts['electron']} | {limit} |\n")
     table = platform_table(lock)
     text += "\n## Platforms\n\n| Platform | Minimum | Files |\n| --- | --- | --- |\n"
     files: dict[str, list[str]] = {}
@@ -2277,6 +2287,7 @@ def release_assets(lock: dict, dist: Path, tag: str, lock_file: Path = LOCK_FILE
     lock_sha = sha256_file(lock_file)
     problems: list[str] = []
     allowed: set[str] = set()
+    desktop_infos: dict[str, dict] = {}
     for artifact in expected:
         file = artifact["file"]
         record = (f"{archive_base(lock, version, artifact['target'])}.build-info.json"
@@ -2298,8 +2309,12 @@ def release_assets(lock: dict, dist: Path, tag: str, lock_file: Path = LOCK_FILE
             if info.get("lock_sha256") != lock_sha or info.get("target") != artifact["target"] \
                     or not info.get("release_grade"):
                 problems.append(f"{file} is not a release build of {artifact['target']} from this versions.lock.json")
-        elif (info.get("schema"), info.get("artifact"), info.get("sha256")) != (DESKTOP_INFO_SCHEMA, file, actual):
-            problems.append(f"{file}: its desktop build record names another artifact or SHA-256")
+        else:
+            problems += [f"{file}: {problem}" for problem in
+                         desktop_info_problems(lock, artifact["target"], info, lock_sha256=lock_sha, release=True)]
+            if info.get("sha256") != actual:
+                problems.append(f"{file}: its desktop build record names another SHA-256 ({info.get('sha256')})")
+            desktop_infos[file] = info
     stray = sorted(p.name for p in dist.iterdir() if p.name not in allowed and p.name not in RELEASE_WRITTEN)
     if stray:
         problems.append(f"files the release selection does not name: {stray}")
@@ -2319,7 +2334,10 @@ def release_assets(lock: dict, dist: Path, tag: str, lock_file: Path = LOCK_FILE
                        "floor": platform_table(lock)[a["target"]]["floor"],
                        "filename": a["file"], "url": f"{base}/{a['file']}",
                        "size_bytes": (dist / a["file"]).stat().st_size, "sha256": sha256_file(dist / a["file"]),
-                       "sha256_url": f"{base}/{a['file']}.sha256"} for a in expected],
+                       "sha256_url": f"{base}/{a['file']}.sha256",
+                       **({"desktop_build": desktop_evidence(desktop_infos[a["file"]])}
+                          if a["kind"] == "desktop" else {})}
+                      for a in expected],
         "not_available": {t: deferred_targets(lock).get(t, "not selected") for t in not_shipped(lock)},
         "checksums": {"SHA256SUMS": f"{base}/SHA256SUMS", "versions.lock.json": f"{base}/versions.lock.json"},
         "components": components(lock),
@@ -2332,26 +2350,110 @@ def release_assets(lock: dict, dist: Path, tag: str, lock_file: Path = LOCK_FILE
     return assets + [dist / "SHA256SUMS"]
 
 
+def release_build_infos(lock: dict, dist: Path) -> tuple[list[dict], list[dict]]:
+    """The build records of a checked draft folder, in selection order: the portable bundles' build-info.json and the
+    desktop apps' desktop-build-info.json."""
+    version = lock["product"]["version"]
+    portable, desktop = [], []
+    for artifact in release_artifacts(lock):
+        if artifact["kind"] == "portable":
+            path = dist / f"{archive_base(lock, version, artifact['target'])}.build-info.json"
+            portable.append(json.loads(path.read_text(encoding="utf-8")))
+        else:
+            path = dist / f"{artifact['file']}.desktop-build-info.json"
+            desktop.append(json.loads(path.read_text(encoding="utf-8")))
+    return portable, desktop
+
+
 #: Files ``release`` writes into the draft folder itself (a rerun finds them there).
 RELEASE_WRITTEN = ("versions.lock.json", "release-manifest.json", "SHA256SUMS")
 #: The record os-optics-harness desktop/scripts/build.mjs writes beside the desktop app it built.
 DESKTOP_INFO_SCHEMA = "os-optics-harness.desktop-build-info"
 
 
-def desktop_record(lock: dict, target: str, build_out: Path, dest: Path) -> Path:
+def desktop_info_problems(lock: dict, target: str, info: dict, *, lock_sha256: str | None = None,
+                          release: bool = False) -> list[str]:
+    """What a desktop build record (os-optics-harness desktop/scripts/build.mjs, desktop-build-info.json) must say for
+    ``target`` of this lock: the expected app, built from a fresh, verified, non-interim portable bundle of the same
+    version and target (and, with ``lock_sha256``, of this lock; with ``release``, a release-grade one), and on
+    Windows an installed layout that fits the profile-name budget (windows_paths.fits)."""
+    version = lock["product"]["version"]
+    expected = next((a["file"] for a in release_artifacts(lock) if a["kind"] == "desktop" and a["target"] == target),
+                    None)
+    if expected is None:
+        return [f"{target} is not in release.desktop"]
+    if info.get("schema") != DESKTOP_INFO_SCHEMA or info.get("artifact") != expected:
+        return [f"the desktop build made {info.get('artifact')!r} ({info.get('schema')}), the lock expects {expected}"]
+    problems = []
+    if (info.get("version"), info.get("target")) != (version, target):
+        problems.append(f"the record is for {info.get('version')!r} {info.get('target')!r}, not {version} {target}")
+    payload = info.get("payload") if isinstance(info.get("payload"), dict) else {}
+    if info.get("interim_payload") is not False or payload.get("interim") is not False:
+        problems.append("built from an interim payload (interim_payload is not false): an interim app is never a "
+                        "release artifact; build from a fresh extract of the portable archive without "
+                        "--interim-payload")
+    if (payload.get("version"), payload.get("target")) != (version, target):
+        problems.append(f"its payload is {payload.get('version')!r} {payload.get('target')!r}, not the portable "
+                        f"bundle of {version} {target}")
+    if payload.get("sums_verified") is not True:
+        problems.append("its payload was not checked against its SHA256SUMS (payload.sums_verified is not true)")
+    if lock_sha256 is not None and payload.get("lock_sha256") != lock_sha256:
+        problems.append("its payload was built from another versions.lock.json (payload.lock_sha256)")
+    if release and payload.get("release_grade") is not True:
+        problems.append("its payload is not a release build (payload.release_grade is not true)")
+    if (platform_table(lock).get(target) or {}).get("os") == "win32":
+        paths = info.get("windows_paths") if isinstance(info.get("windows_paths"), dict) else {}
+        limit, required = paths.get("max_profile_name"), paths.get("required_profile_name")
+        if paths.get("fits") is not True or not isinstance(limit, int) or not isinstance(required, int) \
+                or limit < required:
+            problems.append(f"the installed Windows app does not fit its path budget (windows_paths.fits is not true: "
+                            f"profile folder names up to {limit!r} characters, {required!r} required)")
+    return problems
+
+
+def desktop_evidence(info: dict) -> dict:
+    """The facts of a desktop build the release records (manifest, notes, job summary)."""
+    payload = info.get("payload") or {}
+    paths = info.get("windows_paths")
+    return {"artifact": info.get("artifact"), "sha256": info.get("sha256"), "unsigned": info.get("unsigned"),
+            "upstream": info.get("upstream"), "electron": info.get("electron"), "app_id": info.get("app_id"),
+            "payload": {k: payload.get(k) for k in ("name", "version", "target", "lock_sha256", "sums_verified",
+                                                    "files", "interim")},
+            "windows_paths": None if not isinstance(paths, dict) else
+            {k: paths.get(k) for k in ("max_profile_name", "required_profile_name", "binding", "fits",
+                                       "payload_deepest", "app_deepest")}}
+
+
+def desktop_summary(info: dict) -> str:
+    """Markdown lines of one desktop build for a job summary."""
+    facts = desktop_evidence(info)
+    paths = facts["windows_paths"]
+    upstream = facts["upstream"] or {}
+    rows = [("Artifact", f"`{facts['artifact']}`"), ("SHA-256", f"`{facts['sha256']}`"),
+            ("Signed", "no (unsigned)" if facts["unsigned"] else "yes"),
+            ("Upstream", f"{upstream.get('tag')} @ {str(upstream.get('commit'))[:12]}"),
+            ("Payload", f"{facts['payload']['name']} ({facts['payload']['files']} files verified against SHA256SUMS)")]
+    if paths:
+        rows.append(("Windows profile folder names", f"up to {paths['max_profile_name']} characters "
+                     f"({paths['required_profile_name']} required; binding part: {paths['binding']})"))
+    return f"### Desktop {facts['payload']['target']}\n\n| | |\n| --- | --- |\n" + \
+        "".join(f"| {a} | {b} |\n" for a, b in rows)
+
+
+def desktop_record(lock: dict, target: str, build_out: Path, dest: Path, lock_file: Path = LOCK_FILE) -> Path:
     """Check the desktop build's record (os-optics-harness desktop/scripts/build.mjs --out) against the lock and copy
     the app, its .sha256 and the record (as <artifact>.desktop-build-info.json) into ``dest``."""
     if target not in selection(lock, "desktop"):
         raise BuildError(f"{target} is not in release.desktop")
-    expected = next(a["file"] for a in release_artifacts(lock) if a["kind"] == "desktop" and a["target"] == target)
     info_path = build_out / "desktop-build-info.json"
     if not info_path.is_file():
         raise BuildError(f"{info_path} is missing: the desktop build wrote no record")
     info = json.loads(info_path.read_text(encoding="utf-8"))
-    path = build_out / str(info.get("artifact", ""))
-    if info.get("schema") != DESKTOP_INFO_SCHEMA or info.get("artifact") != expected:
-        raise BuildError(f"the desktop build made {info.get('artifact')!r} ({info.get('schema')}), the lock expects "
-                         f"{expected}")
+    problems = desktop_info_problems(lock, target, info, lock_sha256=sha256_file(lock_file))
+    if problems:
+        raise BuildError(f"the desktop build of {target} is not releasable:\n  " + "\n  ".join(problems))
+    expected = info["artifact"]
+    path = build_out / expected
     if not path.is_file() or sha256_file(path) != info.get("sha256"):
         raise BuildError(f"{expected} is missing or differs from the SHA-256 its record names")
     dest.mkdir(parents=True, exist_ok=True)
@@ -2426,10 +2528,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tag", required=True)
     p.add_argument("--notes", type=Path, help="write the release notes here")
     p.add_argument("--assets-list", type=Path, help="write the assets to upload here, one path per line")
+    p.add_argument("--lock", type=Path, help="another versions.lock.json (a rehearsal of a selection)")
     p = sub.add_parser("desktop-record", help="check a desktop build (os-optics-harness) against the lock")
     p.add_argument("--target", required=True)
     p.add_argument("--build-out", type=Path, required=True)
     p.add_argument("--dest", type=Path, required=True)
+    p.add_argument("--summary", type=Path, help="append the build's facts as Markdown ($GITHUB_STEP_SUMMARY)")
+    p.add_argument("--lock", type=Path, help="another versions.lock.json (a rehearsal of a selection)")
     p = sub.add_parser("unpack", help="extract a distribution archive; prints the bundle folder")
     p.add_argument("--archive", type=Path, required=True)
     p.add_argument("--dest", type=Path, required=True)
@@ -2453,17 +2558,21 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(planned, indent=1))
             return 0
         if args.command == "release":
-            assets = release_assets(lock, args.dist, args.tag)
+            assets = release_assets(lock, args.dist, args.tag, args.lock or LOCK_FILE)
             if args.notes:
-                infos = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.dist.glob("*.build-info.json"))]
-                args.notes.write_text(release_notes(lock, infos), encoding="utf-8")
+                args.notes.write_text(release_notes(lock, *release_build_infos(lock, args.dist)), encoding="utf-8")
             if args.assets_list:
                 args.assets_list.write_text("".join(f"{p.as_posix()}\n" for p in assets), encoding="utf-8")
             for path in assets:
                 print(path.as_posix())
             return 0
         if args.command == "desktop-record":
-            print(desktop_record(lock, args.target, args.build_out, args.dest).as_posix())
+            app = desktop_record(lock, args.target, args.build_out, args.dest, args.lock or LOCK_FILE)
+            if args.summary:
+                info = json.loads((args.dest / f"{app.name}.desktop-build-info.json").read_text(encoding="utf-8"))
+                with open(args.summary, "a", encoding="utf-8") as handle:
+                    handle.write(desktop_summary(info))
+            print(app.as_posix())
             return 0
         if args.command == "unpack":
             print(unpack(args.archive, args.dest).as_posix())

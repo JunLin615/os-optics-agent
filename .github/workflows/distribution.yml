@@ -356,10 +356,17 @@ jobs:
           retention-days: 14
 
   desktop:
-    # One desktop app per platform of release.desktop (none while it is empty: this job is then skipped), built by
-    # os-optics-harness at the lock's harness.commit from the smoke-tested portable bundle of the same platform:
-    #   node desktop/scripts/build.mjs --target T --payload <bundle> --version V --out <dir> [--unsigned]
-    # The build's desktop-build-info.json must name the artifact the lock expects, with its SHA-256.
+    # One desktop app per platform of release.desktop (none while it is empty: this job is then skipped; Linux desktop
+    # is never selected, it is a harness-side build and behaviour smoke only), built on that platform's own OS by
+    # os-optics-harness at the lock's harness.commit (desktop/README.md there), from a fresh extract of the
+    # smoke-tested portable archive of the same platform and version:
+    #   node desktop/scripts/build.mjs --target T --payload <fresh extract> --version V --out <dir> --unsigned
+    #     --work "$RUNNER_TEMP"
+    # never with --interim-payload. tools/oso_bundle.py desktop-record then refuses the app unless its
+    # desktop-build-info.json is the lock's artifact name with its SHA-256, not interim, from a payload of this version,
+    # target and lock whose files matched its SHA256SUMS, and (Windows) an installed layout that fits the profile-name
+    # budget; the build's facts (Windows: the longest profile folder name it supports) go to the job summary and, on a
+    # tag, into the draft's release-manifest.json and notes.
     name: Desktop ${{ matrix.target }}
     needs: [plan, smoke]
     if: ${{ needs.plan.outputs.desktop != '[]' }}
@@ -373,6 +380,9 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
         with:
           persist-credentials: false
@@ -387,11 +397,17 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
         with:
           python-version: ${{ needs.plan.outputs.tool_python }}
+      - name: This runner is the target's own platform
+        run: |
+          # each desktop app is packaged on its own OS and machine (NSIS on Windows, hdiutil on macOS); a host entry
+          # of .github/distribution-hosts.json that names another platform's runner fails here, before any work
+          host=$(python -c 'import sys; sys.path.insert(0, "tools"); import oso_bundle; print(oso_bundle.host_target())')
+          test "$host" = "${{ matrix.target }}" || { echo "this runner is $host, not ${{ matrix.target }}" >&2; exit 1; }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
         with:
           name: oso-${{ matrix.target }}
           path: dist
-      - name: The portable bundle (the app's payload) and the pinned Node.js
+      - name: A fresh extract of the portable archive (the app's payload) and the pinned Node.js
         run: |
           cd dist
           for f in *.sha256; do
@@ -400,6 +416,9 @@ jobs:
           cd ..
           archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
           test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
+          # a new folder: nothing has run in it, so every file is the archive's and matches its SHA256SUMS (the build
+          # refuses a payload with a file SHA256SUMS does not list, such as a run's credentials or workspace)
+          test ! -e "$RUNNER_TEMP/payload" || { echo "$RUNNER_TEMP/payload exists already" >&2; exit 1; }
           payload=$(python tools/oso_bundle.py unpack --archive "$archive" --dest "$RUNNER_TEMP/payload")
           echo "OSO_PAYLOAD=$payload" >> "$GITHUB_ENV"
           # the build runs on a copy of the bundle's own Node.js (the lock's), never inside the payload it packs
@@ -410,11 +429,17 @@ jobs:
         run: |
           node --version
           if [ -f harness/desktop/package-lock.json ]; then (cd harness/desktop && npm ci --no-audit --no-fund); fi
-          # unsigned: no signing identity exists for this repository yet (Gatekeeper and SmartScreen ask once)
+          # --unsigned: no signing identity is configured for this repository (Gatekeeper and SmartScreen ask once).
+          # --work: the build makes and removes its own oso-desktop-build-* folder there (a short path on Windows).
+          # Never --interim-payload: an interim app is never a release artifact (desktop-record refuses one anyway).
           node harness/desktop/scripts/build.mjs --target "${{ matrix.target }}" --payload "$OSO_PAYLOAD" \
-            --version "${{ needs.plan.outputs.version }}" --out "$RUNNER_TEMP/desktop-out" --unsigned
+            --version "${{ needs.plan.outputs.version }}" --out "$RUNNER_TEMP/desktop-out" --unsigned \
+            --work "$RUNNER_TEMP"
+      - name: The app is the lock's artifact, from this payload
+        run: |
           python tools/oso_bundle.py desktop-record --target "${{ matrix.target }}" \
-            --build-out "$RUNNER_TEMP/desktop-out" --dest desktop-dist
+            --build-out "$RUNNER_TEMP/desktop-out" --dest desktop-dist --summary "$GITHUB_STEP_SUMMARY"
+          test -f "desktop-dist/${{ matrix.artifact }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
         with:
           name: oso-desktop-${{ matrix.target }}
