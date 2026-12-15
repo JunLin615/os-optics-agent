@@ -15,4 +15,6 @@ __pycache__/
 # .os-optics/artifacts/
 # The Viewer's private endpoint (secret) and the OS Optics launcher's starter Project for the Viewer.
 .os-optics/run/
+# The Live channel (os-optics-kit live run): progress of runs, read by the Viewer.
+.os-optics/live/
 .os-optics-viewer-start.json

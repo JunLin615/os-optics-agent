@@ -1002,6 +1002,20 @@ def test_a_store_without_design_nodes_is_fresh_even_after_the_viewer_wrote_to_it
     assert oso_launcher.tree_store_state(store, None) == "used"
 
 
+def test_a_live_channel_in_the_store_is_runtime_not_design_tree_work(tmp_path):
+    """The Kit publishes agent-run Live runs to the workspace's .os-optics/live: that channel neither makes a store
+    'used' (an import would set the older design tree aside) nor travels with an imported store."""
+    store = tmp_path / "ws" / ".os-optics"
+    write_tree(store, {"VERSION": "1\n", "live/cases/demo/attempts/1/state.json": "{}", "live/run-dirs/x.lock": ""})
+    assert oso_launcher.tree_store_state(store, None) == "fresh"
+    assert [rel for rel, _ in oso_launcher.store_listing(store)] == ["VERSION"]
+    dest = tmp_path / "copy" / ".os-optics"
+    oso_launcher.copy_store(store, dest)
+    assert not (dest / "live").exists() and (dest / "VERSION").is_file()
+    write_tree(store, {"events/1.json": "{}"})
+    assert oso_launcher.tree_store_state(store, None) == "used"  # work beside the channel still counts
+
+
 def test_backups_and_staged_copies_stay_within_windows_max_path():
     """Whatever the measured depth, a data folder within its limit keeps every backed-up or staged seeded file within
     MAX_PATH, and the bundle's own deepest file fits below a root within its limit."""

@@ -148,9 +148,11 @@ IMPORT_EXCLUDED = re.compile(r"^dsh/profiles/web/(package\.json|pnpm-lock\.yaml)
                              r"|^dsh/profiles/desktop/(?!cordis\.patch\.yml$)[^/]+(/|$)")
 #: The workspace's OS Optics folder: the design-tree store (VERSION, the Kit's database and objects), the agent's
 #: presentation events, project skills (.os-optics/skills). --import-data treats it as one unit, without its runtime
-#: folder (the Viewer's descriptor in run/) and without SQLite sidecar files.
+#: folders and without SQLite sidecar files. Runtime folders: run/ (the Viewer's descriptor) and live/ (the Kit's Live
+#: channel for Projects in this workspace, written by every agent-run `live run`; Live history, not design-tree work,
+#: so a store that holds only VERSION and a Live channel is still fresh and an import does not set the older tree aside).
 TREE_STORE_REL = "workspace/.os-optics"
-TREE_STORE_RUNTIME = ("run",)
+TREE_STORE_RUNTIME = ("run", "live")
 #: SQLite's sidecar files: never copied on their own. A database whose write-ahead log or rollback journal holds data
 #: was not closed cleanly, and is not imported without them.
 SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
