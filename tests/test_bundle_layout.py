@@ -313,3 +313,29 @@ def test_deep_distributions_move_to_the_short_lib(tmp_path, windows):
               "-f2-8-r-lm-ois-wr-with-fujifilm-fujinon-xf1-4x-tc-wr/project.json")
     assert len(f"runtime/python/Lib/site-packages/{record}") > oso_bundle.WINDOWS_MAX_RELATIVE
     assert len(f"{oso_bundle.SHORT_LIB}/{record}") <= oso_bundle.WINDOWS_MAX_RELATIVE
+
+
+def test_pruned_app_folders_leave_the_bundle_and_the_measured_depth(tmp_path):
+    """PRUNED_APP_PATHS leave the installed app (the rest of their package stays) and the deepest path the build
+    records (check_paths: max_relative_path) is measured after pruning; a path the runtime no longer installs is
+    skipped."""
+    stage = tmp_path / "OSO"
+    app = stage / "app"
+    for rel in oso_bundle.PRUNED_APP_PATHS:
+        deep = app / rel / ("x" * 60 + ".md")
+        deep.parent.mkdir(parents=True)
+        deep.write_text("x", encoding="utf-8")
+        (app / rel).parent.joinpath("kept.js").write_text("x", encoding="utf-8")
+    (app / "node_modules" / "shallow.js").write_text("x", encoding="utf-8")
+    deepest_before = max(len(p.relative_to(stage).as_posix()) for p in stage.rglob("*"))
+
+    assert oso_bundle.prune_app_paths(app) == list(oso_bundle.PRUNED_APP_PATHS)
+    for rel in oso_bundle.PRUNED_APP_PATHS:
+        assert not (app / rel).exists() and (app / rel).parent.joinpath("kept.js").is_file()
+    assert oso_bundle.prune_app_paths(app) == []  # nothing left to prune: skipped, not an error
+
+    builder = oso_bundle.BundleBuilder.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.windows, builder.computed = stage, True, {}
+    builder.check_paths()
+    assert builder.computed["max_relative_path"] == max(len(p.relative_to(stage).as_posix()) for p in stage.rglob("*"))
+    assert builder.computed["max_relative_path"] < deepest_before

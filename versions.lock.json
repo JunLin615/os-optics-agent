@@ -49,7 +49,7 @@
       "desktop": {
         "status": "deferred",
         "artifact": "OSO-{version}-{target}-setup.exe",
-        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
       }
     },
     "linux-x64": {
@@ -116,7 +116,7 @@
       "desktop": {
         "status": "deferred",
         "artifact": "OSO-{version}-{target}.dmg",
-        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
       }
     },
     "darwin-x64": {
@@ -147,7 +147,7 @@
       "desktop": {
         "status": "deferred",
         "artifact": "OSO-{version}-{target}.dmg",
-        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
       }
     },
     "linux-arm64": {
@@ -200,11 +200,11 @@
   "dsh": {
     "package": "@deepseek-ai/dsh",
     "npm": "@deepseek-ai/dsh",
-    "version": "0.2.2-rc.5",
+    "version": "0.3.0-rc.2",
     "manifest": "packaging/app/package.json",
-    "manifest_sha256": "e84b72e5d2a317e64bd084f94cbfb2a267f8a727b9b0576364c44d2a862784a8",
+    "manifest_sha256": "cb94de05f6ae766f0938f47e5a2677fb3c56560544206db002fca71305f1b20f",
     "lockfile": "packaging/app/package-lock.json",
-    "lockfile_sha256": "62867efc5cb8d158d714827b2a3916cc11265ebb3b3318a18f3285e136ba23ea"
+    "lockfile_sha256": "30d3095a972eb3a397271568fef4ab427bba9c9747245f2ccafce47cf673171d"
   },
   "wheels": {
     "os-optics": "0.17.0",
@@ -217,9 +217,23 @@
     "constraints": "packaging/constraints.txt",
     "constraints_sha256": "19c2d03da9e2246de6a6510316f2894ae8a60f4438bc2228cfdfc288849ac952",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "8099a6767ec4698c3bfed23b38da60ad63a0f3bed5735b6489936952d61374aa"
+    "hashes_sha256": "7c9603494e50649bb952b8df005fcdf092dffa4a8a28d56401c879f13269c95e"
   },
   "engine_range": "os-optics>=0.17,<0.18",
+  "builds": {
+    "os-optics-kit": {
+      "source": "git",
+      "repo": "https://github.com/JunLin615/os-optics-kit.git",
+      "commit": "d0e3c0428a8d27d5534c19facb06dc90ff29f39b",
+      "note": "os-optics-kit candidate at d0e3c04 (branch agent/claude/product-review-dec15, NOT on main and not pushed as of 2026-12-15): Live and classic Viewer light/dark themes (the whole stage follows Light), the workbench Start view's bundled no-model example, team briefs labelling the team's own criteria. Re-pin to the merge commit before CI builds it; to switch back to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.8.0+git.d0e3c04",
+      "version_file": "tools/os_optics_kit/_version.py",
+      "wheel": "os_optics_kit-0.8.0+git.d0e3c04-py3-none-any.whl",
+      "sha256": "02a15d5303a22b8108d4128ec3597d0717e5be35a2aeeb04cffa7d186d70668e",
+      "build_constraints": "packaging/build-constraints.txt",
+      "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
+    }
+  },
   "catalog": {
     "release": "2026-10-28.1",
     "sha256": "7d7f5f0a6fa1db7ce32503a6a1d86c5bdcd167035782b47b73c2ac00fc1acf30",
@@ -235,38 +249,39 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
+    "history_sha256": "36702283304f77d1c10e87cb94ea076d1b8dcce7287a4156b47fb74a9af08f5d",
     "released_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
       "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
       "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
-      "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
+      "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
+      "36702283304f77d1c10e87cb94ea076d1b8dcce7287a4156b47fb74a9af08f5d"
     ],
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "cb6dac426439ca5fb83a237a09455bd591b818bc",
+    "commit": "16fd918c99cd255365721ad0e21247f384cb385c",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "package_dir": "packages/dsh-plugin-os-optics",
-      "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
+      "tarball": "os-optics-dsh-plugin-os-optics-0.2.0.tgz"
     },
-    "plugin_sha256": "75a0c2cb592b1c0869f261faa7017f0f528d5bb3f432d634b6c7f5c3d56da933",
+    "plugin_sha256": "719ad23cefacad190c0ab5697d3776f1691afb9d2f29b367b92ff08c21b35706",
     "templates": "dsh/composition",
-    "templates_sha256": "9c176220c1b20d588718057142cc6d1b0e0e760fdcb24e413fd517e5e4b32abe",
+    "templates_sha256": "c19012dae194a9d596db7e64f91205b4eb5eb617fcdc42e50797969bc99df865",
     "runtime_overlay": {
       "linux-arm64": null
     }
   },
   "identity": {
     "overlay": "packaging/identity/overlay.json",
-    "overlay_sha256": "ecf0c380fe3b5db7c401163acf700cbbffa2d793f57ee0af797a00d6ed8e95a0",
+    "overlay_sha256": "6bca04c34661f2fd11e7de5bc4fe9ab09cb5892514c8352c987e41746b7a623a",
     "patch": "packaging/identity/os-optics-identity.patch.yml",
-    "patch_sha256": "74d1772b42a45cdd33bf6347fca3daf044d17b544b71000f6c26a9cf458b5797"
+    "patch_sha256": "a6ecf3ab642a0ff155de56b033f1bd2af1e768a1ae1a6b38e8b0c13145c8b962"
   }
 }

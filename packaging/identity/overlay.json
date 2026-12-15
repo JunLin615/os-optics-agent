@@ -2,11 +2,11 @@
   "schema": "os-optics-agent.identity-overlay",
   "schema_version": 1,
   "note": "Build-time OS Optics identity edits of the pinned runtime's shipped web client. Each file must have sha256_before exactly (else the build stops: the runtime changed) and each 'old' text must occur exactly once.",
-  "dsh_version": "0.2.2-rc.5",
+  "dsh_version": "0.3.0-rc.2",
   "edits": [
     {
       "file": "node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html",
-      "sha256_before": "271698ef62d4cc9a10a5f0aa28d0f4f6cd5e16fe04734908c3eab477a8da0ec1",
+      "sha256_before": "2da61176edc489055f5f8dce06c62a72149028f459269bb33160ef6c75d5dbbd",
       "replace": [["<title>DeepSeek Harness</title>", "<title>OS Optics</title>"]]
     },
     {
@@ -16,14 +16,14 @@
     },
     {
       "file": "node_modules/@deepseek-ai/dsh-client-ui-layout/lib/client.js",
-      "sha256_before": "dfbc793b4147fd695fdb2a57c0982d73c668e57493f609945d5d04fb36fdd48e",
+      "sha256_before": "d6648aaaf9cca96387c3b835c7fbd1d9eddcfe4751336b50b59597756023b9ec",
       "replace": [["const productTitle=`DeepSeek Harness`", "const productTitle=`OS Optics`"]]
     },
     {
       "file": "node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
-      "sha256_before": "74b45c32a08a6aa367be684bf89212e0a3b7a2c3de1cc95ccbfe82045533ae31",
-      "note": "Settings -> Models: the runtime's 'DeepSeek Harness 0.2 is still in preview' welcome notice (welcomeTitle and welcomeBody, every locale) is never registered in OS Optics.",
-      "replace": [["if(!(`dshDesktop`in globalThis))ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`", "if(false)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`"]]
+      "sha256_before": "2ce084454c66530ad564bade4c693019b9d42c0e9d54fe8f0941a22189518644",
+      "note": "Settings -> Models: the runtime's 'Preview Notice' welcome notice (welcomeTitle and welcomeBody, every locale; it names the runtime's own version) is never registered in OS Optics. Observed on 0.3.0-rc.2: the notice is guarded by the client's nativeShell flag (0.2.2-rc.5 tested `dshDesktop` in globalThis inline).",
+      "replace": [["if(!nativeShell)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`", "if(false)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`"]]
     }
   ],
   "icons": {

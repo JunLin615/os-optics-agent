@@ -81,8 +81,9 @@ DEFAULT_TIMEOUT_S = 30.0
 #: needs about twice as long). A wait still ends as soon as its condition holds.
 TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 
-#: The runtime's own labels of the controls the check uses, per active language (observed on DSH 0.2.2-rc.5; re-read
-#: them from the pinned runtime's dictionaries when versions.lock.json "dsh" moves:
+#: The runtime's own labels of the controls the check uses, per active language (observed on DSH 0.2.2-rc.5 and, under
+#: the same dictionary keys, on 0.3.0-rc.2; re-read them from the pinned runtime's dictionaries when versions.lock.json
+#: "dsh" moves:
 #: dsh-client-ui-settings-general, dsh-client-ui-theme, dsh-client-locale, dsh-client-ui-conversation,
 #: dsh-client-ui-chat, dsh-client-ui-workspace).
 LABELS = {

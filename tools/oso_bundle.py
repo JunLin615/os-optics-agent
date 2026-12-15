@@ -90,6 +90,17 @@ WINDOWS_MAX_RELATIVE = 260 - 60 - 2
 SHORT_LIB_DISTRIBUTIONS = {"os-optics-lens": ("os_optics_lens",)}
 SHORT_LIB = "runtime/pylib"
 SHORT_LIB_PTH = "oso-pylib.pth"
+#: Folders of the installed app (relative to app/) that the bundle does not ship, because their paths alone exceed the
+#: Windows path budget of the desktop app's payload (os-optics-harness desktop: 258 - 60 - 36 = 162 characters below
+#: the bundle root). Measured limit, observed on @deepseek-ai/dsh 0.3.0-rc.2 and 0.2.2-rc.5: the Chrome DevTools issue
+#: descriptions (Markdown, shown only in the DevTools Issues panel) of the experimental inspector, an optional bundle
+#: that no OS Optics profile enables and the plugin manager offers switched off; its package stays (the optional
+#: bundle and the slot inspector depend on it). Deepest path with them 178 characters; without them 149 on linux-x64
+#: and an estimated 143 on win-x64 (observed on 0.3.0-rc.2).
+#: Revisit at every runtime bump: check_paths records the deepest remaining path as max_relative_path.
+PRUNED_APP_PATHS = (
+    "node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/models/issues_manager/descriptions",
+)
 TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
 PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/{python}\" \"$0\" \"$@\"\n' '''\n"
 
@@ -1152,9 +1163,10 @@ def satisfies(version: str, spec: str) -> bool:
     return False
 
 
-def harness_pin_problems(lock: dict, hsrc: Path) -> list[str]:
+def harness_pin_problems(lock: dict, hsrc: Path, repo: Path = REPO) -> list[str]:
     """The harness at the pinned commit was written for the runtime and Node.js the lock ships: its dsh/package.json
-    pin, the workbench plugin's engines (dsh, node) and version, and launcher-environment.json's runtime."""
+    pin, the workbench plugin's engines (dsh, node) and version, launcher-environment.json's runtime, and its
+    dsh/package-lock.json installs the runtime tree the app lockfile ships (runtime_tree_problems)."""
     dsh, node = lock["dsh"], lock["node"]["version"]
     plugin_meta = lock["harness"]["plugin"]
     problems = []
@@ -1179,6 +1191,41 @@ def harness_pin_problems(lock: dict, hsrc: Path) -> list[str]:
         if runtime is not None and runtime != f"{dsh['npm']}@{dsh['version']}":
             problems.append(f"launcher-environment.json was written for {runtime}, the lock ships "
                             f"{dsh['npm']}@{dsh['version']}")
+    with contextlib.suppress(OSError, ValueError):
+        harness_lock = json.loads((hsrc / "dsh" / "package-lock.json").read_text(encoding="utf-8"))
+        app_lock = json.loads((repo / dsh["lockfile"]).read_text(encoding="utf-8"))
+        problems += runtime_tree_problems(harness_lock, app_lock, dsh["npm"], dsh["lockfile"])
+    return problems
+
+
+def runtime_tree_problems(harness_lock: dict, app_lock: dict, npm: str, app_name: str) -> list[str]:
+    """The shipped app lockfile installs the runtime tree the harness tests: every package of the runtime's scope
+    (``@deepseek-ai/...`` for ``@deepseek-ai/dsh``) at the same install path, version and integrity in both lockfiles,
+    and every other package both install (outside the harness's dev-only ones) at the same version and integrity.
+    Packages only one side installs (the app's pnpm, the harness's test tools) are not compared."""
+    scope = npm.split("/", 1)[0] + "/" if npm.startswith("@") else npm
+
+    def packages(doc: dict) -> dict[str, dict]:
+        return {k: v for k, v in (doc.get("packages") or {}).items() if k and not v.get("dev")}
+
+    def in_scope(key: str) -> bool:
+        return key.rsplit("node_modules/", 1)[-1].startswith(scope)
+
+    harness, app = packages(harness_lock), packages(app_lock)
+    problems = []
+    for key in sorted(set(harness) | set(app)):
+        h, a = harness.get(key), app.get(key)
+        if h is None or a is None:
+            if in_scope(key) and a is None:
+                problems.append(f"{app_name} lacks {key} {h.get('version')}, which the harness's "
+                                "dsh/package-lock.json installs")
+            elif in_scope(key):
+                problems.append(f"{app_name} installs {key} {a.get('version')}, which the harness's "
+                                "dsh/package-lock.json does not")
+            continue
+        if (h.get("version"), h.get("integrity")) != (a.get("version"), a.get("integrity")):
+            problems.append(f"{app_name} resolves {key} to {a.get('version')} ({str(a.get('integrity'))[:20]}...), the "
+                            f"harness's dsh/package-lock.json to {h.get('version')} ({str(h.get('integrity'))[:20]}...)")
     return problems
 
 
@@ -1307,6 +1354,19 @@ LAN_HOSTS = """# LAN model hosts that must bypass an HTTP(S) proxy, one per line
 # The launchers add them, with 127.0.0.1 and localhost, to NO_PROXY for OS Optics only. Private addresses and
 # non-public names of custom endpoints set in Settings -> Models are added automatically.
 """
+
+
+def prune_app_paths(app: Path, paths: tuple[str, ...] = PRUNED_APP_PATHS) -> list[str]:
+    """Remove PRUNED_APP_PATHS from the installed app; returns the ones that were there (recorded in build-info.json
+    as computed.pruned_app_paths). A path the runtime no longer installs is skipped: check_paths still measures what
+    remains."""
+    pruned = []
+    for rel in paths:
+        path = app / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            pruned.append(rel)
+    return pruned
 
 
 def crlf(text: str) -> bytes:
@@ -1569,6 +1629,7 @@ class BundleBuilder:
         if engines.get("node") and not satisfies(self.lock["node"]["version"], engines["node"]):
             raise BuildError(f"{dsh['npm']} {dsh['version']} needs Node.js {engines['node']}; the lock pins "
                              f"{self.lock['node']['version']}")
+        self.computed["pruned_app_paths"] = prune_app_paths(app)
         self.identity_overlay(app)
 
     def identity_overlay(self, app: Path) -> None:

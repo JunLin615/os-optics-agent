@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -821,6 +823,93 @@ def test_a_harness_commit_for_another_runtime_is_refused_before_the_build(tmp_pa
     lock["dsh"]["version"], lock["node"]["version"] = MOVED, "99.1.0"
     found = oso_bundle.harness_pin_problems(lock, harness_tree(tmp_path, lock, **kwargs))
     assert any(message in p for p in found), found
+
+
+def runtime_lockfiles(lock: dict) -> tuple[dict, dict]:
+    """A harness dsh/package-lock.json and an app lockfile that install the same runtime tree: the runtime and a
+    nested package of its scope, a shared third-party package; only the app has its own tool, only the harness a
+    dev-only test tool."""
+    npm, version = lock["dsh"]["npm"], MOVED
+    scope = npm.split("/", 1)[0]
+
+    def entry(v: str, tag: str) -> dict:
+        return {"version": v, "resolved": f"https://registry.invalid/{tag}-{v}.tgz", "integrity": f"sha512-{tag}{v}"}
+
+    shared = {f"node_modules/{npm}": entry(version, "runtime"),
+              f"node_modules/{scope}/zz-runtime-part": entry(version, "part"),
+              f"node_modules/{scope}/zz-runtime-part/node_modules/{scope}/zz-nested": entry("1.0.0", "nested"),
+              "node_modules/zz-third-party": entry("2.0.0", "third")}
+    harness = {"packages": {"": {"name": "harness"}, **copy.deepcopy(shared),
+                            "node_modules/zz-test-tool": {**entry("3.0.0", "tool"), "dev": True}}}
+    app = {"packages": {"": {"name": "app"}, **copy.deepcopy(shared), "node_modules/zz-app-tool": entry("4.0.0", "app")}}
+    return harness, app
+
+
+def tree_problems(lock: dict, harness: dict, app: dict) -> list[str]:
+    return oso_bundle.runtime_tree_problems(harness, app, lock["dsh"]["npm"], lock["dsh"]["lockfile"])
+
+
+def test_the_app_lockfile_installs_the_runtime_tree_the_harness_tests():
+    harness, app = runtime_lockfiles(LOCK)
+    assert tree_problems(LOCK, harness, app) == []
+    # a dev-only harness package at an install path the app uses for another version is not shipped: not compared
+    harness["packages"]["node_modules/zz-app-tool"] = {"version": "0.0.1", "integrity": "sha512-other", "dev": True}
+    assert tree_problems(LOCK, harness, app) == []
+
+
+def _set(doc: dict, key: str, field: str, value) -> None:
+    doc["packages"][key][field] = value
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda npm, s, h, a: _set(a, f"node_modules/{npm}", "integrity", "sha512-x"), "resolves node_modules/"),
+    (lambda npm, s, h, a: _set(a, f"node_modules/{s}/zz-runtime-part", "version", "9.9.8"), "zz-runtime-part to 9.9.8"),
+    (lambda npm, s, h, a: _set(h, "node_modules/zz-third-party", "version", "2.0.1"), "zz-third-party to 2.0.0"),
+    (lambda npm, s, h, a: a["packages"].pop(f"node_modules/{s}/zz-runtime-part/node_modules/{s}/zz-nested"),
+     "lacks node_modules/"),
+    (lambda npm, s, h, a: a["packages"].__setitem__(f"node_modules/{s}/zz-extra", {"version": "1.0.0"}),
+     "zz-extra 1.0.0, which the harness"),
+])
+def test_a_runtime_tree_the_harness_did_not_test_is_refused(change, message):
+    harness, app = runtime_lockfiles(LOCK)
+    npm = LOCK["dsh"]["npm"]
+    change(npm, npm.split("/", 1)[0], harness, app)
+    found = tree_problems(LOCK, harness, app)
+    assert any(message in p for p in found), found
+
+
+def test_the_harness_check_compares_the_lockfiles_of_the_pinned_commit(tmp_path):
+    """harness_pin_problems (run on the harness export before any build) reads the harness's dsh/package-lock.json
+    and the repository's app lockfile; a harness commit without a lockfile is not compared."""
+    lock = copy.deepcopy(LOCK)
+    lock["dsh"]["version"], lock["node"]["version"] = MOVED, "99.1.0"
+    root = harness_tree(tmp_path, lock, node_floor="^99.0.0")
+    repo = tmp_path / "repo"
+    harness, app = runtime_lockfiles(lock)
+    (repo / lock["dsh"]["lockfile"]).parent.mkdir(parents=True)
+    write_json(repo / lock["dsh"]["lockfile"], app)
+    assert oso_bundle.harness_pin_problems(lock, root, repo) == []
+    write_json(root / "dsh" / "package-lock.json", harness)
+    assert oso_bundle.harness_pin_problems(lock, root, repo) == []
+    _set(harness, f"node_modules/{lock['dsh']['npm']}", "integrity", "sha512-other")
+    write_json(root / "dsh" / "package-lock.json", harness)
+    assert any("the harness's dsh/package-lock.json" in p for p in oso_bundle.harness_pin_problems(lock, root, repo))
+
+
+def test_the_committed_app_lockfile_matches_the_pinned_harness_when_its_clone_is_at_hand():
+    """The committed app lockfile against dsh/package-lock.json of the pinned harness commit, read from a local
+    clone when one is configured (OSO_HARNESS_REPO, as the build's --harness-repo); the build runs the same check."""
+    import os
+    import subprocess
+    clone = os.environ.get("OSO_HARNESS_REPO")
+    if not clone:
+        pytest.skip("OSO_HARNESS_REPO (a local os-optics-harness clone) is not set")
+    shown = subprocess.run(["git", "-C", clone, "show", f"{LOCK['harness']['commit']}:dsh/package-lock.json"],
+                           capture_output=True, text=True, encoding="utf-8")
+    if shown.returncode != 0:
+        pytest.skip(f"{clone} does not hold {LOCK['harness']['commit']}")
+    app = json.loads((REPO / LOCK["dsh"]["lockfile"]).read_text(encoding="utf-8"))
+    assert tree_problems(LOCK, json.loads(shown.stdout), app) == []
 
 
 @pytest.mark.parametrize("version, spec, ok", [

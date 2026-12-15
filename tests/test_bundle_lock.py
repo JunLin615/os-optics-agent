@@ -85,7 +85,7 @@ def test_engine_pins():
     (lambda lock: lock["node"]["sha256"].__setitem__("win-x64", "abc"), "not a valid digest"),
     (lambda lock: lock["python"]["sha256"].__setitem__("linux-x64", None), "python.sha256.linux-x64 is not pinned"),
     (lambda lock: lock["builds"]["os-optics-kit"].__setitem__("commit", "main"), "40-digit commit"),
-    (lambda lock: lock["builds"]["os-optics-kit"].__setitem__("version", "0.8.0+git.6a36a05"), "local build"),
+    (lambda lock: lock["builds"]["os-optics-kit"].__setitem__("version", "0.0.1+git.0000000"), "local build"),
     (lambda lock: lock["catalog"].__setitem__("release", "latest"), "catalog release label"),
     (lambda lock: lock.__setitem__("engine_range", "os-optics>=0.15,<0.16"), "outside engine_range"),
     (lambda lock: lock["dsh"].__setitem__("lockfile_sha256", "0" * 64), "packaging/app/package-lock.json has"),

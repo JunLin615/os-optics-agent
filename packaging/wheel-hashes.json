@@ -61,11 +61,6 @@
     "file": "os_optics-0.17.0-py3-none-any.whl",
     "sha256": "9b116308c80489f1d10004d6311bf71f823c9fdd542dbc800919346135951d81"
    },
-   "os-optics-kit": {
-    "version": "0.8.0",
-    "file": "os_optics_kit-0.8.0-py3-none-any.whl",
-    "sha256": "75d1d2045699ba6d7eb0d57ed6497e54849105c08bf91e07deb12664cbe0f392"
-   },
    "os-optics-lens": {
     "version": "0.3.0",
     "file": "os_optics_lens-0.3.0-py3-none-any.whl",
@@ -182,11 +177,6 @@
     "version": "0.17.0",
     "file": "os_optics-0.17.0-py3-none-any.whl",
     "sha256": "9b116308c80489f1d10004d6311bf71f823c9fdd542dbc800919346135951d81"
-   },
-   "os-optics-kit": {
-    "version": "0.8.0",
-    "file": "os_optics_kit-0.8.0-py3-none-any.whl",
-    "sha256": "75d1d2045699ba6d7eb0d57ed6497e54849105c08bf91e07deb12664cbe0f392"
    },
    "os-optics-lens": {
     "version": "0.3.0",
@@ -305,11 +295,6 @@
     "file": "os_optics-0.17.0-py3-none-any.whl",
     "sha256": "9b116308c80489f1d10004d6311bf71f823c9fdd542dbc800919346135951d81"
    },
-   "os-optics-kit": {
-    "version": "0.8.0",
-    "file": "os_optics_kit-0.8.0-py3-none-any.whl",
-    "sha256": "75d1d2045699ba6d7eb0d57ed6497e54849105c08bf91e07deb12664cbe0f392"
-   },
    "os-optics-lens": {
     "version": "0.3.0",
     "file": "os_optics_lens-0.3.0-py3-none-any.whl",
@@ -427,11 +412,6 @@
     "file": "os_optics-0.17.0-py3-none-any.whl",
     "sha256": "9b116308c80489f1d10004d6311bf71f823c9fdd542dbc800919346135951d81"
    },
-   "os-optics-kit": {
-    "version": "0.8.0",
-    "file": "os_optics_kit-0.8.0-py3-none-any.whl",
-    "sha256": "75d1d2045699ba6d7eb0d57ed6497e54849105c08bf91e07deb12664cbe0f392"
-   },
    "os-optics-lens": {
     "version": "0.3.0",
     "file": "os_optics_lens-0.3.0-py3-none-any.whl",
@@ -495,9 +475,133 @@
   }
  },
  "build": {
-  "win-x64": {},
-  "linux-x64": {},
-  "darwin-arm64": {},
-  "darwin-x64": {}
+  "win-x64": {
+   "hatchling": {
+    "version": "1.33.0",
+    "file": "hatchling-1.33.0-py3-none-any.whl",
+    "sha256": "415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d"
+   },
+   "packaging": {
+    "version": "26.4",
+    "file": "packaging-26.4-py3-none-any.whl",
+    "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+   },
+   "pathspec": {
+    "version": "1.1.1",
+    "file": "pathspec-1.1.1-py3-none-any.whl",
+    "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+   },
+   "pluggy": {
+    "version": "1.7.0",
+    "file": "pluggy-1.7.0-py3-none-any.whl",
+    "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+   },
+   "tomlkit": {
+    "version": "0.15.3",
+    "file": "tomlkit-0.15.3-py3-none-any.whl",
+    "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+   },
+   "trove-classifiers": {
+    "version": "2026.9.21.13",
+    "file": "trove_classifiers-2026.9.21.13-py3-none-any.whl",
+    "sha256": "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
+   }
+  },
+  "linux-x64": {
+   "hatchling": {
+    "version": "1.33.0",
+    "file": "hatchling-1.33.0-py3-none-any.whl",
+    "sha256": "415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d"
+   },
+   "packaging": {
+    "version": "26.4",
+    "file": "packaging-26.4-py3-none-any.whl",
+    "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+   },
+   "pathspec": {
+    "version": "1.1.1",
+    "file": "pathspec-1.1.1-py3-none-any.whl",
+    "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+   },
+   "pluggy": {
+    "version": "1.7.0",
+    "file": "pluggy-1.7.0-py3-none-any.whl",
+    "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+   },
+   "tomlkit": {
+    "version": "0.15.3",
+    "file": "tomlkit-0.15.3-py3-none-any.whl",
+    "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+   },
+   "trove-classifiers": {
+    "version": "2026.9.21.13",
+    "file": "trove_classifiers-2026.9.21.13-py3-none-any.whl",
+    "sha256": "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
+   }
+  },
+  "darwin-arm64": {
+   "hatchling": {
+    "version": "1.33.0",
+    "file": "hatchling-1.33.0-py3-none-any.whl",
+    "sha256": "415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d"
+   },
+   "packaging": {
+    "version": "26.4",
+    "file": "packaging-26.4-py3-none-any.whl",
+    "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+   },
+   "pathspec": {
+    "version": "1.1.1",
+    "file": "pathspec-1.1.1-py3-none-any.whl",
+    "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+   },
+   "pluggy": {
+    "version": "1.7.0",
+    "file": "pluggy-1.7.0-py3-none-any.whl",
+    "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+   },
+   "tomlkit": {
+    "version": "0.15.3",
+    "file": "tomlkit-0.15.3-py3-none-any.whl",
+    "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+   },
+   "trove-classifiers": {
+    "version": "2026.9.21.13",
+    "file": "trove_classifiers-2026.9.21.13-py3-none-any.whl",
+    "sha256": "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
+   }
+  },
+  "darwin-x64": {
+   "hatchling": {
+    "version": "1.33.0",
+    "file": "hatchling-1.33.0-py3-none-any.whl",
+    "sha256": "415290b84f464d2884303fca8974d38e7b85579069fab02a15db0828fbb1446d"
+   },
+   "packaging": {
+    "version": "26.4",
+    "file": "packaging-26.4-py3-none-any.whl",
+    "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"
+   },
+   "pathspec": {
+    "version": "1.1.1",
+    "file": "pathspec-1.1.1-py3-none-any.whl",
+    "sha256": "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+   },
+   "pluggy": {
+    "version": "1.7.0",
+    "file": "pluggy-1.7.0-py3-none-any.whl",
+    "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec"
+   },
+   "tomlkit": {
+    "version": "0.15.3",
+    "file": "tomlkit-0.15.3-py3-none-any.whl",
+    "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+   },
+   "trove-classifiers": {
+    "version": "2026.9.21.13",
+    "file": "trove_classifiers-2026.9.21.13-py3-none-any.whl",
+    "sha256": "8b1ff4f9c191b1040b71c37f1e445ab99732911e3cd91de52838453a854d7a17"
+   }
+  }
  }
 }
