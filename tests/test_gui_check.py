@@ -162,3 +162,171 @@ def test_prefs_steps_wait_for_the_viewer_to_reconnect_before_using_it():
     # the reconnect comes before the Viewer frame is read for the new look
     assert step.index("the Viewer connected and authenticated again") < step.index("wb.expect_viewer_prefs(")
     assert "force=True" not in src
+
+
+# ------------------------------------------------------------------------------------------- the scripted tool call
+
+def chat_with_tools(port: int, messages: list, tools: list[str]) -> tuple[int, list]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    body = {"model": "m", "stream": True, "messages": messages,
+            "tools": [{"type": "function", "function": {"name": n, "parameters": {}}} for n in tools]}
+    conn.request("POST", "/v1/chat/completions", json.dumps(body), {"content-type": "application/json"})
+    res = conn.getresponse()
+    text = res.read().decode("utf-8")
+    conn.close()
+    return res.status, [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+
+
+def tool_call_of(frames: list) -> tuple[str, dict]:
+    calls = [c["delta"]["tool_calls"][0] for f in frames for c in f["choices"] if c["delta"].get("tool_calls")]
+    name = next(c["function"]["name"] for c in calls if c["function"].get("name"))
+    return name, json.loads("".join(c["function"].get("arguments") or "" for c in calls))
+
+
+def test_a_scripted_turn_calls_the_first_offered_tool_and_logs_its_result(mock):
+    args = {"description": "Run it", "command": "tool --flag value", "workdir": "/w"}
+    mock.script_tool("shell", ("first-choice", "second-choice"), args)
+    brief = {"role": "user", "content": "Go. [os-optics-mock-tag:shell]"}
+    _, frames = chat_with_tools(mock.port, [brief], ["other", "second-choice"])
+    assert tool_call_of(frames) == ("second-choice", args)
+    result = "line\n" + "x" * (oso_mock_model.TOOL_RESULT_MAX + 50) + "\n{\"live\": {\"case\": \"c\"}}"
+    _, frames = chat_with_tools(mock.port, [brief, {"role": "assistant", "content": None},
+                                            {"role": "tool", "content": result}], ["second-choice"])
+    assert text_of(frames).endswith("[task shell]")
+    call, final = mock.requests(tag="shell")
+    assert call["scripted_tool"] == "second-choice"
+    assert final["tool_result"] == result[-oso_mock_model.TOOL_RESULT_MAX:]
+    # another tag keeps the harmless todo call, and logs no tool result
+    other = {"role": "user", "content": "Plain. [os-optics-mock-tag:plain]"}
+    _, frames = chat_with_tools(mock.port, [other], ["first-choice"])
+    assert tool_call_of(frames)[0] == oso_mock_model.TOOL["name"]
+    chat_with_tools(mock.port, [other, {"role": "tool", "content": "ok"}], ["first-choice"])
+    assert all("tool_result" not in r and "scripted_tool" not in r for r in mock.requests(tag="plain"))
+
+
+def test_a_scripted_turn_with_none_of_its_tools_offered_says_so(mock):
+    mock.script_tool("shell", ("wanted",), {"command": "x"})
+    _, frames = chat_with_tools(mock.port, [{"role": "user", "content": "Go. [os-optics-mock-tag:shell]"}],
+                                ["unrelated"])
+    assert text_of(frames).startswith("MOCK-NO-TOOL") and not any(
+        c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    entry = mock.requests(tag="shell")[0]
+    assert entry["scripted_tool"] is None and entry["offered_tools"] == ["unrelated"]
+
+
+def test_tool_output_documents_finds_the_kit_lines_behind_a_prefix():
+    text = ('{"summary": 1}\n[stderr]\nprefix: {"warning": {"code": "W_ONE", "message": "m"}} trailing\n'
+            '{"live": {"case": "a", "attempt": 2}}\n{"live": {"case": "later"}}\n')
+    docs = oso_gui_check.tool_output_documents(text)
+    assert docs == {"live": {"case": "a", "attempt": 2}, "warning": {"code": "W_ONE", "message": "m"}, "error": None}
+    assert oso_gui_check.tool_output_documents("no json here") == {"live": None, "warning": None, "error": None}
+
+
+def test_the_check_sets_no_live_channel_for_the_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("OS_OPTICS_KIT_LIVE_CHANNEL", str(tmp_path / "callers-channel"))
+    root = tmp_path / "OSO-x"
+    root.mkdir()
+    (root / "build-info.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "scratch").mkdir()
+    app = oso_gui_check.App(root, tmp_path / "scratch")
+    assert "OS_OPTICS_KIT_LIVE_CHANNEL" not in app.base_env()
+
+
+# ------------------------------------------------------------------------------------------- the runtime's own brand
+
+def fake_runtime(root: Path, package: str, files: dict) -> None:
+    for rel, text in files.items():
+        path = root.joinpath(*oso_gui_check.RUNTIME_SCOPE, package, *rel.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def test_runtime_strings_reads_every_language_of_a_key(tmp_path):
+    fake_runtime(tmp_path, "pkg-a", {
+        "src/client/locales.ts": "export const en = {\n  title: 'Share it \\'now\\'',\n  'other.title': 'Not this',\n}\n"
+                                 "export const zh = {\n  'title': \"分享\",\n}\n",
+        "lib/client.js": "x={title:`Built only`}"})
+    assert oso_gui_check.runtime_strings(tmp_path, "pkg-a", "title") == ["Share it 'now'", "分享"]
+    # no locale module: the built client code's dictionary (template literals)
+    fake_runtime(tmp_path, "pkg-b", {"lib/client.js": 'a={"brand.name":`Name A`,"brand.nameX":`no`};'
+                                                      'b={"brand.name":`名字`}'})
+    assert oso_gui_check.runtime_strings(tmp_path, "pkg-b", "brand.name") == ["Name A", "名字"]
+    with pytest.raises(oso_gui_check.CheckFailed, match="re-read"):
+        oso_gui_check.runtime_strings(tmp_path, "pkg-b", "brand.missing")
+    with pytest.raises(oso_gui_check.CheckFailed, match="no package"):
+        oso_gui_check.runtime_strings(tmp_path, "pkg-none", "title")
+
+
+def test_runtime_fish_reads_the_logo_from_source_or_built_code(tmp_path, monkeypatch):
+    package, box_name, path_name = "pkg-logo", "LOGO_BOX", "LOGO_PATH"
+    monkeypatch.setattr(oso_gui_check, "FISH_SOURCE", (package, box_name, path_name))
+    fake_runtime(tmp_path, package, {"lib/client.js": "const LOGO_BOX={width:12.5,height:7};"
+                                                      "const LOGO_PATH=`M1 2L3  4Z`;"})
+    assert oso_gui_check.runtime_fish(tmp_path) == {"viewbox": [0.0, 0.0, 12.5, 7.0], "path": "M1 2L3 4Z"}
+    with pytest.raises(oso_gui_check.CheckFailed):
+        oso_gui_check.runtime_fish(tmp_path / "elsewhere")
+
+
+def test_brand_findings_name_strings_badges_and_the_logo():
+    strings = {"page": {"p k": ["Fallback Name", "备用名"]}, "badge": {"p b": ["Beta"]},
+               "settings": {"s t": ["Share logs"]}}
+    fish = {"viewbox": [0.0, 0.0, 12.5, 7.0], "path": "M1 2L3 4Z"}
+    clean = oso_gui_check.brand_findings("Our Product\nBeta testers wanted", ["Our Product", "Beta testers wanted"],
+                                         [{"viewBox": "0 0 36 36", "paths": ["M0 0L1 1Z"]}], strings, fish)
+    assert clean == []
+    found = oso_gui_check.brand_findings("x  备用名 \n y", ["Beta"],
+                                         [{"viewBox": "0 0 12.50 7", "paths": []},
+                                          {"viewBox": None, "paths": ["M1 2L3\n 4Z"]}], strings, fish)
+    assert len(found) == 4 and "备用名" in found[0] and "Beta" in found[1]
+    assert "viewBox" in found[2] and "path" in found[3]
+    assert oso_gui_check.settings_findings("Data\nShare  logs\n", strings) == ["s t 'Share logs' in Settings -> General"]
+    assert oso_gui_check.settings_findings("Data\nShare\n", strings) == []
+
+
+# ------------------------------------------------------------------------------------------- looks and the stage
+
+def test_look_problems_follow_the_appearance_both_ways():
+    light, dark = "rgb(250, 250, 250)", "rgb(20, 20, 24)"
+    assert oso_gui_check.look_problems("light", light, 240, host_dark=False) == []
+    assert oso_gui_check.look_problems("dark", dark, 30, host_dark=True) == []
+    # a dark surface in Light, light pixels in Dark, a host document that did not switch, no colour
+    assert len(oso_gui_check.look_problems("light", dark, 240, host_dark=False)) == 1
+    assert len(oso_gui_check.look_problems("dark", dark, 240, host_dark=True)) == 1
+    assert len(oso_gui_check.look_problems("dark", dark, 30, host_dark=False)) == 1
+    assert len(oso_gui_check.look_problems("light", None, None, host_dark=False)) == 2
+    assert oso_gui_check.luminance("rgb(255, 255, 255)") == pytest.approx(1)
+    assert oso_gui_check.luminance("rgba(0, 0, 0, 0.5)") == 0 and oso_gui_check.luminance("red") is None
+
+
+def _live_state(case, snapshot, atts):
+    """A LIVE_STATE_JS state whose renderer draws the featured bench of ``case`` (invented keys)."""
+    return {"atts": atts, "caseKey": case, "owner": case, "snapshot": snapshot,
+            "stage": {"owner": case, "snapshot": snapshot, "featured": True, "inScene": True, "curtainHeld": False,
+                      "noGL": False, "frames": 10}}
+
+
+def test_stage_changed_rests_on_page_and_renderer_state_of_the_agents_case():
+    before = _live_state("a", "s1", {"a/1": "a"})
+    after = _live_state("b", "s2", {"a/1": "a", "b/1": "b"})
+    assert oso_gui_check.agent_runs(before, after, "b") == ["b/1"]
+    assert oso_gui_check.stage_changed(before, after, "b") == []
+    assert oso_gui_check.stage_changed(before, after, "b", frames_later=11) == []
+    # nothing happened: no run, the same case on stage (pixels play no part: the stage animates)
+    assert len(oso_gui_check.stage_changed(before, before, "b")) == 3
+    # an unrelated case switch, or a new run of another case, does not count for the agent's case
+    other = _live_state("c", "s3", {"a/1": "a", "c/1": "c"})
+    assert len(oso_gui_check.stage_changed(before, other, "b")) == 3
+    # the agent's run known and featured, but the renderer still draws the old bench / is curtained / has no WebGL
+    assert any("draws 'a'" in p for p in oso_gui_check.stage_changed(before, after | {
+        "stage": after["stage"] | {"owner": "a", "featured": False}}, "b"))
+    assert oso_gui_check.stage_changed(before, after | {"stage": after["stage"] | {"inScene": False}}, "b") == [
+        "the featured bench is not in the 3D scene"]
+    assert oso_gui_check.stage_changed(before, after | {"stage": after["stage"] | {"curtainHeld": True}}, "b") == [
+        "the stage is still curtained"]
+    assert len(oso_gui_check.stage_changed(before, after | {"stage": after["stage"] | {"noGL": True}}, "b")) == 1
+    assert len(oso_gui_check.stage_changed(before, after, "b", frames_later=10)) == 1   # no frame drawn since
+    # the same snapshot as before is not the agent's bench; a state without the stage fields (a renamed page) fails
+    assert len(oso_gui_check.stage_changed(before, after | {"snapshot": "s1"}, "b")) == 1
+    assert len(oso_gui_check.stage_changed(before, {k: v for k, v in after.items() if k != "stage"}, "b")) == 1
+    # an attempt list (no case map) counts by the case's key prefix
+    assert oso_gui_check.agent_runs({"atts": ["a/1"]}, {"atts": ["a/1", "b/1", "bb/1"]}, "b") == ["b/1"]
