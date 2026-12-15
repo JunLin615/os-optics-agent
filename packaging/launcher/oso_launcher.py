@@ -9,12 +9,19 @@ os-optics-kit for the Viewer's instance check.
     launch.sh --print-env                                        print the child environment as JSON and exit
     launch.sh --exit-after-ready                                 start, verify the Viewer and workbench, stop, exit 0
     launch.sh --headless [DSH ARGS...]                           run the headless profile in the workspace
-    launch.sh --import-data OLD                                  import the user data of an older OS Optics, then exit
+    launch.sh --import-data OLD [--desktop]                      import the user data of an older OS Optics, then exit
+    python -I -B oso_launcher.py --desktop-supervisor            for the desktop app: OSO_DESKTOP_READY <json>, then
+                    [--data-dir D] [--parent-origin dsh-app://app]   keep the Viewer until stdin closes
 
-Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, HOME,
-TMPDIR, XDG_*_HOME and (Windows) USERPROFILE, APPDATA and LOCALAPPDATA under the data directory, no inherited DSH_*,
-npm_config_* or PNPM_* variable, telemetry off, the bundled catalog, no user site, no package index, the merged
-NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are never changed.
+The desktop app runs the supervisor with ``-B``: Python's interpreter start imports a few modules before this file can
+apply its bytecode rule (own_bytecode), and only -B (or shipped unchecked-hash bytecode) keeps them from being cached
+beside the program files of a read-only or signed installation.
+
+Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, TMPDIR,
+XDG_*_HOME, npm user configuration, CLAUDE_CONFIG_DIR and CODEX_HOME (FOREIGN_HOMES) and (Windows) APPDATA and
+LOCALAPPDATA under the data directory, the user's own HOME (USERPROFILE), no inherited DSH_*, npm_config_* or PNPM_* variable, telemetry off, the bundled catalog, no user
+site, no package index, the merged NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are
+never changed.
 
 The data folder holds two kinds of files (os-optics-agent#15). Product-managed runtime files (``MANAGED_PATHS``) belong
 to this version: a separate data folder (OSO_DATA_DIR) gets them refreshed from the bundle when the version changes,
@@ -25,7 +32,12 @@ the user's files of an older OS Optics into this one. A separate DeepSeek Harnes
 """
 from __future__ import annotations
 
-import argparse
+import sys
+
+if __name__ == "__main__":  # nothing is written beside the program files before main() knows the data folder
+    sys.dont_write_bytecode = True  # (own_bytecode); compiling the few modules imported until then takes ~0.1 s
+
+import argparse  # noqa: E402 - after the bytecode rule above, which applies to every import
 import contextlib
 import filecmp
 import hashlib
@@ -38,7 +50,6 @@ import signal
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -49,8 +60,14 @@ from urllib.parse import urlsplit
 PRODUCT = "OS Optics"
 LOOPBACK = "127.0.0.1"
 LOOPBACK_BYPASS = ("127.0.0.1", "localhost")
-#: Windows: the bundle root must stay short (MAX_PATH) unless long paths are enabled.
-WINDOWS_ROOT_MAX = 60
+#: Windows MAX_PATH: 260 characters with the terminating NUL, so a path of at most 259 characters works in every
+#: program, including Windows Explorer's own "Extract All" and cmd.exe, which LongPathsEnabled never makes long-path
+#: aware (measured limit of the Windows API; os-optics-agent#1).
+WINDOWS_MAX_PATH = 259
+#: The deepest path inside a bundle that records no measurement (build-info.json ``computed.max_relative_path``): the
+#: most the builder ever accepted (its historical WINDOWS_MAX_RELATIVE, 260 - 60 - 2), so such a bundle keeps the old
+#: 60-character root rule. Every release since 1.0.0 records the measured depth, and the root budget is derived from it.
+UNMEASURED_MAX_RELATIVE = 198
 VIEWER_START_TIMEOUT_S = 120.0
 WORKBENCH_START_TIMEOUT_S = 90.0
 #: Harness launcher contract (os-optics-harness dsh/composition/launcher-environment.json); the build copies the file
@@ -67,16 +84,25 @@ DEFAULT_CONTRACT = {
     "overlayOrder": ["common", "gui", "lanOnly", "lanOnlyGui"],
 }
 #: Variables a caller's shell could use to redirect the bundled runtimes; never inherited by OS Optics children.
-SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "VIRTUAL_ENV",
-            "CONDA_PREFIX", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS_OVERRIDE", "DSH_CLIENT_BUILD_PROFILE")
+SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONPYCACHEPREFIX",
+            "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS_OVERRIDE",
+            "DSH_CLIENT_BUILD_PROFILE")
 #: Prefixes of variables through which a separate DeepSeek Harness installation, or the caller's npm and pnpm, could
 #: reach the private runtime and its plugin manager (DSH_PROFILE, npm_config_prefix, PNPM_HOME, ...): every inherited
 #: one is dropped (case-insensitively); the launcher then sets its own DSH_* values.
 SCRUBBED_PREFIXES = ("DSH_", "NPM_CONFIG_", "PNPM_")
+#: Variables through which the pinned runtime finds another agent's user configuration when asked to import from it
+#: (observed on @deepseek-ai/dsh 0.3.0-rc.2: client-ui-connectors scanImports/importServers read Claude Code's
+#: .claude.json in CLAUDE_CONFIG_DIR, else the home folder, and Codex's config.toml in CODEX_HOME, else ~/.codex; an
+#: empty value counts as unset). Each points to a folder of the data folder that OS Optics never fills, so the home
+#: folder can stay the user's (workspace choice, ``~``) without exposing those settings. A caller's value is replaced.
+FOREIGN_HOMES = {"CLAUDE_CONFIG_DIR": "oso/foreign/claude", "CODEX_HOME": "oso/foreign/codex"}
+#: The bytecode cache of a separate data folder (PYTHONPYCACHEPREFIX, see child_environment): short, for MAX_PATH.
+PYCACHE_DIR = "pyc"
 IDENTITY_PATCH = "os-optics-identity.patch.yml"
 #: Folders of the data directory that every start creates (the child environment points into them).
-PRIVATE_DIRS = ("home", "tmp", "mpl", "pycache", "oso/run", "oso/logs", "dsh", "agents", "agents/skills", "xdg/data",
-                "xdg/cache", "xdg/config", "xdg/state", "localappdata", "appdata")
+PRIVATE_DIRS = ("tmp", "mpl", "oso/run", "oso/logs", "dsh", "agents", "agents/skills", "xdg/data", "xdg/cache",
+                "xdg/config", "xdg/state", "localappdata", "appdata")
 #: The official skills of this OS Optics, relative to the bundle: DSH's bundled skill root (``DSH_BUNDLED_SKILL_DIR``,
 #: searched after the project's, the agent preset's and the user's skills), replaced on every upgrade.
 OFFICIAL_SKILLS = ("app", "skills")
@@ -112,12 +138,14 @@ IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/la
 #: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
 #: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
 #: copied; the profile's package.json and lockfile are imported), every profile's plugin-manager run state, a
-#: refresh's staged copy, caches, session leases and folders being created, Python caches, and the workspace's OS
-#: Optics folder, which is imported as one unit (TREE_STORE_REL).
+#: refresh's staged copy, caches, session leases and folders being created, Python caches, the workspace's OS
+#: Optics folder, which is imported as one unit (TREE_STORE_REL), and everything of the desktop profile but its user
+#: layer (the desktop app installs and owns that profile's packages).
 IMPORT_EXCLUDED = re.compile(r"^dsh/profiles/web/(package\.json|pnpm-lock\.yaml)(/|$)"
                              r"|^dsh/profiles/[^/]+/(node_modules|\.plugin-manager)(/|$)"
                              r"|^dsh/cache(/|$)|(^|/)session\.lock$|(^|/)\.dsh-mkdir-[^/]*(/|$)"
-                             r"|^workspace/\.os-optics(/|$)|(^|/)__pycache__(/|$)|\.new-oso(/|$)")
+                             r"|^workspace/\.os-optics(/|$)|(^|/)__pycache__(/|$)|\.new-oso(/|$)"
+                             r"|^dsh/profiles/desktop/(?!cordis\.patch\.yml$)[^/]+(/|$)")
 #: The workspace's OS Optics folder: the design-tree store (VERSION, the Kit's database and objects), the agent's
 #: presentation events, project skills (.os-optics/skills). --import-data treats it as one unit, without its runtime
 #: folder (the Viewer's descriptor in run/) and without SQLite sidecar files.
@@ -138,10 +166,30 @@ BACKUP_DIR = "oso/backup"
 #: The most a refresh or an import adds to a path of the data folder: a backup (oso/backup/<n>/, three digits), which
 #: is longer than an import folder (oso/i/<n>/s/) and a staged copy's suffix (.new-oso).
 DATA_PATH_EXTRA = len("oso/backup/999/")
-#: Windows: a separate data folder (OSO_DATA_DIR) may be as long as the bundle's own data folder (WINDOWS_ROOT_MAX plus
-#: "\data") less DATA_PATH_EXTRA unless long paths are enabled, so that the deepest shipped file (the build keeps every
-#: path within MAX_PATH under a WINDOWS_ROOT_MAX root) still fits there when it is backed up or staged.
-WINDOWS_DATA_MAX = WINDOWS_ROOT_MAX + len("\\data") - DATA_PATH_EXTRA
+#: Where the launcher records the folders the data folder's own workspace (``<data>/workspace``) has had: a moved
+#: OS Optics folder leaves absolute paths of its earlier places in the runtime's workspace list, which --import-data
+#: rewrites to the new place.
+WORKSPACE_LOCATIONS = "oso/workspace-locations.json"
+WORKSPACE_LOCATIONS_KEPT = 20
+#: The runtime's workspace list (@deepseek-ai/dsh-workspace, storage unit "workspace" of dsh-storage-json): absolute,
+#: realpath-canonical workspace paths and the Sessions each one owns. Format version 2, observed on dsh 0.2.2-rc.5 and
+#: 0.3.0-rc.2 (packages/workspace/workspace/src/spec.ts); --import-data rewrites and merges only a version it knows.
+WORKSPACE_STORAGE = "dsh/storages/workspace.json"
+WORKSPACE_STORAGE_VERSIONS = (2,)
+#: The desktop profile of the runtime: ``$DSH_HOME/profiles/desktop`` (upstream apps/desktop src/paths.ts,
+#: resolveDesktopPaths, observed at dsh-v0.2.2-rc.5 and dsh-v0.3.0-rc.2). Its cordis.patch.yml is the profile's user
+#: layer, where the portable web profile keeps the Models settings, the design mode and the default preset.
+DESKTOP_PROFILE = "desktop"
+WEB_PROFILE_PATCH = "dsh/profiles/web/cordis.patch.yml"
+DESKTOP_PROFILE_PATCH = f"dsh/profiles/{DESKTOP_PROFILE}/cordis.patch.yml"
+#: The desktop app's origin (Electron's privileged dsh-app scheme): the parent the Viewer must admit by default. The
+#: Kit is given it in the form its grammar accepts (kit_parent_origin: the scheme source ``dsh-app:``, observed on
+#: os-optics-kit 0.8.0 and Kit main 41f38c9, which accept no exact custom-scheme origin).
+DESKTOP_PARENT_ORIGIN = "dsh-app://app"
+#: The per-user data folder of the desktop app, by platform (never inside the installed program folder).
+DESKTOP_DATA_NAMES = {"win32": "OS Optics", "darwin": "OS Optics", "linux": "os-optics"}
+#: Files that hold secrets: owner-only (0600) after every import.
+SECRET_FILES = ("dsh/.credentials.yaml",)
 #: Running headless profiles record themselves here (oso/run/headless-<pid>.json), so that a refresh or an import
 #: waits for them as for a workbench start (oso/run/launcher.json). The run touches its record every
 #: HEADLESS_HEARTBEAT_S; a record not touched for HEADLESS_STALE_S is left over from a run that ended (its process ID
@@ -161,10 +209,12 @@ DATA_LOCK_UNNAMED_STALE_S = 60.0
 class LaunchError(Exception):
     """A startup error shown to the user (one line, then the details)."""
 
-    def __init__(self, code: str, message: str, details: str = "") -> None:
+    def __init__(self, code: str, message: str, details: str = "", values: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.details = details
+        #: The numbers and names the plain-words message shows ({length}, {limit}, ...).
+        self.values = dict(values or {})
 
 
 # ------------------------------------------------------------------------------------------------- languages
@@ -274,13 +324,24 @@ MESSAGES: dict[str, dict[str, str]] = {
                                           "the workbench and the 3D viewer need.",
         "IPV4_LOOPBACK_UNAVAILABLE.hint": "check that IPv4 is enabled and that no firewall or security software blocks "
                                           "127.0.0.1, then start OS Optics again.",
-        "WINDOWS_PATH_TOO_LONG.what": "the OS Optics folder path is too long for Windows.",
-        "WINDOWS_PATH_TOO_LONG.hint": "move the folder to a short path such as C:\\OSO\\ (at most 60 characters), or "
-                                      "ask an administrator to enable Windows long paths (LongPathsEnabled).",
-        "WINDOWS_DATA_PATH_TOO_LONG.what": "the data folder (OSO_DATA_DIR) path is too long for Windows.",
-        "WINDOWS_DATA_PATH_TOO_LONG.hint": "set OSO_DATA_DIR to a short path such as C:\\OSO-data\\ (at most 50 "
-                                           "characters), or ask an administrator to enable Windows long paths "
-                                           "(LongPathsEnabled).",
+        "WINDOWS_PATH_TOO_LONG.what": "the OS Optics folder path is too long for Windows: it has {length} characters, "
+                                      "and this version needs at most {limit}.",
+        "WINDOWS_PATH_TOO_LONG.hint": "move the OS Optics folder to a shorter path, for example C:\\OSO\\, and start "
+                                      "it there. If Windows' Extract All put it inside another folder of the same name, "
+                                      "move the inner folder up one level.",
+        "WINDOWS_EXTRACT_INCOMPLETE.what": "{missing} files of OS Optics are missing: their paths are longer than "
+                                           "Windows allows, so the extraction left them out.",
+        "WINDOWS_EXTRACT_INCOMPLETE.hint": "extract the archive again into a shorter folder, for example C:\\OSO\\ "
+                                           "(this version needs a folder path of at most {limit} characters). Turning "
+                                           "on Windows long paths does not help Windows' own Extract All.",
+        "WINDOWS_DATA_PATH_TOO_LONG.what": "the data folder path is too long for Windows: it has {length} characters, "
+                                           "and this version needs at most {limit}.",
+        "WINDOWS_DATA_PATH_TOO_LONG.hint": "choose a shorter data folder, for example C:\\OSO-data\\, or ask an "
+                                           "administrator to turn on Windows long paths (LongPathsEnabled).",
+        "DESKTOP_DATA_IN_INSTALL.what": "the data folder is inside the installed program folder, which an update or "
+                                        "an uninstall replaces.",
+        "DESKTOP_DATA_IN_INSTALL.hint": "choose a data folder outside the program folder, or leave the default "
+                                        "(your user's application data folder).",
         "STARTUP_TIMEOUT.what": "a part of OS Optics did not finish starting in time.",
         "STARTUP_TIMEOUT.hint": "start OS Optics again: a first start, a slow disk or a virus scan can make it slower. "
                                 "If it keeps happening, look at the logs.",
@@ -353,6 +414,22 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "it.",
         "import.profile_plugins": "The installed plugins (node_modules) of the profiles {names} were not imported; "
                                   "their plugin lists were. Install those plugins again in this version.",
+        "import.workspaces": "The workspace list now names {workspace} instead of the older folder's workspace "
+                             "({old}); duplicate entries merged: {merged}.",
+        "import.sessions_moved": "{count} conversations were started in the older folder. They are kept with this "
+                                 "workspace and are listed once the older folder is deleted or moved; they can be read "
+                                 "but not continued. To continue that work, start a new conversation here: this "
+                                 "workspace has the same files.",
+        "import.workspaces_unknown": "The workspace list ({path}) has a format this version does not know, so its "
+                                     "folder paths were not updated; choose the workspace again with Choose workspace.",
+        "import.desktop": "The Models settings, the design mode and the default preset of the web workbench were "
+                          "copied into the desktop app's settings ({profile}): {ids}.",
+        "import.desktop_conflicts": "{count} desktop settings differ from the web workbench's and were kept as they "
+                                    "are; the web workbench's are in {folder}: {ids}",
+        "import.desktop_skipped": "Settings that only apply to the web workbench were not copied to the desktop app: "
+                                  "{ids}",
+        "import.desktop_unread": "The web workbench's settings file ({path}) could not be read entry by entry, so it "
+                                 "was not copied into the desktop app; set the models again in the desktop app.",
         "import.report": "Report: {report}",
         "IMPORT_SOURCE.what": "the folder to import from is not an OS Optics folder or data folder.",
         "IMPORT_SOURCE.hint": "give the folder of the older OS Optics (the one with launch.sh, launch.command or "
@@ -369,6 +446,12 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "the rest stayed in the import's staging folder.",
         "IMPORT_FAILED.hint": "fix the cause shown below (often a full disk or a file in use), then run the same "
                               "import again: it continues where it stopped.",
+        "IMPORT_PATH_TOO_LONG.what": "a file to import would get a path of {length} characters, longer than Windows "
+                                     "allows ({limit}); nothing was imported. Conversations are stored in folders "
+                                     "named after their workspace's full path, so a long folder counts twice.",
+        "IMPORT_PATH_TOO_LONG.hint": "turn on Windows long paths (see Troubleshooting: they do apply to the import), "
+                                     "or move both OS Optics folders to shorter paths such as C:\\OSO\\old and "
+                                     "C:\\OSO\\new, then import again. The file: {path}",
     },
     "zh-CN": {
         "step.checking": "正在检查本机环境（IPv4 回环地址 127.0.0.1）……",
@@ -403,12 +486,20 @@ MESSAGES: dict[str, dict[str, str]] = {
         "reason.others_write": "上级文件夹 {folder} 可被其他用户修改",
         "IPV4_LOOPBACK_UNAVAILABLE.what": "本机无法使用 IPv4 回环地址 127.0.0.1，而工作台和 3D 查看器都需要它。",
         "IPV4_LOOPBACK_UNAVAILABLE.hint": "确认已启用 IPv4，且防火墙或安全软件没有拦截 127.0.0.1，然后重新启动 OS Optics。",
-        "WINDOWS_PATH_TOO_LONG.what": "OS Optics 文件夹的路径对 Windows 来说太长。",
-        "WINDOWS_PATH_TOO_LONG.hint": "把文件夹移到较短的路径，例如 C:\\OSO\\（不超过 60 个字符），或请管理员开启 Windows "
-                                      "长路径支持（LongPathsEnabled）。",
-        "WINDOWS_DATA_PATH_TOO_LONG.what": "数据文件夹（OSO_DATA_DIR）的路径对 Windows 来说太长。",
-        "WINDOWS_DATA_PATH_TOO_LONG.hint": "把 OSO_DATA_DIR 设为较短的路径，例如 C:\\OSO-data\\（不超过 50 个字符），或请"
-                                           "管理员开启 Windows 长路径支持（LongPathsEnabled）。",
+        "WINDOWS_PATH_TOO_LONG.what": "OS Optics 文件夹的路径对 Windows 来说太长：它有 {length} 个字符，而本版本最多允许 "
+                                      "{limit} 个字符。",
+        "WINDOWS_PATH_TOO_LONG.hint": "把 OS Optics 文件夹移到较短的路径（例如 C:\\OSO\\），然后从那里启动。如果 Windows "
+                                      "的“全部解压缩”把它放进了另一个同名文件夹里，请把里面那个文件夹向上移一层。",
+        "WINDOWS_EXTRACT_INCOMPLETE.what": "缺少 {missing} 个 OS Optics 文件：它们的路径超出了 Windows 允许的长度，解压时被"
+                                           "漏掉了。",
+        "WINDOWS_EXTRACT_INCOMPLETE.hint": "把压缩包重新解压到较短的文件夹，例如 C:\\OSO\\（本版本要求文件夹路径不超过 "
+                                           "{limit} 个字符）。开启 Windows 长路径支持对 Windows 自带的“全部解压缩”无效。",
+        "WINDOWS_DATA_PATH_TOO_LONG.what": "数据文件夹的路径对 Windows 来说太长：它有 {length} 个字符，而本版本最多允许 "
+                                           "{limit} 个字符。",
+        "WINDOWS_DATA_PATH_TOO_LONG.hint": "换一个较短的数据文件夹，例如 C:\\OSO-data\\，或请管理员开启 Windows 长路径支持"
+                                           "（LongPathsEnabled）。",
+        "DESKTOP_DATA_IN_INSTALL.what": "数据文件夹位于已安装的程序文件夹内，而更新或卸载会替换该文件夹。",
+        "DESKTOP_DATA_IN_INSTALL.hint": "请选择程序文件夹之外的数据文件夹，或使用默认位置（你的用户应用数据文件夹）。",
         "STARTUP_TIMEOUT.what": "OS Optics 的某个组件没有在规定时间内完成启动。",
         "STARTUP_TIMEOUT.hint": "重新启动 OS Optics：首次启动、磁盘较慢或杀毒软件扫描都会让启动变慢。如果反复出现，请查看日志。",
         "WORKBENCH_PORT_BUSY.what": "尝试三次后仍未找到可供工作台使用的本地端口。",
@@ -462,6 +553,15 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "请手动复制它指向的文件夹。",
         "import.profile_plugins": "配置 {names} 中已安装的插件（node_modules）未导入，但其插件列表已导入。请在本版本中重新安装"
                                   "这些插件。",
+        "import.workspaces": "工作区列表现在指向 {workspace}，不再指向旧文件夹的工作区（{old}）；合并了 {merged} 个重复条目。",
+        "import.sessions_moved": "有 {count} 个对话是在旧文件夹中开始的。它们归入本工作区，在旧文件夹被删除或移走后显示在列表中；"
+                                 "这些对话可以查看，但不能继续。要继续那些工作，请在这里新建一个对话：本工作区中的文件是一样的。",
+        "import.workspaces_unknown": "工作区列表（{path}）的格式本版本无法识别，因此其中的文件夹路径没有更新；请用“选择工作区”重新"
+                                     "选择工作区。",
+        "import.desktop": "网页工作台的模型设置、设计模式和默认预设已复制到桌面应用的设置（{profile}）：{ids}。",
+        "import.desktop_conflicts": "有 {count} 项桌面应用设置与网页工作台的不同，已保持不变；网页工作台的设置保存在 {folder}：{ids}",
+        "import.desktop_skipped": "仅适用于网页工作台的设置没有复制到桌面应用：{ids}",
+        "import.desktop_unread": "无法逐项读取网页工作台的设置文件（{path}），因此没有复制到桌面应用；请在桌面应用中重新设置模型。",
         "import.report": "报告：{report}",
         "IMPORT_SOURCE.what": "要导入的文件夹不是 OS Optics 文件夹或数据文件夹。",
         "IMPORT_SOURCE.hint": "请指定旧版 OS Optics 的文件夹（含 launch.sh、launch.command 或 launch.cmd 的文件夹）、它的数据"
@@ -476,14 +576,25 @@ MESSAGES: dict[str, dict[str, str]] = {
         "IMPORTING.hint": "等导入打印出摘要后，再重新启动 OS Optics。",
         "IMPORT_FAILED.what": "导入在完成前中止；已移到位的文件是完整的，其余文件仍在本次导入的暂存文件夹中。",
         "IMPORT_FAILED.hint": "排除下面显示的原因（通常是磁盘已满或文件被占用），然后再次运行同样的导入：它会从中断处继续。",
+        "IMPORT_PATH_TOO_LONG.what": "有文件导入后的路径将达到 {length} 个字符，超过 Windows 允许的长度（{limit}）；没有导入任何文件。"
+                                     "对话保存在以其工作区完整路径命名的文件夹中，因此较长的文件夹路径会被计算两次。",
+        "IMPORT_PATH_TOO_LONG.hint": "开启 Windows 长路径（见“故障排除”：它对导入有效），或把两个 OS Optics 文件夹都移到较短的路径，"
+                                     "例如 C:\\OSO\\old 和 C:\\OSO\\new，然后重新导入。该文件：{path}",
     },
 }
+
+
+class _Values(dict):
+    """Message values: a placeholder without a value is shown as it is, never an error."""
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
 
 
 def message(key: str, language: str | None = None, **values) -> str:
     """The message ``key`` in ``language`` (default: this start's), English when that language lacks it."""
     table = MESSAGES.get(language or current_language(), MESSAGES["en"])
-    return table.get(key, MESSAGES["en"][key]).format(**values)
+    return table.get(key, MESSAGES["en"][key]).format_map(_Values(values))
 
 
 def say(key: str, *, file=None, **values) -> None:
@@ -511,13 +622,16 @@ def error_texts(code: str) -> tuple[str, str]:
 
 
 def error_report(code: str, technical: str, details: str = "", logs: Path | None = None,
-                 language: str | None = None) -> str:
+                 language: str | None = None, values: dict | None = None) -> str:
     """The text a failed start prints on stderr: what went wrong in plain words, what to try, then the technical
-    detail (the error code and the original message) and the details, unchanged, on the lines after."""
+    detail (the error code and the original message) and the details, unchanged, on the lines after. ``values`` fill
+    the plain-words placeholders ({length}, {limit}, ...)."""
     code = str(code)  # a Viewer error code comes from the Kit's JSON and need not be a string
     what, hint = error_texts(code)
-    lines = [message("error.headline", language, product=PRODUCT, what=message(what, language)),
-             message("error.try", language, hint=message(hint, language, check=launcher_command())),
+    values = dict(values or {})
+    values.setdefault("check", launcher_command())
+    lines = [message("error.headline", language, product=PRODUCT, what=message(what, language, **values)),
+             message("error.try", language, hint=message(hint, language, **values)),
              message("error.details", language, code=code, message=technical)]
     if logs is not None:
         lines.append(message("error.logs", language, logs=logs))
@@ -598,11 +712,31 @@ def path_entries(root: Path, os_name: str) -> list[str]:
 
 
 def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_name: str,
-                      lan_hosts: list[str] = (), contract: dict | None = None, version: str = "") -> dict[str, str]:
+                      lan_hosts: list[str] = (), contract: dict | None = None, version: str = "",
+                      bytecode: bool = False) -> dict[str, str]:
     """The environment of every OS Optics child process (Viewer, runtime, tools), from the caller's environment.
 
     The caller's proxy settings are kept for other destinations; loopback and the configured LAN model hosts are
-    added to the bypass list. On Windows the environment is case-insensitive: one NO_PROXY entry is written."""
+    added to the bypass list. On Windows the environment is case-insensitive: one NO_PROXY entry is written.
+
+    HOME (and USERPROFILE on Windows) stay the user's own: the workspace picker, ``~`` in the agent's paths and
+    terminal, git and the user's fonts then reach the user's files. What OS Optics must not share with another
+    installation is pointed into the data folder by name instead: the runtime's homes (DSH_HOME, DSH_AGENTS_HOME,
+    which @deepseek-ai/dsh-home-paths reads before any ~/.dsh or ~/.agents), the plugin manager's npm/pnpm
+    configuration, store, cache and state (npm_config_userconfig, XDG_*_HOME, and on Windows APPDATA and LOCALAPPDATA),
+    temporary files, pip's and matplotlib's configuration, the catalog and the Kit's settings and skills.
+
+    Other agents' settings that the runtime can read on request are pointed into the data folder too (FOREIGN_HOMES:
+    the Connectors page's "import MCP servers" of dsh 0.3 reads Claude Code's and Codex's user configuration from
+    CLAUDE_CONFIG_DIR and CODEX_HOME, else from the home folder), so it finds none of the user's.
+
+    Python bytecode (``bytecode``: the bundle ships it precompiled, unchecked-hash .pyc, see bundled_bytecode): then
+    nothing is written (PYTHONDONTWRITEBYTECODE). Without it, a data folder inside the program folder (the portable
+    archive) lets Python cache bytecode in __pycache__ beside each module, within the measured depth of the bundle
+    (a mirrored PYTHONPYCACHEPREFIX repeats the whole folder path and passes Windows MAX_PATH much sooner); a
+    separate data folder (the desktop app, OSO_DATA_DIR) gets the cache there (PYTHONPYCACHEPREFIX=<data>/pyc), so the
+    program folder, which may be read-only or signed, is never written. A cache file whose mirrored path would pass
+    MAX_PATH is not written (Python skips it silently; that module is compiled at each start)."""
     contract = contract or DEFAULT_CONTRACT
     windows = os_name == "win32"
     env = dict(inherited)
@@ -615,7 +749,6 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
     env.update(contract.get("set", {}))
     env.update({
-        "HOME": str(data / "home"),
         "DSH_HOME": str(data / "dsh"),
         "DSH_AGENTS_HOME": str(data / "agents"),
         # the official skills, after the project's, the agent preset's and the user's (os-optics-agent#15)
@@ -629,8 +762,9 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"),
         "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "PYTHONNOUSERSITE": "1",
-        "PYTHONPYCACHEPREFIX": str(data / "pycache"),
         "PYTHONUTF8": "1",
+        # pip reads no user or site configuration file (a user's pip.conf could require a virtualenv or an index)
+        "PIP_CONFIG_FILE": os.devnull,
         "PIP_NO_INDEX": "1",
         "PIP_FIND_LINKS": str(root / "wheels"),
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
@@ -644,16 +778,23 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         # the user's design mode (Autonomous or User-Directed), shared by the workbench header and the Kit (#12)
         "OS_OPTICS_USER_SETTINGS": str(data.joinpath(*KIT_USER_SETTINGS.split("/"))),
         "NO_PROXY": no_proxy,
+        # the plugin manager's (pnpm's) user configuration: never the user's own ~/.npmrc
+        "npm_config_userconfig": str(data / "xdg" / "config" / "npmrc"),
     })
+    for name, rel in FOREIGN_HOMES.items():
+        env[name] = str(data.joinpath(*rel.split("/")))
+    if bytecode:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    elif not inside_folder(data, root):
+        env["PYTHONPYCACHEPREFIX"] = str(data / PYCACHE_DIR)
     if version:
         env["OS_OPTICS_VERSION"] = version
     if windows:
         env["TEMP"] = env["TMP"] = str(data / "tmp")
-        # Node's os.homedir() reads USERPROFILE on Windows (libuv uv_os_homedir; HOME on POSIX, set above), and npm
-        # and pnpm keep their global configuration, prefix, store and cache under APPDATA and LOCALAPPDATA: all of
-        # them point into the data folder, keeping the existing spelling of each name (the environment is
-        # case-insensitive). Windows' own known-folder APIs do not read these variables.
-        for name, sub in (("USERPROFILE", "home"), ("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")):
+        # npm and pnpm keep their global configuration, prefix, store and cache under APPDATA and LOCALAPPDATA: both
+        # point into the data folder, keeping the existing spelling of each name (the environment is
+        # case-insensitive). USERPROFILE stays the user's (see above); Windows' known-folder APIs read none of these.
+        for name, sub in (("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")):
             key = next((k for k in env if k.upper() == name), name)
             env[key] = str(data / sub)
     else:
@@ -667,27 +808,130 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     return env
 
 
+def inside_folder(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is ``folder`` or lies below it (as written, compared case-insensitively on Windows)."""
+    a, b = (os.path.normcase(os.path.abspath(str(p))) for p in (path, folder))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def own_bytecode(bundle: "Bundle") -> None:
+    """The launcher process caches its own bytecode by child_environment's rule (``python -I`` ignores
+    PYTHONPYCACHEPREFIX and PYTHONDONTWRITEBYTECODE): beside the modules only when the data folder is inside the
+    program folder, else in the data folder; nothing with shipped unchecked-hash bytecode. The few modules imported
+    before this (the standard library's, about 0.1 s to compile) are not written (sys.dont_write_bytecode at start)."""
+    if bundle.bytecode:
+        sys.dont_write_bytecode = True
+        return
+    if not inside_folder(bundle.data, bundle.root):
+        sys.pycache_prefix = str(bundle.data / PYCACHE_DIR)
+    sys.dont_write_bytecode = False
+
+
 def split_path(value: str) -> list[str]:
     return [item for item in value.split(os.pathsep) if item]
 
 
 def overlay_files(composition: Path, contract: dict, *, profile: str, lan_only: bool) -> list[Path]:
-    """The --patch overlays in the harness contract's order, then the OS Optics identity overlay (GUI profiles)."""
-    groups = ["common"] + (["gui"] if profile != "headless" else [])
+    """The --patch overlays in the harness contract's order, then the OS Optics identity overlay (GUI profiles). The
+    desktop profile is a GUI profile that also takes the contract's ``desktop`` group when it has one (a group missing
+    from ``overlayOrder`` comes after the listed ones)."""
+    gui = profile != "headless"
+    groups = ["common"] + (["gui"] if gui else []) + (["desktop"] if profile == DESKTOP_PROFILE else [])
     if lan_only:
-        groups += ["lanOnly"] + (["lanOnlyGui"] if profile != "headless" else [])
-    files = [composition / name for group in contract.get("overlayOrder", []) if group in groups
+        groups += ["lanOnly"] + (["lanOnlyGui"] if gui else [])
+    order = list(contract.get("overlayOrder", []))
+    order += [group for group in groups if group not in order]
+    files = [composition / name for group in order if group in groups
              for name in contract.get("overlays", {}).get(group, [])]
     if profile != "headless":
         files.append(composition / IDENTITY_PATCH)
     return files
 
 
-def windows_root_problem(root: Path, long_paths_enabled: bool) -> str | None:
-    if len(str(root)) <= WINDOWS_ROOT_MAX or long_paths_enabled:
+def windows_root_limit(max_relative: int | None) -> int:
+    """The longest bundle folder path whose deepest file (``max_relative`` characters below it, as the build measured
+    it; UNMEASURED_MAX_RELATIVE when it did not) stays within Windows MAX_PATH."""
+    depth = UNMEASURED_MAX_RELATIVE if max_relative is None else int(max_relative)
+    return WINDOWS_MAX_PATH - 1 - depth
+
+
+def windows_root_problem(root: Path, long_paths_enabled: bool, max_relative: int | None = None,
+                         shipped=None) -> "LaunchError | None":
+    """Whether the bundle folder ``root`` is too long for Windows: None when it fits, else the error to show.
+
+    The limit comes from the bundle's measured depth (windows_root_limit). LongPathsEnabled lets the bundled Python and
+    Node read deeper paths, but Windows Explorer's Extract All (and cmd.exe) never use long paths: with it turned on,
+    a longer folder works only when every file the extraction had to write past MAX_PATH is there. ``shipped()``
+    lists the bundle's files (relative POSIX paths, from SHA256SUMS); a missing one is WINDOWS_EXTRACT_INCOMPLETE."""
+    limit = windows_root_limit(max_relative)
+    length = len(str(root))
+    if length <= limit:
         return None
-    return (f"the OS Optics folder path is {len(str(root))} characters long; keep it at most {WINDOWS_ROOT_MAX} "
-            f"(for example C:\\OSO\\{root.name}) or enable Windows long paths (LongPathsEnabled)")
+    depth = WINDOWS_MAX_PATH - 1 - limit
+    values = {"length": length, "limit": limit}
+    if not long_paths_enabled:
+        return LaunchError("WINDOWS_PATH_TOO_LONG",
+                           f"the OS Optics folder path is {length} characters long; its deepest file lies {depth} "
+                           f"characters below it, so the folder path may have at most {limit} characters within "
+                           f"Windows MAX_PATH ({WINDOWS_MAX_PATH} characters); Windows long paths are off",
+                           values=values)
+    deep = [rel for rel in (shipped() if shipped else []) if length + 1 + len(rel) > WINDOWS_MAX_PATH]
+    missing = [rel for rel in deep if not (root / rel).exists()]
+    if missing:
+        return LaunchError("WINDOWS_EXTRACT_INCOMPLETE",
+                           f"{len(missing)} of the {len(deep)} files whose path passes Windows MAX_PATH "
+                           f"({WINDOWS_MAX_PATH} characters) under {root} ({length} characters) are missing, as an "
+                           f"extraction without long-path support leaves them: {', '.join(missing[:3])}",
+                           values=values | {"missing": len(missing)})
+    return None
+
+
+def shipped_files(root: Path) -> list[str]:
+    """The files a bundle shipped, relative POSIX paths, from its SHA256SUMS (empty without one)."""
+    try:
+        text = (root / "SHA256SUMS").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [line.partition("  ")[2] for line in text.splitlines() if "  " in line]
+
+
+def bundle_measurements(root: Path) -> dict:
+    """What the build measured (build-info.json ``computed``): ``max_relative_path`` (deepest path below the bundle
+    folder) and, when recorded, ``max_data_relative_path`` (deepest below its data/); {} for a bundle without them."""
+    info = read_json(root / "build-info.json")
+    computed = info.get("computed") if isinstance(info.get("computed"), dict) else {}
+    found = {}
+    for key in ("max_relative_path", "max_data_relative_path"):
+        value = computed.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            found[key] = value
+    return found
+
+
+def bundled_bytecode(root: Path) -> bool:
+    """Whether the bundle ships its Python bytecode precompiled in unchecked-hash mode (PEP 552: valid whatever the
+    files' times after an extraction): the bundled standard library's ``os`` module and the Kit's package both have
+    such a .pyc beside them. Then nothing needs writing beside the program files (child_environment)."""
+    python = root / "runtime" / "python"
+    groups = ([python / "Lib", python / "Lib" / "site-packages" / "os_optics_kit"],
+              [*python.glob("lib/python3*")] + [*python.glob("lib/python3*/site-packages/os_optics_kit")])
+    for folders in groups:
+        stdlib = [f for f in folders if f.name != "os_optics_kit"]
+        kit = [f for f in folders if f.name == "os_optics_kit"]
+        if stdlib and kit and _unchecked_hash(stdlib, "os") and _unchecked_hash(kit, "__init__"):
+            return True
+    return False
+
+
+def _unchecked_hash(folders: list[Path], module: str) -> bool:
+    for folder in folders:
+        for pyc in sorted((folder / "__pycache__").glob(f"{module}.*.pyc")):
+            with contextlib.suppress(OSError):
+                with open(pyc, "rb") as handle:
+                    head = handle.read(8)
+                if len(head) == 8 and int.from_bytes(head[4:8], "little") == 0b01:  # hash-based, unchecked
+                    return True
+    return False
 
 
 def redact_token(text: str) -> str:
@@ -701,13 +945,39 @@ def redact_token(text: str) -> str:
 LINK_REPARSE_TAGS = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
                      getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003))
 
-def windows_data_problem(data: Path, root: Path, long_paths_enabled: bool) -> str | None:
-    """A separate data folder (OSO_DATA_DIR) longer than the bundle's own data folder may be (WINDOWS_DATA_MAX):
-    refused like a long bundle root, because its files, backups and import folders would pass MAX_PATH."""
-    if long_paths_enabled or len(str(data)) <= WINDOWS_DATA_MAX or Path(data) == Path(root) / "data":
+def windows_data_limit(max_data_relative: int | None, max_relative: int | None = None) -> int:
+    """The longest separate data folder path (OSO_DATA_DIR, the desktop data folder) whose deepest seeded file
+    (``max_data_relative`` characters below it), once backed up or staged (DATA_PATH_EXTRA), stays within MAX_PATH.
+    Without the data measurement, the bundle's deepest path less ``data/`` bounds it."""
+    if max_data_relative is None:
+        depth = UNMEASURED_MAX_RELATIVE if max_relative is None else int(max_relative)
+        max_data_relative = depth - len("data/")
+    return WINDOWS_MAX_PATH - 1 - DATA_PATH_EXTRA - int(max_data_relative)
+
+
+def windows_data_problem(data: Path, root: Path, long_paths_enabled: bool, max_data_relative: int | None = None,
+                         max_relative: int | None = None) -> "LaunchError | None":
+    """A separate data folder longer than windows_data_limit: refused like a long bundle root, because its seeded
+    files, backups and import folders would pass MAX_PATH. Long paths make it acceptable: only the long-path-aware
+    bundled programs write there (no extraction)."""
+    if long_paths_enabled or Path(data) == Path(root) / "data":
         return None
-    return (f"the data folder (OSO_DATA_DIR) path is {len(str(data))} characters long; keep it at most "
-            f"{WINDOWS_DATA_MAX} (for example C:\\OSO-data) or enable Windows long paths (LongPathsEnabled)")
+    limit = windows_data_limit(max_data_relative, max_relative)
+    if len(str(data)) <= limit:
+        return None
+    return LaunchError("WINDOWS_DATA_PATH_TOO_LONG",
+                       f"the data folder path is {len(str(data))} characters long; keep it at most {limit} (for "
+                       f"example C:\\OSO-data) or enable Windows long paths (LongPathsEnabled)",
+                       values={"length": len(str(data)), "limit": limit})
+
+
+def data_relative_depth(root: Path) -> int | None:
+    """The deepest path below the bundle's data/ folder: build-info's max_data_relative_path, else its SHA256SUMS."""
+    measured = bundle_measurements(root).get("max_data_relative_path")
+    if measured is not None:
+        return measured
+    lengths = [len(rel) - len("data/") for rel in shipped_files(root) if rel.startswith("data/")]
+    return max(lengths) if lengths else None
 
 
 def is_link(path: Path | str) -> bool:
@@ -1185,6 +1455,14 @@ class Bundle:
         contract_file = root / "app" / "composition" / "launcher-environment.json"
         self.contract = json.loads(contract_file.read_text(encoding="utf-8")) if contract_file.is_file() \
             else DEFAULT_CONTRACT
+        self._bytecode: bool | None = None
+
+    @property
+    def bytecode(self) -> bool:
+        """Whether the bundle ships precompiled unchecked-hash bytecode (bundled_bytecode), asked once."""
+        if self._bytecode is None:
+            self._bytecode = bundled_bytecode(self.root)
+        return self._bytecode
 
     @property
     def python(self) -> Path:
@@ -1217,7 +1495,8 @@ class Bundle:
     def environment(self, environ: dict[str, str] | None = None) -> dict[str, str]:
         environ = dict(os.environ if environ is None else environ)
         return child_environment(environ, root=self.root, data=self.data, os_name=sys.platform,
-                                 lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version)
+                                 lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version,
+                                 bytecode=self.bytecode)
 
     @property
     def official_skills_dir(self) -> Path:
@@ -1265,10 +1544,46 @@ class Bundle:
             waiting = {item["path"] for item in report["retire_deferred"]}
             report["user_copies"] = [path for path in self.user_skill_copies() if path not in waiting]
             self._remember_official_skills()
+            with contextlib.suppress(OSError):
+                self.remember_workspace_location()
         return report
 
+    def workspace_locations(self) -> list[str]:
+        """The folders this data folder's own workspace has had, newest first (WORKSPACE_LOCATIONS)."""
+        return workspace_locations(self.data)
+
+    def remember_workspace_location(self) -> None:
+        """Record where this data folder's own workspace is now (when it exists), so that a later --import-data from
+        this folder, after it was moved, recognises the earlier places in the runtime's workspace list."""
+        workspace = self.data / "workspace"
+        if not workspace.is_dir():
+            return
+        here = os.path.realpath(workspace)
+        known = self.workspace_locations()
+        if known[:1] == [here]:
+            return
+        kept = [here] + [p for p in known if os.path.normcase(p) != os.path.normcase(here)]
+        write_private(self.data / WORKSPACE_LOCATIONS, {"schema": "os-optics-agent.workspace-locations",
+                                                        "schema_version": 1,
+                                                        "locations": kept[:WORKSPACE_LOCATIONS_KEPT]})
+
     def _copy_missing(self, seed: Path) -> None:
-        """The user-owned seed files the data folder lacks (existing files are the user's and stay as they are)."""
+        """The user-owned seed files the data folder lacks (existing files are the user's and stay as they are).
+
+        The seed is what the bundle shipped under data/ (its SHA256SUMS), not whatever that folder holds now: a
+        portable folder that was used before keeps the user's sessions, credentials and import reports in its own
+        data/, and a separate data folder (OSO_DATA_DIR, the desktop app's) must neither receive copies of them nor
+        get back at every start what the user deleted there. Without SHA256SUMS (a source tree) the folder is the
+        seed."""
+        shipped = shipped_files(self.root) if (self.root / "SHA256SUMS").is_file() else None
+        if shipped is not None:
+            for rel in (r[len("data/"):] for r in shipped if r.startswith("data/")):
+                source, dest = seed / rel, self.data / rel
+                if is_managed(rel) or not (source.is_file() or is_link(source)) or dest.exists() or is_link(dest):
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest, follow_symlinks=False)
+            return
         for dirpath, dirnames, filenames in os.walk(seed):
             base = Path(dirpath)
             rel_base = base.relative_to(seed).as_posix()
@@ -1463,6 +1778,8 @@ class Bundle:
         if not workspace.exists() and (self.root / "workspace").is_dir():
             shutil.copytree(self.root / "workspace", workspace)
         workspace.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            self.remember_workspace_location()
         return workspace
 
 
@@ -1750,7 +2067,7 @@ def verify_viewer(bundle: Bundle, workspace: Path, parent_origin: str, record: d
         raise LaunchError("VIEWER_IDENTITY", "the Viewer at the published endpoint failed the instance check")
     return {key: descriptor[key] for key in ("url", "origin", "port", "pid", "instance_id", "kit_version",
                                              "started_at", "input", "tree_root") if key in descriptor} | \
-        {"endpoint_file": str(expected)}
+        {"endpoint_file": str(expected), "parent_origins": list(origins)}
 
 
 def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -> bool:
@@ -1768,6 +2085,37 @@ def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -
     finally:
         sys.path.pop(0)
     return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=wait_s))
+
+
+def kit_parent_origin(bundle: Bundle, origin: str) -> str:
+    """The ``--parent-origin`` the bundled Kit is given so that its Viewer admits the workbench page at ``origin``.
+
+    The Kit's own grammar decides (os_optics_kit.viewer.embed: validate_parent_origin, origin_allowed): ``origin`` in
+    the Kit's canonical spelling when the Kit accepts it, else, for a custom-scheme origin such as the desktop app's
+    ``dsh-app://app``, the scheme source (``dsh-app:``), which admits every page of that scheme: the narrowest form
+    the Kit offers for it (a measured limit of Kit 0.8.0; a Kit that accepts the exact origin gets it). Without an
+    importable Kit the same rule is applied without the check, and the Viewer reports any refusal itself."""
+    parts = urlsplit(origin)
+    scheme = (parts.scheme or "").lower()
+    candidates = [origin] + ([f"{scheme}:"] if scheme and scheme not in ("http", "https") and parts.netloc else [])
+    embed = None
+    sys.path.insert(0, str(_site_packages(bundle)))
+    try:
+        from os_optics_kit.viewer import embed  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - no Kit (or a broken one): the Viewer start reports it
+        embed = None
+    finally:
+        sys.path.pop(0)
+    if embed is None or not hasattr(embed, "validate_parent_origin") or not hasattr(embed, "origin_allowed"):
+        return candidates[-1]
+    for candidate in candidates:
+        try:
+            canonical = embed.validate_parent_origin(candidate)
+        except Exception:  # noqa: BLE001 - EMBED_ORIGIN_INVALID: try the next form
+            continue
+        if candidate == origin or embed.origin_allowed(origin, (canonical,)):
+            return canonical  # the origin itself, in the Kit's spelling; else a source that admits it
+    return origin
 
 
 def _site_packages(bundle: Bundle) -> Path:
@@ -1790,6 +2138,9 @@ def _wait_exit(child: "Child", timeout: float, message: str, *, raise_error: boo
 
 
 def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict) -> tuple[Child | None, dict]:
+    """Start (or reuse) the Viewer of ``workspace`` for the workbench page at ``parent_origin``; it is given that origin
+    in the form the bundled Kit accepts (kit_parent_origin) and verified to admit exactly that."""
+    parent_origin = kit_parent_origin(bundle, parent_origin)
     target = viewer_target(bundle, workspace, env)
     tree_root = Path(target[target.index("--tree") + 1]) if "--tree" in target else None
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
@@ -2304,6 +2655,151 @@ def _open(url: str, args: argparse.Namespace) -> None:
         say("open_manual", url=url)
 
 
+# ------------------------------------------------------------------------------------------------- desktop supervisor
+
+def default_desktop_data(environ: dict[str, str], os_name: str | None = None) -> Path:
+    """The desktop app's per-user data folder: %LOCALAPPDATA%\\OS Optics (Windows; not the roaming profile),
+    ~/Library/Application Support/OS Optics (macOS), $XDG_DATA_HOME/os-optics (else ~/.local/share/os-optics)."""
+    os_name = os_name or sys.platform
+    def home() -> str:
+        return environ.get("USERPROFILE" if os_name == "win32" else "HOME") or os.path.expanduser("~")
+    if os_name == "win32":
+        base = environ.get("LOCALAPPDATA") or os.path.join(home(), "AppData", "Local")
+        return Path(base) / DESKTOP_DATA_NAMES["win32"]
+    if os_name == "darwin":
+        return Path(home()) / "Library" / "Application Support" / DESKTOP_DATA_NAMES["darwin"]
+    xdg = environ.get("XDG_DATA_HOME") or ""
+    base = xdg if os.path.isabs(xdg) else os.path.join(home(), ".local", "share")
+    return Path(base) / DESKTOP_DATA_NAMES["linux"]
+
+
+def workbench_plugin(bundle: Bundle) -> Path | None:
+    """The workbench plugin's package (tarball) the bundle ships: the file: dependency of the seeded web profile's
+    package.json, which the build installs from it; else the newest one in plugins/."""
+    profile = bundle.root / "data" / "dsh" / "profiles" / "web"
+    dependencies = read_json(profile / "package.json").get("dependencies")
+    for spec in (dependencies.values() if isinstance(dependencies, dict) else ()):
+        if isinstance(spec, str) and spec.startswith("file:") and spec.endswith(".tgz"):
+            found = (profile / spec[len("file:"):]).resolve()
+            if found.is_file():
+                return found
+    packages = sorted((bundle.root / "plugins").glob("*.tgz"))
+    return packages[-1].resolve() if packages else None
+
+
+def desktop_viewer_info(info: dict, parent_origin: str) -> dict:
+    """The ``viewer`` of OSO_DESKTOP_READY: where the Viewer runs, the origin the app's page must have
+    (``parent_origin_required``) and the parent sources the Viewer admits for it (``parent_origins``, the Kit's
+    spelling, see kit_parent_origin), or why it is off (``disabled``: the error code, ``reason``)."""
+    shown = {"parent_origin_required": parent_origin}
+    if info.get("disabled"):
+        return shown | {key: info[key] for key in ("disabled", "reason", "folder") if info.get(key)}
+    return shown | {key: info[key] for key in ("url", "instance_id", "endpoint_file", "reused", "parent_origins")
+                    if key in info}
+
+
+def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out=None) -> int:
+    """--desktop-supervisor: prepare the data folder, the environment and the Kit Viewer for the desktop app, print
+    one line ``OSO_DESKTOP_READY <json>`` (schema os-optics-agent.desktop-ready: the full environment the app gives its
+    runtime Host, the overlays of the desktop profile, the workbench plugin's package, the Viewer, the workspace, the
+    data folder, the message language), then keep the Viewer running (restarting it when it stops, each time with a
+    line ``OSO_DESKTOP_VIEWER <json>``) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
+    exit 0 (either is the app's way to stop it).
+
+    The app never starts the workbench through the launcher: it starts its own Host with ``env``. While the
+    supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
+    and imports of the data folder wait for it. Every message for people goes to stderr; stdout carries only the
+    machine-readable lines. A Viewer that cannot start is reported in ``viewer`` (``disabled``) rather than stopping
+    the app."""
+    stdin = sys.stdin if stdin is None else stdin
+    out = sys.stdout if out is None else out
+    parent_origin = args.parent_origin or DESKTOP_PARENT_ORIGIN
+    check_ipv4_loopback()
+    hold = DataLock(bundle.data)
+    if not hold.acquire() and hold.held_by_import():
+        raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
+    marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
+    heartbeat = threading.Event()
+    viewer: Child | None = None
+    info: dict = {}
+    warned: set[str] = set()
+
+    def emit(kind: str, payload: dict) -> None:
+        out.write(f"{kind} {json.dumps(payload, sort_keys=True, ensure_ascii=False)}\n")
+        out.flush()
+
+    def stop_viewer() -> None:
+        if viewer is not None:
+            viewer.stop(2.0)
+            with contextlib.suppress(Exception):
+                if viewer.proc.poll() is not None:
+                    retract_descriptor(bundle, info, wait_s=0.5)
+
+    def viewer_or_off(workspace: Path, env: dict) -> tuple[Child | None, dict]:
+        try:
+            return start_viewer_or_off(bundle, workspace, parent_origin, env, warned)
+        except LaunchError as exc:  # the app runs without the Viewer and shows why
+            print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values),
+                  file=sys.stderr, flush=True)
+            return None, {"disabled": exc.code, "reason": str(exc)}
+        except (OSError, subprocess.SubprocessError) as exc:  # a missing or broken Kit: likewise
+            technical = f"the OS Optics Viewer could not start: {type(exc).__name__}: {exc}"
+            print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
+            return None, {"disabled": "VIEWER_FAILED", "reason": technical}
+
+    restore_signals = install_stop_handlers(on_console_close=stop_viewer)
+    try:
+        try:
+            announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
+            env = bundle.environment()
+            workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
+            workspace.mkdir(parents=True, exist_ok=True)
+            write_private(marker, {"pid": os.getpid(), "kind": "desktop", "started_at": time_stamp()})
+        finally:
+            hold.release()
+        _keep_touching(marker, heartbeat)
+        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+        viewer, info = viewer_or_off(workspace, env)
+        plugin = workbench_plugin(bundle)
+        patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile=DESKTOP_PROFILE,
+                                lan_only=lan_only)
+        emit("OSO_DESKTOP_READY", {
+            "schema": "os-optics-agent.desktop-ready", "schema_version": 1, "product": PRODUCT,
+            "version": bundle.version, "pid": os.getpid(), "env": env, "patch_files": [str(p) for p in patches],
+            "plugin": str(plugin) if plugin else None, "viewer": desktop_viewer_info(info, parent_origin),
+            "workspace": str(workspace), "data_dir": str(bundle.data), "lang": current_language(),
+            "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}})
+        closed = threading.Event()
+
+        def watch_stdin() -> None:
+            with contextlib.suppress(Exception):
+                stream = getattr(stdin, "buffer", stdin)
+                read = getattr(stream, "read1", stream.read)
+                while read(1 << 16):
+                    pass
+            closed.set()
+
+        threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
+        while not closed.wait(1.0):
+            if viewer is not None and viewer.proc.poll() is not None:
+                say("viewer_restart", file=sys.stderr)
+                stop_viewer()
+                viewer, info = viewer_or_off(workspace, env)
+                emit("OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin))
+        return 0
+    except (KeyboardInterrupt, SystemExit):  # a stop signal (SIGTERM from the app) is the documented way to stop
+        return 0
+    finally:
+        ignore_stop_signals()
+        try:
+            heartbeat.set()
+            stop_viewer()
+            with contextlib.suppress(OSError):
+                marker.unlink()
+        finally:
+            restore_signals()
+
+
 # ------------------------------------------------------------------------------------------------- other commands
 
 def announce_data(bundle: Bundle, report: dict, file=None) -> None:
@@ -2459,7 +2955,298 @@ def _shipped_digests(root: Path, workspace: bool = False) -> dict[str, str]:
     return shipped
 
 
-def import_user_data(bundle: Bundle, source: Path) -> dict:
+def workspace_locations(data: Path) -> list[str]:
+    """The folders the data folder's own workspace has had, newest first (WORKSPACE_LOCATIONS; [] without a record,
+    as in data folders of OS Optics 1.0)."""
+    found = read_json(Path(data) / WORKSPACE_LOCATIONS).get("locations")
+    return [p for p in found if isinstance(p, str) and p] if isinstance(found, list) else []
+
+
+def _path_key(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def relocate_path(path: str, moves: list[tuple[str, str]]) -> str | None:
+    """``path`` moved by the first (old folder, new folder) pair it equals or lies in; None when none applies."""
+    key = _path_key(path)
+    for old, new in moves:
+        old_key = _path_key(old)
+        if key == old_key:
+            return new
+        prefix = old_key.rstrip(os.sep) + os.sep
+        if key.startswith(prefix):
+            return os.path.join(new, os.path.normpath(path)[len(prefix):])
+    return None
+
+
+def workspace_moves(source: Path, data: Path) -> list[tuple[str, str]]:
+    """(old, new) workspace folders for an import from the data folder ``source`` into ``data``: every place the
+    source's own workspace has had (now, and as recorded) and every earlier place of this data folder's own workspace
+    become this data folder's workspace. Folders outside the data folders (a --workspace elsewhere) stay as they are."""
+    new = os.path.realpath(Path(data) / "workspace")
+    olds = [os.path.realpath(Path(source) / "workspace"), *workspace_locations(source), *workspace_locations(data)]
+    moves: list[tuple[str, str]] = []
+    for old in olds:
+        if _path_key(old) != _path_key(new) and all(_path_key(old) != _path_key(o) for o, _ in moves):
+            moves.append((old, new))
+    return moves
+
+
+def missing_workspace_moves(docs: list, folders: list[Path], data: Path,
+                            moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Earlier places of a data folder's own workspace that no record names (data folders of OS Optics 1.0 keep no
+    WORKSPACE_LOCATIONS): a workspace-list record whose folder no longer exists and whose last two names are those of
+    one of ``folders``' workspaces (``<data folder name>/workspace``, e.g. ``data/workspace`` of a moved OS Optics
+    folder). Only such a folder is moved to this data folder's workspace; any other missing folder stays as it is."""
+    new = os.path.realpath(Path(data) / "workspace")
+    tails = {tuple(_path_key(part) for part in (Path(folder).name, "workspace")) for folder in folders}
+    known = {_path_key(old) for old, _ in moves} | {_path_key(new)}
+    found: list[tuple[str, str]] = []
+    for doc in docs:
+        try:
+            records, order = _workspace_records(doc)
+        except UnknownStorageFormat:
+            continue
+        for wid in order:
+            path = records[wid]["path"]
+            parts = Path(path).parts
+            if (len(parts) >= 3 and Path(path).is_absolute() and _path_key(path) not in known
+                    and tuple(_path_key(part) for part in parts[-2:]) in tails and not os.path.lexists(path)):
+                found.append((path, new))
+                known.add(_path_key(path))
+    return found
+
+
+class UnknownStorageFormat(ValueError):
+    """A runtime storage file in a format --import-data does not know: it is imported as a plain file."""
+
+
+def _workspace_records(doc: dict) -> tuple[dict, list[str]]:
+    """The workspace records of a workspace list (WORKSPACE_STORAGE) and their order; UnknownStorageFormat for a
+    file that is not the known format."""
+    unit = doc.get("unit") if isinstance(doc, dict) else None
+    tables = doc.get("tables") if isinstance(doc, dict) else None
+    records = tables.get("workspaces") if isinstance(tables, dict) else None
+    state = doc.get("global") if isinstance(doc, dict) else None
+    if not (isinstance(unit, dict) and unit.get("name") == "workspace" and unit.get("version") in
+            WORKSPACE_STORAGE_VERSIONS and isinstance(records, dict) and isinstance(state, dict)):
+        version = unit.get("version") if isinstance(unit, dict) else None
+        raise UnknownStorageFormat(f"not a workspace list of a known version (unit {unit!r}, version {version!r})")
+    for record in records.values():
+        if not (isinstance(record, dict) and isinstance(record.get("path"), str) and
+                isinstance(record.get("sessionIds", []), list)):
+            raise UnknownStorageFormat("a workspace record without a path or a session list")
+    order = [i for i in state.get("workspaceIds") or [] if i in records]
+    return records, order + [i for i in records if i not in order]
+
+
+def _unique(items) -> list:
+    seen: set = set()
+    return [item for item in items if not (item in seen or seen.add(item))]
+
+
+def merge_workspace_lists(target: dict | None, incoming: dict | None,
+                          moves: list[tuple[str, str]]) -> tuple[dict, dict]:
+    """The runtime's workspace list after an import: the records of ``target`` (this data folder's list, None when it
+    has none) and of ``incoming`` (the older folder's), every path moved by ``moves`` (relocate_path), and records
+    that then name the same folder merged into one: the first one's id and place (this folder's first), the Sessions of
+    both (each Session in one record only), the older creation time, the newer update time, and a title the user gave
+    rather than the default (the folder's name). Archived and pinned Sessions are joined. Returns the list and what
+    changed: {"rewritten": [{"from", "to", "sessions"}], "merged": [...], "moved_sessions": n}."""
+    import copy  # noqa: PLC0415
+    info: dict = {"rewritten": [], "merged": [], "moved_sessions": 0}
+    docs = [(doc, doc is incoming) for doc in (target, incoming) if doc is not None]
+    if not docs:
+        raise UnknownStorageFormat("no workspace list")
+    parsed = [(_workspace_records(doc), from_incoming) for doc, from_incoming in docs]
+    result = copy.deepcopy(docs[0][0])
+    records: dict[str, dict] = {}
+    order: list[str] = []
+    by_path: dict[str, str] = {}
+    ids: dict[tuple[bool, str], str] = {}
+    for (source_records, source_order), from_incoming in parsed:
+        for wid in source_order:
+            record = copy.deepcopy(source_records[wid])
+            moved = relocate_path(record["path"], moves)
+            if moved is not None and moved != record["path"]:
+                sessions = len(record.get("sessionIds") or [])
+                info["rewritten"].append({"from": record["path"], "to": moved, "sessions": sessions})
+                if from_incoming:
+                    info["moved_sessions"] += sessions
+                record["path"] = moved
+            key = _path_key(record["path"])
+            if key in by_path:
+                keep = records[by_path[key]]
+                default_title = os.path.basename(os.path.normpath(keep["path"]))
+                keep["sessionIds"] = _unique([*(keep.get("sessionIds") or []), *(record.get("sessionIds") or [])])
+                for field, pick in (("createdAt", min), ("updatedAt", max)):
+                    values = [v for v in (keep.get(field), record.get(field)) if isinstance(v, str)]
+                    if values:
+                        keep[field] = pick(values)
+                if keep.get("title") == default_title and record.get("title") not in (None, "", default_title):
+                    keep["title"] = record["title"]
+                ids[(from_incoming, wid)] = by_path[key]
+                info["merged"].append({"path": keep["path"], "into": by_path[key], "from": wid})
+                continue
+            new_id = wid
+            while new_id in records:  # the same id for another folder (never between installations: UUIDs)
+                new_id = f"{wid}-{len(records)}"
+            records[new_id] = record
+            order.append(new_id)
+            by_path[key] = new_id
+            ids[(from_incoming, wid)] = new_id
+    owned: set = set()
+    for wid in order:  # a Session belongs to one workspace: the first that lists it
+        sessions = [s for s in records[wid].get("sessionIds") or [] if s not in owned]
+        owned.update(sessions)
+        records[wid]["sessionIds"] = sessions
+    states = [doc["global"] for doc, _ in docs]
+    state = result["global"]
+    state["workspaceIds"] = order
+    state["initialized"] = any(bool(s.get("initialized")) for s in states)
+    for field in ("archivedSessionIds", "pinnedSessionIds"):
+        state[field] = _unique(item for s in states for item in (s.get(field) or []))
+    defaults = [ids.get((from_incoming, s.get("defaultWorkspaceId"))) for s, (_, from_incoming) in zip(states, docs)]
+    defaults = [d for d in defaults if d]
+    if defaults:
+        state["defaultWorkspaceId"] = defaults[0]
+    else:
+        state.pop("defaultWorkspaceId", None)
+    if target is not None and incoming is not None and "pendingMutation" not in (target.get("global") or {}):
+        state.pop("pendingMutation", None)  # the older folder's interrupted change does not apply here
+    result["tables"]["workspaces"] = {wid: records[wid] for wid in order}
+    return result, info
+
+
+def merge_tree_stores(target: dict, incoming: dict, moves: list[tuple[str, str]], workspace: Path,
+                      tree_imported: bool) -> dict:
+    """The record of launcher-created design-tree stores (TREE_STORES_RECORD) after an import: this folder's records,
+    plus the older folder's with their workspace keys moved (``moves``). The record of this folder's own workspace
+    follows its store: when the older design tree was imported into it, the older folder's record of that tree (if
+    any) replaces this one's."""
+    def stores(doc: dict) -> dict:
+        found = doc.get("stores") if isinstance(doc, dict) else None
+        return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)} \
+            if isinstance(found, dict) else {}
+
+    own = workspace_key(workspace)
+    merged = stores(target)
+    if tree_imported:
+        merged.pop(own, None)
+    for key, digest in stores(incoming).items():
+        moved = relocate_path(key, moves)
+        new_key = workspace_key(Path(moved)) if moved is not None else key
+        if new_key == own:
+            if tree_imported:
+                merged[own] = digest
+        else:
+            merged.setdefault(new_key, digest)
+    return {"schema": "os-optics-agent.tree-stores", "schema_version": 1, "stores": merged}
+
+
+_PATCH_ENTRY = re.compile(r"^- ", re.MULTILINE)
+_PATCH_ID = re.compile(r"""^(?:- |  )id\s*:\s*['"]?([^'"\s#]+)""", re.MULTILINE)
+_INSERTED_ROW = re.compile(r"""^[ \t]+-\s+id\s*:\s*['"]?([^'"\s#]+)['"]?[ \t]*\n[ \t]+name\s*:\s*['"]?"""
+                           r"""([^'"\s#]+)""", re.MULTILINE)
+
+
+def split_patch_entries(text: str) -> tuple[str, list[tuple[str | None, str]]] | None:
+    """A profile patch layer (cordis.patch.yml: a top-level YAML array of loader patch entries) as (leading comment
+    text, [(entry id, entry text)]), read without a YAML parser: every entry starts with ``- `` in the first column
+    (the block style the runtime's Models page writes). None for any other shape (a flow-style list with entries)."""
+    lines = text.splitlines(keepends=True)
+    head: list[str] = []
+    index = 0
+    while index < len(lines) and (not lines[index].strip() or lines[index].lstrip().startswith("#")):
+        head.append(lines[index])
+        index += 1
+    rest = "".join(lines[index:])
+    if not rest.strip() or rest.strip() == "[]":
+        return "".join(head), []
+    if not rest.startswith("- "):
+        return None
+    starts = [m.start() for m in _PATCH_ENTRY.finditer(rest)] + [len(rest)]
+    entries = []
+    for begin, end in zip(starts, starts[1:]):
+        block = rest[begin:end]
+        found = _PATCH_ID.search(block)
+        entries.append((found.group(1) if found else None, block if block.endswith("\n") else block + "\n"))
+    return "".join(head), entries
+
+
+def web_only_rows(root: Path) -> set[str]:
+    """The ids of the rows only the web workbench has: the rows the web app bundle (@deepseek-ai/dsh-web-app) inserts
+    whose plugin is the web app itself (its startup and runtime) or its HTTP server (dsh-host-webserver: where the
+    workbench listens, which must never carry over to the desktop app), less any row a desktop app bundle that the
+    installation ships (@deepseek-ai/dsh-desktop*) inserts too. Every other row (the Models settings' llm rows, the
+    default model, the agent presets, the plugins' rows) exists in the desktop profile as well (observed in the
+    dsh-web-app bundle of 0.2.2-rc.5; the desktop app's own bundle is not part of OS Optics 1.0)."""
+    bundles = root / "app" / "node_modules" / "@deepseek-ai"
+    web_app = read_json(bundles / "dsh-web-app" / "package.json").get("name") or "@deepseek-ai/dsh-web-app"
+
+    def inserted(patch: Path) -> dict[str, str]:
+        try:
+            text = patch.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return {}
+        return {m.group(1): m.group(2) for m in _INSERTED_ROW.finditer(text)}
+
+    desktop: set[str] = set()
+    for patch in bundles.glob("dsh-desktop*/cordis.patch.yml"):
+        desktop |= set(inserted(patch))
+    rows = inserted(bundles / "dsh-web-app" / "cordis.patch.yml")
+    return {row for row, plugin in rows.items() if row not in desktop and
+            (plugin == web_app or plugin.startswith(web_app + "/") or plugin.endswith("/dsh-host-webserver"))}
+
+
+def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[str]) -> dict:
+    """The web profile's user layer (Models settings, design mode, default preset...) mapped into the desktop
+    profile's: entries the desktop layer lacks are added, identical ones kept, differing ones kept as they are in the
+    desktop layer (conflicts), entries for web-only rows (``web_only``) and entries without an id left out.
+    Returns {"text": new desktop text or None when unchanged, "added", "identical", "conflicts", "conflict_text",
+    "skipped"}; {"unreadable": True} when either file is not in the block-list shape split_patch_entries reads."""
+    web = split_patch_entries(web_text)
+    desktop = split_patch_entries(desktop_text) if desktop_text is not None else (web[0] if web else "", [])
+    if web is None or desktop is None:
+        return {"unreadable": True}
+    head, existing = desktop
+    have = {entry_id: block for entry_id, block in existing if entry_id}
+    added, identical, conflicts, skipped, conflict_blocks = [], [], [], [], []
+    new_blocks = [block for _, block in existing]
+    for entry_id, block in web[1]:
+        if entry_id is None or entry_id in web_only:
+            skipped.append(entry_id or "?")
+        elif entry_id in have:
+            if have[entry_id].strip() == block.strip():
+                identical.append(entry_id)
+            else:
+                conflicts.append(entry_id)
+                conflict_blocks.append(block)
+        else:
+            added.append(entry_id)
+            new_blocks.append(block)
+            have[entry_id] = block
+    text = None
+    if added:
+        text = head + ("" if not head or head.endswith("\n") else "\n") + "".join(new_blocks)
+    return {"text": text, "added": added, "identical": identical, "conflicts": conflicts, "skipped": skipped,
+            "conflict_text": "".join(conflict_blocks)}
+
+
+def longest_import_path(source: Path, data: Path, folder: Path, rels: list[str]) -> tuple[int, str]:
+    """The longest path an import of ``rels`` (relative to the data folders) reads or writes, and that path: the
+    source file, its copy in this data folder, and its copies in the import's staging, conflicts and backup folders
+    (``folder``/s, c, r: all of one length)."""
+    longest = (0, "")
+    for rel in rels:
+        native = rel.replace("/", os.sep)
+        for path in (os.path.join(source, native), os.path.join(data, native), os.path.join(folder, "s", native)):
+            if len(path) > longest[0]:
+                longest = (len(path), path)
+    return longest
+
+
+def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_path: int | None = None) -> dict:
     """Copy the user-owned files of an older OS Optics data folder ``source`` into ``bundle.data``; the report.
 
     A file missing here is copied; an identical one is skipped; an unchanged default of the older version (its
@@ -2471,7 +3258,20 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
     whole in c/. Product-managed paths, caches, SQLite sidecars and unchanged legacy official skills are never
     imported, links are never followed and the source is only read. Everything is first copied into oso/i/<n>/s
     (staging), then renamed into place; oso/i/<n>/report.json says how far it got, so a failed import can simply be
-    run again. A file or folder that cannot be moved aside is left as it is and its incoming copy kept in c/."""
+    run again. A file or folder that cannot be moved aside is left as it is and its incoming copy kept in c/.
+
+    Absolute paths move with the data: the runtime's workspace list (WORKSPACE_STORAGE) is merged with this one's, its
+    records of the older folder's workspace (where it is now and where it was, workspace_moves) renamed to this
+    folder's workspace and duplicates merged (merge_workspace_lists); the record of launcher-created design trees
+    (TREE_STORES_RECORD) likewise. The Sessions themselves keep the folder they started in (the runtime never rewrites
+    a stored conversation). With ``desktop`` the data folder is the desktop app's: the web profile's user layer (Models
+    settings, design mode, default preset) is also mapped into the desktop profile's (map_web_to_desktop). The
+    credentials are owner-only (SECRET_FILES) afterwards.
+
+    ``max_path``: the longest path the import may use (WINDOWS_MAX_PATH on Windows without long paths, where Python's
+    file functions stop there; None elsewhere). A longer one stops the import before anything is copied
+    (IMPORT_PATH_TOO_LONG): the runtime keeps each conversation in a folder named after its workspace's full path, so
+    deep data folders reach it with the users' own files, which the bundle's measured depth does not cover."""
     data = bundle.data
     imports = data / IMPORTS_DIR
     earlier_folders = [p for p in sorted(imports.iterdir()) if p.is_dir()] if imports.is_dir() else []
@@ -2503,7 +3303,7 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
                     "tree": None, "tree_unclean": [], "skipped_links": [], "skipped_product_files": [],
                     "web_plugins_not_imported": [], "skipped_sidecars": [], "unclean_databases": [],
                     "retired_official_skills": [], "staging": str(staging), "conflicts_folder": str(conflicts),
-                    "replaced_folder": str(replaced)}
+                    "replaced_folder": str(replaced), "workspace_list": None, "desktop_profile": None}
     report_file = folder / "report.json"
 
     def save(status: str, **extra) -> None:
@@ -2529,6 +3329,14 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
         if not (data / "workspace").exists():
             bundle.default_workspace()  # this version's starter files win over the old copies (kept as conflicts)
         files, skipped = _incoming_files(source, official, known)
+        if max_path is not None:
+            tree_files = [f"{TREE_STORE_REL}/{rel}" for rel, _ in store_listing(source / TREE_STORE_REL)] \
+                if (source / TREE_STORE_REL).is_dir() and not is_link(source / TREE_STORE_REL) else []
+            length, path = longest_import_path(source, data, folder, files + tree_files)
+            if length > max_path:
+                raise LaunchError("IMPORT_PATH_TOO_LONG", f"the import would use the path {path} ({length} "
+                                  f"characters; at most {max_path} without Windows long paths)",
+                                  values={"length": length, "limit": max_path, "path": path})
         report.update(skipped_links=skipped["links"], retired_official_skills=skipped["retired_skills"],
                       skipped_product_files=skipped["product_files"], skipped_sidecars=skipped["sidecars"],
                       unclean_databases=skipped["unclean"])
@@ -2537,6 +3345,48 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
             here = data / web_package if (data / web_package).is_file() else seed / web_package
             report["web_plugins_not_imported"] = sorted(profile_plugins(source / web_package) - profile_plugins(here))
         plan: list[tuple[str, str]] = []
+        written: dict[str, bytes] = {}  # what a "write" action puts in place: content the import composed
+        moves = workspace_moves(source, data)
+        if WORKSPACE_STORAGE in files:
+            target_file = data / WORKSPACE_STORAGE
+            try:
+                incoming_doc = json.loads((source / WORKSPACE_STORAGE).read_text(encoding="utf-8"))
+                target_doc = json.loads(target_file.read_text(encoding="utf-8")) \
+                    if target_file.is_file() and not is_link(target_file) else None
+                guessed = missing_workspace_moves([incoming_doc, target_doc] if target_doc else [incoming_doc],
+                                                  [source, data], data, moves)
+                moves = moves + guessed
+                merged_doc, change = merge_workspace_lists(target_doc, incoming_doc, moves)
+            except (OSError, ValueError) as exc:  # UnknownStorageFormat, a broken file: imported as a plain file
+                report["workspace_list"] = {"status": "unknown_format", "error": f"{type(exc).__name__}: {exc}"}
+            else:
+                files.remove(WORKSPACE_STORAGE)
+                text = json.dumps(merged_doc, indent=2, ensure_ascii=False) + "\n"
+                report["workspace_list"] = {"status": "unchanged", **change,
+                                            "workspace": os.path.realpath(data / "workspace"),
+                                            "moves": [list(m) for m in moves],
+                                            "missing_places": [old for old, _ in guessed]}
+                if target_doc is None or merged_doc != target_doc:
+                    written[WORKSPACE_STORAGE] = text.encode("utf-8")
+                    plan.append(("write", WORKSPACE_STORAGE))
+                    report["workspace_list"]["status"] = "merged" if target_doc is not None else "copied"
+                else:
+                    report["identical"] += 1
+        if desktop and DESKTOP_PROFILE_PATCH not in files and (source / WEB_PROFILE_PATCH).is_file():
+            target_file = data / DESKTOP_PROFILE_PATCH
+            mapped = map_web_to_desktop(
+                (source / WEB_PROFILE_PATCH).read_text(encoding="utf-8", errors="replace"),
+                target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else None,
+                web_only_rows(bundle.root))
+            report["desktop_profile"] = {key: value for key, value in mapped.items()
+                                         if key not in ("text", "conflict_text")} | {"profile": DESKTOP_PROFILE_PATCH}
+            if mapped.get("text") is not None:
+                written[DESKTOP_PROFILE_PATCH] = mapped["text"].encode("utf-8")
+                plan.append(("write", DESKTOP_PROFILE_PATCH))
+            if mapped.get("conflicts"):
+                dest = conflicts / DESKTOP_PROFILE_PATCH
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(mapped["conflict_text"], encoding="utf-8")
         for rel in files:
             incoming, target = source / rel, data / rel
             if is_managed(rel):
@@ -2579,7 +3429,11 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
                 report["tree"] = "conflict"
 
         save("staging")
-        for _action, rel in plan:
+        for action, rel in plan:
+            if action == "write":
+                (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+                (staging / rel).write_bytes(written[rel])
+                continue
             copy_any(source / rel, staging / rel)
             if not same_content(source / rel, staging / rel):
                 raise OSError(f"the staged copy of {rel} differs from the source")
@@ -2590,8 +3444,8 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
         save("moving")
         for action, rel in plan:
             target = data / rel
-            if action == "replace":
-                try:
+            if action == "replace" or action == "write" and (target.exists() or is_link(target)):
+                try:  # a composed file (write) replaces this folder's copy, which r/ keeps
                     move_aside(target, replaced / rel)
                 except OSError as exc:  # in use: the default stays, the incoming copy is kept in c/
                     keep_as_conflict(staging / rel, rel, exc)
@@ -2602,6 +3456,9 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staging / rel, target)
             report["replaced_defaults" if action == "replace" else "copied"].append(rel)
+            if rel in SECRET_FILES:
+                with contextlib.suppress(OSError):
+                    os.chmod(target, 0o600)
         if tree_action:
             report["tree"] = "imported"
             if tree_target.exists() or is_link(tree_target):  # a fresh store (or only its runtime folder)
@@ -2614,8 +3471,22 @@ def import_user_data(bundle: Bundle, source: Path) -> dict:
                 tree_target.parent.mkdir(parents=True, exist_ok=True)
                 os.rename(staging / TREE_STORE_REL, tree_target)
                 report["copied"] += [f"{TREE_STORE_REL}/{rel}" for rel, _ in incoming_tree]
+        incoming_stores = read_json(source / TREE_STORES_RECORD)
+        if incoming_stores or report["tree"] == "imported":
+            stores = merge_tree_stores(read_json(data / TREE_STORES_RECORD), incoming_stores, moves,
+                                       data / "workspace", report["tree"] == "imported")
+            if stores != read_json(data / TREE_STORES_RECORD):
+                write_private(data / TREE_STORES_RECORD, stores)
+        for rel in SECRET_FILES:  # owner-only, whatever mode the older copy had
+            if (data / rel).is_file() and not is_link(data / rel):
+                with contextlib.suppress(OSError):
+                    os.chmod(data / rel, 0o600)
         remove_any(staging)
         save("complete", finished_at=time_stamp())
+    except LaunchError as exc:  # stopped before anything was copied
+        with contextlib.suppress(Exception):
+            save("failed", error=f"{exc.code}: {exc}")
+        raise
     except Exception as exc:
         with contextlib.suppress(Exception):
             save("failed", error=f"{type(exc).__name__}: {exc}")
@@ -2629,10 +3500,11 @@ def _listed(paths: list[str], limit: int = 10) -> str:
     return ", ".join(paths[:limit] + (["..."] if len(paths) > limit else []))
 
 
-def import_data(bundle: Bundle, source: Path) -> int:
+def import_data(bundle: Bundle, source: Path, desktop: bool = False) -> int:
     """--import-data: check the source and that no OS Optics runs on either folder, prepare this data folder, import
-    the source's user data and print a short summary; the workbench is not started."""
-    source_data = import_source_data(source)
+    the source's user data and print a short summary; the workbench is not started. ``desktop``: this data folder is
+    the desktop app's (--desktop), so the web profile's settings are mapped into the desktop profile too."""
+    source_data = Path(os.path.abspath(import_source_data(source)))  # the summary names it in full
     if _same_or_nested(source_data, bundle.data):
         raise LaunchError("IMPORT_SAME", f"{source_data} is, or overlaps, this OS Optics' data folder {bundle.data}")
     if data_in_use(source_data):
@@ -2642,7 +3514,8 @@ def import_data(bundle: Bundle, source: Path) -> int:
             raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {bundle.data}")
         step("step.data", data=bundle.data)
         announce_data(bundle, bundle.prepare_data())
-        report = import_user_data(bundle, source_data.resolve())
+        max_path = WINDOWS_MAX_PATH if sys.platform == "win32" and not long_paths_enabled() else None
+        report = import_user_data(bundle, source_data.resolve(), desktop=desktop, max_path=max_path)
     imported = len(report["copied"]) + len(report["replaced_defaults"])
     present = report["identical"] + len(report["already_kept_conflicts"])
     if imported:
@@ -2667,6 +3540,24 @@ def import_data(bundle: Bundle, source: Path) -> int:
         say("import.web_plugins", names=", ".join(report["web_plugins_not_imported"]))
     if report["retired_official_skills"]:
         say("import.retired", names=", ".join(report["retired_official_skills"]))
+    listed = report.get("workspace_list") or {}
+    if listed.get("status") == "unknown_format":
+        say("import.workspaces_unknown", path=bundle.data / WORKSPACE_STORAGE)
+    elif listed.get("rewritten"):
+        say("import.workspaces", workspace=listed["workspace"], merged=len(listed.get("merged") or []),
+            old=", ".join(_unique(item["from"] for item in listed["rewritten"])))
+        if listed.get("moved_sessions"):
+            say("import.sessions_moved", count=listed["moved_sessions"])
+    mapped = report.get("desktop_profile") or {}
+    if mapped.get("unreadable"):
+        say("import.desktop_unread", path=source_data / WEB_PROFILE_PATCH)
+    if mapped.get("added"):
+        say("import.desktop", profile=bundle.data / DESKTOP_PROFILE_PATCH, ids=", ".join(mapped["added"]))
+    if mapped.get("conflicts"):
+        say("import.desktop_conflicts", count=len(mapped["conflicts"]), ids=", ".join(mapped["conflicts"]),
+            folder=Path(report["conflicts_folder"]) / Path(DESKTOP_PROFILE_PATCH))
+    if mapped.get("skipped"):
+        say("import.desktop_skipped", ids=", ".join(mapped["skipped"]))
     if report["tree"] == "linked":
         say("import.tree_linked")
     links = [rel for rel in report["skipped_links"] if rel != TREE_STORE_REL]
@@ -2754,39 +3645,87 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headless", action="store_true", help="run the headless profile with the remaining args")
     parser.add_argument("--import-data", metavar="PATH", help="import the user data of an older OS Optics (its folder, "
                         "its data folder or its OSO_DATA_DIR) into this one, then exit")
+    parser.add_argument("--data-dir", metavar="DIR", help="the data folder to use (instead of OSO_DATA_DIR, the "
+                        "desktop app's per-user folder or the data folder beside this launcher)")
+    parser.add_argument("--desktop", action="store_true", help="use the desktop app's data folder (default: the per-"
+                        "user application data folder); with --import-data, also map the web workbench's settings "
+                        "into the desktop app's")
+    parser.add_argument("--desktop-supervisor", action="store_true", help="for the desktop app: prepare the data "
+                        "folder and the Viewer, print OSO_DESKTOP_READY <json>, run until stdin closes")
+    parser.add_argument("--parent-origin", help=f"the desktop app's origin the Viewer admits (default "
+                        f"{DESKTOP_PARENT_ORIGIN})")
     args = parser.parse_args(argv)
+    args.desktop = args.desktop or args.desktop_supervisor
     root = Path(os.environ.get("OSO_ROOT") or Path(__file__).resolve().parents[2])
-    data = Path(os.environ["OSO_DATA_DIR"]).resolve() if os.environ.get("OSO_DATA_DIR") else None
+    if args.data_dir:
+        data = Path(args.data_dir).expanduser().resolve()
+    elif args.desktop:  # never OSO_DATA_DIR: a portable setting must not redirect the desktop app
+        data = default_desktop_data(dict(os.environ)).resolve()
+    else:
+        data = Path(os.environ["OSO_DATA_DIR"]).resolve() if os.environ.get("OSO_DATA_DIR") else None
     bundle = Bundle(root, data)
+    if __name__ == "__main__":  # this process, not a test that imports the module
+        own_bytecode(bundle)
     try:
+        if args.desktop and _same_or_nested(bundle.data, root):
+            raise LaunchError("DESKTOP_DATA_IN_INSTALL", f"the desktop data folder {bundle.data} lies in the "
+                              f"installed program folder {root}, which an update or uninstall replaces")
         if sys.platform == "win32":
-            long_paths = long_paths_enabled()
-            problem = windows_root_problem(root, long_paths)
-            if problem:
-                raise LaunchError("WINDOWS_PATH_TOO_LONG", problem)
-            problem = windows_data_problem(bundle.data, root, long_paths)
-            if problem:
-                raise LaunchError("WINDOWS_DATA_PATH_TOO_LONG", problem)
+            check_windows_paths(bundle, long_paths_enabled())
+        if args.desktop_supervisor:
+            return desktop_supervisor(bundle, args)
         if args.print_env:
             print(json.dumps(bundle.environment(), indent=1, sort_keys=True))
             return 0
         if args.check:
             return check(bundle)
         if args.import_data:
-            return import_data(bundle, Path(args.import_data))
+            return import_data(bundle, Path(args.import_data), desktop=args.desktop)
         if args.headless:
             return headless(bundle, args, rest)
         args.no_browser = args.no_browser or args.exit_after_ready
         return launch(bundle, args)
     except LaunchError as exc:
-        print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle)), file=sys.stderr, flush=True)
+        print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values), file=sys.stderr,
+              flush=True)
+        if args.desktop_supervisor:
+            desktop_error(exc.code, str(exc), exc.values)
         return 3
     except OSError as exc:
         # the exit code of the traceback this replaces; the error and its type stay on the technical line
         code = "MISSING_FILE" if isinstance(exc, FileNotFoundError) else "OS_ERROR"
         print(error_report(code, f"{type(exc).__name__}: {exc}", _keep_traceback(bundle), _logs_folder(bundle)),
               file=sys.stderr, flush=True)
+        if args.desktop_supervisor:
+            desktop_error(code, f"{type(exc).__name__}: {exc}")
         return 1
+
+
+def desktop_error(code: str, technical: str, values: dict | None = None) -> None:
+    """The machine-readable failure line of --desktop-supervisor (stdout): ``OSO_DESKTOP_ERROR <json>`` with the error
+    code, the technical message and the plain-words what and hint in the message language."""
+    what, hint = error_texts(code)
+    values = dict(values or {})
+    values.setdefault("check", launcher_command())
+    print("OSO_DESKTOP_ERROR " + json.dumps({"schema": "os-optics-agent.desktop-error", "code": str(code),
+                                             "message": technical, "lang": current_language(),
+                                             "what": message(what, **values), "hint": message(hint, **values)},
+                                            sort_keys=True, ensure_ascii=False), flush=True)
+
+
+def check_windows_paths(bundle: Bundle, long_paths: bool) -> None:
+    """The Windows path checks of a start: the bundle folder within the budget its measured depth leaves
+    (windows_root_problem), a separate data folder within its own (windows_data_problem)."""
+    measured = bundle_measurements(bundle.root)
+    problem = windows_root_problem(bundle.root, long_paths, measured.get("max_relative_path"),
+                                   shipped=lambda: shipped_files(bundle.root))
+    if problem is None and not long_paths and Path(bundle.data) != Path(bundle.root) / "data":
+        rough = windows_data_limit(None, measured.get("max_relative_path"))
+        if len(str(bundle.data)) > rough:  # only then is the exact depth below data/ worth reading
+            problem = windows_data_problem(bundle.data, bundle.root, long_paths, data_relative_depth(bundle.root),
+                                           measured.get("max_relative_path"))
+    if problem is not None:
+        raise problem
 
 
 def _keep_traceback(bundle: Bundle) -> str:

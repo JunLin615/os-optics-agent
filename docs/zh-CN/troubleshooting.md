@@ -18,8 +18,11 @@ OS Optics 无法启动时，控制台窗口会输出三行：出了什么问题�
 | 代码 | 含义 | 可以尝试 |
 | --- | --- | --- |
 | `IPV4_LOOPBACK_UNAVAILABLE` | 无法使用地址 `127.0.0.1` | 启用 IPv4；在防火墙或安全软件中放行 `127.0.0.1`。不支持仅有 IPv6 回环的环境 |
-| `WINDOWS_PATH_TOO_LONG` | 文件夹路径超过 60 个字符 | 把文件夹移到较短的路径，例如 `C:\OSO\`，或请管理员开启长路径支持（`LongPathsEnabled`） |
-| `WINDOWS_DATA_PATH_TOO_LONG` | `OSO_DATA_DIR` 的路径超过 50 个字符 | 把 `OSO_DATA_DIR` 设为较短的路径，例如 `C:\OSO-data`，或请管理员开启长路径支持（`LongPathsEnabled`） |
+| `WINDOWS_PATH_TOO_LONG` | 文件夹路径超过本版本允许的长度；提示中给出了两个长度 | 把压缩包重新解压到较短的路径，例如 `C:\OSO\`；见 [Windows 路径](#windows-路径) |
+| `WINDOWS_EXTRACT_INCOMPLETE` | 已开启长路径，但解压时漏掉了路径过长的文件 | 重新解压到较短的路径，例如 `C:\OSO\`；长路径对 Windows 的“全部解压缩”无效 |
+| `WINDOWS_DATA_PATH_TOO_LONG` | 单独的数据文件夹（`OSO_DATA_DIR`、`--data-dir`）超过本版本允许的长度；提示中给出了两个长度 | 改用较短的文件夹，例如 `C:\OSO-data` |
+| `DESKTOP_DATA_IN_INSTALL` | 桌面应用的数据文件夹位于已安装的程序文件夹内，而更新或卸载会替换该文件夹 | 使用默认的数据文件夹（见[升级与卸载](upgrade-uninstall.md#桌面应用)），或选择程序文件夹之外的文件夹 |
+| `IMPORT_PATH_TOO_LONG` | `--import-data` 将产生超过 Windows 限制的路径；没有复制任何文件 | 开启 Windows 长路径（对导入有效），或把两个文件夹都移到较短的路径，然后重新导入 |
 | `WORKBENCH_PORT_BUSY` | 尝试三次后仍没有空闲的本地端口 | 关闭不需要的程序或重启电脑 |
 | `WORKBENCH_FAILED` | 工作台进程在启动过程中退出 | 运行 `--check`；查看 `workbench.log`；重新解压到新文件夹 |
 | `STARTUP_TIMEOUT` | 3D 查看器（120 秒）或工作台（90 秒）未能就绪 | 重新启动（首次启动、磁盘较慢或杀毒扫描都会变慢）；查看日志 |
@@ -36,6 +39,30 @@ Python 启动器运行之前就可能出现的提示：
 | 找不到内置的 Python | 压缩包没有完整解压：重新完整解压（Windows 上用系统自带解压工具或 7-Zip，解压到较短路径） |
 | glibc 版本过旧 / 不使用 glibc | Linux 需要 glibc 2.28 或更新版本（RHEL 8、Debian 10、Ubuntu 20.04 或更新版本）；不支持 CentOS 7 一类系统 |
 | macOS 版本过旧 | 升级到 macOS 13.5 或更新版本 |
+
+## Windows 路径
+
+不使用长路径的 Windows 程序在整个文件路径达到 260 个字符（`MAX_PATH`）时停止工作，Windows 自带的“全部解压缩”和命令提示符
+都属于此类。因此 OS Optics 文件夹的上限是 259 减去安装包内最长的路径；该长度由构建时测得（`build-info.json` 中的
+`max_relative_path`；1.0.0 为 178 个字符，因此文件夹路径最多 80 个字符）。提示会给出你所用版本的上限。
+
+- **“全部解压缩”会建议一个嵌套的文件夹。** 对 `OSO-<version>-win-x64.zip`，它建议 `C:\Users\<你>\Downloads\OSO-<version>-win-x64`，
+  压缩包自带的文件夹会放在其中。请在对话框中改选较短的文件夹，例如 `C:\OSO\`。
+- **长路径（`LongPathsEnabled`）只对使用它的程序有效。** 随附的 Python 和 Node.js 会使用；“全部解压缩”和命令提示符不会。开启长路径后，
+  启动器只有在所有文件都存在时才接受较长的文件夹；如果“全部解压缩”漏掉了文件，启动会以 `WINDOWS_EXTRACT_INCOMPLETE` 停止。
+  7-Zip 可以解压到较长的文件夹。
+- **导入也会计算你自己的文件。** 工作台把每个对话保存在以工作区完整路径命名的文件夹中，因此较长的文件夹路径会被计算两次。如果
+  `--import-data` 以 `IMPORT_PATH_TOO_LONG` 停止，请开启长路径（导入使用随附的 Python，长路径对它有效），或改用较短的文件夹。
+
+## 导入之后：较早的对话
+
+`--import-data` 会让工作区列表指向新的工作区，并合并重复的条目。但每个对话仍记得它开始时所在的文件夹，工作台不会修改这项记录。因此：
+
+- 旧的 OS Optics 文件夹还在时，它的对话不会出现在新工作区的列表中；
+- 删除或移走旧文件夹后，这些对话会列在新工作区中。可以查看，但不能继续，因为它们的文件夹已不存在。请改为新建一个对话：
+  新工作区中的文件是一样的。
+
+如需继续较早的对话，请保留旧文件夹并在那里使用。
 
 ## 3D 查看器已关闭
 

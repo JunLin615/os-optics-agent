@@ -2,8 +2,9 @@
 
 The pinned runtime (@deepseek-ai/dsh 0.2.2-rc.5) opens no folder by itself: a browser with no saved selection opens
 the most recently used registered Workspace (dsh-client-ui-workspace restoreSelection) and, with none registered,
-creates <Documents>/deepseek-harness/default-workspace (nothing on Linux, where the launcher's HOME has no Documents
-folder). The launcher registers its workspace through the runtime's API before the browser opens: these tests run it
+creates <Documents>/deepseek-harness/default-workspace in the user's own home folder (the launcher leaves HOME and
+USERPROFILE as they are since 2026-12-15; up to 1.0 it pointed them at data/home). The launcher registers its workspace
+through the runtime's API before the browser opens, so that never happens on a start that works: these tests run it
 against a stand-in for that API that keeps the runtime's rules (launch token only on GET /connect, an API cookie,
 application/json client-request envelopes, workspace/create idempotent by path)."""
 from __future__ import annotations

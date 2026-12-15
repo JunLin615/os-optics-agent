@@ -4,7 +4,8 @@
 
 OS Optics is one portable folder. It installs nothing into the system: no installer, no service, no system-wide
 settings. Its processes keep their settings, keys, caches, temporary files and logs under `data/` (or under
-`OSO_DATA_DIR`, if you set it).
+`OSO_DATA_DIR`, if you set it). The desktop app keeps them in a per-user folder instead (see
+[The desktop app](#the-desktop-app)).
 
 OS Optics never reads or changes a separate DeepSeek Harness installation: its runtime uses `data/dsh` and
 `data/agents`, never `~/.dsh` or `~/.agents`, and starting, upgrading or deleting OS Optics leaves those folders as
@@ -49,9 +50,12 @@ another start or a `--headless` run uses the data folder.
    `--import-data` takes the old OS Optics folder, its `data` folder, or the folder an old version used as
    `OSO_DATA_DIR`. It copies your files (the list above) into the new data folder, prints a short summary and exits;
    it does not start the workbench.
-4. Start the new version and check that your models, sessions, skills and workspace are there.
-5. Delete the old folder once the new one works. You can also delete `data/oso/backup/` (the replaced product files
-   and retired official skills) and `data/oso/i/` (the import folders, see below) once you no longer need them.
+4. Start the new version and check that your models, skills and workspace are there.
+5. Delete the old folder once the new one works and you no longer need to continue a conversation you started there:
+   after the old folder is gone, those conversations are listed in the new workspace and can be read, but not
+   continued (see [Older conversations](troubleshooting.md#after-an-import-older-conversations)). You can also
+   delete `data/oso/backup/` (the replaced product files and retired official skills) and `data/oso/i/` (the import
+   folders, see below) once you no longer need them.
 
 What the import does:
 
@@ -65,6 +69,12 @@ What the import does:
   summary lists these files. This way the new version's own workspace files win over the old ones: if you edited the
   workspace's `AGENTS.md` or `scripts/`, your edited copies are in `c/` and are no longer in effect; compare them with
   the new files and copy back what you need.
+- The workbench's workspace list (`dsh/storages/workspace.json`) names workspaces by their full path. The import
+  merges the old list into the new one and renames the old folder's workspace, wherever it was (also before a move),
+  to the new `data/workspace`; entries that then name the same folder become one, with all their conversations.
+  Workspaces outside the data folder (`--workspace`) keep their path. A list in a format this version does not know
+  is imported as a plain file, and the summary asks you to choose the workspace again. The record of design trees
+  the launcher created (`oso/tree-stores.json`) moves the same way.
 - The design tree (`workspace/.os-optics/`: the tree store, its events and the project's private skills) is imported as
   one unit, never merged file by file. When the new workspace has no design tree yet, or only the empty one that its
   first start created, the old tree is put in place whole (an empty one goes to `r/`). When the new workspace's tree
@@ -107,10 +117,11 @@ goes on with the files it has, says so, and the next start tries again. Starts a
 once the new version works. You can also give the new version a new, empty `OSO_DATA_DIR` and import the old one with
 `--import-data`.
 
-On Windows, keep the `OSO_DATA_DIR` path at most 50 characters (for example `C:\OSO-data`) unless long paths are
-enabled: 15 characters shorter than the OS Optics folder's own `data` folder may be, which leaves room for the
-backups (`oso/backup/<n>/`) and staged copies of the deepest product files. The launcher refuses a longer one with
-`WINDOWS_DATA_PATH_TOO_LONG`.
+On Windows without long paths, a separate data folder must leave room below it for the deepest file the bundle puts
+there and for its backup or staged copy (`oso/backup/<n>/`, `oso/i/<n>/s/`). The launcher works the limit out from
+the bundle and refuses a longer folder with `WINDOWS_DATA_PATH_TOO_LONG`, naming both lengths; a short folder such as
+`C:\OSO-data` always fits. Your conversations can lie deeper than that (see
+[Windows paths](troubleshooting.md#windows-paths)); the import measures them before it copies anything.
 
 ### Copying by hand
 
@@ -130,8 +141,40 @@ start:
 | `workspace/` | your designs, runs, deliverables and design tree |
 
 Keep the new version's `dsh/profiles/web/package.json`, `pnpm-lock.yaml` and `node_modules`: they belong to the new
-workbench. Neither the import nor this table covers files that a third-party program keeps in `data/home`; copy those
-by hand if you need them.
+workbench. A hand copy of `dsh/storages/` keeps the old workspace paths: in the workbench, use **Choose workspace**
+and select the new `data/workspace`.
+
+Versions up to 1.0 gave OS Optics' programs `data/home` as their home folder. Later versions use your own home folder
+(see [Workspace layout](workspace.md#home-folder-and-data-folder)), so nothing is kept in `data/home` any more and the
+import does not copy it. Copy by hand anything a program kept there that you need, such as `data/home/.opensci/`.
+
+## The desktop app
+
+The desktop app keeps its data in a folder of your user account, never inside the installed program, so an update or
+uninstall leaves it alone:
+
+| System | Data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\OS Optics` |
+| macOS | `~/Library/Application Support/OS Optics` |
+| Linux | `$XDG_DATA_HOME/os-optics` (normally `~/.local/share/os-optics`) |
+
+To take your work from a portable OS Optics folder into the desktop app, run the import with `--desktop` from the
+portable folder of the same or a newer version, with the desktop app closed:
+
+```sh
+./OSO-<version>-linux-x64/launch.sh --import-data ./OSO-<old>-linux-x64 --desktop    # macOS: launch.command
+C:\OSO\OSO-<version>-win-x64\launch.cmd --import-data C:\OSO\OSO-<old>-win-x64 --desktop
+```
+
+It imports into the desktop data folder (`--data-dir DIR` chooses another one) as described above: keys,
+conversations, attachments, workspace, design tree, skills and your settings. The keys file stays readable by you
+only. It also copies the web workbench's Models settings, default model, design mode and default preset into the
+desktop app's settings (`dsh/profiles/desktop/cordis.patch.yml`). A setting the desktop app already has with another
+value stays as it is; the summary names it and the web workbench's value is saved in `oso/i/<n>/c/`. Settings that only
+apply to the web workbench, such as where it listens, are not copied.
+
+The portable folder is only read and keeps working: to go back, close the desktop app and start the portable folder.
 
 ## Going back
 
@@ -144,7 +187,8 @@ an older version, first move the files under `oso/backup/<n>/` back to their pla
 1. Stop OS Optics.
 2. Copy anything you want to keep: your designs are in `data/workspace/` (or the folder you gave with `--workspace`),
    your keys in `data/dsh/.credentials.yaml`, your skills in `data/dsh/skills/` and `data/agents/skills/`.
-3. Delete the OS Optics folder. If you set `OSO_DATA_DIR`, delete that folder too.
+3. Delete the OS Optics folder. If you set `OSO_DATA_DIR`, delete that folder too. For the desktop app, uninstall
+   it, then delete its data folder ([The desktop app](#the-desktop-app)) if you do not keep your work.
 
 There is no uninstaller and no entry under Windows **Apps** to remove, because nothing was installed. Your browser
 may keep the workbench's site data for `127.0.0.1`; clear it in the browser's settings if you like.

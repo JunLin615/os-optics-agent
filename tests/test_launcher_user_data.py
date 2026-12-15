@@ -809,13 +809,23 @@ def test_a_running_headless_profile_defers_the_refresh(tmp_path, old_bundle, new
     assert not oso_launcher.data_in_use(data)
 
 
-def test_a_long_data_folder_is_refused_on_windows_like_a_long_root(tmp_path):
+@pytest.mark.parametrize("depth", [173, 140, 100])
+def test_a_long_data_folder_is_refused_on_windows_like_a_long_root(depth):
+    """The separate data folder's limit follows the deepest seeded data file the bundle measured: that file, backed
+    up or staged during an import, still fits within MAX_PATH."""
     root = Path("C:/OSO/OSO-0.1.0-win-x64")
-    assert oso_launcher.windows_data_problem(root / "data", root, False) is None
-    assert oso_launcher.windows_data_problem(Path("C:/OSO-data"), root, False) is None
-    long_data = Path("C:/Users/someone/Documents/a rather long folder name/OS Optics data folder")
-    assert "LongPathsEnabled" in oso_launcher.windows_data_problem(long_data, root, False)
-    assert oso_launcher.windows_data_problem(long_data, root, True) is None
+    limit = oso_launcher.windows_data_limit(depth)
+    assert limit + 1 + oso_launcher.DATA_PATH_EXTRA + depth == oso_launcher.WINDOWS_MAX_PATH
+    assert oso_launcher.windows_data_problem(root / "data", root, False, depth) is None
+    fits = Path("C:/" + "d" * (limit - len("C:/")))
+    assert oso_launcher.windows_data_problem(fits, root, False, depth) is None
+    too_long = Path(str(fits) + "x")
+    problem = oso_launcher.windows_data_problem(too_long, root, False, depth)
+    assert problem.code == "WINDOWS_DATA_PATH_TOO_LONG" and problem.values == {"length": limit + 1, "limit": limit}
+    assert oso_launcher.windows_data_problem(too_long, root, True, depth) is None  # only long-path-aware programs
+    # unmeasured: the bundle's own deepest path (less data/) bounds it; nothing measured: the old 50 characters
+    assert oso_launcher.windows_data_limit(None, depth + len("data/")) == limit
+    assert oso_launcher.windows_data_limit(None) == 50
     assert oso_launcher.error_texts("WINDOWS_DATA_PATH_TOO_LONG") == ("WINDOWS_DATA_PATH_TOO_LONG.what",
                                                                       "WINDOWS_DATA_PATH_TOO_LONG.hint")
 
@@ -993,10 +1003,14 @@ def test_a_store_without_design_nodes_is_fresh_even_after_the_viewer_wrote_to_it
 
 
 def test_backups_and_staged_copies_stay_within_windows_max_path():
-    bundle_path = oso_launcher.WINDOWS_ROOT_MAX + 1 + oso_bundle.WINDOWS_MAX_RELATIVE  # the build's deepest path
-    deepest_under_data = oso_bundle.WINDOWS_MAX_RELATIVE - len("data/")
-    worst = oso_launcher.WINDOWS_DATA_MAX + 1 + oso_launcher.DATA_PATH_EXTRA + deepest_under_data
-    assert worst <= bundle_path < 260
+    """Whatever the measured depth, a data folder within its limit keeps every backed-up or staged seeded file within
+    MAX_PATH, and the bundle's own deepest file fits below a root within its limit."""
+    for depth in (oso_bundle.WINDOWS_MAX_RELATIVE, 178, 120):
+        root_limit = oso_launcher.windows_root_limit(depth)
+        assert root_limit + 1 + depth == oso_launcher.WINDOWS_MAX_PATH < 260
+        data_depth = depth - len("data/")
+        worst = oso_launcher.windows_data_limit(data_depth) + 1 + oso_launcher.DATA_PATH_EXTRA + data_depth
+        assert worst == oso_launcher.WINDOWS_MAX_PATH
     assert oso_launcher.DATA_PATH_EXTRA >= max(len(oso_launcher.STAGED_SUFFIX), len("oso/i/999/s/"))
 
 

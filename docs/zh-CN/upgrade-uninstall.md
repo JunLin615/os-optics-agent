@@ -3,7 +3,8 @@
 [OS Optics Agent](../../README.md) · [English](../en/upgrade-uninstall.md) · 简体中文
 
 OS Optics 是一个便携文件夹，不会向系统安装任何东西：没有安装程序、没有服务、没有系统级设置。它的进程把设置、密钥、缓存、
-临时文件和日志都保存在 `data/` 下（如果设置了 `OSO_DATA_DIR`，则在该文件夹下）。
+临时文件和日志都保存在 `data/` 下（如果设置了 `OSO_DATA_DIR`，则在该文件夹下）。桌面应用则保存在当前用户的文件夹中（见
+[桌面应用](#桌面应用)）。
 
 OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行时只使用 `data/dsh` 和 `data/agents`，从不使用 `~/.dsh` 或
 `~/.agents`；启动、升级或删除 OS Optics 都不会改动这些文件夹。
@@ -40,9 +41,10 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 
    `--import-data` 接受旧版 OS Optics 文件夹、它的 `data` 文件夹，或旧版本用作 `OSO_DATA_DIR` 的文件夹。它把属于你的文件
    （见上文）复制到新的数据文件夹，打印简短的摘要后退出，不会启动工作台。
-4. 启动新版本，确认模型、会话、技能和工作区都在。
-5. 新版本工作正常后，删除旧文件夹。不再需要时，也可以删除 `data/oso/backup/`（被替换的产品文件和移走的旧版官方技能）和
-   `data/oso/i/`（导入文件夹，见下文）。
+4. 启动新版本，确认模型、技能和工作区都在。
+5. 新版本工作正常、且不再需要继续在旧文件夹中开始的对话后，删除旧文件夹：旧文件夹删除后，这些对话会列在新工作区中，可以查看，
+   但不能继续（见[较早的对话](troubleshooting.md#导入之后较早的对话)）。不再需要时，也可以删除 `data/oso/backup/`（被替换的
+   产品文件和移走的旧版官方技能）和 `data/oso/i/`（导入文件夹，见下文）。
 
 导入的规则：
 
@@ -54,6 +56,10 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 - 其他已存在且内容不同的文件保持不变，旧副本保存为 `data/oso/i/<n>/c/<路径>`，摘要会列出这些文件。这样，新版本自带的工作区
   文件优先：如果你修改过工作区的 `AGENTS.md` 或 `scripts/`，修改后的副本在 `c/` 中，不再生效；请与新文件比较，把需要的内容
   复制回来。
+- 工作台的工作区列表（`dsh/storages/workspace.json`）用完整路径记录工作区。导入会把旧列表合并到新列表中，并把旧文件夹的工作区
+  （无论它在哪里，包括移动之前的位置）改为新的 `data/workspace`；之后指向同一文件夹的条目合并为一条，保留其全部对话。数据文件夹
+  之外的工作区（`--workspace`）保持原路径。本版本无法识别格式的列表会作为普通文件导入，摘要会请你重新选择工作区。启动器创建的
+  设计树记录（`oso/tree-stores.json`）以同样方式更新。
 - 设计树（`workspace/.os-optics/`：设计树存储、其事件和项目私有技能）作为一个整体导入，从不逐个文件合并。新工作区还没有设计树，
   或只有首次启动创建的空设计树时，旧设计树会被完整地放到位（空设计树移到 `r/`）。新工作区的设计树已经包含工作内容时，它保持
   不变，旧设计树被完整地保存在 `data/oso/i/<n>/c/workspace/.os-optics/`，摘要会说明这一点。查看器的运行时文件夹
@@ -83,9 +89,10 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 `oso/run/data.lock` 依次进行（崩溃留下的锁在其进程已不存在或超过三小时后会被移除）。新版本工作正常后可删除 `oso/backup/`。
 你也可以为新版本指定一个新的空 `OSO_DATA_DIR`，再用 `--import-data` 导入旧的文件夹。
 
-在 Windows 上，除非已开启长路径支持，`OSO_DATA_DIR` 的路径最多 50 个字符（例如 `C:\OSO-data`）：比 OS Optics 文件夹自带的
-`data` 文件夹允许的长度短 15 个字符，为最深的产品文件的备份（`oso/backup/<n>/`）和暂存副本留出空间。路径过长时启动器会以
-`WINDOWS_DATA_PATH_TOO_LONG` 拒绝启动。
+在未开启长路径的 Windows 上，单独的数据文件夹下面必须为安装包放入的最深文件及其备份或暂存副本（`oso/backup/<n>/`、
+`oso/i/<n>/s/`）留出空间。启动器根据安装包算出上限，路径过长时以 `WINDOWS_DATA_PATH_TOO_LONG` 拒绝启动，并给出两个长度；
+`C:\OSO-data` 这样的短文件夹总能满足。你的对话可能位于更深的位置（见 [Windows 路径](troubleshooting.md#windows-路径)）；导入会在
+复制任何文件之前先检查它们。
 
 ### 手动复制
 
@@ -103,8 +110,36 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 | `oso/settings.json` | 你的设计模式（自主设计或用户主导），如果你修改过 |
 | `workspace/` | 你的设计、计算结果、交付物和设计树 |
 
-保留新版本自带的 `dsh/profiles/web/package.json`、`pnpm-lock.yaml` 和 `node_modules`：它们属于新版工作台。第三方程序保存在
-`data/home` 中的文件不在导入和上表范围内，如有需要请手动复制。
+保留新版本自带的 `dsh/profiles/web/package.json`、`pnpm-lock.yaml` 和 `node_modules`：它们属于新版工作台。手动复制的
+`dsh/storages/` 仍记录旧的工作区路径：请在工作台中用“选择工作区”选择新的 `data/workspace`。
+
+1.0 及更早版本把 `data/home` 作为 OS Optics 各程序的主文件夹。之后的版本使用你自己的主文件夹（见
+[工作区结构](workspace.md#主文件夹与数据文件夹)），`data/home` 中不再保存任何内容，导入也不会复制它。程序保存在其中、你仍需要的
+内容（例如 `data/home/.opensci/`）请手动复制。
+
+## 桌面应用
+
+桌面应用把数据保存在当前用户账户的文件夹中，从不放在已安装的程序内，因此更新或卸载不会影响它：
+
+| 系统 | 数据文件夹 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\OS Optics` |
+| macOS | `~/Library/Application Support/OS Optics` |
+| Linux | `$XDG_DATA_HOME/os-optics`（通常为 `~/.local/share/os-optics`） |
+
+要把便携版 OS Optics 文件夹中的工作带到桌面应用，请先关闭桌面应用，然后从同一版本或更新版本的便携文件夹运行带 `--desktop` 的导入：
+
+```sh
+./OSO-<version>-linux-x64/launch.sh --import-data ./OSO-<old>-linux-x64 --desktop    # macOS：launch.command
+C:\OSO\OSO-<version>-win-x64\launch.cmd --import-data C:\OSO\OSO-<old>-win-x64 --desktop
+```
+
+它按上文的规则导入到桌面数据文件夹（`--data-dir DIR` 可指定其他文件夹）：密钥、对话、附件、工作区、设计树、技能和你的设置。
+密钥文件仍只有你自己可读。它还会把网页工作台的模型设置、默认模型、设计模式和默认预设复制到桌面应用的设置
+（`dsh/profiles/desktop/cordis.patch.yml`）。桌面应用中已有且取值不同的设置保持不变；摘要会列出它，网页工作台的取值保存在
+`oso/i/<n>/c/`。只适用于网页工作台的设置（例如它的监听地址）不会复制。
+
+便携文件夹只会被读取，仍可继续使用：要回退，关闭桌面应用并启动便携文件夹即可。
 
 ## 回退
 
@@ -116,7 +151,8 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 1. 停止 OS Optics。
 2. 复制需要保留的内容：设计在 `data/workspace/`（或你用 `--workspace` 指定的文件夹），密钥在 `data/dsh/.credentials.yaml`，
    技能在 `data/dsh/skills/` 和 `data/agents/skills/`。
-3. 删除 OS Optics 文件夹。如果设置了 `OSO_DATA_DIR`，也删除该文件夹。
+3. 删除 OS Optics 文件夹。如果设置了 `OSO_DATA_DIR`，也删除该文件夹。对于桌面应用，先卸载它；如不保留工作内容，再删除它的
+   数据文件夹（见[桌面应用](#桌面应用)）。
 
 由于没有安装任何东西，所以没有卸载程序，Windows 的 **应用** 列表中也没有需要删除的条目。浏览器可能保留了 `127.0.0.1` 上工作台
 的网站数据，如需要可在浏览器设置中清除。

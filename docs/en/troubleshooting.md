@@ -20,8 +20,11 @@ detail. On Windows the window then waits for a key, so the message stays readabl
 | Code | What it means | What to try |
 | --- | --- | --- |
 | `IPV4_LOOPBACK_UNAVAILABLE` | the address `127.0.0.1` cannot be used | enable IPv4; allow `127.0.0.1` in the firewall or security software. An IPv6-only loopback is not supported |
-| `WINDOWS_PATH_TOO_LONG` | the folder path is longer than 60 characters | move the folder to a short path such as `C:\OSO\`, or have an administrator enable long paths (`LongPathsEnabled`) |
-| `WINDOWS_DATA_PATH_TOO_LONG` | the `OSO_DATA_DIR` path is longer than 50 characters | set `OSO_DATA_DIR` to a short path such as `C:\OSO-data`, or have an administrator enable long paths (`LongPathsEnabled`) |
+| `WINDOWS_PATH_TOO_LONG` | the folder path is longer than this version allows; the message gives both lengths | extract the archive again into a short path such as `C:\OSO\`; see [Windows paths](#windows-paths) |
+| `WINDOWS_EXTRACT_INCOMPLETE` | long paths are on, but the extraction left out the files whose paths were too long | extract again into a short path such as `C:\OSO\`; long paths do not help Windows' Extract All |
+| `WINDOWS_DATA_PATH_TOO_LONG` | a separate data folder (`OSO_DATA_DIR`, `--data-dir`) is longer than this version allows; the message gives both lengths | choose a shorter folder, such as `C:\OSO-data` |
+| `DESKTOP_DATA_IN_INSTALL` | the desktop app's data folder lies inside the installed program folder, which an update or uninstall replaces | leave the default data folder (see [Upgrade and uninstall](upgrade-uninstall.md#the-desktop-app)) or choose one outside the program folder |
+| `IMPORT_PATH_TOO_LONG` | `--import-data` would create a path longer than Windows allows; nothing was copied | turn on Windows long paths (they do apply to the import), or move both folders to shorter paths, then import again |
 | `WORKBENCH_PORT_BUSY` | no free local port after three tries | close programs you do not need or restart the computer |
 | `WORKBENCH_FAILED` | the workbench process stopped during start | run `--check`; read `workbench.log`; extract again into a new folder |
 | `STARTUP_TIMEOUT` | the viewer (120 s) or the workbench (90 s) did not become ready | start again (a first start, a slow disk or an antivirus scan can take longer); read the logs |
@@ -38,6 +41,36 @@ Messages printed before the Python launcher starts:
 | the bundled Python is missing | the archive was not extracted completely: extract the whole archive again (on Windows with Windows' own extractor or 7-Zip, into a short path) |
 | glibc ... is too old / does not use glibc | Linux needs glibc 2.28 or newer (RHEL 8, Debian 10, Ubuntu 20.04 or newer); CentOS 7 class systems are not supported |
 | macOS ... is too old | update to macOS 13.5 or newer |
+
+## Windows paths
+
+Windows programs that do not use long paths stop at 260 characters (`MAX_PATH`) for a whole file path. Windows'
+own **Extract All** and Command Prompt are such programs. The limit for the OS Optics folder is therefore 259 less the
+longest path inside the bundle, which the build measures (`max_relative_path` in `build-info.json`; 178 characters
+for 1.0.0, so a folder of at most 80 characters). The message names the limit of your version.
+
+- **Extract All proposes a nested folder.** For `OSO-<version>-win-x64.zip` it proposes
+  `C:\Users\<you>\Downloads\OSO-<version>-win-x64`, and the archive's own folder goes inside it. Choose a short
+  folder such as `C:\OSO\` in the dialog instead.
+- **Long paths (`LongPathsEnabled`) help only programs that use them.** The bundled Python and Node.js do; Extract All
+  and Command Prompt do not. With long paths on, the launcher accepts a longer folder only when every file is there;
+  if Extract All left some out, the start stops with `WINDOWS_EXTRACT_INCOMPLETE`. 7-Zip can extract into a long
+  folder.
+- **The import counts your own files too.** The workbench stores each conversation in a folder named after the
+  workspace's full path, so a long folder counts twice. If `--import-data` stops with `IMPORT_PATH_TOO_LONG`, turn on
+  long paths (the import uses the bundled Python, for which they work) or use shorter folders.
+
+## After an import: older conversations
+
+`--import-data` points the workspace list at the new workspace and merges duplicate entries. Each conversation still
+remembers the folder it started in, and the workbench does not change that record. So:
+
+- while the older OS Optics folder still exists, its conversations stay out of the new workspace's list;
+- once you delete or move the older folder, they are listed in the new workspace. You can read them, but you cannot
+  continue them, because their folder no longer exists. Start a new conversation instead: the new workspace has the
+  same files.
+
+To continue an older conversation, keep the older folder and use it there.
 
 ## The 3D viewer is off
 
