@@ -4,10 +4,22 @@ OS Optics is a standalone optical design agent. This repository owns its custome
 
 Connect a supported third-party API or local/LAN model through OS Optics settings. Once a model is configured or provisioned, submit an optical design brief and review the delivered project and evidence or a terminal outcome explaining the blocker. A running task requires zero human input between submission and delivery.
 
+## Download
+
+OS Optics 1.0.0, the current release. Click a file name to start the download ([`SHA256SUMS`](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/SHA256SUMS) covers all four archives):
+
+| Platform | Download | Checksum |
+| --- | --- | --- |
+| Windows x64 | [OSO-1.0.0-win-x64.zip](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip.sha256) |
+| Linux x86_64 | [OSO-1.0.0-linux-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz.sha256) |
+| macOS, Apple silicon | [OSO-1.0.0-darwin-arm64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz.sha256) |
+| macOS, Intel | [OSO-1.0.0-darwin-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz.sha256) |
+
+Newer versions appear on the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) page; its downloadable files are listed under **Assets** at the bottom of that page.
+
 ## Install
 
-Download the archive for your platform from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) (each archive has a `.sha256` file;
-`SHA256SUMS` covers all four), extract it to a folder you own and start `launch.cmd` (Windows),
+Download the archive for your platform (above) and check it against its `.sha256` file, extract it to a folder you own and start `launch.cmd` (Windows),
 `launch.sh` (Linux) or `launch.command` (macOS). Windows: keep the folder path at most 60 characters (for example
 `C:\OSO\`) unless long paths are enabled. Linux needs glibc 2.28 or newer. macOS needs 13.5 or newer; the first
 start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback

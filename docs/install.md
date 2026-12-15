@@ -16,7 +16,7 @@ downloaded at start, and it coexists with any other Python, Node.js or DeepSeek 
 | `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 |
 | `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 |
 
-Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
+Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
 extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell).
 
 ## Requirements on every platform

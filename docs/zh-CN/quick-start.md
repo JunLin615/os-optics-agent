@@ -10,7 +10,7 @@ OS Optics Agent 是在你自己电脑上运行的光学设计智能体。你用�
 
 从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载对应平台的压缩包（`OSO-<version>-win-x64.zip`、`OSO-<version>-linux-x64.tar.gz`、
 `OSO-<version>-darwin-arm64.tar.gz` 或 `OSO-<version>-darwin-x64.tar.gz`）及其 `.sha256` 文件。解压前先校验：
-Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell 中用 `Get-FileHash`。
+Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell 中用 `Get-FileHash`。在发布页面上，文件列在页面底部的 **Assets** 部分，点击文件名即可下载。
 
 | 平台 | 最低要求 |
 | --- | --- |
