@@ -9,14 +9,18 @@ Node.js and Python, the bundled runtime, the optical engine, the design tools an
 the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
 downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
 
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | Archive | Platform | Minimum |
 | --- | --- | --- |
-| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or 11 |
-| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04 or newer) |
-| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 |
-| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or newer |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04) or newer |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 or newer |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 or newer |
 
-Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
+Not available yet: Linux aarch64 (Kylin, UOS).
+<!-- oso-release:platforms end -->
+
+Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Every archive has a `.sha256` file beside it; check it before
 extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell).
 
 ## Requirements on every platform
@@ -35,10 +39,12 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
 
 ## Windows
 
-1. Extract the `.zip` to a short path such as `C:\OSO\`. The folder path must stay **at most 60 characters**
-   (the runtime's files reach about 200 characters below it and Windows limits paths to 260), unless long paths
-   are enabled (`LongPathsEnabled`, set by an administrator). The launcher refuses a longer path with
-   `WINDOWS_PATH_TOO_LONG`. Use Windows' own extractor or 7-Zip; some tools stop at long paths silently.
+1. Extract the `.zip` into a short folder such as `C:\OSO\` (in Extract All's dialog, replace the proposed
+   `...\Downloads\OSO-<version>-win-x64` with it). Windows' own tools stop at 260 characters for a whole path, and
+   each version measures how deep its files go (`max_relative_path` in `build-info.json`). A longer folder is
+   refused with `WINDOWS_PATH_TOO_LONG`, which names your folder's length and the limit (80 characters for 1.0.0).
+   Long paths (`LongPathsEnabled`) do not help Extract All. If they are on and the extraction left files out, the
+   start stops with `WINDOWS_EXTRACT_INCOMPLETE`. 7-Zip can extract into a longer folder.
 2. Double-click `launch.cmd`. A console window shows the progress; the workbench opens in your browser.
 3. SmartScreen may warn about `launch.cmd` from the internet: choose **More info -> Run anyway**, or unblock the
    archive first (right-click the `.zip` -> **Properties** -> **Unblock**) before extracting.
@@ -50,7 +56,7 @@ tar -xzf OSO-<version>-linux-x64.tar.gz
 ./OSO-<version>-linux-x64/launch.sh
 ```
 
-`launch.sh` checks the glibc version first and stops on anything older than 2.28 (CentOS 7 class systems are not
+`launch.sh` checks the glibc version first and stops on anything older than the minimum above (CentOS 7 class systems are not
 supported). Headless servers: add `--no-browser` and open the printed address through an SSH tunnel
 (`ssh -L <port>:127.0.0.1:<port> host`); the full sign-in link is in `data/oso/run/launcher.json`.
 
@@ -102,15 +108,18 @@ A public name is never added automatically, since the proxy may be its only rout
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
 file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
 
-Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
-`DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills, searched after the
-project's and your own), `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
-`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `USERPROFILE=data/home`,
-`APPDATA=data/appdata` and `LOCALAPPDATA=data/localappdata`, so the runtime's plugin manager (pnpm) never writes
-into a separate DeepSeek Harness installation's folders. The runtime finds its home folder with Node's
-`os.homedir()`, which reads `HOME` on Linux and macOS and `USERPROFILE` on Windows; npm and pnpm keep their global
-configuration, prefix, store and cache under `APPDATA`/`LOCALAPPDATA` (Windows) or the XDG folders. Windows' own
-known-folder lookups do not read these variables, so the Windows shell and other programs are unaffected.
+Every OS Optics process keeps your own home folder (`HOME`, on Windows `USERPROFILE`), so **Choose workspace**, `~`
+and the agent's terminal reach your files. OS Optics' own state is named folder by folder in `data/`:
+`DSH_HOME=data/dsh`, `DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills,
+searched after the project's and your own), `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`,
+`XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`, npm's user configuration
+(`data/xdg/config/npmrc`), `CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...` (empty, so the workbench's "import
+MCP servers" never reads Claude Code's or Codex's settings) and, on Windows, `APPDATA=data/appdata` and
+`LOCALAPPDATA=data/localappdata`. The runtime's plugin manager (pnpm) therefore never writes into a separate
+DeepSeek Harness installation's folders, and `~/.dsh`/`~/.agents` are never read. Two things are shared with
+programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`) and, on macOS, the font cache of the
+office document preview. With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in
+it (`pyc`). Versions up to 1.0 used `data/home` as the home folder.
 
 A separate DSH installation may also be configured through the environment. The launcher therefore drops every
 inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own

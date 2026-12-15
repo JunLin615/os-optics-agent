@@ -1,0 +1,45 @@
+{
+  "schema": "os-optics-agent.distribution-hosts",
+  "schema_version": 1,
+  "note": "Where the distribution workflow runs each check of a platform: workflow data, not release data. versions.lock.json says what a release ships (release.portable, release.desktop); `python tools/oso_bundle.py plan` joins that selection with this file into the build, smoke, packaged-GUI and desktop matrices, and fails when a selected platform has no host for a check it needs. A runner image change edits this file only (never the lock or its cache keys). A host of a platform that is not selected is never used.",
+  "tools": {
+    "python": "3.12",
+    "playwright": "1.66.0",
+    "pillow": "12.0.0",
+    "note": "python runs tools/ (standard library, 3.11+) on the runners; in a manylinux container it is /opt/python/cp<XY>-cp<XY>/bin. playwright: bump together with the harness's @playwright/test pin (os-optics-harness packages/dsh-plugin-os-optics); pillow: the GUI log's review thumbnails only."
+  },
+  "platforms": {
+    "win-x64": {
+      "build": {"runner": "windows-latest"},
+      "smoke": [{"runner": "windows-latest"}],
+      "gui": {"runner": "windows-latest", "time_scale": "2.5", "budget": "60", "angle": "d3d11-warp",
+              "note": "software WebGL on the hosted Windows runner"},
+      "desktop": {"runner": "windows-latest"}
+    },
+    "linux-x64": {
+      "build": {"runner": "ubuntu-latest", "container": "quay.io/pypa/manylinux_2_28_x86_64",
+                "note": "the glibc 2.28 floor: built inside manylinux_2_28 so that nothing links against a newer glibc"},
+      "smoke": [
+        {"runner": "ubuntu-22.04", "offline": "require",
+         "note": "the launch and tool checks run with the network off: in a network namespace made with sudo, then as the runner user again (--sudo-netns), so the Viewer's endpoint check sees folder ownership as it is; if sudo cannot make the namespace the launch check fails (no fallback to a user namespace)"},
+        {"name": "linux-x64 (glibc 2.28)", "runner": "ubuntu-latest", "container": "quay.io/pypa/manylinux_2_28_x86_64",
+         "note": "the glibc 2.28 floor (RHEL 8 family); runs as root in the container (the namespace is unshare -n where the container allows it, else the checks run online), in the same fresh /tmp work folder as linux-x64"}
+      ],
+      "gui": {"runner": "ubuntu-22.04", "time_scale": "1", "budget": "40", "angle": "swiftshader"},
+      "desktop": {"runner": "ubuntu-latest"}
+    },
+    "darwin-arm64": {
+      "build": {"runner": "macos-15"},
+      "smoke": [{"runner": "macos-15"}],
+      "gui": {"runner": "macos-15", "time_scale": "2", "budget": "60", "angle": "swiftshader",
+              "note": "macOS is a priority platform: one Apple silicon run covers launch.command, the macOS launcher paths and the Viewer in Chromium; software WebGL"},
+      "desktop": {"runner": "macos-15"}
+    },
+    "darwin-x64": {
+      "build": {"runner": "macos-15-intel",
+                "note": "macos-13 (Intel) and macos-14 images are retired; the bundle itself targets the lock's macOS floor"},
+      "smoke": [{"runner": "macos-15-intel"}],
+      "desktop": {"runner": "macos-15-intel"}
+    }
+  }
+}

@@ -9,23 +9,27 @@ download to the first design. The full installation guide is [docs/install.md](.
 
 ## 1. Download and check
 
-Download the archive for your platform from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) (`OSO-<version>-win-x64.zip`, `OSO-<version>-linux-x64.tar.gz`,
-`OSO-<version>-darwin-arm64.tar.gz` or `OSO-<version>-darwin-x64.tar.gz`) and its `.sha256` file. On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Check the archive
+Download the archive for your platform (the table below names each one) from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) and its `.sha256` file. On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Check the archive
 before extracting it: `sha256sum -c` (Linux), `shasum -a 256 -c` (macOS) or `Get-FileHash` in PowerShell (Windows).
 
-| Platform | Minimum |
-| --- | --- |
-| Windows x64 | Windows 10 or 11 |
-| Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04 or newer) |
-| macOS (Apple silicon or Intel) | macOS 13.5 |
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+| Archive | Platform | Minimum |
+| --- | --- | --- |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or newer |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04) or newer |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 or newer |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 or newer |
+
+Not available yet: Linux aarch64 (Kylin, UOS).
+<!-- oso-release:platforms end -->
 
 ## 2. Extract
 
 Extract the archive into a folder that belongs to you. Nothing is installed into the system, and nothing is
 downloaded when OS Optics starts.
 
-- **Windows:** use a short path such as `C:\OSO\` (at most 60 characters, unless long paths are enabled). Use
-  Windows' own extractor or 7-Zip.
+- **Windows:** extract into a short folder such as `C:\OSO\`; the launcher names the limit if the path is too long.
+  Long paths do not help Windows' Extract All.
 - **Linux:** `tar -xzf OSO-<version>-linux-x64.tar.gz`
 - **macOS:** `tar -xzf OSO-<version>-darwin-arm64.tar.gz` in Terminal, or open the archive in Finder.
 

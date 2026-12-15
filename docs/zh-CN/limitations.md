@@ -17,17 +17,20 @@
 
 ## 平台与启动
 
-- 仅支持 Windows x64、Linux x86_64（glibc 2.28 或更新）和 macOS 13.5 或更新；Linux aarch64（麒麟、统信 UOS）暂不提供。
+<!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- 提供便携版压缩包的平台：Windows x64（Windows 10 或更新版本）；Linux x86_64（glibc 2.28 或更新版本）；macOS，Apple 芯片（macOS 13.5 或更新版本）；macOS，Intel（macOS 13.5 或更新版本）。暂不提供：Linux aarch64（麒麟、统信 UOS）。
+- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。
+<!-- oso-release:limitations end -->
 - 工作台和 3D 查看器需要 IPv4 回环地址 `127.0.0.1`；不支持仅有 IPv6 回环的环境。
 - macOS 版本未经过公证，Windows 启动器未签名：Gatekeeper 和 SmartScreen 会询问一次。
-- Windows 上文件夹路径不能超过 60 个字符，除非已开启长路径支持。
+- Windows 上请解压到较短的文件夹，例如 `C:\OSO\`：每个版本都有文件夹路径长度上限（1.0.0 为 80 个字符），开启长路径也不能为 Windows 自带的“全部解压缩”放宽该上限（见 [故障排除](troubleshooting.md#windows-路径)）。
 - 当某个上级文件夹可被其他用户修改时，OS Optics 会在没有 3D 查看器的情况下启动（见 [故障排除](troubleshooting.md#3d-查看器已关闭)）。
-- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。
 
 ## 语言与外观
 
 - 启动器提示、本文档和智能体的回答提供英文和简体中文。
-- 本版本中，工作台内的 3D 查看器页面只有英文和深色主题；工作台自身的文字跟随工作台的语言设置。
+- 工作台内的 3D 查看器页面跟随工作台的语言（英文或简体中文）和浅色/深色外观。使用 os-optics-kit 0.8.0 时，Live 页面的
+  3D 舞台本身在浅色模式下仍保持深色；OS Optics 采用 Live 舞台也跟随主题的 Kit 版本后，这一限制即消除。
 
 ## 模型与网络
 

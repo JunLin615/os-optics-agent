@@ -94,6 +94,26 @@ def windows_command_line(argv: list, comspec: str = "cmd.exe") -> str:
     return f'"{comspec}" /d /v:off /s /c "{" ".join(parts)}"'
 
 
+#: What a child of the launcher keeps in the OS Optics data folder, never shared with another installation: the
+#: runtime's homes, the plugin manager's npm/pnpm configuration, store, cache and state, temporary files, the
+#: catalog and Matplotlib's settings (and on Windows the npm/pnpm folders of APPDATA and LOCALAPPDATA).
+DATA_OWNED = ("DSH_HOME", "DSH_AGENTS_HOME", "MPLCONFIGDIR", "OPENSCI_CATALOG_DIR", "TMPDIR", "XDG_DATA_HOME",
+              "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "npm_config_userconfig")
+DATA_OWNED_WINDOWS = ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
+
+
+def data_folder_problems(child: dict, data: Path, user_home: str | None, windows: bool = WINDOWS) -> list[str]:
+    """The child environment keeps OS Optics' own state in ``data`` and leaves HOME the user's own (the workspace
+    picker, ``~`` in the agent's paths and terminal, git and fonts reach the user's files)."""
+    problems = []
+    for name in DATA_OWNED + (DATA_OWNED_WINDOWS if windows else ()):
+        if not child.get(name) or not Path(child[name]).resolve().is_relative_to(data):
+            problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
+    if not windows and user_home and child.get("HOME") != user_home:
+        problems.append(f"HOME={child.get('HOME')!r} is not the user's own ({user_home})")
+    return problems
+
+
 class Smoke:
     def __init__(self, root: Path, offline: str, sudo_netns: bool = False, require_viewer: bool = False) -> None:
         self.root = root
@@ -411,9 +431,7 @@ class Smoke:
         expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
                   "OS_OPTICS_PRODUCT": "OS Optics"}
         problems += [f"{k}={child.get(k)!r}, expected {v!r}" for k, v in expect.items() if child.get(k) != v]
-        for name in ("DSH_HOME", "DSH_AGENTS_HOME", "MPLCONFIGDIR", "OPENSCI_CATALOG_DIR", "HOME"):
-            if not child.get(name) or not Path(child[name]).resolve().is_relative_to(data):
-                problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
+        problems += data_folder_problems(child, data, env.get("HOME"))
         if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
             problems.append(f"PIP_FIND_LINKS={child.get('PIP_FIND_LINKS')!r}")
         problems += skill_layout_problems(self.root, child, self.lock.get("skill", {}).get("name", "optical-design"))

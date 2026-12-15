@@ -9,14 +9,18 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
 不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
 压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。
 
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | 压缩包 | 平台 | 最低要求 |
 | --- | --- | --- |
-| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或 11 |
-| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04 或更新版本） |
-| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 |
-| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或更新版本 |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04）或更新版本 |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 或更新版本 |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 或更新版本 |
 
-暂不提供 Linux aarch64（麒麟、统信 UOS）版本。每个压缩包旁边都有一个 `.sha256` 文件；解压前请先校验
+暂不提供：Linux aarch64（麒麟、统信 UOS）。
+<!-- oso-release:platforms end -->
+
+每个压缩包旁边都有一个 `.sha256` 文件；解压前请先校验
 （`sha256sum -c`、`shasum -a 256 -c`，或 PowerShell 中的 `Get-FileHash`）。
 
 <a id="requirements-on-every-platform"></a>
@@ -35,9 +39,11 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
 <a id="windows"></a>
 ## Windows
 
-1. 把 `.zip` 解压到较短的路径，例如 `C:\OSO\`。文件夹路径**最多 60 个字符**（运行时的文件在其下还要占用约 200 个字符，
-   而 Windows 把路径长度限制为 260），除非已开启长路径支持（`LongPathsEnabled`，由管理员设置）。路径过长时启动器会以
-   `WINDOWS_PATH_TOO_LONG` 拒绝启动。请使用 Windows 自带的解压工具或 7-Zip；有些工具遇到长路径会悄无声息地停止。
+1. 把 `.zip` 解压到较短的文件夹，例如 `C:\OSO\`（在“全部解压缩”对话框中，把建议的 `...\Downloads\OSO-<version>-win-x64`
+   换成它）。Windows 自带的工具对整条路径的长度限制为 260 个字符，而每个版本都会测量其文件的最大深度（`build-info.json`
+   中的 `max_relative_path`）。文件夹过长时会以 `WINDOWS_PATH_TOO_LONG` 拒绝启动，并给出你的文件夹长度和上限（1.0.0 为
+   80 个字符）。开启长路径支持（`LongPathsEnabled`）对“全部解压缩”无效；若已开启而解压漏掉了文件，启动会以
+   `WINDOWS_EXTRACT_INCOMPLETE` 停止。7-Zip 可以解压到较长的文件夹。
 2. 双击 `launch.cmd`。控制台窗口显示进度；工作台会在浏览器中打开。
 3. SmartScreen 可能会对来自互联网的 `launch.cmd` 发出警告：选择 **更多信息 -> 仍要运行**；或者在解压之前先解除压缩包的
    锁定（右键单击 `.zip` -> **属性** -> **解除锁定**）。
@@ -50,7 +56,7 @@ tar -xzf OSO-<version>-linux-x64.tar.gz
 ./OSO-<version>-linux-x64/launch.sh
 ```
 
-`launch.sh` 会先检查 glibc 版本，低于 2.28 时停止（不支持 CentOS 7 一类的系统）。无图形界面的服务器：加上 `--no-browser`，
+`launch.sh` 会先检查 glibc 版本，低于上表中的最低要求时停止（不支持 CentOS 7 一类的系统）。无图形界面的服务器：加上 `--no-browser`，
 然后通过 SSH 隧道打开输出的地址（`ssh -L <port>:127.0.0.1:<port> host`）；完整的登录链接在 `data/oso/run/launcher.json` 中。
 
 <a id="macos-and-gatekeeper"></a>
@@ -101,14 +107,15 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
 随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。
 
-每个 OS Optics 进程都在 `data/` 下获得私有的状态文件夹：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
-`DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，排在项目技能和你自己的技能之后查找）、
-`HOME=data/home`、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、
-`XDG_STATE_HOME=data/xdg/...`，在 Windows 上还有 `USERPROFILE=data/home`、`APPDATA=data/appdata` 和
-`LOCALAPPDATA=data/localappdata`，因此运行时的插件管理器（pnpm）绝不会写入另一份 DeepSeek Harness 安装的文件夹。运行时用
-Node 的 `os.homedir()` 查找主文件夹，它在 Linux 和 macOS 上读取 `HOME`，在 Windows 上读取 `USERPROFILE`；npm 和 pnpm 把
-它们的全局配置、前缀、存储和缓存保存在 `APPDATA`/`LOCALAPPDATA`（Windows）或 XDG 文件夹下。Windows 自身的已知文件夹
-（known folder）查询不读取这些变量，因此 Windows 外壳和其他程序不受影响。
+每个 OS Optics 进程都保留你自己的主文件夹（`HOME`，Windows 上为 `USERPROFILE`），因此“选择工作区”、`~` 和智能体终端都能
+访问你的文件。OS Optics 自身的状态逐项指定在 `data/` 中：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
+`DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，在项目技能和你自己的技能之后查找）、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、
+`XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`、npm 的用户配置
+（`data/xdg/config/npmrc`）、`CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...`（为空，工作台的“导入 MCP 服务器”因此
+不会读取 Claude Code 或 Codex 的设置），以及 Windows 上的 `APPDATA=data/appdata`、`LOCALAPPDATA=data/localappdata`。因此
+运行时的插件管理器（pnpm）从不写入独立安装的 DeepSeek Harness 的文件夹，也从不读取 `~/.dsh`/`~/.agents`。有两项与
+OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及 macOS 上办公文档预览的字体缓存。数据文件夹位于
+OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`）。1.0 及更早版本以 `data/home` 作为主文件夹。
 
 另一份 DSH 安装也可能通过环境变量进行配置。因此启动器会丢弃所有继承来的 `DSH_*`、`npm_config_*` / `NPM_CONFIG_*` 和
 `PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_BUNDLED_SKILL_DIR` 和遥测相关的值。其他变量（例如调用方的代理

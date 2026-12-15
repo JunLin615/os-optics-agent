@@ -59,21 +59,25 @@ def test_every_target_pins_every_wheel_by_sha256():
 
 
 def test_the_pinned_wheels_fit_each_targets_oldest_supported_os():
-    """A macos-14 build runner would prefer macosx_14_0 wheels; the pins keep macOS 13.5 (and glibc 2.28) working."""
+    """A newer build runner would prefer newer wheels (macosx_15_0 on macos-15); the pins keep every platform's floor
+    of versions.lock.json (platforms.<target>.floor) working."""
     for target, table in HASHES["runtime"].items():
+        spec = oso_bundle.WHEEL_TARGETS[target]
         for entry in table.values():
             name = entry["file"]
-            if target == "win-x64":
-                assert name.endswith(("win_amd64.whl", "none-any.whl")), name
-            elif target == "linux-x64":
+            if "platforms" in spec:
+                assert name.endswith(tuple(f"{tag}.whl" for tag in spec["platforms"]) + ("none-any.whl",)), name
+            elif "glibc" in spec:
                 assert "macosx" not in name and "win" not in name and "musllinux" not in name, name
-                assert all(int(minor) <= 28 for minor in re.findall(r"manylinux_2_(\d+)", name)), name
+                assert all((2, int(minor)) <= spec["glibc"] for minor in re.findall(r"manylinux_2_(\d+)", name)), name
             else:
-                assert all(int(major) <= 13 for major in re.findall(r"macosx_(\d+)_", name)), name
+                assert all((int(major), int(minor)) <= spec["macos"]
+                           for major, minor in re.findall(r"macosx_(\d+)_(\d+)", name)), name
 
 
 @pytest.mark.parametrize("mutate, message", [
-    (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("version", "2.4.0"), "the constraints pin 2.5.5"),
+    (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("version", "0.0.1"),
+     f"the constraints pin {RUNTIME_PINS['numpy']}"),
     (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("sha256", None), "no valid SHA-256"),
     (lambda d: d["runtime"]["darwin-x64"]["numpy"].__setitem__("file", "scipy-1.18.1-py3-none-any.whl"), "names the file"),
     (lambda d: d["runtime"]["linux-x64"].pop("os-optics"), "os-optics is missing"),
@@ -89,8 +93,15 @@ def test_hash_file_mismatches_are_refused(mutate, message):
     assert any(message in p for p in found), found
 
 
+def test_the_wheels_are_chosen_for_the_bundled_python():
+    assert HASHES["python"] == LOCK["python"]["version"]
+    doc = copy.deepcopy(HASHES)
+    doc["python"] = "3.0.0"
+    assert any("chosen for Python 3.0.0" in p for p in hash_problems(doc, python_version=LOCK["python"]["version"]))
+
+
 def test_check_lock_refuses_an_edited_hash_file(tmp_path):
-    for rel in ("packaging", "workspace/requirements.txt"):
+    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES):
         dest = tmp_path / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         (shutil.copytree if (REPO / rel).is_dir() else shutil.copy2)(REPO / rel, dest)
@@ -107,7 +118,8 @@ def test_hashed_requirements_are_in_require_hashes_form():
     lines = text.splitlines()
     assert lines[-1] == "os-optics-kit[plot]==1+g --hash=sha256:ab"
     numpy = HASHES["runtime"]["linux-x64"]["numpy"]
-    assert f"numpy==2.5.5 --hash=sha256:{numpy['sha256']}" in lines
+    assert numpy["version"] == RUNTIME_PINS["numpy"]
+    assert f"numpy=={numpy['version']} --hash=sha256:{numpy['sha256']}" in lines
     assert all(" --hash=sha256:" in line for line in lines)
 
 

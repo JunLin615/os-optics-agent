@@ -3,8 +3,8 @@
     python tools/oso_gui_check.py (--archive OSO-...tar.gz|zip | --bundle DIR) --out DIR [--work DIR]
                                   [--case beam-expander] [--log-thumbnails] [--headed]
 
-Needs Playwright for Python and its Chromium (``pip install playwright==1.66.0`` and ``python -m playwright install
---with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
+Needs Playwright for Python and its Chromium (``pip install playwright==<tools.playwright of
+.github/distribution-hosts.json>`` and ``python -m playwright install --with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
 model or credential: the model is the scripted loopback mock of tools/oso_mock_model.py.
 
 What it does, each step PASS, FAIL or SKIP with what was expected and what was observed:
@@ -81,7 +81,8 @@ DEFAULT_TIMEOUT_S = 30.0
 #: needs about twice as long). A wait still ends as soon as its condition holds.
 TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 
-#: The runtime's own labels of the controls the check uses, per active language (DSH 0.2.2-rc.5 dictionaries:
+#: The runtime's own labels of the controls the check uses, per active language (observed on DSH 0.2.2-rc.5; re-read
+#: them from the pinned runtime's dictionaries when versions.lock.json "dsh" moves:
 #: dsh-client-ui-settings-general, dsh-client-ui-theme, dsh-client-locale, dsh-client-ui-conversation,
 #: dsh-client-ui-chat, dsh-client-ui-workspace).
 LABELS = {

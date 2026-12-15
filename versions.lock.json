@@ -1,32 +1,170 @@
 {
   "schema": "os-optics-agent.versions-lock",
-  "schema_version": 2,
-  "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`.",
+  "schema_version": 3,
+  "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`. `platforms` says what the code can build (status, floors, archive, launchers, wheel tags); `release` says what one release ships per artifact kind; the per-platform pins stay in their component (python, node, wheels.hashes). Where CI runs each check is workflow data (.github/distribution-hosts.json), not part of this file.",
   "product": {
     "name": "OS Optics",
     "version": "1.0.0",
-    "archive_name": "OSO-{version}-{target}",
-    "targets": [
+    "repository": "https://github.com/JunLin615/os-optics-agent",
+    "archive_name": "OSO-{version}-{target}"
+  },
+  "release": {
+    "note": "What one release ships, per artifact kind: platforms whose status for that kind is available. Change it in a reviewed commit; the distribution workflow builds, smoke-tests and drafts exactly this selection (python tools/oso_bundle.py plan) and the draft fails when an artifact of it is missing. A desktop target also ships its portable archive, which is the desktop app's payload.",
+    "portable": [
       "win-x64",
       "linux-x64",
       "darwin-arm64",
       "darwin-x64"
     ],
-    "deferred_targets": {
-      "linux-arm64": "Linux aarch64 (Kylin, UOS): E1, after v1"
+    "desktop": []
+  },
+  "platforms": {
+    "win-x64": {
+      "status": "available",
+      "os": "win32",
+      "arch": "x64",
+      "machines": [
+        "amd64",
+        "x86_64"
+      ],
+      "label": {
+        "en": "Windows x64",
+        "zh-CN": "Windows x64"
+      },
+      "floor": {
+        "windows": [
+          10
+        ]
+      },
+      "archive": "zip",
+      "launchers": [
+        "launch.cmd"
+      ],
+      "wheel": {
+        "platforms": [
+          "win_amd64"
+        ],
+        "platform_machine": "AMD64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}-setup.exe",
+        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+      }
     },
-    "minimum": {
-      "win-x64": "Windows 10 or 11, x64",
-      "linux-x64": "x86_64, glibc 2.28",
-      "darwin-arm64": "macOS 13.5, Apple silicon",
-      "darwin-x64": "macOS 13.5, Intel"
+    "linux-x64": {
+      "status": "available",
+      "os": "linux",
+      "arch": "x64",
+      "machines": [
+        "x86_64"
+      ],
+      "label": {
+        "en": "Linux x86_64",
+        "zh-CN": "Linux x86_64"
+      },
+      "floor": {
+        "glibc": [
+          2,
+          28
+        ]
+      },
+      "floor_examples": [
+        "RHEL/Rocky/Alma 8",
+        "Debian 10",
+        "Ubuntu 20.04"
+      ],
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.sh"
+      ],
+      "wheel": {
+        "arch": "x86_64",
+        "platform_machine": "x86_64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.AppImage",
+        "reason": "Linux desktop is not a release target (owner, 2026-12-15); a Linux build of the desktop app is a build and behaviour smoke only. The portable archive stays."
+      }
+    },
+    "darwin-arm64": {
+      "status": "available",
+      "os": "darwin",
+      "arch": "arm64",
+      "machines": [
+        "arm64"
+      ],
+      "label": {
+        "en": "macOS, Apple silicon",
+        "zh-CN": "macOS，Apple 芯片"
+      },
+      "floor": {
+        "macos": [
+          13,
+          5
+        ]
+      },
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.command"
+      ],
+      "wheel": {
+        "arch": "arm64",
+        "platform_machine": "arm64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.dmg",
+        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+      }
+    },
+    "darwin-x64": {
+      "status": "available",
+      "os": "darwin",
+      "arch": "x64",
+      "machines": [
+        "x86_64"
+      ],
+      "label": {
+        "en": "macOS, Intel",
+        "zh-CN": "macOS，Intel"
+      },
+      "floor": {
+        "macos": [
+          13,
+          5
+        ]
+      },
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.command"
+      ],
+      "wheel": {
+        "arch": "x86_64",
+        "platform_machine": "x86_64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.dmg",
+        "reason": "the desktop app (os-optics-harness desktop/scripts/build.mjs) is not at the pinned harness commit yet; set available with the harness commit that builds it"
+      }
+    },
+    "linux-arm64": {
+      "status": "deferred",
+      "os": "linux",
+      "arch": "arm64",
+      "machines": [
+        "aarch64"
+      ],
+      "label": {
+        "en": "Linux aarch64 (Kylin, UOS)",
+        "zh-CN": "Linux aarch64（麒麟、统信 UOS）"
+      },
+      "reason": "E1, after v1 (os-optics-harness#3): no runtime overlay and no pinned Node, Python or wheels yet"
     }
   },
   "python": {
-    "requires": ">=3.11",
-    "ci": [
-      "3.12"
-    ],
     "version": "3.12.16",
     "pbs_release": "20261211",
     "url": "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/cpython-{version}%2B{release}-{triple}-install_only.tar.gz",

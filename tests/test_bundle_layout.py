@@ -89,12 +89,16 @@ def test_the_skill_step_installs_into_app_skills(tmp_path, monkeypatch):
 
 
 def test_each_target_ships_its_own_launcher_and_archive():
-    assert oso_bundle.TARGETS["win-x64"]["launchers"] == ("launch.cmd",)
-    assert oso_bundle.TARGETS["linux-x64"]["launchers"] == ("launch.sh",)
-    assert oso_bundle.TARGETS["darwin-arm64"]["launchers"] == ("launch.command",)
-    assert oso_bundle.TARGETS["darwin-x64"]["launchers"] == ("launch.command",)
-    assert oso_bundle.TARGETS["win-x64"]["archive"] == "zip"
-    assert {spec["archive"] for name, spec in oso_bundle.TARGETS.items() if name != "win-x64"} == {"tar.gz"}
+    """Windows starts from a .cmd and gets a zip (its extractor; the build replaces links, which a zip cannot hold);
+    the POSIX targets start from launch.sh (launch.command is the same script, double-clickable in Finder) and keep
+    links and modes in a tar.gz."""
+    for name, spec in oso_bundle.TARGETS.items():
+        assert spec == oso_bundle.target_specs(LOCK)[name]
+        if spec["os"] == "win32":
+            assert spec["launchers"] == ("launch.cmd",) and spec["archive"] == "zip", name
+        else:
+            assert spec["archive"] == "tar.gz", name
+            assert {oso_bundle.LAUNCHER_SOURCES[launcher] for launcher in spec["launchers"]} == {"launch.sh"}, name
 
 
 def test_the_bin_wrappers_are_relocatable():
@@ -238,7 +242,7 @@ def test_tree_digest_is_order_and_time_independent(tmp_path):
 
 def test_pins_files_parse():
     pins = oso_bundle.read_pins(REPO / "packaging" / "constraints.txt")
-    assert pins["os-optics"] == "0.17.0" and pins["os-optics-lens"] == "0.3.0"
+    assert pins["os-optics"] == LOCK["wheels"]["os-optics"] and pins["os-optics-lens"] == LOCK["wheels"]["os-optics-lens"]
     lines = [line for line in (REPO / "packaging" / "constraints.txt").read_text().splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"
@@ -299,7 +303,8 @@ def test_deep_distributions_move_to_the_short_lib(tmp_path, windows):
     the build moves it to runtime/pylib, which a relative .pth line in site-packages puts back on sys.path."""
     assert oso_bundle.SHORT_LIB in oso_bundle.LAYOUT_COMMON
     stage = tmp_path / "OSO"
-    site = stage / ("runtime/python/Lib/site-packages" if windows else "runtime/python/lib/python3.12/site-packages")
+    minor = ".".join(LOCK["python"]["version"].split(".")[:2])
+    site = stage / ("runtime/python/Lib/site-packages" if windows else f"runtime/python/lib/python{minor}/site-packages")
     site.mkdir(parents=True)
     rel = os.path.relpath(stage / oso_bundle.SHORT_LIB, site).replace(os.sep, "/")
     assert os.path.normpath(os.path.join(site, rel)) == os.path.normpath(stage / oso_bundle.SHORT_LIB)

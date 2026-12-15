@@ -9,8 +9,25 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    # The Python of the tests is the bundled Python's (python.version of versions.lock.json): the starter scripts and
+    # the verifier run on it in the distribution.
+    name: Python of the bundle
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.plan.outputs.ci_python }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        shell: bash
+        run: python3 tools/oso_bundle.py plan --github-output "$GITHUB_OUTPUT" > /dev/null
+
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -19,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.12"]
+        python: ${{ fromJSON(needs.plan.outputs.python) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
         with:
@@ -35,6 +52,8 @@ jobs:
           python -m pip install -r workspace/requirements.txt pytest jsonschema
       - name: versions.lock.json agrees with the repository (distribution pins, issue #1)
         run: python tools/oso_bundle.py check-lock
+      - name: The README download table and the guides' platform tables are the lock's
+        run: python tools/oso_bundle.py docs --check
       - name: Instructions are generated from one source and within limits
         run: python tools/render_instructions.py --check
       - name: Engine and kit

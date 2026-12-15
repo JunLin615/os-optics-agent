@@ -20,20 +20,23 @@
 
 ## Platforms and start
 
-- Windows x64, Linux x86_64 (glibc 2.28 or newer) and macOS 13.5 or newer only; Linux aarch64 (Kylin, UOS) is not
-  available yet.
+<!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- Portable archives for: Windows x64 (Windows 10 or newer); Linux x86_64 (glibc 2.28 or newer); macOS, Apple silicon (macOS 13.5 or newer); macOS, Intel (macOS 13.5 or newer). Not available yet: Linux aarch64 (Kylin, UOS).
+- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
+<!-- oso-release:limitations end -->
 - The workbench and the 3D viewer need the IPv4 loopback address `127.0.0.1`; an IPv6-only loopback is not supported.
 - The macOS build is not notarized and the Windows launcher is not signed: Gatekeeper and SmartScreen ask once.
-- On Windows the folder path must stay within 60 characters unless long paths are enabled.
+- On Windows, extract into a short folder such as `C:\OSO\`: each version has a folder-length limit (80 characters
+  for 1.0.0) that long paths do not lift for Windows' own Extract All ([Troubleshooting](troubleshooting.md#windows-paths)).
 - When a parent folder can be changed by other users, OS Optics starts without the 3D viewer
   ([Troubleshooting](troubleshooting.md#the-3d-viewer-is-off)).
-- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
 
 ## Language and appearance
 
 - The launcher's messages, these documents and the agent's answers are in English or Simplified Chinese.
-- The 3D viewer page inside the workbench is, in this release, English-only and dark-only; the workbench's own texts
-  follow the workbench's language setting.
+- The 3D viewer page inside the workbench follows the workbench's language (English or Simplified Chinese) and its
+  Light or Dark appearance. With os-optics-kit 0.8.0, the Live page's 3D stage itself stays dark in Light mode; a Kit
+  release whose Live stage follows the theme removes this once OS Optics ships it.
 
 ## Models and network
 

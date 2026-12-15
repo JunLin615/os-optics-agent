@@ -8,22 +8,25 @@ OS Optics Agent 是在你自己电脑上运行的光学设计智能体。你用�
 
 ## 1. 下载并校验
 
-从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载对应平台的压缩包（`OSO-<version>-win-x64.zip`、`OSO-<version>-linux-x64.tar.gz`、
-`OSO-<version>-darwin-arm64.tar.gz` 或 `OSO-<version>-darwin-x64.tar.gz`）及其 `.sha256` 文件。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。解压前先校验：
+从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载对应平台的压缩包（下表列出了每个压缩包）及其 `.sha256` 文件。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。解压前先校验：
 Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell 中用 `Get-FileHash`。
 
-| 平台 | 最低要求 |
-| --- | --- |
-| Windows x64 | Windows 10 或 11 |
-| Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04 或更新版本） |
-| macOS（Apple 芯片或 Intel） | macOS 13.5 |
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+| 压缩包 | 平台 | 最低要求 |
+| --- | --- | --- |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或更新版本 |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04）或更新版本 |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 或更新版本 |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 或更新版本 |
+
+暂不提供：Linux aarch64（麒麟、统信 UOS）。
+<!-- oso-release:platforms end -->
 
 ## 2. 解压
 
 把压缩包解压到属于你自己的文件夹。OS Optics 不会向系统安装任何东西，启动时也不会下载任何内容。
 
-- **Windows：** 使用较短的路径，例如 `C:\OSO\`（不超过 60 个字符，除非已开启长路径支持）。请使用 Windows 自带的解压
-  工具或 7-Zip。
+- **Windows：** 解压到较短的文件夹，例如 `C:\OSO\`；路径过长时启动器会给出上限。开启长路径对 Windows 的“全部解压缩”无效。
 - **Linux：** `tar -xzf OSO-<version>-linux-x64.tar.gz`
 - **macOS：** 在“终端”中运行 `tar -xzf OSO-<version>-darwin-arm64.tar.gz`，或在“访达”中打开压缩包。
 

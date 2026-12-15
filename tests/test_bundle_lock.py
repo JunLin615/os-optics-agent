@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import sys
 import types
@@ -21,7 +22,7 @@ LOCK = oso_bundle.load_lock()
 @pytest.fixture()
 def repo(tmp_path):
     """A copy of the repository files the lock names."""
-    for rel in ("packaging", "workspace/requirements.txt"):
+    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES):
         src = REPO / rel
         dest = tmp_path / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -53,15 +54,23 @@ def test_a_release_build_refuses_every_null_pin():
     assert nulls == expected
 
 
-def test_the_four_targets_and_the_deferred_one():
-    assert LOCK["product"]["targets"] == ["win-x64", "linux-x64", "darwin-arm64", "darwin-x64"]
-    assert "linux-arm64" in LOCK["product"]["deferred_targets"]
-    assert any("deferred" in p for p in problems(strict=False, target="linux-arm64"))
+def test_the_release_selects_buildable_platforms_and_a_platform_that_is_not_buildable_is_refused():
+    """The selection is a choice among the platforms the lock can build (os-optics-agent, 2026-12-15): no fixed list."""
+    available = {name for name, spec in LOCK["platforms"].items() if spec["status"] == "available"}
+    assert set(oso_bundle.TARGETS) == available
+    assert set(LOCK["release"]["portable"]) <= available
+    assert set(LOCK["release"]["desktop"]) <= set(LOCK["release"]["portable"])
+    for name, spec in LOCK["platforms"].items():
+        if spec["status"] != "available":
+            assert spec["reason"] and name in oso_bundle.DEFERRED_TARGETS
+            assert any(f"{name} cannot be built: {spec['status']}" in p for p in problems(strict=False, target=name))
 
 
 def test_engine_pins():
-    assert LOCK["wheels"]["os-optics"] == "0.17.0"
-    assert LOCK["engine_range"] == "os-optics>=0.17,<0.18"
+    low_major, low_minor, high_major, high_minor = (int(x) for x in re.fullmatch(
+        r"os-optics>=(\d+)\.(\d+),<(\d+)\.(\d+)", LOCK["engine_range"]).groups())
+    pinned = tuple(int(x) for x in LOCK["wheels"]["os-optics"].split(".")[:2])
+    assert (low_major, low_minor) <= pinned < (high_major, high_minor)
     kit = LOCK.get("builds", {}).get("os-optics-kit")
     if kit is None:  # the published os-optics-kit wheel from PyPI (wheels.os-optics-kit)
         return
@@ -71,7 +80,7 @@ def test_engine_pins():
 
 
 @pytest.mark.parametrize("mutate, message", [
-    (lambda lock: lock["wheels"].__setitem__("os-optics", "0.15.0"), "pins os-optics==0.17.0"),
+    (lambda lock: lock["wheels"].__setitem__("os-optics", "0.0.1"), f"pins os-optics=={LOCK['wheels']['os-optics']}"),
     (lambda lock: lock["dsh"].__setitem__("version", "0.2.3"), "resolves @deepseek-ai/dsh"),
     (lambda lock: lock["node"]["sha256"].__setitem__("win-x64", "abc"), "not a valid digest"),
     (lambda lock: lock["python"]["sha256"].__setitem__("linux-x64", None), "python.sha256.linux-x64 is not pinned"),
@@ -80,7 +89,16 @@ def test_engine_pins():
     (lambda lock: lock["catalog"].__setitem__("release", "latest"), "catalog release label"),
     (lambda lock: lock.__setitem__("engine_range", "os-optics>=0.15,<0.16"), "outside engine_range"),
     (lambda lock: lock["dsh"].__setitem__("lockfile_sha256", "0" * 64), "packaging/app/package-lock.json has"),
-    (lambda lock: lock["product"].__setitem__("targets", ["linux-x64"]), "product.targets"),
+    (lambda lock: lock["release"]["portable"].append(next(iter(oso_bundle.DEFERRED_TARGETS))), "portable build is"),
+    (lambda lock: lock["release"]["portable"].append("plan9-x64"), "which platforms does not list"),
+    (lambda lock: lock["release"].__setitem__("portable", []), "selects no platform"),
+    (lambda lock: lock["release"].__setitem__("installer", []), "release.installer is not an artifact kind"),
+    (lambda lock: lock["release"]["desktop"].append(LOCK["release"]["portable"][0]), "desktop build is"),
+    (lambda lock: lock["node"]["sha256"].pop(LOCK["release"]["portable"][0]), "is not pinned"),
+    (lambda lock: lock["python"]["triples"].__setitem__("plan9-x64", "x"), "pins a platform that platforms does not"),
+    (lambda lock: lock["platforms"][LOCK["release"]["portable"][0]].__setitem__("floor", {}), ".floor must be"),
+    (lambda lock: lock["platforms"][LOCK["release"]["portable"][0]].__setitem__("archive", "rar"), "is not one of"),
+    (lambda lock: lock["product"].__setitem__("archive_name", "OSO-{version}"), "archive_name must be"),
     (lambda lock: lock["skill"].pop("released_history_sha256"), "released_history_sha256 must be a list"),
     (lambda lock: lock["skill"].__setitem__("released_history_sha256", ["abc"]), "must be a list of SHA-256"),
     (lambda lock: lock["skill"].__setitem__("released_history_sha256", ["d" * 64]), "must list skill.history_sha256"),
@@ -103,18 +121,19 @@ def test_edited_repository_files_are_refused(repo):
 
 def test_requirements_must_match_the_lock(repo):
     req = repo / "workspace" / "requirements.txt"
-    req.write_text(req.read_text().replace("os-optics-kit==0.8.0", "os-optics-kit==0.6.0"), encoding="utf-8")
-    assert any("workspace/requirements.txt pins os-optics-kit==0.6.0" in p for p in problems(repo_dir=repo, strict=False))
+    pinned = LOCK["wheels"]["os-optics-kit"]
+    req.write_text(req.read_text().replace(f"os-optics-kit=={pinned}", "os-optics-kit==0.0.1"), encoding="utf-8")
+    assert any("workspace/requirements.txt pins os-optics-kit==0.0.1" in p for p in problems(repo_dir=repo, strict=False))
 
 
 def test_the_identity_overlay_targets_the_pinned_runtime(repo):
     overlay = repo / "packaging" / "identity" / "overlay.json"
     doc = json.loads(overlay.read_text(encoding="utf-8"))
-    doc["dsh_version"] = "0.2.2"
+    doc["dsh_version"] = LOCK["dsh"]["version"] + ".other"
     overlay.write_text(json.dumps(doc), encoding="utf-8")
     lock = copy.deepcopy(LOCK)
     lock["identity"]["overlay_sha256"] = oso_bundle.sha256_file(overlay)
-    assert any("is for dsh 0.2.2" in p for p in problems(lock, repo, strict=False))
+    assert any(f"is for dsh {doc['dsh_version']}" in p for p in problems(lock, repo, strict=False))
 
 
 def test_a_tag_must_be_the_product_version():
@@ -158,11 +177,18 @@ def test_repository_file_pins_are_current():
         assert pinned == actual, name
 
 
-def test_release_notes_name_every_component():
+def test_release_notes_name_every_component_and_platform_of_the_lock():
     notes = oso_bundle.release_notes(LOCK, [])
-    for text in ("os-optics (engine) | 0.17.0", "os-optics-lens | 0.3.0", "os-optics-kit | 0.8.0", "2026-10-28.1",
-                 "@deepseek-ai/dsh 0.2.2-rc.5", "24.24.0", "3.12.16", LOCK["harness"]["commit"][:12]):
+    kit = LOCK.get("builds", {}).get("os-optics-kit", {}).get("version") or LOCK["wheels"]["os-optics-kit"]
+    for text in (f"os-optics (engine) | {LOCK['wheels']['os-optics']}", f"os-optics-lens | {LOCK['wheels']['os-optics-lens']}",
+                 f"os-optics-kit | {kit}", LOCK["catalog"]["release"], f"{LOCK['dsh']['npm']} {LOCK['dsh']['version']}",
+                 f"Node.js | {LOCK['node']['version']}", f"Python | {LOCK['python']['version']}",
+                 LOCK["harness"]["commit"][:12]):
         assert text in notes
+    for artifact in oso_bundle.release_artifacts(LOCK):
+        assert f"`{artifact['file']}`" in notes
+    for name in oso_bundle.DEFERRED_TARGETS:
+        assert LOCK["platforms"][name]["label"]["en"] in notes.split("Not available yet:")[1]
 
 
 def test_the_runtime_preview_welcome_is_never_shown():
@@ -209,7 +235,10 @@ def test_the_repository_allow_list_matches_the_lockfile():
     lockfile = json.loads((REPO / LOCK["dsh"]["lockfile"]).read_text(encoding="utf-8"))
     rebuild, problems = oso_bundle.install_script_allowlist(manifest, lockfile)
     assert problems == []
-    assert {spec.rsplit("@", 1)[0] for spec in rebuild} == {"@deepseek-ai/dsh-subprocess-local", "koffi", "node-pty"}
+    scripted = {f"{key.rsplit('node_modules/', 1)[-1]}@{entry['version']}"
+                for key, entry in lockfile["packages"].items() if key and entry.get("hasInstallScript")}
+    allowed = {spec for spec, value in manifest["allowScripts"].items() if value}
+    assert set(rebuild) == allowed and set(rebuild) <= scripted
 
 
 def test_the_app_is_installed_without_scripts_then_rebuilt_from_the_allow_list(monkeypatch, tmp_path):
@@ -238,4 +267,4 @@ def test_the_app_is_installed_without_scripts_then_rebuilt_from_the_allow_list(m
 
 def test_build_has_no_unused_version_option():
     with pytest.raises(SystemExit):
-        oso_bundle.main(["build", "--version", "1.0.0", "--dev"])
+        oso_bundle.main(["build", "--version", LOCK["product"]["version"], "--dev"])
