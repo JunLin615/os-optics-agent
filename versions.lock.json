@@ -224,12 +224,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "d0e3c0428a8d27d5534c19facb06dc90ff29f39b",
-      "note": "os-optics-kit candidate at d0e3c04 (branch agent/claude/product-review-dec15, NOT on main and not pushed as of 2026-12-15): Live and classic Viewer light/dark themes (the whole stage follows Light), the workbench Start view's bundled no-model example, team briefs labelling the team's own criteria. Re-pin to the merge commit before CI builds it; to switch back to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
-      "version": "0.8.0+git.d0e3c04",
+      "commit": "885b6edf340960f02cf0006510908f4005ac9d03",
+      "note": "os-optics-kit candidate at 885b6ed (branch agent/claude/product-review-dec15, NOT on main and not pushed as of 2026-12-15): Live and classic Viewer light/dark themes (the whole stage follows Light), the workbench Start view's bundled no-model example, team briefs labelling the team's own criteria, and a Project in a workspace publishing Live runs to the workspace's channel (agent-run Live runs reach the open Viewer under workspace-write). Re-pin to the merge commit before CI builds it; to switch back to a published wheel, delete this entry: os-optics-kit is then installed from PyPI at wheels.os-optics-kit.",
+      "version": "0.8.0+git.885b6ed",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.8.0+git.d0e3c04-py3-none-any.whl",
-      "sha256": "02a15d5303a22b8108d4128ec3597d0717e5be35a2aeeb04cffa7d186d70668e",
+      "wheel": "os_optics_kit-0.8.0+git.885b6ed-py3-none-any.whl",
+      "sha256": "7ac0213131653b04126f517030111b2f6bd3b3b45ab7d5e7c997aed76476ecb8",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "4c14241e6af523588188cb8315126f370fcf64c9c6e98a08d27485808f3c8374"
     }
@@ -249,21 +249,21 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "36702283304f77d1c10e87cb94ea076d1b8dcce7287a4156b47fb74a9af08f5d",
+    "history_sha256": "0cb9eea0579a119ecd9e734d1db5e689d23700e0ed6a14617727d198d9741485",
     "released_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
       "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
       "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
-      "36702283304f77d1c10e87cb94ea076d1b8dcce7287a4156b47fb74a9af08f5d"
+      "0cb9eea0579a119ecd9e734d1db5e689d23700e0ed6a14617727d198d9741485"
     ],
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "16fd918c99cd255365721ad0e21247f384cb385c",
+    "commit": "7524b9e438f3da32c202d668f8f942d2b08fc6e0",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -271,7 +271,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.2.0.tgz"
     },
-    "plugin_sha256": "719ad23cefacad190c0ab5697d3776f1691afb9d2f29b367b92ff08c21b35706",
+    "plugin_sha256": "9bc2b7a376737eb64093d14b40e52d773244e4d88bf9637d72d31211b288fab6",
     "templates": "dsh/composition",
     "templates_sha256": "c19012dae194a9d596db7e64f91205b4eb5eb617fcdc42e50797969bc99df865",
     "runtime_overlay": {
