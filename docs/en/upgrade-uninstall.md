@@ -146,6 +146,11 @@ start:
 | `oso/settings.json` | your design mode (Autonomous or User-Directed), if you changed it |
 | `workspace/` | your designs, runs, deliverables and design tree |
 
+The desktop app keeps your files under its own data folder instead of `data/`: `%LOCALAPPDATA%\OS Optics` (Windows),
+`~/Library/Application Support/OS Optics` (macOS) or `$XDG_DATA_HOME/os-optics` (Linux; by default
+`~/.local/share/os-optics`). For example, its LAN model hosts are in `oso/lan-model-hosts.txt` there. To bring a
+portable folder's files into it, use the import with `--desktop` ([The desktop app](#the-desktop-app)).
+
 Keep the new version's `dsh/profiles/web/package.json`, `pnpm-lock.yaml` and `node_modules`: they belong to the new
 workbench. A hand copy of `dsh/storages/` keeps the old workspace paths: in the workbench, use **Choose workspace**
 and select the new `data/workspace`.

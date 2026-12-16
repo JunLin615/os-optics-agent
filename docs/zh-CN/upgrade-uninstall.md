@@ -114,6 +114,11 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 | `oso/settings.json` | 你的设计模式（自主设计或用户主导），如果你修改过 |
 | `workspace/` | 你的设计、计算结果、交付物和设计树 |
 
+桌面应用把这些文件保存在它自己的数据文件夹中，而不是 `data/`：`%LOCALAPPDATA%\OS Optics`（Windows）、
+`~/Library/Application Support/OS Optics`（macOS）或 `$XDG_DATA_HOME/os-optics`（Linux；默认 `~/.local/share/os-optics`）。
+例如，桌面应用的局域网模型主机列表就是那里的 `oso/lan-model-hosts.txt`。要把便携文件夹中的文件带入桌面应用，请使用带
+`--desktop` 的导入（见[桌面应用](#桌面应用)）。
+
 保留新版本自带的 `dsh/profiles/web/package.json`、`pnpm-lock.yaml` 和 `node_modules`：它们属于新版工作台。手动复制的
 `dsh/storages/` 仍记录旧的工作区路径：请在工作台中用“选择工作区”选择新的 `data/workspace`。
 

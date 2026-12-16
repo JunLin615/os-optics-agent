@@ -40,6 +40,9 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 Appearance) as a user does; each time the workbench's own setting (its diagnostics, <html lang>)
                 and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree,
                 and the Live page's 3D stage must be light in Light and dark in Dark in the window's pixels;
+                the activity chart is where the Live page's layout puts it: always shown in the presentation layout;
+                in the embedded workspace layout (diagnostics on demand) the diagnostics drawer is collapsed as the
+                page comes and opening it with its control (#diagbtn) shows the chart (the check closes it again);
                 a screenshot shows the design tree, the status text, a chart and the conversation
   engine-classic  the engine's classic page inside the workbench Viewer, opened as a user does from the Live page
                 (key A: the Live page's Inspect overlay, or with an older Kit the Viewer frame itself): the classic
@@ -1116,6 +1119,47 @@ ENGINE_SCENE_CANVAS_JS = """() => { let best = -1, area = 0;
 LIVE_STAGE_JS = """() => { const st = window.__live && window.__live.stage;
     const c = st && st.renderer && st.renderer.domElement; return c && c.isConnected ? c : null }"""
 
+#: The Live page's parts a user sees (boxes in the frame), its layout (<html data-os-optics-layout>: "workspace" or
+#: "presentation"; null for a Kit without layouts) and its diagnostics control (#diagbtn, the workspace layout's
+#: drawer of commands, activity and rate: #status).
+VIEWER_PARTS_JS = """() => {
+    const r = id => { const e = document.getElementById(id); if (!e) return null;
+        const b = e.getBoundingClientRect(); return {w: Math.round(b.width), h: Math.round(b.height),
+        hidden: !!e.hidden, text: (e.innerText || '').trim().slice(0, 160)} };
+    const btn = document.getElementById('diagbtn');
+    return {layout: document.documentElement.getAttribute('data-os-optics-layout'),
+            tree: r('dtree'), treeItems: document.querySelectorAll('#dtree [role=treeitem]').length,
+            results: r('results'), status: r('status'), activityChart: r('trace'), rateChart: r('rate'),
+            tabs: r('tabs-track'), diagButton: r('diagbtn'),
+            diagExpanded: btn ? btn.getAttribute('aria-expanded') : null,
+            noGL: window.__live?.stage?.noGL ?? null} }"""
+
+
+def _shown(part: dict | None) -> bool:
+    return bool(part) and not part.get("hidden") and part.get("w", 0) > 0 and part.get("h", 0) > 0
+
+
+def activity_chart_problems(closed: dict, opened: dict | None) -> list[str]:
+    """Why the Live page's activity chart is not where its layout puts it (VIEWER_PARTS_JS states). The presentation
+    layout (and a Kit without layouts) always shows its instrument deck: the chart is visible in ``closed``, the page
+    as it is. The workspace layout shows diagnostics on demand: as the page is (``closed``) the drawer is collapsed
+    (its control shown, not expanded, no chart), and after the user's click on the control (``opened``) the control
+    is expanded and the drawer shows the chart. Empty when it is."""
+    if closed.get("layout") != "workspace":
+        return [] if _shown(closed.get("activityChart")) else ["no visible activity chart in the Viewer"]
+    problems = []
+    if not _shown(closed.get("diagButton")):
+        problems.append("the workspace layout shows no diagnostics control")
+    if closed.get("diagExpanded") != "false" or _shown(closed.get("status")) or _shown(closed.get("activityChart")):
+        problems.append("the workspace layout's diagnostics drawer is not collapsed by default "
+                        f"(aria-expanded {closed.get('diagExpanded')!r})")
+    if opened is None:
+        problems.append("the diagnostics drawer was not opened")
+    elif opened.get("diagExpanded") != "true" or not _shown(opened.get("activityChart")):
+        problems.append("opening diagnostics shows no activity chart "
+                        f"(aria-expanded {opened.get('diagExpanded')!r})")
+    return problems
+
 
 def engine_classic_problems(state: dict | None, theme: str) -> list[str]:
     """Why the classic page's engine frame (CLASSIC_STATE_JS) does not show the bundled engine theming its own 3D
@@ -1969,28 +2013,44 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 dtree_open = frame.evaluate("() => !document.getElementById('dtree').hidden")
                 if not dtree_open:
                     frame.locator("#treebtn").click()
-            visible = frame.evaluate("""() => {
-                const r = id => { const e = document.getElementById(id); if (!e) return null;
-                    const b = e.getBoundingClientRect(); return {w: Math.round(b.width), h: Math.round(b.height),
-                    hidden: !!e.hidden, text: (e.innerText || '').trim().slice(0, 160)} };
-                return {tree: r('dtree'), treeItems: document.querySelectorAll('#dtree [role=treeitem]').length,
-                        results: r('results'), status: r('status'), activityChart: r('trace'), rateChart: r('rate'),
-                        tabs: r('tabs-track'), noGL: window.__live?.stage?.noGL ?? null} }""")
+            visible = frame.evaluate(VIEWER_PARTS_JS)
             s.observe("viewer_parts", visible)
             chat = wb.chat_text()
             s.observe("conversation_has_answer", f"[task {alpha}]" in chat)
             s.check(f"[task {alpha}]" in chat, "the conversation panel does not show the earlier answer")
-            s.check((visible.get("activityChart") or {}).get("w", 0) > 0, "no visible activity chart in the Viewer")
             s.check(visible.get("treeItems", 0) >= 1 or record.status("viewer-select") != "PASS",
                     "the design tree shows no node")
             s.observe("run_status_text", page.locator("[data-os-optics-chat-header]").first.inner_text()[:200])
+            opened = None
+            if visible.get("layout") == "workspace":
+                # diagnostics on demand: the page as it is (drawer collapsed), then as a user opens it (#diagbtn);
+                # the check closes it again, so every look starts from the page's default
+                s.shot(f"{lang}-{theme}-workspace")
+                if _shown(visible.get("diagButton")):
+                    frame.locator("#diagbtn").click()
+                    with contextlib.suppress(CheckFailed):
+                        wait_until(lambda: _shown(wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("activityChart")),
+                                   "the diagnostics drawer's activity chart", 10)
+                    opened = wb.viewer_frame().evaluate(VIEWER_PARTS_JS)
+                    s.observe("viewer_parts_diagnostics_open", opened)
+            for problem in activity_chart_problems(visible, opened):
+                s.check(False, problem)
             s.shot(f"{lang}-{theme}")
+            if opened is not None and opened.get("diagExpanded") == "true":
+                wb.viewer_frame().locator("#diagbtn").click()
+                with contextlib.suppress(CheckFailed):
+                    wait_until(lambda: wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("diagExpanded") == "false",
+                               "the diagnostics drawer collapsed again", 10)
+                closed_again = wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("diagExpanded") == "false"
+                s.observe("diagnostics_closed_again", closed_again)
+                s.check(closed_again, "the diagnostics control does not collapse the drawer again")
         record.run(f"prefs-{lang}-{theme}", f"{'English' if lang == 'en' else 'Chinese'} / {theme} through "
                    "Settings", f"Settings -> General -> Language {LANGUAGE_OPTION[lang]} and Appearance "
                    f"{LABELS[lang][theme]}: the workbench reports locale {lang} and theme {theme}; the Viewer "
                    f"document has data-os-optics-theme={theme}, lang={VIEWER_LOCALE[lang]}, data-host-prefs=1; "
-                   f"the Live page's 3D stage is {theme} in the window's pixels; "
-                   "the screenshot shows the design tree, the status, a chart and the conversation",
+                   f"the Live page's 3D stage is {theme} in the window's pixels; the activity chart is shown "
+                   "(workspace layout: the diagnostics drawer is collapsed by default and its control opens it "
+                   "with the chart); the screenshot shows the design tree, the status, a chart and the conversation",
                    requires=("workbench",), body=_step_5)
 
     # ---------------------------------------------------------------------------------------- engine classic page

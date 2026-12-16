@@ -115,7 +115,7 @@ runs.
 | `No API key for provider` | a custom model API needs a key even when the server checks none: enter any non-empty placeholder |
 | the model answers but never uses tools, or stops after one step | enable tool calling on the server (vLLM `--enable-auto-tool-choice --tool-call-parser ...`, SGLang `--tool-call-parser ...`) |
 | long sessions fail or forget the beginning | the context window entered is larger than the server's: enter the server's real context length; start Ollama with `OLLAMA_CONTEXT_LENGTH` |
-| a LAN model cannot be reached behind a proxy | a public host name is not bypassed automatically: add it to `data/oso/lan-model-hosts.txt` and restart OS Optics |
+| a LAN model cannot be reached behind a proxy | a public host name is not bypassed automatically: add it to `data/oso/lan-model-hosts.txt` (desktop app: `oso/lan-model-hosts.txt` in its data folder, `%LOCALAPPDATA%\OS Optics`, `~/Library/Application Support/OS Optics` or `$XDG_DATA_HOME/os-optics`, normally `~/.local/share/os-optics`) and restart OS Optics |
 | the cloud provider cannot be reached | check your proxy settings (`HTTPS_PROXY`); OS Optics keeps them for internet destinations |
 
 More: [Model configuration](models.md).

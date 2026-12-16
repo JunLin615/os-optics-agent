@@ -100,7 +100,7 @@ Python 启动器运行之前就可能出现的提示：
 | `No API key for provider` | 自定义模型 API 即使服务不校验也需要密钥：填写任意非空占位符 |
 | 模型能回答但从不调用工具，或一步后就停止 | 在服务端开启工具调用（vLLM `--enable-auto-tool-choice --tool-call-parser ...`，SGLang `--tool-call-parser ...`） |
 | 长会话失败或“忘记”开头内容 | 填写的上下文长度大于服务实际值：改为服务的真实上下文长度；Ollama 用 `OLLAMA_CONTEXT_LENGTH` 启动 |
-| 有代理时连不上局域网模型 | 公网主机名不会自动绕过代理：把它加入 `data/oso/lan-model-hosts.txt` 并重启 OS Optics |
+| 有代理时连不上局域网模型 | 公网主机名不会自动绕过代理：把它加入 `data/oso/lan-model-hosts.txt`（桌面应用：其数据文件夹中的 `oso/lan-model-hosts.txt`，即 `%LOCALAPPDATA%\OS Optics`、`~/Library/Application Support/OS Optics` 或 `$XDG_DATA_HOME/os-optics`，通常为 `~/.local/share/os-optics`）并重启 OS Optics |
 | 连不上云端服务商 | 检查代理设置（`HTTPS_PROXY`）；OS Optics 对互联网地址保留你的代理设置 |
 
 更多内容见 [模型配置](models.md)。

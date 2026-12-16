@@ -330,3 +330,33 @@ def test_stage_changed_rests_on_page_and_renderer_state_of_the_agents_case():
     assert len(oso_gui_check.stage_changed(before, {k: v for k, v in after.items() if k != "stage"}, "b")) == 1
     # an attempt list (no case map) counts by the case's key prefix
     assert oso_gui_check.agent_runs({"atts": ["a/1"]}, {"atts": ["a/1", "b/1", "bb/1"]}, "b") == ["b/1"]
+
+
+# ------------------------------------------------------------------------------------------- the activity chart
+
+def _parts(layout, expanded, chart_w, status_w=None, button_w=60):
+    """A VIEWER_PARTS_JS state (invented sizes)."""
+    box = lambda w: {"w": w, "h": 40 if w else 0, "hidden": False}  # noqa: E731
+    return {"layout": layout, "diagExpanded": expanded, "activityChart": box(chart_w),
+            "status": box(chart_w if status_w is None else status_w),
+            "diagButton": None if button_w is None else box(button_w)}
+
+
+def test_activity_chart_follows_the_live_pages_layout():
+    problems = oso_gui_check.activity_chart_problems
+    # presentation (or a Kit without layouts): the deck is always shown, no user action involved
+    assert problems(_parts("presentation", None, 300, button_w=None), None) == []
+    assert problems(_parts(None, None, 300, button_w=None), None) == []
+    assert len(problems(_parts("presentation", None, 0, button_w=None), None)) == 1
+    # workspace: collapsed as the page comes, and the user's control opens the drawer with the chart
+    closed, opened = _parts("workspace", "false", 0), _parts("workspace", "true", 300)
+    assert problems(closed, opened) == []
+    # a chart already shown (the drawer open by default), no control, never opened, or opened without a chart
+    assert len(problems(_parts("workspace", "true", 300), opened)) == 1
+    assert len(problems(_parts("workspace", "false", 0, status_w=500), opened)) == 1
+    assert len(problems(_parts("workspace", "false", 0, button_w=None), opened)) == 1
+    assert len(problems(closed, None)) == 1
+    assert len(problems(closed, _parts("workspace", "true", 0))) == 1
+    assert len(problems(closed, _parts("workspace", "false", 300))) == 1
+    # the presentation rule does not pass a workspace page whose drawer was left open
+    assert problems(_parts("workspace", "true", 300), None) != []
