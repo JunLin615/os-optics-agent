@@ -52,7 +52,9 @@ Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell
 OS Optics。如果出现问题，窗口会说明发生了什么、可以尝试什么（在 Windows 上窗口会保持打开，直到你按任意键）；见
 [故障排除](troubleshooting.md)。
 
-提示信息跟随系统语言（英文或简体中文）。如需指定，在启动前设置 `OSO_LANG=en` 或 `OSO_LANG=zh-CN`。
+提示信息跟随系统语言（英文或简体中文）。如需指定，在启动前设置 `OSO_LANG=en` 或 `OSO_LANG=zh-CN`。这个变量只用于便携包：
+桌面应用自己的提示信息（启动错误、导入及撤销导入的结果）跟随在应用“设置”中选择的语言，更改后从下一次启动起生效；在别处设置的
+`OSO_LANG` 不会改变它们。
 
 ## 4. 连接模型
 

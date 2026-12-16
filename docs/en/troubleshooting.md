@@ -13,7 +13,9 @@ detail. On Windows the window then waits for a key, so the message stays readabl
   changed. If any are, extract the archive again into a new folder.
 - **Read the logs.** `data/oso/logs/viewer.log` (the 3D viewer) and `data/oso/logs/workbench.log` (the workbench).
   The sign-in token of the workbench is removed from the logs.
-- **Messages in another language.** Set `OSO_LANG=en` or `OSO_LANG=zh-CN` before starting.
+- **Messages in another language.** Portable bundle: set `OSO_LANG=en` or `OSO_LANG=zh-CN` before starting. Desktop
+  app: choose the language in the app's Settings; its start-up and import messages follow it from the next start (an
+  `OSO_LANG` set elsewhere does not apply to the desktop app).
 
 ## Start-up errors
 

@@ -83,9 +83,16 @@ What the import does:
   one unit, never merged file by file. When the new workspace has no design tree yet, or only the empty one that its
   first start created, the old tree is put in place whole (an empty one goes to `r/`). When the new workspace's tree
   already holds work, it stays as it is and the old tree is kept whole in `data/oso/i/<n>/c/workspace/.os-optics/`;
-  the summary says so. The runtime folders `.os-optics/run/` (the viewer's) and `.os-optics/live/` (the Live
-  history of the workspace) are never imported, and the new workspace keeps its own Live history when the old tree is
-  put in place. A tree counts as empty when it
+  the summary says so. The viewer's runtime folder `.os-optics/run/` is never imported. The Live history is added
+  design by design to the new workspace's own (`.os-optics/live/designs/`), which stays: the old workspace's channel,
+  and the channels that OS Optics 1.0 kept in the old data folder's cache (`xdg/cache/os-optics-kit/live/`, on
+  Windows `localappdata/os-optics-kit/live/`) for the old workspace and the folders in it, also from before the old
+  folder was moved (a channel whose `data/workspace` folder still exists at another place belongs to that other
+  folder and is not added). A design the new workspace already has with other runs stays, and the old one is kept in
+  `c/`; when two folders of the old workspace each have a design of the same name, the one changed last is added and
+  the other is kept in `c/`; the Live history of folders outside the old workspace stays in the old folder. The
+  summary names each of these. The
+  records are copied as they are: the runs they name stay where they ran. A tree counts as empty when it
   holds exactly what the launcher created, or only its `VERSION` file and SQLite databases without a design node (the
   launcher reads them without the Kit: an empty `nodes` table, or no rows at all); the store format is the Kit's, so
   anything else counts as work, and a replaced empty tree is kept in `r/` in any case.

@@ -57,7 +57,9 @@ happened and what to try (on Windows it stays open until you press a key); see
 [Troubleshooting](troubleshooting.md).
 
 The messages follow your system language (English or Simplified Chinese). To choose, set `OSO_LANG=en` or
-`OSO_LANG=zh-CN` before starting.
+`OSO_LANG=zh-CN` before starting. That variable is for the portable bundle: the desktop app's own messages (start-up
+errors, the results of an import and its undo) follow the language chosen in the app's Settings, from the next start
+after a change, and an `OSO_LANG` set elsewhere does not change them.
 
 ## 4. Connect a model
 

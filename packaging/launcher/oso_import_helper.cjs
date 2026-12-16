@@ -15,6 +15,12 @@
  *       The target layer with the incoming entries at INDEX appended and the incoming `config.providers.<ROUTE>`
  *       of the entry `route_entry` added to the target's entry of that id, comments and the rest of the file kept;
  *       null when nothing is added. `conflict_text`: the incoming entries at the conflict indexes, as a layer.
+ *   {"op": "edit-profile", "yaml": DIR, "target": TEXT, "remove_entries": [ID...], "remove_routes": [ROUTE...],
+ *    "route_entry": ID, "default_entry": ID, "default_model": {"provider", "model"}|null (optional)}
+ *       -> {"text": TEXT}
+ *       The target layer without the first entry of each id in `remove_entries` and without the routes
+ *       `config.providers.<ROUTE>` of the entry `route_entry`; with `default_model`, the `config.provider` and
+ *       `config.model` of the entry `default_entry` set (null: that entry taken out). Comments and the rest kept.
  *   {"op": "session-headers", "paths": [PATH...]}
  *       -> {"<path>": HEADER_OBJECT|null} (the first JSONL line of each Session log, .jsonl or zstd-compressed)
  * Any failure: exit 1 with {"error": TEXT}.
@@ -157,6 +163,40 @@ function applyProfile (YAML, request) {
   return { text, conflict_text: conflictText }
 }
 
+function editProfile (YAML, request) {
+  const target = parseLayer(YAML, request.target)
+  if (target.seq === null) return { text: request.target }
+  const items = target.seq.items
+  const takeOut = id => {
+    const index = items.findIndex(item => entryId(YAML, item) === id)
+    if (index >= 0) items.splice(index, 1)
+  }
+  for (const id of request.remove_entries || []) takeOut(id)
+  const routes = request.remove_routes || []
+  if (routes.length > 0) {
+    const entry = findEntry(YAML, target.seq, request.route_entry)
+    const providers = entry === undefined ? null : providersOf(YAML, entry, false)
+    if (providers !== null) for (const route of routes) providers.delete(route)
+  }
+  if (Object.prototype.hasOwnProperty.call(request, 'default_model')) {
+    const choice = request.default_model
+    if (choice === null) {
+      takeOut(request.default_entry)
+    } else {
+      const entry = findEntry(YAML, target.seq, request.default_entry)
+      if (entry === undefined) throw new Error(`the layer has no entry ${request.default_entry}`)
+      let config = entry.get('config', true)
+      if (!YAML.isMap(config)) {
+        config = new YAML.YAMLMap()
+        entry.set('config', config)
+      }
+      config.set('provider', choice.provider)
+      config.set('model', choice.model)
+    }
+  }
+  return { text: target.doc.toString({ lineWidth: 0 }) }
+}
+
 function firstLine (buffer) {
   const end = buffer.indexOf(10)
   return (end < 0 ? buffer : buffer.subarray(0, end)).toString('utf8')
@@ -180,6 +220,8 @@ function main () {
     answer = parseProfiles(loadYaml(request.yaml), request.texts)
   } else if (request.op === 'apply-profile') {
     answer = applyProfile(loadYaml(request.yaml), request)
+  } else if (request.op === 'edit-profile') {
+    answer = editProfile(loadYaml(request.yaml), request)
   } else if (request.op === 'session-headers') {
     answer = {}
     for (const path of request.paths || []) answer[path] = sessionHeader(path)

@@ -467,6 +467,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.live": "Live history of the older folder added to this workspace: {count} designs ({names}).",
         "import.live_conflicts": "Live designs with the same name but other runs are here already, so the older "
                                  "folder's were kept in {folder}: {names}",
+        "import.live_not_carried": "Live history of {count} designs belongs to folders outside the older workspace, "
+                                   "so it was not added here; it stays in {folder}: {names}",
+        "import.live_duplicates": "Folders of the older workspace had Live designs of the same name; the one changed "
+                                  "last was added here and the others were kept in {folder}: {names}",
+        "import.live_earlier_layout": "Live records of {count} folders were written by a Kit older than OS Optics "
+                                      "1.0, which this version does not show; they stay in {folder}.",
         "import.routes": "Model routes of the older folder added beside this folder's own: {ids}.",
         "import.routes_conflicts": "Model routes this folder already has with other settings kept this folder's "
                                    "settings: {ids}. The older folder's are in {folder}.",
@@ -487,6 +493,16 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "copies put back.",
         "import.rollback_kept": "Files changed since the import were kept as they are (their earlier copies stay in "
                                 "the import's r/ folder): {paths}",
+        "import.rollback_routes": "Model routes the import added and nobody changed were taken out of the settings "
+                                  "that changed since: {ids}.",
+        "import.rollback_default_model": "The default model for new chats used what the undo took out ({older}), so "
+                                         "it is {kept} again, as before the import.",
+        "import.rollback_default_model_cleared": "The default model for new chats used what the undo took out "
+                                                 "({older}); this folder had none before the import, so the app's own "
+                                                 "default applies again.",
+        "import.rollback_default_model_unusable": "The default model for new chats ({older}) cannot be used after the "
+                                                  "undo (its route or key came from the import) and the one before "
+                                                  "the import cannot be used either; choose a model in Models.",
         "import.rollback_failed": "The import could not be undone [{code}]: {message}",
         "import.workspaces_unknown": "The workspace list ({path}) has a format this version does not know, so its "
                                      "folder paths were not updated; choose the workspace again with Choose workspace.",
@@ -648,6 +664,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.older_workspace_title": "{title}（旧 OS Optics 文件夹）",
         "import.live": "旧文件夹的 Live 历史已加入本工作区：{count} 个设计（{names}）。",
         "import.live_conflicts": "本工作区已有同名但运行记录不同的 Live 设计，因此旧文件夹的这些设计保存在 {folder}：{names}",
+        "import.live_not_carried": "有 {count} 个设计的 Live 历史属于旧工作区之外的文件夹，因此没有加入这里；它们仍在 {folder}：{names}",
+        "import.live_duplicates": "旧工作区的不同文件夹中有同名的 Live 设计；每组中最后修改的那个已加入这里，其余的保存在 {folder}：{names}",
+        "import.live_earlier_layout": "有 {count} 个文件夹的 Live 记录由早于 OS Optics 1.0 的 Kit 写入，本版本不显示它们；它们仍在 {folder}。",
         "import.routes": "旧文件夹的模型线路已加入，本文件夹自己的线路保持不变：{ids}。",
         "import.routes_conflicts": "本文件夹已有设置不同的同名模型线路，保留了本文件夹的设置：{ids}。旧文件夹的设置保存在 {folder}。",
         "import.default_model": "本文件夹的默认模型 {kept} 保持不变；旧文件夹使用的是 {older}。如需使用它，请在“模型”中选择"
@@ -662,6 +681,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.failed": "导入没有执行，本文件夹中的内容没有任何改变 [{code}]：{message}",
         "import.rolled_back": "已撤销导入 {import_id}：删除了 {removed} 个导入的文件，恢复了 {restored} 个原有文件。",
         "import.rollback_kept": "导入后被修改过的文件保持不变（它们原来的副本仍在本次导入的 r/ 文件夹中）：{paths}",
+        "import.rollback_routes": "导入时加入且之后没有改动过的模型线路，已从导入后被修改过的设置中移除：{ids}。",
+        "import.rollback_default_model": "新对话的默认模型使用了撤销所移除的内容（{older}），因此已恢复为导入前的 {kept}。",
+        "import.rollback_default_model_cleared": "新对话的默认模型使用了撤销所移除的内容（{older}）；本文件夹在导入前没有设置默认模型，"
+                                                 "因此重新使用应用自己的默认模型。",
+        "import.rollback_default_model_unusable": "撤销后无法使用新对话的默认模型（{older}）（它的线路或密钥来自这次导入），导入前的默认模型"
+                                                  "也无法使用；请在“模型”中选择一个模型。",
         "import.rollback_failed": "无法撤销导入 [{code}]：{message}",
         "import.workspaces_unknown": "工作区列表（{path}）的格式本版本无法识别，因此其中的文件夹路径没有更新；请用“选择工作区”重新"
                                      "选择工作区。",
@@ -3471,6 +3496,19 @@ def merge_credentials(target: str, incoming: str) -> dict | None:
     return {"text": "\n".join(text) + "\n", **result}
 
 
+def older_title_base(title: str) -> str:
+    """``title`` without the marks that say a workspace record is an older folder's (import.older_workspace_title, in
+    any message language), as earlier imports gave it: marking the result again gives one mark, in one language."""
+    affixes = [tuple(MESSAGES[lang]["import.older_workspace_title"].split("{title}", 1)) for lang in LANGUAGES]
+    changed = True
+    while changed:
+        changed = False
+        for prefix, suffix in affixes:
+            if len(title) > len(prefix) + len(suffix) and title.startswith(prefix) and title.endswith(suffix):
+                title, changed = title[len(prefix):len(title) - len(suffix)], True
+    return title
+
+
 def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: list[tuple[str, str]],
                           incoming_moves: list[tuple[str, str]] | None = None, older=None, mark=None) -> tuple[dict, dict]:
     """The runtime's workspace list after an import: the records of ``target`` (this data folder's list, None when it
@@ -3521,7 +3559,10 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                     if values:
                         keep[field] = pick(values)
                 given = record.get("title") not in (None, "", default_title)
-                if keep.get("title") == default_title and (given or from_older and mark is not None):
+                marked = isinstance(keep.get("title"), str) and older_title_base(keep["title"]) != keep["title"]
+                if from_older and mark is not None and marked:  # an earlier import's mark, in this import's language
+                    keep["title"] = mark(keep["title"])
+                elif keep.get("title") == default_title and (given or from_older and mark is not None):
                     title = record["title"] if given else default_title
                     keep["title"] = mark(title) if from_older and mark is not None else title
                 ids[(from_incoming, wid)] = by_path[key]
@@ -3780,6 +3821,13 @@ def route_offers(providers: dict, choice: dict | None) -> bool:
     return any((m.get("id") if isinstance(m, dict) else m) == choice["model"] for m in models)
 
 
+def value_digest(value) -> str:
+    """SHA-256 of a settings value as JSON (sorted keys): how an undo knows that an entry or route the import added is
+    still as the import left it, without keeping its content (a route may hold a key)."""
+    text = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
 def _without_routes(value) -> dict:
     """A Models settings entry without its routes (the rest is compared as a whole)."""
     if not isinstance(value, dict):
@@ -3804,14 +3852,17 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
 
     Returns {"add_entries": [incoming index], "add_routes": [route id], "conflict_entries": [incoming index],
     "settings": {"added", "merged", "identical", "conflicts", "skipped"}, "routes": [{"id", "result",
-    "api_key_env"}] (the older folder's routes; api_key_env of the profile in use after the merge),
-    "default_model": {"kept", "older", "older_usable"}}."""
+    "api_key_env", "sha256" (an added route's value_digest)}] (the older folder's routes; api_key_env of the profile in
+    use after the merge), "added_sha256": {added entry id: value_digest}, "default_model": {"kept", "older",
+    "older_usable", "before" (this folder's own before the import, None without one)}} (the digests and "before" let
+    an undo take out what the import added once the layer changed since, undo_profile_settings)."""
     have: dict[str, object] = {}
     for entry_id, value in target or ():
         if entry_id and entry_id not in have:
             have[entry_id] = value
     settings: dict[str, list] = {"added": [], "merged": [], "identical": [], "conflicts": [], "skipped": []}
-    plan: dict = {"add_entries": [], "add_routes": [], "conflict_entries": [], "settings": settings, "routes": []}
+    plan: dict = {"add_entries": [], "add_routes": [], "conflict_entries": [], "settings": settings, "routes": [],
+                  "added_sha256": {}}
     providers_after = dict(entry_providers(have.get(LLM_ENTRY)))
     seen: set[str] = set()
     default_index: int | None = None
@@ -3833,6 +3884,7 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
         if entry_id not in have:
             plan["add_entries"].append(index)
             settings["added"].append(entry_id)
+            plan["added_sha256"][entry_id] = value_digest(value)
             for route, profile in theirs.items():
                 plan["routes"].append({"id": route, "result": "added", "profile": profile})
                 providers_after[route] = profile
@@ -3874,13 +3926,17 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
                 conflict(default_index, DEFAULT_MODEL_ENTRY)
         elif route_offers(providers_after, older):
             plan["add_entries"].append(default_index)
+            plan["added_sha256"][DEFAULT_MODEL_ENTRY] = value_digest(value)
             settings["added"].append(DEFAULT_MODEL_ENTRY)
             kept = older
         else:  # no route here serves it: the older choice is kept in c/, not made the default
             conflict(default_index, DEFAULT_MODEL_ENTRY)
-    plan["default_model"] = {"kept": kept, "older": older, "older_usable": route_offers(providers_after, older)}
+    plan["default_model"] = {"kept": kept, "older": older, "older_usable": route_offers(providers_after, older),
+                             "before": model_choice(have.get(DEFAULT_MODEL_ENTRY))}
     for route in plan["routes"]:
         profile = route.pop("profile")
+        if route["result"] == "added":
+            route["sha256"] = value_digest(profile)
         env = profile.get("apiKeyEnv") if isinstance(profile, dict) else None
         route["api_key_env"] = env if isinstance(env, str) and env else None
     return plan
@@ -3910,6 +3966,51 @@ def merge_profile_layers(tools: tuple[Path, Path, Path], target_text: str | None
                                         "route_entry": LLM_ENTRY, "conflict_entries": plan["conflict_entries"],
                                         "conflict_header": SETTINGS_CONFLICT_HEADER})
     return plan | {"text": applied.get("text"), "conflict_text": applied.get("conflict_text")}
+
+
+def whole_layer_plan(tools: tuple[Path, Path, Path], target_text: str | None, incoming_text: str) -> dict | None:
+    """What an undo needs of a settings layer the import puts in place whole (this folder had none, or only the
+    shipped default: import_user_data copies or replaces the file): the older layer's entries this folder's lacked
+    (``settings.added`` with ``added_sha256``), its routes (``routes``: added, with value_digest; identical; replaced,
+    an other value this folder's layer had, which the copy in r/ keeps) and the default model (``kept`` and ``older``
+    the older folder's, ``before`` this folder's own, None without one), in the form plan_profile_merge gives, so
+    undo_profile_settings takes out what the import added once the layer changed since. None when a layer is not a
+    YAML list of entries (the file is then placed and undone as a file only)."""
+    parsed = run_import_helper(tools, {"op": "parse-profiles", "texts": {"target": target_text,
+                                                                         "incoming": incoming_text}})
+    sides: dict[str, dict] = {}
+    for name, text in (("target", target_text), ("incoming", incoming_text)):
+        found = parsed.get(name)
+        if text is None and found is None:
+            sides[name] = {}
+            continue
+        if not (isinstance(found, dict) and found.get("ok") and isinstance(found.get("entries"), list)):
+            return None
+        entries: dict[str, object] = {}
+        for entry in found["entries"]:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] \
+                    and entry["id"] not in entries:
+                entries[entry["id"]] = entry.get("value")
+        sides[name] = entries
+    have, theirs = sides["target"], sides["incoming"]
+    settings: dict = {"added": [], "merged": [], "identical": [], "conflicts": [], "skipped": [], "added_sha256": {}}
+    for entry_id, value in theirs.items():
+        if entry_id not in have:
+            settings["added"].append(entry_id)
+            settings["added_sha256"][entry_id] = value_digest(value)
+        elif have[entry_id] == value:
+            settings["identical"].append(entry_id)
+    mine, older_routes = entry_providers(have.get(LLM_ENTRY)), entry_providers(theirs.get(LLM_ENTRY))
+    routes = []
+    for route, profile in older_routes.items():
+        result = "added" if route not in mine else "identical" if mine[route] == profile else "replaced"
+        env = profile.get("apiKeyEnv") if isinstance(profile, dict) else None
+        routes.append({"id": route, "result": result, "api_key_env": env if isinstance(env, str) and env else None}
+                      | ({"sha256": value_digest(profile)} if result == "added" else {}))
+    older = model_choice(theirs.get(DEFAULT_MODEL_ENTRY))
+    return {"settings": settings, "routes": routes,
+            "default_model": {"kept": older, "older": older, "older_usable": route_offers(older_routes, older),
+                              "before": model_choice(have.get(DEFAULT_MODEL_ENTRY))}}
 
 
 # ------------------------------------------------------------------------------------------------- import: credentials
@@ -4048,6 +4149,199 @@ def older_sessions(tools, source: Path, data: Path, belongs) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------------------------------------- import: Live history
+
+#: Where the Kit of OS Optics 1.0 (os-optics-kit 0.8.0, live/channel.py channels_root and folder_channel) kept the
+#: Live channel of every Project folder: in its user cache, which the 1.0 launcher points into the data folder
+#: (XDG_CACHE_HOME=<data>/xdg/cache; on Windows LOCALAPPDATA=<data>/localappdata), one channel per folder named
+#: sha256(the folder's resolved path)[:16] (the path lowercased on Windows). Later Kits keep a workspace's channel in
+#: the workspace (TREE_STORE_REL/live). Each item: (the channels' folder below the data folder, whether the Kit that
+#: wrote there lowercased the path).
+KIT_CACHE_CHANNELS = (("xdg/cache/os-optics-kit/live", False), ("localappdata/os-optics-kit/live", True))
+#: How far below a workspace the folders of its Projects are looked for when a channel names no Project
+#: (older_live_channels): a channel's own records name its folder in every other case.
+LIVE_FOLDER_DEPTH = 6
+LIVE_FOLDER_LIMIT = 20000
+_CHANNEL_KEY = re.compile(r"^[0-9a-f]{16}$")
+
+
+def kit_channel_key(folder: str, lower: bool) -> str:
+    """The name of the Live channel the Kit of OS Optics 1.0 used for the Project folder ``folder`` (its resolved
+    path as text; ``lower``: a Windows writer, which lowercases it)."""
+    return hashlib.sha256((folder.lower() if lower else folder).encode("utf-8")).hexdigest()[:16]
+
+
+def _recorded_projects(channel: Path) -> list[str]:
+    """The Project paths a Live channel's own records name (each design's versions and attempts, ``project``)."""
+    found: list[str] = []
+    designs = channel / "designs"
+    if not designs.is_dir() or is_link(designs):
+        return found
+    for design in sorted(designs.iterdir()):
+        if is_link(design) or not design.is_dir():
+            continue
+        for sub in ("versions", "attempts"):
+            folder = design / sub
+            if is_link(folder) or not folder.is_dir():
+                continue
+            for record in sorted(folder.glob("*.json")):
+                if is_link(record) or len(found) > 200:
+                    continue
+                project = read_json(record).get("project")
+                if isinstance(project, str) and project and project not in found:
+                    found.append(project)
+    return found
+
+
+def channel_folder(channel: Path, lower: bool) -> str | None:
+    """The Project folder a cache Live channel of OS Optics 1.0 belongs to, read from its own records: the folder of a
+    Project they name whose key (kit_channel_key) is the channel's name; None when no record names one."""
+    for project in _recorded_projects(channel):
+        variants = [project, project.replace("/", "\\")] if lower else [project]
+        for variant in variants:
+            parent = (variant.rsplit("\\", 1)[0] if lower and "\\" in variant else os.path.dirname(variant)) or variant
+            if kit_channel_key(parent, lower) == channel.name:
+                return parent
+    return None
+
+
+def _path_parts(path: str) -> list[str]:
+    return [part for part in re.split(r"[\\/]+", path) if part]
+
+
+def _copy_origin(place: Path, channel: Path) -> bool:
+    """Whether the data folder of ``place`` (a workspace at an earlier place of the older one that is still there)
+    keeps the Live ``channel`` itself, with a design the same as one in it: the older folder is a copy of that folder,
+    and the history is its own too (a channel a Kit wrote for another folder's workspace is not in that folder)."""
+    def listing(design: Path) -> list:
+        return [(rel, digest) for rel, digest in tree_listing(design) if not rel.endswith(".lock")]
+
+    designs = channel / "designs"
+    ours = [d for d in sorted(designs.iterdir()) if d.is_dir() and not is_link(d)] \
+        if designs.is_dir() and not is_link(designs) else []
+    for root_rel, _lower in KIT_CACHE_CHANNELS:
+        theirs = place.parent.joinpath(*root_rel.split("/"), channel.name, "designs")
+        if is_link(theirs) or not theirs.is_dir():
+            continue
+        for design in ours:
+            there = theirs / design.name
+            if there.is_dir() and not is_link(there) and listing(there) == listing(design):
+                return True
+    return False
+
+
+def older_workspace_rel(folder: str, places: list[str], source: Path, channel: Path | None = None) -> str | None:
+    """Where ``folder`` (a Project folder named by the older folder's own Live channel) lies in the older workspace,
+    relative to it ("" for the workspace itself), or None when it is not in it. The workspace is recognised at any of
+    its ``places`` (now and where it was before), and at an earlier place that no record names: a folder whose last
+    two names are those of the older folder's workspace (``<data folder name>/workspace``, the rule of
+    missing_places) when nothing is at that place now, or when what is there is the folder the older one was copied
+    from (_copy_origin with the ``channel`` that names ``folder``); a workspace still at that place otherwise is
+    another OS Optics folder's, which the older Kit was pointed at with Choose workspace: not this one's history."""
+    key_parts = [os.path.normcase(p) for p in _path_parts(folder)]
+    for place in places:
+        base = [os.path.normcase(p) for p in _path_parts(place)]
+        if base and key_parts[:len(base)] == base:
+            return "/".join(_path_parts(folder)[len(base):])
+    tail = [os.path.normcase(source.name), os.path.normcase("workspace")]
+    for index in range(len(key_parts) - 1, 0, -1):
+        if key_parts[index - 1:index + 1] == tail and index >= 2:
+            # an earlier place is one the workspace has left: a workspace still there is another OS Optics folder's
+            # (one this Kit was pointed at with Choose workspace), whose history is not this one's
+            place = next((base for base in [Path(folder), *Path(folder).parents]
+                          if [os.path.normcase(base.parent.name), os.path.normcase(base.name)] == tail), None)
+            if place is not None and place.is_dir() and _path_key(os.path.realpath(place)) not in {
+                    _path_key(os.path.realpath(p)) for p in [source / "workspace", *places]} \
+                    and not (channel is not None and _copy_origin(place, channel)):
+                return None
+            return "/".join(_path_parts(folder)[index + 1:])
+    return None
+
+
+def _workspace_folders(workspace: Path) -> list[str]:
+    """``workspace``'s own folder and the folders below it (LIVE_FOLDER_DEPTH, LIVE_FOLDER_LIMIT), relative, links
+    never followed, its OS Optics folder left out."""
+    found = [""]
+    if not workspace.is_dir() or is_link(workspace):
+        return found
+    for dirpath, dirnames, _ in os.walk(workspace):
+        base = Path(dirpath)
+        rel = base.relative_to(workspace).as_posix()
+        depth = 0 if rel == "." else rel.count("/") + 1
+        dirnames[:] = sorted(d for d in dirnames if not is_link(base / d) and not (depth == 0 and d == ".os-optics")
+                             and depth < LIVE_FOLDER_DEPTH)
+        found += [(base / d).relative_to(workspace).as_posix() for d in dirnames]
+        if len(found) > LIVE_FOLDER_LIMIT:
+            break
+    return found
+
+
+def older_live_channels(source: Path, places: list[str]) -> list[dict]:
+    """The Live channels the Kit of OS Optics 1.0 kept in the older data folder's user cache (KIT_CACHE_CHANNELS),
+    each with the Project folder it belongs to: [{"channel": its path relative to ``source``, "path", "folder" (the
+    Project folder, None when not known), "rel" (that folder in the older workspace, None when it is not there),
+    "designs": [design names], "streams": whether it holds the per-Project streams of still earlier Kits}].
+
+    A channel's folder is read from its own records (channel_folder); a channel that names no Project is matched by
+    its name against the folders of the older workspace at each of its ``places``. The source is only read; links are
+    never followed."""
+    out: list[dict] = []
+    candidates: dict[tuple[str, bool], tuple[str, str]] | None = None
+    for root_rel, lower in KIT_CACHE_CHANNELS:
+        root, parts = source / root_rel, root_rel.split("/")
+        if any(is_link(source.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)) or not root.is_dir():
+            continue
+        for channel in sorted(root.iterdir()):
+            if not _CHANNEL_KEY.match(channel.name) or is_link(channel) or not channel.is_dir():
+                continue
+            designs_dir = channel / "designs"
+            designs = sorted(d.name for d in designs_dir.iterdir() if d.is_dir() and not is_link(d)) \
+                if designs_dir.is_dir() and not is_link(designs_dir) else []
+            streams = (channel / "streams").is_dir() and any((channel / "streams").iterdir())
+            if not designs and not streams:
+                continue
+            folder = channel_folder(channel, lower)
+            rel = older_workspace_rel(folder, places, source, channel) if folder is not None else None
+            if folder is None:  # no record names its Project: the folders of the older workspace, by key
+                if candidates is None:
+                    candidates = {}
+                    own = _workspace_folders(source / "workspace")
+                    for place in places:
+                        for sub in own:
+                            path = os.path.join(place, *sub.split("/")) if sub else place
+                            for low in (False, True):
+                                candidates.setdefault((kit_channel_key(path, low), low), (path, sub))
+                found = candidates.get((channel.name, lower))
+                if found is not None:
+                    folder, rel = found
+            out.append({"channel": channel.relative_to(source).as_posix(), "path": channel, "folder": folder,
+                        "rel": rel, "designs": designs, "streams": bool(streams)})
+    return out
+
+
+def newest_live_first(sources: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
+    """The older Live designs to import (import_user_data's live_sources: (design folder, where a differing copy is
+    kept)) with designs of the same name, which two folders of the older workspace can each have (the Kit of OS
+    Optics 1.0 kept one channel per Project folder), most recently changed first (the newest file in it; the
+    channels' order when equal), so the one an import adds is the one last worked on; names keep their first order."""
+    def newest(design: Path) -> int:
+        stamps = [0]
+        for dirpath, _dirnames, filenames in os.walk(design):  # links never followed
+            for name in filenames:
+                with contextlib.suppress(OSError):
+                    stamps.append(os.lstat(os.path.join(dirpath, name)).st_mtime_ns)
+        return max(stamps)
+
+    first: dict[str, int] = {}
+    counts: dict[str, int] = {}
+    for index, (design, _kept) in enumerate(sources):
+        first.setdefault(design.name, index)
+        counts[design.name] = counts.get(design.name, 0) + 1
+    keys = {index: (first[design.name], -newest(design) if counts[design.name] > 1 else 0, index)
+            for index, (design, _kept) in enumerate(sources)}
+    return [sources[index] for index in sorted(keys, key=keys.__getitem__)]
+
+
 def longest_import_path(source: Path, data: Path, folder: Path, rels: list[str]) -> tuple[int, str]:
     """The longest path an import of ``rels`` (relative to the data folders) reads or writes, and that path: the
     source file, its copy in this data folder, and its copies in the import's staging, conflicts and backup folders
@@ -4072,7 +4366,10 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     already kept the same copy). The workspace's OS Optics folder (TREE_STORE_REL, the design tree) is one unit: it is
     imported whole when this workspace has none or a fresh one (tree_store_state; the fresh one goes to r/ without its
     Live channel, TREE_STORE_KEPT_ON_IMPORT, which stays beside the imported tree), else kept whole in c/. The older
-    workspace's Live history (its Live channel's designs) is added design by design. The credentials file merges by
+    workspace's Live history is added design by design to this workspace's channel: its own channel's designs and those
+    of the channels the Kit of OS Optics 1.0 kept in the older folder's user cache for the older workspace and its
+    folders (older_live_channels; ``live``: added, identical, conflicts kept in c/, the channels, and those of other
+    folders, not carried but named). The credentials file merges by
     name (merge_credentials). The settings layer of the profile this folder uses (the desktop profile with
     ``desktop``, else the web profile) merges entry by entry and the model routes route by route (merge_profile_layers;
     this folder's routes, keys and default model stay). Product-managed paths, caches, SQLite sidecars and unchanged
@@ -4223,11 +4520,21 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         live_ok = live_src.is_dir() and not any(is_link(p) for p in (source / TREE_STORE_REL, live_src.parent,
                                                                       live_src))
         live_designs = [d for d in sorted(live_src.iterdir()) if d.is_dir() and not is_link(d)] if live_ok else []
+        # the Live history: the older workspace's own channel (a later Kit's), then the channels the Kit of OS Optics
+        # 1.0 kept in its user cache for the folders of the older workspace; (design, where a differing copy goes)
+        live_sources = [(d, f"{TREE_STORE_REL}/live/designs/{d.name}") for d in live_designs]
+        older_places = _unique([os.path.realpath(source / "workspace"), os.path.abspath(source / "workspace"),
+                                *workspace_locations(source)])
+        live_channels = older_live_channels(source, older_places)
+        for channel in live_channels:
+            if channel["rel"] is not None:
+                live_sources += [(channel["path"] / "designs" / name, f"{channel['channel']}/designs/{name}")
+                                 for name in channel["designs"]]
         if max_path is not None:
             tree_files = [f"{TREE_STORE_REL}/{rel}" for rel, _ in store_listing(source / TREE_STORE_REL)] \
                 if (source / TREE_STORE_REL).is_dir() and not is_link(source / TREE_STORE_REL) else []
-            live_files = [f"{TREE_STORE_REL}/live/designs/{d.name}/{rel}" for d in live_designs
-                          for rel, _ in tree_listing(d)]
+            live_files = [f"{base}/{rel}" for d, kept in live_sources for rel, _ in tree_listing(d)
+                          for base in (f"{TREE_STORE_REL}/live/designs/{d.name}", kept)]
             length, path = longest_import_path(source, data, folder, files + tree_files + live_files)
             if length > max_path:
                 raise LaunchError("IMPORT_PATH_TOO_LONG", f"the import would use the path {path} ({length} "
@@ -4255,7 +4562,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 merged_doc, change = merge_workspace_lists(
                     target_doc, incoming_doc, places["target_moves"], places["incoming_moves"],
                     older=lambda path: in_older_folder(path, places["older_roots"]),
-                    mark=lambda title: message("import.older_workspace_title", lang, title=title))
+                    mark=lambda title: message("import.older_workspace_title", lang, title=older_title_base(title)))
             except (OSError, ValueError) as exc:  # UnknownStorageFormat, a broken file: imported as a plain file
                 report["workspace_list"] = {"status": "unknown_format", "error": f"{type(exc).__name__}: {exc}"}
             else:
@@ -4330,6 +4637,24 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 or incoming_profile in source_shipped and file_sha256(incoming_file) == source_shipped[incoming_profile]
                 or target_file.is_file() and not is_link(target_file) and is_default(profile, target_file,
                                                                                      incoming_file))
+            target_there = target_file.exists() or is_link(target_file)
+            placed_whole = plain and (not target_there or not same_content(incoming_file, target_file) and not (
+                incoming_profile in source_shipped and file_sha256(incoming_file) == source_shipped[incoming_profile]))
+            if placed_whole and tools is not None:  # copied or replaced whole below: what an undo needs to know
+                try:
+                    whole = whole_layer_plan(tools, target_file.read_text(encoding="utf-8", errors="replace")
+                                             if target_there else None,
+                                             incoming_file.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ImportHelperError) as exc:
+                    report["providers"] = {"profile": profile, "status": "helper-failed", "error": str(exc)}
+                else:
+                    if whole is not None:
+                        layer = "replaced" if target_there else "copied"
+                        report["settings"] = {"profile": profile, "from": incoming_profile, "how": "file",
+                                              "layer": layer, "saved": None} | whole["settings"]
+                        report["providers"] = {"profile": profile, "status": "merged", "saved": None,
+                                               "layer": layer, "routes": whole["routes"]}
+                        report["default_model"] = whole["default_model"]
             if not plain:
                 skip = web_only_rows(bundle.root) if incoming_profile != profile else set()
                 incoming_text = incoming_file.read_text(encoding="utf-8", errors="replace")
@@ -4372,7 +4697,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                         dest.write_text(merged["conflict_text"], encoding="utf-8")
                     settings = merged["settings"]
                     report["settings"] = {"profile": profile, "from": incoming_profile, "how": how,
-                                          "saved": saved} | settings
+                                          "saved": saved} | settings | {"added_sha256": merged.get("added_sha256")
+                                                                        or {}}
                     report["desktop_profile"] = {"profile": profile, "added": settings["added"] + settings["merged"],
                                                  "identical": settings["identical"],
                                                  "conflicts": settings["conflicts"], "skipped": settings["skipped"]}
@@ -4494,10 +4820,24 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                         else:
                             report["tree_runtime_kept"].append(name)
                 report["copied"] += [f"{TREE_STORE_REL}/{rel}" for rel, _ in incoming_tree]
-        # the older workspace's Live history: its Live channel's designs, each one whole (lock files are runtime)
+        # the older workspace's Live history: each design of its channels whole (lock files are runtime), added to
+        # this workspace's channel beside its own designs; one of the same name with other runs stays as it is here
+        # and the older one is kept in c/ (live_sources). The records are copied as they are (they are evidence: the
+        # runs they name stay where they ran).
         live = {"this_folder": "kept" if report["tree_runtime_kept"] else
-                "aside" if report["tree_runtime_aside"] else None, "added": [], "identical": [], "conflicts": []}
-        for design in live_designs:
+                "aside" if report["tree_runtime_aside"] else None, "added": [], "identical": [], "conflicts": [],
+                "conflicts_kept": [], "duplicates": [], "channels": [], "not_carried": []}
+        placed_live: dict[str, str] = {}  # design name -> where the copy this import added came from
+        for channel in live_channels:
+            item = {"channel": channel["channel"], "folder": channel["folder"], "designs": channel["designs"]}
+            if channel["rel"] is not None:
+                live["channels"].append(item | {"workspace_folder": channel["rel"]})
+            elif channel["designs"]:  # another folder's history: it stays in the older folder, named here
+                live["not_carried"].append(item | {"reason": "other-folder" if channel["folder"] else
+                                                   "unknown-folder"})
+            if channel["streams"]:  # the per-Project streams of Kits before OS Optics 1.0: not a design case
+                live["not_carried"].append(item | {"designs": [], "reason": "earlier-layout"})
+        for design, kept_rel in newest_live_first(live_sources):
             rel = f"{TREE_STORE_REL}/live/designs/{design.name}"
             wanted = [(r, d) for r, d in tree_listing(design) if not r.endswith(".lock") and not d.startswith("link:")]
             if not wanted:
@@ -4506,11 +4846,17 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             if dest.exists() or is_link(dest):
                 here = [(r, d) for r, d in tree_listing(dest) if not r.endswith(".lock")] if dest.is_dir() else None
                 if here == wanted:
-                    live["identical"].append(design.name)
+                    if design.name not in placed_live:
+                        live["identical"].append(design.name)
+                    continue
+                for item, _ in wanted:
+                    copy_any(design / item, conflicts / kept_rel / item)
+                if design.name in placed_live:  # two folders of the older workspace used one name: not this one's
+                    live["duplicates"].append({"name": design.name, "kept": f"c/{kept_rel}",
+                                               "added_from": placed_live[design.name]})
                 else:
-                    for item, _ in wanted:
-                        copy_any(design / item, conflicts / rel / item)
                     live["conflicts"].append(design.name)
+                    live["conflicts_kept"].append(f"c/{kept_rel}")
                 continue
             staged = staging / rel
             for item, _ in wanted:
@@ -4530,6 +4876,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             for entry in design_entries:
                 placed(entry)
             live["added"].append(design.name)
+            placed_live[design.name] = kept_rel
             report["copied"] += [f"{rel}/{item}" for item, _ in wanted]
         report["live"] = live
         incoming_stores = read_json(source / TREE_STORES_RECORD)
@@ -4628,6 +4975,33 @@ def journal_changes(folder: Path) -> dict:
     return changes
 
 
+#: Where an import adds the designs of the older workspace's Live history (one folder per design).
+LIVE_DESIGNS_REL = f"{TREE_STORE_REL}/live/designs"
+
+
+def changed_live_designs(data: Path, files: list[dict]) -> list[str]:
+    """The Live designs an import added (``files`` under LIVE_DESIGNS_REL/<name>/) that were worked on since: a file
+    in one differs from what the import placed, or one was added (a new attempt). An undo keeps such a design whole
+    (the Kit lists a design by its case.json, so a design without the files the import brought would drop out of Live
+    with the user's later work in it); one only taken from is undone as usual. Lock files are the Kit's runtime."""
+    recorded: dict[str, dict[str, str | None]] = {}
+    for entry in files:
+        rel = entry.get("path")
+        if not isinstance(rel, str) or entry.get("aside") or not rel.startswith(f"{LIVE_DESIGNS_REL}/"):
+            continue
+        name, _, inside = rel[len(LIVE_DESIGNS_REL) + 1:].partition("/")
+        if inside:
+            recorded.setdefault(f"{LIVE_DESIGNS_REL}/{name}", {})[inside] = entry.get("sha256")
+    changed = []
+    for design, placed_files in recorded.items():
+        root = data / design
+        if is_link(root) or not root.is_dir():
+            continue
+        if any(not rel.endswith(".lock") and placed_files.get(rel, "") != digest for rel, digest in tree_listing(root)):
+            changed.append(design)
+    return changed
+
+
 def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = False) -> dict:
     """Undo what an import placed (its report's ``files``, ``created_dirs`` and ``tree_aside``), newest first: a file
     still as the import left it (same sha256) is removed and the copy it replaced (r/) put back; a file changed since is
@@ -4638,8 +5012,11 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
     change that never happened: a file that is not the imported one and has no copy in r/ is then this folder's own
     and is left alone. Returns {"removed", "restored", "kept_changed", "tree"}."""
     result: dict = {"removed": [], "restored": [], "kept_changed": [], "tree": None}
+    kept_designs = [] if journal else changed_live_designs(data, report.get("files") or [])
     for entry in reversed(report.get("files") or []):
         rel, aside = entry["path"], entry.get("aside")
+        if any(rel.startswith(f"{design}/") for design in kept_designs):
+            continue  # a Live design worked on since: it stays whole (below)
         target = data / rel
         there = target.exists() or is_link(target)
         current = file_sha256(target) if there and target.is_file() and not is_link(target) else None
@@ -4661,8 +5038,18 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
             result["restored"].append(rel)
         elif there:
             result["removed"].append(rel)
+    result["kept_changed"] += [{"path": design, "aside": None} for design in kept_designs]
     tree_aside = report.get("tree_aside")
     tree = data / TREE_STORE_REL
+
+    def remove_created_dirs() -> None:
+        for rel in reversed(report.get("created_dirs") or []):
+            with contextlib.suppress(OSError):
+                os.rmdir(data / rel)
+
+    # first the folders the import made inside this workspace's runtime folders (its Live designs, added to this
+    # workspace's own channel), which go back with this workspace's store below; then the rest
+    remove_created_dirs()
     if tree_aside and (folder / tree_aside["aside"]).is_dir():  # (a journal may name a move never made)
         set_aside = folder / tree_aside["aside"]
         for name in TREE_STORE_RUNTIME:  # this workspace's runtime folders go back with its own store
@@ -4674,9 +5061,7 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
                     os.rename(here, set_aside / name)
                 elif name == "run":  # a Viewer descriptor of the imported tree: runtime only
                     remove_any(here)
-    for rel in reversed(report.get("created_dirs") or []):
-        with contextlib.suppress(OSError):
-            os.rmdir(data / rel)
+    remove_created_dirs()
     if tree_aside:
         set_aside = folder / tree_aside["aside"]
         if (set_aside.exists() or is_link(set_aside)) and not (tree.exists() or is_link(tree)):
@@ -4685,6 +5070,168 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
         elif set_aside.exists() or is_link(set_aside):
             result["tree"] = "kept_aside"
     return result
+
+
+#: Where an undo keeps a settings layer as it was before undo_profile_settings edited it (oso/i/<n>/u/<path>).
+UNDO_SAVED = "u"
+#: What undo_profile_settings did, written before it replaces the layer, so a stopped undo's rerun can say so.
+UNDO_OUTCOME = f"{UNDO_SAVED}/settings-undo.json"
+UNDO_DEFAULT_MODEL_UNUSABLE = "IMPORT_UNDO_DEFAULT_MODEL_UNUSABLE"
+
+
+def undo_profile_settings(bundle: Bundle, folder: Path, report: dict, result: dict) -> dict | None:
+    """The settings part of an undo, when the settings layer the import merged into changed since (it is then in
+    ``result["kept_changed"]`` of undo_import_files and stays, with the user's changes): read and edited with the
+    runtime's YAML parser (the import helper), it loses what the import added and nobody changed since - the routes
+    (``providers.routes`` added, same value_digest) and the entries (``settings.added_sha256``). The default model for
+    new chats then is checked: when it names a route or a key the import brought (an added route, an API-key
+    reference or record in ``credentials.added_refs``/``added_records``) and cannot be used after the undo (its route
+    is gone, does not offer the model, or its key no longer resolves: route_key_status), it goes back to this
+    folder's own from before the import (``default_model.before``; none then: the entry is taken out, the app's own
+    default applies) when that one can be used, else it stays and the outcome says so (UNDO_DEFAULT_MODEL_UNUSABLE).
+    The layer as it was is kept in oso/i/<n>/u/ first. Resumable: a second run finds nothing left to do.
+
+    Returns None when the layer was not changed since the import (the file undo restored it whole), else {"profile",
+    "status" (edited; restored: edited back to exactly what it was before the import, then no longer kept_changed,
+    undo_import; unchanged, helper-missing, unreadable, failed), "routes_removed", "routes_kept" (added routes
+    changed since: kept), "entries_removed", "saved" (the copy in u/, None), "default_model": None or {"state"
+    (restored, cleared, unusable), "from", "to", "error"}}."""
+    settings, providers = report.get("settings") or {}, report.get("providers") or {}
+    profile = settings.get("profile") or providers.get("profile")
+    if not profile or not any(item.get("path") == profile for item in result.get("kept_changed") or []):
+        return None
+    out: dict = {"profile": profile, "status": "unchanged", "routes_removed": [], "routes_kept": [],
+                 "entries_removed": [], "saved": None, "default_model": None}
+    data = bundle.data
+    path = data / profile
+    tools = import_tools(bundle)
+    if tools is None:
+        out["status"] = "helper-missing"
+        return out
+    if not path.is_file() or is_link(path):
+        return out
+    try:
+        text = path.read_text(encoding="utf-8")
+        parsed = run_import_helper(tools, {"op": "parse-profiles", "texts": {"layer": text}}).get("layer")
+        if not (isinstance(parsed, dict) and parsed.get("ok") and isinstance(parsed.get("entries"), list)):
+            out["status"] = "unreadable"
+            return out
+        entries: dict[str, object] = {}
+        for entry in parsed["entries"]:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] not in entries:
+                entries[entry["id"]] = entry.get("value")
+        added_entries = settings.get("added_sha256") or {}
+        added_routes = {r["id"]: r.get("sha256") for r in providers.get("routes") or []
+                        if isinstance(r, dict) and r.get("result") == "added" and isinstance(r.get("id"), str)}
+        for entry_id, digest in added_entries.items():
+            if entry_id != DEFAULT_MODEL_ENTRY and entry_id in entries and digest == value_digest(entries[entry_id]):
+                out["entries_removed"].append(entry_id)
+        # an added Models entry nobody changed goes whole, with every route in it (the helper takes out the entry)
+        entry_gone = LLM_ENTRY in out["entries_removed"]
+        routes_now = entry_providers(entries.get(LLM_ENTRY))
+        for route, digest in added_routes.items():
+            if route in routes_now:
+                same = entry_gone or digest is not None and digest == value_digest(routes_now[route])
+                out["routes_removed" if same else "routes_kept"].append(route)
+        routes_after = {} if entry_gone else {k: v for k, v in routes_now.items() if k not in out["routes_removed"]}
+        secret = data / SECRET_FILES[0]
+        names = credential_names(secret.read_text(encoding="utf-8", errors="replace")
+                                 if secret.is_file() and not is_link(secret) else None) or {"refs": set(),
+                                                                                            "records": set()}
+        brought = report.get("credentials") or {}
+        keys_brought = set(brought.get("added_refs") or [])
+        records_brought = set(brought.get("added_records") or [])
+
+        def key_env(choice: dict) -> str | None:
+            env = routes_after.get(choice["provider"], {}).get("apiKeyEnv") \
+                if isinstance(routes_after.get(choice["provider"]), dict) else None
+            return env if isinstance(env, str) and env else None
+
+        def usable(choice: dict) -> bool:
+            if not route_offers(routes_after, choice):
+                return False
+            [found] = route_key_status([{"id": choice["provider"], "result": "", "api_key_env": key_env(choice)}],
+                                       names, [data / "dsh" / ".env", data / "workspace" / ".env"], dict(os.environ))
+            return found["resolves"] is not False
+
+        current = model_choice(entries.get(DEFAULT_MODEL_ENTRY))
+        old_env = entry_providers(entries.get(LLM_ENTRY)).get(current["provider"]) if current else None
+        old_env = old_env.get("apiKeyEnv") if isinstance(old_env, dict) else None
+        implicated = current is not None and (current["provider"] in added_routes or old_env in keys_brought
+                                              or ROUTE_RECORD.format(route=current["provider"]) in records_brought)
+        edit: dict = {}
+        if implicated and not usable(current):
+            model = report.get("default_model") or {}
+            if "before" in model:
+                before = model["before"]
+            else:  # a report of an earlier version: kept is this folder's own unless the import added the entry
+                before = None if DEFAULT_MODEL_ENTRY in (settings.get("added") or []) else model.get("kept")
+            if before is None:
+                edit["default_model"] = None
+                out["default_model"] = {"state": "cleared", "from": current, "to": None, "error": None}
+            elif usable(before):
+                edit["default_model"] = before
+                out["default_model"] = {"state": "restored", "from": current, "to": before, "error": None}
+            else:
+                out["default_model"] = {"state": "unusable", "from": current, "to": None, "error": {
+                    "code": UNDO_DEFAULT_MODEL_UNUSABLE, "params": {"route": current["provider"],
+                                                                    "model": current["model"]}}}
+        if not (out["entries_removed"] or out["routes_removed"] or edit):
+            done = read_json(folder / UNDO_OUTCOME)  # an earlier run of this undo edited the layer and was stopped
+            return done if done.get("status") == "edited" and done.get("profile") == profile else out
+        answer = run_import_helper(tools, {"op": "edit-profile", "target": text,
+                                           "remove_entries": out["entries_removed"],
+                                           "remove_routes": [] if entry_gone else out["routes_removed"],
+                                           "route_entry": LLM_ENTRY,
+                                           "default_entry": DEFAULT_MODEL_ENTRY} | edit)
+        new_text = answer.get("text")
+        if not isinstance(new_text, str):
+            raise ImportHelperError("the import helper returned no settings layer")
+        saved = move_aside_copy(path, folder / UNDO_SAVED / profile)
+        out["saved"] = saved.relative_to(folder).as_posix()
+        write_private(folder / UNDO_OUTCOME, out | {"status": "edited"})  # what a resumed undo then reports
+        tmp = path.with_name(f".{path.name}.oso-undo")
+        tmp.write_bytes(new_text.encode("utf-8"))
+        with contextlib.suppress(OSError):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+        out["status"] = "edited"
+    except (OSError, ValueError, ImportHelperError) as exc:  # the layer stays as the user left it
+        out.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+    return out
+
+
+def move_aside_copy(path: Path, dest: Path) -> Path:
+    """A copy of the file ``path`` at ``dest`` (or ``dest.2``... when taken, aside_place); returns where."""
+    place = aside_place(dest)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, place)
+    return place
+
+
+def undo_outcome(result: dict) -> dict:
+    """The fields of a rollback's status.json (C3) beside its counts: ``settings_undo`` (undo_profile_settings),
+    ``default_model_restored`` ({"from", "to"}: the default model for new chats went back to this folder's own from
+    before the import, ``to`` None: it had none, the app's own default applies) and ``default_model_error`` ({"code":
+    UNDO_DEFAULT_MODEL_UNUSABLE, "params": {"route", "model"}}: it names what the undo took out and stays)."""
+    settings = result.get("settings")
+    model = (settings or {}).get("default_model") or {}
+    restored = {"from": model["from"], "to": model["to"]} if model.get("state") in ("restored", "cleared") else None
+    return {"settings_undo": settings, "default_model_restored": restored, "default_model_error": model.get("error")}
+
+
+def tell_undo(result: dict, file=None) -> None:
+    """The settings part of an undo for people (undo_profile_settings), one line each."""
+    settings = result.get("settings") or {}
+    if settings.get("routes_removed"):
+        say("import.rollback_routes", file=file, ids=", ".join(settings["routes_removed"]))
+    model = settings.get("default_model") or {}
+    if model.get("state") == "restored":
+        say("import.rollback_default_model", file=file, older=_choice(model["from"]), kept=_choice(model["to"]))
+    elif model.get("state") == "cleared":
+        say("import.rollback_default_model_cleared", file=file, older=_choice(model["from"]))
+    elif model.get("state") == "unusable":
+        say("import.rollback_default_model_unusable", file=file, older=_choice(model["from"]))
 
 
 def latest_import(data: Path) -> Path | None:
@@ -4717,10 +5264,30 @@ def rollback_check(bundle: Bundle, import_id: str) -> tuple[Path, Path, dict]:
     return folder, report_file, report
 
 
-def rollback_import(bundle: Bundle, import_id: str) -> dict:
-    """Undo the import ``import_id`` (rollback_check) with undo_import_files; its report is marked rolled back."""
-    folder, report_file, report = rollback_check(bundle, import_id)
+def undo_import(bundle: Bundle, folder: Path, report: dict) -> dict:
+    """undo_import_files, then the settings that changed since the import (undo_profile_settings, ``settings``)."""
     result = undo_import_files(bundle.data, folder, report)
+    try:
+        result["settings"] = undo_profile_settings(bundle, folder, report, result)
+    except Exception as exc:  # noqa: BLE001 - the files are undone; the settings layer stays as the user left it
+        result["settings"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}", "default_model": None}
+    settings = result["settings"] or {}
+    for item in list(result["kept_changed"]):  # a layer the settings undo brought back to what it was: restored
+        before = folder / item["aside"] if item.get("aside") else None
+        # (also when an earlier run of this undo made the edit and was stopped before it could say so: the rerun
+        # finds nothing left to do, settings status "unchanged")
+        if item["path"] == settings.get("profile") and settings.get("status") in ("edited", "unchanged") \
+                and before is not None and before.is_file() and same_content(before, bundle.data / item["path"]):
+            result["kept_changed"].remove(item)
+            result["restored"].append(item["path"])
+            settings["status"] = "restored"
+    return result
+
+
+def rollback_import(bundle: Bundle, import_id: str) -> dict:
+    """Undo the import ``import_id`` (rollback_check) with undo_import; its report is marked rolled back."""
+    folder, report_file, report = rollback_check(bundle, import_id)
+    result = undo_import(bundle, folder, report)
     report.update(status="rolled-back", rolled_back_at=time_stamp(), rollback=result)
     write_private(report_file, report)
     return result | {"report": str(report_file)}
@@ -4758,8 +5325,23 @@ def import_summary(bundle: Bundle, report: dict, source_data: Path, file=None) -
     if live.get("added"):
         tell("import.live", count=len(live["added"]), names=_listed(live["added"]))
     if live.get("conflicts"):
+        kept = live.get("conflicts_kept") or []
         tell("import.live_conflicts", names=_listed(live["conflicts"]),
-             folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL) / "live" / "designs")
+             folder=Path(report["conflicts_folder"]).parent / kept[0] if len(kept) == 1 else
+             Path(report["conflicts_folder"]))
+    others = [item for item in live.get("not_carried") or [] if item.get("designs")]
+    if others:
+        names = [name for item in others for name in item["designs"]]
+        tell("import.live_not_carried", count=len(names), names=_listed(names),
+             folder=source_data / Path(others[0]["channel"]).parent)
+    if live.get("duplicates"):
+        kept = [item["kept"] for item in live["duplicates"]]
+        tell("import.live_duplicates", names=_listed(sorted({item["name"] for item in live["duplicates"]})),
+             folder=Path(report["conflicts_folder"]).parent / kept[0] if len(kept) == 1 else
+             Path(report["conflicts_folder"]))
+    earlier = [item for item in live.get("not_carried") or [] if item.get("reason") == "earlier-layout"]
+    if earlier:
+        tell("import.live_earlier_layout", count=len(earlier), folder=source_data / Path(earlier[0]["channel"]).parent)
     if report["unclean_databases"]:
         tell("import.unclean", count=len(report["unclean_databases"]), paths=_listed(report["unclean_databases"]))
     if report["not_moved"]:
@@ -5002,14 +5584,15 @@ def recover_interrupted_imports(bundle: Bundle, file=None) -> dict | None:
         report_file = folder / "report.json"
         report = read_json(report_file)
         if status.get("action") == "rollback":
-            result = undo_import_files(data, folder, report)
+            result = undo_import(bundle, folder, report)
             if report.get("status") != "rolled-back":
                 report.update(status="rolled-back", rolled_back_at=time_stamp(), rollback=result)
                 write_private(report_file, report)
             path = write_import_status(folder, "rollback", "rolled-back", kept_changed=result["kept_changed"],
                                        restored=len(result["restored"]), removed=len(result["removed"]),
-                                       tree=result["tree"], recovered=True)
+                                       tree=result["tree"], recovered=True, **undo_outcome(result))
             say("import.rollback_resumed", file=file, import_id=folder.name)
+            tell_undo(result, file=file)
             last = {"action": "rollback", "import_id": folder.name, "state": "rolled-back",
                     "report": str(report_file), "status": str(path), "error": None}
         elif report.get("status") == "complete":
@@ -5125,11 +5708,12 @@ def _process_import_request(bundle: Bundle, desktop: bool, file=None) -> dict | 
                     "status": str(status) if status else None, "error": error}
         status = _status_or_none(folder, "rollback", "rolled-back", kept_changed=result["kept_changed"],
                                  restored=len(result["restored"]), removed=len(result["removed"]),
-                                 tree=result["tree"])
+                                 tree=result["tree"], **undo_outcome(result))
         say("import.rolled_back", file=file, import_id=folder.name, removed=len(result["removed"]),
             restored=len(result["restored"]))
         if result["kept_changed"]:
             say("import.rollback_kept", file=file, paths=_listed([item["path"] for item in result["kept_changed"]]))
+        tell_undo(result, file=file)
         return {"action": "rollback", "import_id": folder.name, "state": "rolled-back", "report": result["report"],
                 "status": str(status) if status else None, "error": None}
     folder = new_numbered_folder(data / IMPORTS_DIR)

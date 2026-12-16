@@ -167,7 +167,9 @@ launch.sh --import-data OLD_FOLDER
 `--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
 两者后退出；发布用的冒烟测试会使用它。
 
-启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定。机器可读的输出（`--check`、
+启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定（便携包）。在桌面应用中，提示信息
+改为跟随应用的语言：应用启动启动器时不继承任何 `OSO_*` 变量，并把在其“设置”中选择的语言作为 `OSO_LANG` 传给启动器，因此启动
+错误以及导入和撤销导入的结果从更改后的下一次启动起使用该语言；在登录环境中设置的 `OSO_LANG` 不会改变它们。机器可读的输出（`--check`、
 `--print-env`、`OSO_READY`、`data/oso/run/launcher.json`）和退出码在两种语言下相同。出错后，普通双击启动的 `launch.cmd`
 （不带参数）会等待按键，让窗口保持可读；带任何参数的启动（`--headless`、`--check`、`--exit-after-ready`……）从不等待，
 以免阻塞脚本，设置 `OSO_NO_PAUSE=1` 也会关闭等待。各错误代码的含义见：[故障排除](troubleshooting.md)。

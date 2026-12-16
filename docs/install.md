@@ -178,7 +178,10 @@ launch.sh --import-data OLD_FOLDER
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
 The launcher's messages follow the system language, English or Simplified Chinese; `OSO_LANG=en` or `OSO_LANG=zh-CN`
-chooses. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
+chooses (portable bundle). In the desktop app they follow the app's language instead: the app starts the launcher
+without any inherited `OSO_*` variable and passes the language chosen in its Settings as `OSO_LANG`, so the start-up
+errors and the results of an import and its undo are in that language from the next start after a change, and an
+`OSO_LANG` set in the login environment does not change them. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
 codes are the same in both. After an error, a plain double-click start of `launch.cmd` (no arguments) waits for a key so
 the window stays readable; a start with any argument (`--headless`, `--check`, `--exit-after-ready`, ...) never waits,
 so scripts are not blocked, and `OSO_NO_PAUSE=1` turns the wait off as well. What each error code means: [Troubleshooting](en/troubleshooting.md).

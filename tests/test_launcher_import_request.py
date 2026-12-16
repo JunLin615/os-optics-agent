@@ -352,7 +352,11 @@ def test_the_profile_merge_plan_keeps_this_folders_settings_and_adds_the_older_r
     assert {r["id"]: r["api_key_env"] for r in plan["routes"]}["lab-gateway"] == "LAB_GATEWAY_API_KEY"
     assert plan["default_model"] == {"kept": {"provider": "desk-gateway", "model": "desk-model"},
                                      "older": {"provider": "lab-gateway", "model": "lab-model"},
-                                     "older_usable": True}
+                                     "older_usable": True, "before": {"provider": "desk-gateway",
+                                                                      "model": "desk-model"}}
+    added = {r["id"]: r.get("sha256") for r in plan["routes"] if r["result"] == "added"}
+    assert added["lab-gateway"] == oso_launcher.value_digest(OLDER_ENTRIES[1]["config"]["providers"]["lab-gateway"])
+    assert all(len(digest) == 64 for digest in added.values())  # what an undo compares, never the value itself
     settings = plan["settings"]
     assert "os-optics-workbench" in settings["conflicts"] and "webserver" in settings["skipped"]
     assert "llm-pi-ai" in settings["merged"]
@@ -488,7 +492,8 @@ def test_an_in_app_import_runs_at_the_next_start_and_its_undo_restores_this_fold
         assert "lab-gateway" in profile and "gpt-fixture" in profile and profile.startswith(HEAD)
         assert report["default_model"] == {"kept": {"provider": "desk-gateway", "model": "desk-model"},
                                            "older": {"provider": "lab-gateway", "model": "lab-model"},
-                                           "older_usable": True}
+                                           "older_usable": True, "before": {"provider": "desk-gateway",
+                                                                            "model": "desk-model"}}
         keys = {r["route"]: (r["resolves"], r["via"]) for r in credentials["routes"]}
         assert keys == {"lab-gateway": (True, "refs"), "shared": (True, "refs"), "local": (None, None),
                         "openai": (True, "record")}
@@ -1141,3 +1146,483 @@ def test_the_import_helper_reads_and_copies_entries_that_use_anchors_and_aliases
     assert merged["mine2"]["config"] == {"source": "mine"}  # this folder's own alias still names its own anchor
     assert merged["other"]["config"] == {"source": "older", "n": 1}
     assert [e["value"]["config"] for e in check["c"]["entries"]] == [{"source": "older", "n": 1}] * 2
+
+
+# ------------------------------------------------------------------------------------------------- Live history of 1.0
+
+#: The Live records of the Kit of OS Optics 1.0 (os-optics-kit 0.8.0), in the shapes it writes (fields as found in a
+#: v1.0.0 folder's channel after `live run`): one design case with one version and one finished attempt.
+def v1_design(project: str, case: str, run_dir: str) -> dict[str, str]:
+    created = {"created_at": "2026-12-16T05:43:49.892Z", "created_t": 1797399829.8928053}
+    project_copy = json.dumps({"schema": "os-optics.project", "surfaces": [case]}, indent=1) + "\n"
+    digest = hashlib.sha256(project_copy.encode()).hexdigest()
+    version = {"schema": "os-optics-kit.live.version", "schema_version": 1, "case_id": case, "version_id": "v1",
+               "number": 1, "parent": None, "parent_basis": "root", "document_sha256": "1" * 64,
+               "project": project, "label": None, "agent": "fixture", "changes": None, "project_sha256": digest,
+               "project_copy": "versions/v1.project.json", **created}
+    attempt = {"schema": "os-optics-kit.live.attempt", "schema_version": 1, "case_id": case, "attempt": 1,
+               "version_id": "v1", "label": None, "agent": "fixture", "project": project, "project_sha256": digest,
+               "document_sha256": "1" * 64, "run_dir": run_dir, "started_at": created["created_at"], "pid": 620,
+               "wavelengths_nm": [532.0], "changes": None, "engine_args": []}
+    end = {"schema": "os-optics-kit.live.end", "schema_version": 1, "case_id": case, "version_id": "v1",
+           "attempt": 1, "exit_code": 0, "finished_at": "2026-12-16T05:43:52.145Z", "run_dir": run_dir,
+           "execution_outcome": "COMPLETED", "run_manifest": {"sha256": "2" * 64, "size": 4484, "mtime_ns": 1},
+           "run_project_sha256": digest, "input_binding": "exact", "events": 2}
+    return {"case.json": json.dumps({"schema": "os-optics-kit.live.case", "schema_version": 1, "case_id": case,
+                                     "title": f"{case} (v1)", "created_by": "fixture", **created}, indent=1),
+            "current.json": json.dumps({"schema": "os-optics-kit.live.current", "schema_version": 1, "case_id": case,
+                                        "version_id": "v1", "by": "fixture", "reason": "run"}, indent=1),
+            "versions/v1.json": json.dumps(version, indent=1), "versions/v1.project.json": project_copy,
+            "attempts/1.json": json.dumps(attempt, indent=1), "attempts/beat-1.json": "{\"t\": 1}\n",
+            "attempts/events-1.jsonl": "{\"seq\": 1}\n{\"seq\": 2}\n", "attempts/end-1.json": json.dumps(end, indent=1),
+            "registry.lock": ""}
+
+
+def v1_channel(data: Path, project: str, windows: bool = False) -> str:
+    """The folder of the Live channel the Kit of OS Optics 1.0 used for ``project``, relative to the data folder: in
+    its user cache (XDG_CACHE_HOME=<data>/xdg/cache; Windows: LOCALAPPDATA=<data>/localappdata), named
+    sha256(the Project's folder, resolved; lowercased on Windows)[:16] (live/channel.py folder_channel)."""
+    folder = str(Path(project).parent)
+    key = hashlib.sha256((folder.lower() if windows else folder).encode("utf-8")).hexdigest()[:16]
+    return f"{'localappdata' if windows else 'xdg/cache'}/os-optics-kit/live/{key}"
+
+
+def put_v1_design(data: Path, project: str, case: str, windows: bool = False, records: bool = True) -> str:
+    channel = v1_channel(data, project, windows)
+    files = v1_design(project, case, str(Path(project).parent / "results" / case))
+    if not records:  # a case registered but never run, whose records name no Project
+        files = {"case.json": files["case.json"]}
+    write_tree(data, {f"{channel}/designs/{case}/{rel}": text for rel, text in files.items()})
+    return f"{channel}/designs/{case}"
+
+
+def live_files(data: Path, design_rel: str) -> dict[str, str]:
+    return {rel: digest for rel, digest in oso_launcher.tree_listing(data / design_rel) if not rel.endswith(".lock")}
+
+
+def test_the_v1_live_history_of_the_older_workspace_is_added_here_and_undone(older, tmp_path, no_viewer):
+    ws = os.path.realpath(older.data / "workspace")
+    (older.data / "workspace" / "notes").mkdir(exist_ok=True)
+    # where the older folder was before it was moved: its workspace by its last two names (data/workspace)
+    earlier = str(Path("/媒体/旧 位置/OS Optics 1.0") / older.data.name / "workspace")
+    ours = {"older-live": put_v1_design(older.data, f"{ws}/deliverable/older-live.json", "older-live"),
+            "beam-expander": put_v1_design(older.data, f"{earlier}/deliverable/project.json", "beam-expander"),
+            "Windows case": put_v1_design(older.data, f"{ws}/lens.json", "Windows case", windows=True),
+            "notes-case": put_v1_design(older.data, f"{ws}/notes/p.json", "notes-case", records=False)}
+    elsewhere = put_v1_design(older.data, f"{ELSEWHERE}/telescope.json", "telescope")
+    clash = put_v1_design(older.data, f"{ws}/deliverable/desk-live.json", "desk-live")
+    write_tree(older.data, {"xdg/cache/os-optics-kit/run-dirs/a1cf87625bb79e2a968969890abf2680.lock": ""})
+    new = desktop_bundle(tmp_path, helper=False)
+    own = {"workspace/.os-optics/VERSION": "1\n",
+           "workspace/.os-optics/live/designs/desk-live/case.json": "{\"case_id\": \"desk-live\"}\n",
+           "workspace/.os-optics/live/designs/desk-live/attempts/1.json": "{\"attempt\": 1}\n"}
+    write_tree(new.data, own)
+    new_before = snapshot(new.data, RUNTIME)
+    older_before = full_snapshot(older.root)
+
+    request(new.data, action="import", source=str(older.root))
+    imported = desktop_start(new)["import"]
+    assert imported["state"] == "done", imported
+    folder = new.data / "oso" / "i" / imported["import_id"]
+    report = json.loads(Path(imported["report"]).read_text(encoding="utf-8"))
+    live = report["live"]
+    channel = "workspace/.os-optics/live/designs"
+    for name, source_rel in ours.items():  # each design whole, beside this workspace's own, records as they were
+        assert name in live["added"]
+        assert live_files(new.data, f"{channel}/{name}") == live_files(older.data, source_rel), name
+        assert not (new.data / channel / name / "registry.lock").exists()
+    assert "设计 A" in live["added"]  # the older workspace's own channel (a later Kit's) as before
+    placed = {f["path"] for f in report["files"]}
+    assert {f"{channel}/older-live/{rel}" for rel in live_files(older.data, ours["older-live"])} <= placed
+    # this workspace's own design of the same name stays; the older one is kept in c/, named
+    assert all((new.data / rel).read_text(encoding="utf-8") == text for rel, text in own.items())
+    assert "desk-live" in live["conflicts"]
+    [kept] = [k for k in live["conflicts_kept"] if k.endswith("/desk-live")]
+    assert live_files(folder, kept) == live_files(older.data, clash)
+    # another folder's history is not this workspace's: it is named, never silently left out
+    [other] = [item for item in live["not_carried"] if "telescope" in item["designs"]]
+    assert other["reason"] == "other-folder" and other["folder"] == ELSEWHERE
+    assert other["channel"] == str(Path(elsewhere).parent.parent.as_posix())
+    assert "telescope" not in live["added"] and not (new.data / channel / "telescope").exists()
+    assert not (new.data / "xdg" / "cache" / "os-optics-kit").exists()  # the cache itself is never copied
+    summary = summary_lines(report | {"report": imported["report"]}, new, older.data)
+    assert "telescope" in summary and "older-live" in summary
+    assert full_snapshot(older.root) == older_before
+
+    request(new.data, action="rollback", import_id=imported["import_id"])
+    assert desktop_start(new)["import"]["state"] == "rolled-back"
+    for name in ours:
+        assert not (new.data / channel / name).exists()
+    assert snapshot(new.data, RUNTIME) == new_before
+    assert full_snapshot(older.root) == older_before
+
+
+def test_a_v1_live_channel_too_deep_for_windows_paths_stops_the_import_before_anything_is_copied(older, tmp_path):
+    ws = os.path.realpath(older.data / "workspace")
+    name = "a-long-case-name-" + "x" * 200  # longer than any other path of the import
+    put_v1_design(older.data, f"{ws}/deliverable/p.json", name)
+    new = desktop_bundle(tmp_path, helper=False)
+    before = snapshot(new.data, RUNTIME)
+    with pytest.raises(oso_launcher.LaunchError) as stopped:
+        oso_launcher.import_user_data(new, older.data, desktop=True, max_path=len(str(new.data)) + 100)
+    assert stopped.value.code == "IMPORT_PATH_TOO_LONG" and name in stopped.value.values["path"]
+    assert snapshot(new.data, RUNTIME) == before
+
+
+# ------------------------------------------------------------------------------------------------- undo and settings
+
+def parsed_layer(tools, text: str) -> dict:
+    answer = oso_launcher.run_import_helper(tools, {"op": "parse-profiles", "texts": {"x": text}})["x"]
+    assert answer["ok"], answer
+    return {e["id"]: e["value"] for e in answer["entries"]}
+
+
+def use_older_model(new: oso_launcher.Bundle) -> None:
+    """What "Use the older folder's model" does: the runtime's settings update of the default model, in place."""
+    profile = new.data / oso_launcher.DESKTOP_PROFILE_PATCH
+    text = profile.read_text(encoding="utf-8")
+    mine = "    provider: desk-gateway\n    model: desk-model\n"
+    assert text.count(mine) == 1
+    profile.write_text(text.replace(mine, "    provider: lab-gateway\n    model: lab-model\n"), encoding="utf-8")
+
+
+def default_of(tools, new: oso_launcher.Bundle) -> dict | None:
+    entries = parsed_layer(tools, (new.data / oso_launcher.DESKTOP_PROFILE_PATCH).read_text(encoding="utf-8"))
+    return (entries.get("agent-default-model") or {}).get("config")
+
+
+def test_undo_after_use_older_model_puts_back_this_folders_default_and_takes_out_the_routes(older, tmp_path,
+                                                                                           no_viewer):
+    new = desktop_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    report = json.loads((new.data / "oso" / "i" / import_id / "report.json").read_text(encoding="utf-8"))
+    added = sorted(r["id"] for r in report["providers"]["routes"] if r["result"] == "added")
+    assert "lab-gateway" in added
+    use_older_model(new)
+    assert default_of(tools, new) == {"provider": "lab-gateway", "model": "lab-model"}
+    used = (new.data / oso_launcher.DESKTOP_PROFILE_PATCH).read_bytes()
+
+    request(new.data, action="rollback", import_id=import_id)
+    undone = desktop_start(new)["import"]
+    assert undone["state"] == "rolled-back"
+    status = status_of(new.data, import_id)
+    # the user's change made the layer one the file undo leaves; it counts as restored once the settings undo has
+    # brought it back to exactly what it was before the import
+    kept = oso_launcher.DESKTOP_PROFILE_PATCH in [k["path"] for k in status["kept_changed"]]
+    profile = new.data / oso_launcher.DESKTOP_PROFILE_PATCH
+    assert kept != (profile.read_bytes() == OWN_PROFILE.encode("utf-8"))
+    # the key the import brought is gone, so the default goes back to this folder's own, which still works
+    assert "LAB_GATEWAY_API_KEY" not in (new.data / "dsh" / ".credentials.yaml").read_text(encoding="utf-8")
+    assert default_of(tools, new) == {"provider": "desk-gateway", "model": "desk-model"}
+    assert status["default_model_restored"] == {"from": {"provider": "lab-gateway", "model": "lab-model"},
+                                                "to": {"provider": "desk-gateway", "model": "desk-model"}}
+    assert status["default_model_error"] is None
+    # the routes it added and nobody changed are taken out of the layer; this folder's own stay as they were
+    routes = parsed_layer(tools, (new.data / oso_launcher.DESKTOP_PROFILE_PATCH).read_text(encoding="utf-8"))[
+        "llm-pi-ai"]["config"]["providers"]
+    assert not set(added) & set(routes)
+    own = parsed(OWN_ENTRIES)[1][1]["config"]["providers"]
+    assert routes == own
+    assert sorted(status["settings_undo"]["routes_removed"]) == added
+    saved = new.data / "oso" / "i" / import_id / status["settings_undo"]["saved"]
+    assert saved.read_bytes() == used  # the layer as the user left it is kept
+    # a new import finds the older routes missing again (not "already here")
+    request(new.data, action="import", source=str(older.root))
+    again = json.loads(Path(desktop_start(new)["import"]["report"]).read_text(encoding="utf-8"))
+    assert {r["id"]: r["result"] for r in again["providers"]["routes"]}["lab-gateway"] == "added"
+
+
+def test_undo_keeps_an_imported_route_the_user_changed_and_still_restores_an_unusable_default(older, tmp_path,
+                                                                                              no_viewer):
+    new = desktop_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    use_older_model(new)
+    profile = new.data / oso_launcher.DESKTOP_PROFILE_PATCH
+    text = profile.read_text(encoding="utf-8")
+    assert text.count("127.0.0.1:9/lab") == 1
+    profile.write_text(text.replace("127.0.0.1:9/lab", "127.0.0.1:9/lab-edited"), encoding="utf-8")
+    request(new.data, action="rollback", import_id=import_id)
+    desktop_start(new)
+    status = status_of(new.data, import_id)
+    routes = parsed_layer(tools, profile.read_text(encoding="utf-8"))["llm-pi-ai"]["config"]["providers"]
+    assert routes["lab-gateway"]["baseURL"].endswith("/lab-edited")  # the user's own edit stays
+    assert "lab-gateway" in status["settings_undo"]["routes_kept"]
+    assert default_of(tools, new) == {"provider": "desk-gateway", "model": "desk-model"}  # its key went away
+
+
+def test_undo_says_when_neither_the_default_nor_the_one_before_can_be_used(older, tmp_path, no_viewer):
+    new = desktop_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    secrets = new.data / "dsh" / ".credentials.yaml"
+    secrets.write_text(OWN_CREDENTIALS.replace("  DESK_GATEWAY_API_KEY: fixture-new-desk-key\n", ""),
+                       encoding="utf-8")  # this folder's own default had no key before the import either
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    use_older_model(new)
+    request(new.data, action="rollback", import_id=import_id)
+    desktop_start(new)
+    status = status_of(new.data, import_id)
+    assert status["default_model_restored"] is None
+    assert status["default_model_error"] == {"code": "IMPORT_UNDO_DEFAULT_MODEL_UNUSABLE",
+                                             "params": {"route": "lab-gateway", "model": "lab-model"}}
+    assert default_of(tools, new) == {"provider": "lab-gateway", "model": "lab-model"}  # left; the app asks
+
+
+def test_undo_takes_out_the_default_the_import_added_when_this_folder_had_none(older, tmp_path, no_viewer):
+    new = desktop_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    profile = new.data / oso_launcher.DESKTOP_PROFILE_PATCH
+    profile.write_text(layer(OWN_ENTRIES[:2]), encoding="utf-8")  # no default model of its own
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    assert default_of(tools, new) == {"provider": "lab-gateway", "model": "lab-model"}  # the older one, usable
+    text = profile.read_text(encoding="utf-8")
+    profile.write_text(text.replace("designMode: user-directed", "designMode: autonomous"), encoding="utf-8")
+    request(new.data, action="rollback", import_id=import_id)
+    desktop_start(new)
+    status = status_of(new.data, import_id)
+    assert default_of(tools, new) is None  # as before the import: the app's own default
+    assert status["default_model_restored"] == {"from": {"provider": "lab-gateway", "model": "lab-model"},
+                                                "to": None}
+    assert "designMode: autonomous" in profile.read_text(encoding="utf-8")  # the user's change stays
+
+
+def test_the_helper_edits_a_layer_keeping_what_it_does_not_touch(tmp_path):
+    root = make_bundle(tmp_path / "OS Optics", "1.1.0", helper=True)
+    tools = oso_launcher.import_tools(oso_launcher.Bundle(root))
+    text = layer(OLDER_ENTRIES).replace("    designMode: autonomous\n", "    designMode: autonomous  # mine\n")
+    edited = oso_launcher.run_import_helper(tools, {
+        "op": "edit-profile", "target": text, "remove_entries": ["webserver"], "remove_routes": ["openai"],
+        "route_entry": "llm-pi-ai", "default_entry": "agent-default-model",
+        "default_model": {"provider": "local", "model": "local-model"}})["text"]
+    assert edited.startswith(HEAD) and "# mine" in edited
+    entries = parsed_layer(tools, edited)
+    assert "webserver" not in entries and "openai" not in entries["llm-pi-ai"]["config"]["providers"]
+    assert set(entries["llm-pi-ai"]["config"]["providers"]) == set(OLDER_ENTRIES[1]["config"]["providers"]) - {"openai"}
+    assert entries["agent-default-model"]["config"] == {"provider": "local", "model": "local-model"}
+    cleared = oso_launcher.run_import_helper(tools, {"op": "edit-profile", "target": edited,
+                                                     "default_entry": "agent-default-model", "default_model": None})
+    assert "agent-default-model" not in parsed_layer(tools, cleared["text"])
+
+
+# ------------------------------------------------------------------------------------------------- older titles
+
+def test_the_older_workspace_title_follows_the_requests_language_without_doubling(older, tmp_path, no_viewer):
+    new = desktop_bundle(tmp_path, helper=False)
+    request(new.data, action="import", source=str(older.root), lang="en")
+    first = desktop_start(new)["import"]["import_id"]
+    records = json.loads((new.data / oso_launcher.WORKSPACE_STORAGE).read_text(encoding="utf-8"))["tables"][
+        "workspaces"]
+    english = oso_launcher.message("import.older_workspace_title", "en", title="我的 光学 项目")
+    assert records["w-old"]["title"] == english
+    # the user renames something in the list; the undo keeps it (changed since), with the English title
+    storage = new.data / oso_launcher.WORKSPACE_STORAGE
+    storage.write_text(storage.read_text(encoding="utf-8").replace('"initialized": true', '"initialized": true '),
+                       encoding="utf-8")
+    request(new.data, action="rollback", import_id=first)
+    desktop_start(new)
+    request(new.data, action="import", source=str(older.root), lang="zh-CN")
+    desktop_start(new)
+    records = json.loads(storage.read_text(encoding="utf-8"))["tables"]["workspaces"]
+    chinese = oso_launcher.message("import.older_workspace_title", "zh-CN", title="我的 光学 项目")
+    assert records["w-old"]["title"] == chinese  # one mark, in the language of this request
+
+
+def test_a_record_an_earlier_import_marked_is_not_marked_twice(tmp_path):
+    marked = oso_launcher.message("import.older_workspace_title", "zh-CN",
+                                  title=oso_launcher.message("import.older_workspace_title", "en", title="镜头"))
+    incoming = json.loads(workspace_list({"w1": workspace_record("/older/data/workspace", ["s1"], marked)}, "w1"))
+    merged, info = oso_launcher.merge_workspace_lists(
+        None, incoming, [], older=lambda path: True,
+        mark=lambda title: oso_launcher.message("import.older_workspace_title", "en",
+                                                title=oso_launcher.older_title_base(title)))
+    assert merged["tables"]["workspaces"]["w1"]["title"] == \
+        oso_launcher.message("import.older_workspace_title", "en", title="镜头")
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_a_command_line_import_marks_the_older_workspace_in_the_launchers_language(older, tmp_path, monkeypatch,
+                                                                                    lang):
+    new = desktop_bundle(tmp_path, helper=False)
+    monkeypatch.setenv("OSO_LANG", lang)
+    monkeypatch.setattr(oso_launcher, "_LANGUAGE", None)
+    assert oso_launcher.import_data(new, older.root, desktop=True) == 0
+    records = json.loads((new.data / oso_launcher.WORKSPACE_STORAGE).read_text(encoding="utf-8"))["tables"][
+        "workspaces"]
+    assert records["w-old"]["title"] == oso_launcher.message("import.older_workspace_title", lang,
+                                                             title="我的 光学 项目")
+
+
+# ------------------------------------------------------------------------------------------------- review round 2
+
+def portable_bundle(tmp_path: Path, helper: bool) -> oso_launcher.Bundle:
+    """A portable OS Optics 1.1 after its first start: its web settings layer still the shipped default."""
+    new = oso_launcher.Bundle(make_bundle(tmp_path / "新版 OS Optics (1.1.0)", "1.1.0", helper=helper))
+    new.prepare_data()
+    new.default_workspace()
+    return new
+
+
+def portable_start(new: oso_launcher.Bundle) -> dict:
+    """What a portable start does with a pending in-app request before the workbench runs."""
+    return oso_launcher.process_import_request(new, desktop=False, file=io.StringIO())
+
+
+def test_undo_of_a_portable_import_that_replaced_the_default_layer_takes_out_its_routes_and_default(older, tmp_path):
+    new = portable_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    web = new.data / oso_launcher.WEB_PROFILE_PATCH
+    before = parsed_layer(tools, web.read_text(encoding="utf-8"))
+    request(new.data, action="import", source=str(older.root))
+    done = portable_start(new)
+    assert done["state"] == "done", done
+    report = json.loads(Path(done["report"]).read_text(encoding="utf-8"))
+    assert oso_launcher.WEB_PROFILE_PATCH in report["replaced_defaults"]  # placed whole, not merged
+    added = sorted(r["id"] for r in report["providers"]["routes"] if r["result"] == "added")
+    assert added == sorted(OLDER_ENTRIES[1]["config"]["providers"])  # this folder had none of them
+    entries = parsed_layer(tools, web.read_text(encoding="utf-8"))
+    older_default = OLDER_ENTRIES[2]["config"]
+    assert entries["agent-default-model"]["config"] == older_default
+    assert report["default_model"]["before"] == (before.get("agent-default-model") or {}).get("config")
+    # the user changes the layer afterwards: the file undo leaves it
+    web.write_text(web.read_text(encoding="utf-8").replace("designMode: autonomous", "designMode: user-directed"),
+                   encoding="utf-8")
+
+    request(new.data, action="rollback", import_id=done["import_id"])
+    assert portable_start(new)["state"] == "rolled-back"
+    status = status_of(new.data, done["import_id"])
+    assert oso_launcher.WEB_PROFILE_PATCH in [k["path"] for k in status["kept_changed"]]
+    secrets = new.data / "dsh" / ".credentials.yaml"
+    assert "LAB_GATEWAY_API_KEY" not in (secrets.read_text(encoding="utf-8") if secrets.exists() else "")
+    entries = parsed_layer(tools, web.read_text(encoding="utf-8"))
+    # what the import brought and nobody changed is gone, the default with it (this folder had none: the app's own)
+    assert "agent-default-model" not in entries and "llm-pi-ai" not in entries
+    assert sorted(status["settings_undo"]["routes_removed"]) == added
+    assert status["default_model_restored"] == {"from": older_default, "to": None}
+    assert status["default_model_error"] is None
+    assert entries["os-optics-workbench"]["config"] == {"designMode": "user-directed"}  # the user's change stays
+
+
+def test_undo_of_a_portable_import_into_a_folder_without_a_layer_keeps_only_the_users_changes(older, tmp_path):
+    new = portable_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    web = new.data / oso_launcher.WEB_PROFILE_PATCH
+    web.unlink()  # (a folder whose layer was taken out: the import copies the older one)
+    request(new.data, action="import", source=str(older.root))
+    done = portable_start(new)
+    report = json.loads(Path(done["report"]).read_text(encoding="utf-8"))
+    assert report["providers"]["layer"] == "copied" and report["default_model"]["before"] is None
+    web.write_text(web.read_text(encoding="utf-8") + "- id: mine\n  config:\n    note: kept\n", encoding="utf-8")
+    request(new.data, action="rollback", import_id=done["import_id"])
+    portable_start(new)
+    status = status_of(new.data, done["import_id"])
+    entries = parsed_layer(tools, web.read_text(encoding="utf-8"))
+    assert set(entries) == {"mine"}  # nothing of the older layer was changed: all of it went
+    assert status["default_model_restored"]["to"] is None
+
+
+def test_a_resumed_undo_reports_the_settings_it_restored_before_it_was_stopped(older, tmp_path, no_viewer):
+    new = desktop_bundle(tmp_path, helper=True)
+    tools = oso_launcher.import_tools(new)
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    use_older_model(new)
+    folder = new.data / "oso" / "i" / import_id
+    # the first run of the undo edits the layer back and is stopped before it can write its status
+    oso_launcher.write_import_status(folder, "rollback", "running")
+    oso_launcher.undo_import(new, folder, json.loads((folder / "report.json").read_text(encoding="utf-8")))
+    ready = desktop_start(new)["import"]
+    assert (ready["action"], ready["state"]) == ("rollback", "rolled-back")
+    status = status_of(new.data, import_id)
+    assert status["recovered"] and status["kept_changed"] == []  # the layer is exactly what it was: restored
+    assert default_of(tools, new) == OWN_ENTRIES[2]["config"]
+    assert status["default_model_restored"] == {"from": OLDER_ENTRIES[2]["config"], "to": OWN_ENTRIES[2]["config"]}
+
+
+def test_two_older_folders_with_one_live_design_name_add_the_newest_and_keep_the_other_apart(older, tmp_path):
+    ws = os.path.realpath(older.data / "workspace")
+    (older.data / "workspace" / "sub").mkdir()
+    first = put_v1_design(older.data, f"{ws}/p.json", "dup")
+    second = put_v1_design(older.data, f"{ws}/sub/p.json", "dup")
+    (older.data / second / "attempts" / "2.json").write_text("{\"attempt\": 2}\n", encoding="utf-8")
+    outcomes = {}
+    for newer, other in ((first, second), (second, first)):
+        for rel, _ in oso_launcher.tree_listing(older.data / other):  # the other one was last worked on earlier
+            os.utime(older.data / other / rel, ns=(1_700_000_000_000_000_000,) * 2)
+        for rel, _ in oso_launcher.tree_listing(older.data / newer):
+            os.utime(older.data / newer / rel, ns=(1_800_000_000_000_000_000,) * 2)
+        new = desktop_bundle(tmp_path / newer.replace("/", "_"), helper=False)
+        report = oso_launcher.import_user_data(new, older.data, desktop=True)
+        live = report["live"]
+        added = new.data / "workspace" / ".os-optics" / "live" / "designs" / "dup"
+        assert live["added"].count("dup") == 1 and live_files(new.data, added.relative_to(new.data).as_posix()) \
+            == live_files(older.data, newer)
+        assert "dup" not in live["conflicts"]  # not a clash with this workspace's own history
+        [duplicate] = live["duplicates"]
+        assert duplicate["name"] == "dup" and duplicate["added_from"] == newer
+        kept = Path(report["conflicts_folder"]).parent / duplicate["kept"]
+        assert live_files(kept.parent, kept.name) == live_files(older.data, other)
+        summary = summary_lines(report, new, older.data)
+        assert oso_launcher.message("import.live_duplicates", names="dup", folder=kept) in summary
+        assert oso_launcher.message("import.live_conflicts", names="dup", folder=kept) not in summary
+        outcomes[newer] = duplicate["added_from"]
+    assert outcomes == {first: first, second: second}  # the newest wins, whichever channel it is in
+
+
+def test_undo_keeps_an_imported_live_design_the_user_went_on_with_whole(older, tmp_path, no_viewer):
+    ws = os.path.realpath(older.data / "workspace")
+    put_v1_design(older.data, f"{ws}/p.json", "continued")
+    put_v1_design(older.data, f"{ws}/q.json", "untouched")
+    new = desktop_bundle(tmp_path, helper=False)
+    request(new.data, action="import", source=str(older.root))
+    import_id = desktop_start(new)["import"]["import_id"]
+    designs = new.data / "workspace" / ".os-optics" / "live" / "designs"
+    imported = live_files(new.data, (designs / "continued").relative_to(new.data).as_posix())
+    write_tree(designs / "continued", {"attempts/2.json": "{\"attempt\": 2}\n",
+                                       "current.json": "{\"version_id\": \"v2\"}\n"})
+    request(new.data, action="rollback", import_id=import_id)
+    assert desktop_start(new)["import"]["state"] == "rolled-back"
+    status = status_of(new.data, import_id)
+    rel = (designs / "continued").relative_to(new.data).as_posix()
+    assert {"path": rel, "aside": None} in status["kept_changed"]
+    kept = live_files(new.data, rel)
+    assert set(imported) <= set(kept) and "attempts/2.json" in kept  # whole: the Kit still lists it
+    assert not (designs / "untouched").exists()
+
+
+def test_a_live_channel_of_another_folders_workspace_that_is_still_there_is_not_this_ones(older, tmp_path):
+    """The earlier-place rule (<data folder name>/workspace) carries the history of a place the older folder has left
+    or was copied from (that folder keeps the same channel), not that of another OS Optics folder's workspace still
+    there, which the older Kit was pointed at with Choose workspace."""
+    def data_of(name: str) -> Path:
+        return tmp_path / name / older.data.name
+
+    (data_of("another OS Optics") / "workspace").mkdir(parents=True)
+    (data_of("copied from") / "workspace").mkdir(parents=True)
+    theirs = put_v1_design(older.data, f"{data_of('another OS Optics') / 'workspace'}/p.json", "theirs")
+    put_v1_design(data_of("another OS Optics"), f"{data_of('another OS Optics') / 'workspace'}/p.json", "own-run")
+    copied = put_v1_design(older.data, f"{data_of('copied from') / 'workspace'}/p.json", "copied")
+    write_tree(data_of("copied from"), {f"{copied}/{rel}": (older.data / copied / rel).read_bytes()
+                                        for rel, _ in oso_launcher.tree_listing(older.data / copied)})
+    put_v1_design(older.data, f"{data_of('gone') / 'workspace'}/p.json", "moved")
+    new = desktop_bundle(tmp_path / "new", helper=False)
+    live = oso_launcher.import_user_data(new, older.data, desktop=True)["live"]
+    assert "copied" in live["added"] and "moved" in live["added"]
+    assert "theirs" not in live["added"]
+    [item] = [item for item in live["not_carried"] if "theirs" in item["designs"]]
+    assert item["reason"] == "other-folder" and item["channel"] == str(Path(theirs).parent.parent.as_posix())
+
+
+def test_live_records_of_kits_before_1_0_are_named_in_the_summary(older, tmp_path):
+    channel = f"xdg/cache/os-optics-kit/live/{'0' * 16}"
+    write_tree(older.data, {f"{channel}/streams/run.jsonl": "{\"seq\": 1}\n"})
+    new = desktop_bundle(tmp_path, helper=False)
+    report = oso_launcher.import_user_data(new, older.data, desktop=True)
+    [item] = [i for i in report["live"]["not_carried"] if i["reason"] == "earlier-layout"]
+    summary = summary_lines(report, new, older.data)
+    assert oso_launcher.message("import.live_earlier_layout", count=1,
+                                folder=older.data / Path(item["channel"]).parent) in summary
