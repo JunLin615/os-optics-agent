@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -1178,18 +1179,22 @@ def v1_design(project: str, case: str, run_dir: str) -> dict[str, str]:
             "registry.lock": ""}
 
 
-def v1_channel(data: Path, project: str, windows: bool = False) -> str:
+def v1_channel(data: Path, project: str, windows: bool = False, posix: bool = False) -> str:
     """The folder of the Live channel the Kit of OS Optics 1.0 used for ``project``, relative to the data folder: in
     its user cache (XDG_CACHE_HOME=<data>/xdg/cache; Windows: LOCALAPPDATA=<data>/localappdata), named
-    sha256(the Project's folder, resolved; lowercased on Windows)[:16] (live/channel.py folder_channel)."""
-    folder = str(Path(project).parent)
+    sha256(the Project's folder, resolved; lowercased on Windows)[:16] (live/channel.py folder_channel). ``posix``:
+    the channel a Kit on a POSIX host wrote for a POSIX ``project``, its folder by POSIX rules whatever the host of the
+    test (the launcher reads it as os.path.dirname of the recorded path, which keeps its "/" on Windows too)."""
+    folder = posixpath.dirname(project) if posix else str(Path(project).parent)
     key = hashlib.sha256((folder.lower() if windows else folder).encode("utf-8")).hexdigest()[:16]
     return f"{'localappdata' if windows else 'xdg/cache'}/os-optics-kit/live/{key}"
 
 
-def put_v1_design(data: Path, project: str, case: str, windows: bool = False, records: bool = True) -> str:
-    channel = v1_channel(data, project, windows)
-    files = v1_design(project, case, str(Path(project).parent / "results" / case))
+def put_v1_design(data: Path, project: str, case: str, windows: bool = False, records: bool = True,
+                  posix: bool = False) -> str:
+    channel = v1_channel(data, project, windows, posix)
+    files = v1_design(project, case, posixpath.join(posixpath.dirname(project), "results", case) if posix
+                      else str(Path(project).parent / "results" / case))
     if not records:  # a case registered but never run, whose records name no Project
         files = {"case.json": files["case.json"]}
     write_tree(data, {f"{channel}/designs/{case}/{rel}": text for rel, text in files.items()})
@@ -1212,7 +1217,8 @@ def test_the_v1_live_history_of_the_older_workspace_is_added_here_and_undone(old
                                            windows=sys.platform == "win32"),
             "Windows case": put_v1_design(older.data, f"{ws}/lens.json", "Windows case", windows=True),
             "notes-case": put_v1_design(older.data, f"{ws}/notes/p.json", "notes-case", records=False)}
-    elsewhere = put_v1_design(older.data, f"{ELSEWHERE}/telescope.json", "telescope")
+    # another folder's, written by the Kit of OS Optics 1.0 on a POSIX host (ELSEWHERE is a POSIX path on any host)
+    elsewhere = put_v1_design(older.data, f"{ELSEWHERE}/telescope.json", "telescope", posix=True)
     clash = put_v1_design(older.data, f"{ws}/deliverable/desk-live.json", "desk-live")
     write_tree(older.data, {"xdg/cache/os-optics-kit/run-dirs/a1cf87625bb79e2a968969890abf2680.lock": ""})
     new = desktop_bundle(tmp_path, helper=False)
