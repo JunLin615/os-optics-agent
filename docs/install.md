@@ -243,9 +243,18 @@ pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve
   every Kit case: the results and targets are the same (`os-optics-kit cases verify --all` matches under both); the
   run records differ in the engine version and build id and, for a modulator element, in the model fidelity the git
   build states. A different commit needs its own comparison.
-- **CI:** the test job installs the published engine (`workspace/requirements.txt` follows `wheels.os-optics`), so the
-  Agent's own tests do not run on a git-built engine; the bundle's smoke test and packaged-GUI check (its
-  `engine-classic` step) run on the engine the bundle ships.
+- **CI:** the ci workflow tests the packages a bundle of the same commit ships. With `builds.<name>` set, its `sources`
+  job builds the pinned wheels exactly as the distribution workflow does (`tools/oso_bundle.py sources`), and the test
+  job installs them with `packaging/constraints.txt`, then runs `oso_bundle.check_tested_packages`, which fails the job
+  before any test runs unless the engine and Kit under test are the bundle's (the git build's local version and the
+  lock's wheel). With no git build, the `sources` job is skipped and the test job installs the published wheels. A
+  test job whose `sources` job failed or was skipped while the lock has a git build fails; it never passes on other
+  packages.
+- **A pinned commit must be pushed:** every build fetches `builds.<name>.commit` (and `harness.commit`) from the
+  repository the lock names. A commit that exists only in a local clone cannot be fetched there, so CI's `sources` and
+  test jobs fail (the message says the commit must be pushed) until it is pushed or the lock is re-pinned to a pushed
+  commit. A local build can use a clone that has it (`--engine-repo`, `--kit-repo`, `--harness-repo`). Any other fetch
+  failure (network, proxy, access) is reported with git's own message and does not mean the pin is wrong.
 
 ### Versions, skill history and desktop candidates
 

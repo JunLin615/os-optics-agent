@@ -48,6 +48,12 @@ never copied between platforms. Only the platform-independent sources (the git-b
 harness composition) may be prepared once with ``sources`` and shared: that is also the supported way to get the
 pinned wheel bytes (CI's Linux ``sources`` job, or ``sources``/``build`` with ``--engine-repo``/``--kit-repo`` on any
 host: a git archive with fixed line-ending settings, version files rewritten with LF, the pinned build backend).
+The ci workflow's test job runs the repository's tests on those same wheels when the lock has a git build: its own
+``sources`` job builds them, the test job installs them with the bundle's runtime constraints, and
+``check_tested_packages`` fails the job unless the engine and kit under test (and the lens, when installed) are the
+bundle's (with no git build, the published wheels by version). Every build fetches a pinned commit from the
+repository the lock names, so a commit that is not pushed there blocks CI (and every host without a clone that has it)
+until it is pushed.
 
 Standard library only; runs on Python 3.11+.
 """
@@ -246,6 +252,64 @@ def tool_versions(lock: dict) -> dict[str, str]:
     local version (builds.<name>.version), else the published wheel's (wheels.<name>)."""
     built = git_builds(lock)
     return {name: str(built[name]["version"] if name in built else lock["wheels"][name]) for name in TOOLS}
+
+
+def tested_package_problems(lock: dict, installed: dict[str, str | None], wheels: Path | None = None) -> list[str]:
+    """Why a Python environment does not test what a bundle of the lock ships (CI's test job, .github/workflows/
+    ci.yml): ``installed`` ({name: installed version or None}) must hold the engine and the kit (GIT_BUILDABLE, what
+    workspace/requirements.txt installs) at the bundle's exact version (tool_versions: a git build's local version,
+    else the published wheel's), and any other of TOOLS that is installed at its version. For a git build
+    (builds.<name>) the wheel must also be the one the sources job built from the pinned commit: ``wheels`` holds it
+    under the lock's file name, with the lock's SHA-256 when that is pinned. With no git build this is the
+    published-wheel path (nothing to build; PyPI's wheels by version)."""
+    problems = []
+    built = git_builds(lock)
+    for name, version in tool_versions(lock).items():
+        have = installed.get(name)
+        if have != version and (have is not None or name in GIT_BUILDABLE):
+            source = (f"the git build of {name} at {str(built[name]['commit'])[:12]} (builds.{name})" if name in built
+                      else f"the published {name} (wheels.{name})")
+            problems.append(f"{name} {have or 'is not installed'}"
+                            f"{' is installed' if have else ''}; the bundle ships {version}: {source}")
+    for name, entry in built.items():
+        wheel = (wheels / entry["wheel"]) if wheels is not None else None
+        if wheel is None or not wheel.is_file():
+            problems.append(f"the wheel {entry['wheel']} of builds.{name} is missing"
+                            f"{f' from {wheels}' if wheels is not None else ''} (the sources job builds it)")
+        elif entry.get("sha256") and sha256_file(wheel) != entry["sha256"]:
+            problems.append(f"{wheel.name} is not the wheel the lock pins (builds.{name}.sha256)")
+    return problems
+
+
+def installed_versions(names) -> dict[str, str | None]:
+    """{name: version of the distribution installed in this Python, or None}."""
+    import importlib.metadata  # noqa: PLC0415
+    found = {}
+    for name in names:
+        try:
+            found[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            found[name] = None
+    return found
+
+
+def check_tested_packages(wheels: str | Path | None = None, lock: dict | None = None) -> int:
+    """CI's test job (.github/workflows/ci.yml): exit status 1, with the reasons, unless this Python holds the engine
+    and kit a bundle of the lock ships, and os-optics-lens, when installed, at the bundle's version
+    (tested_package_problems)."""
+    lock = lock or load_lock()
+    folder = Path(wheels) if wheels is not None and Path(wheels).is_dir() else None
+    installed = installed_versions(TOOLS)
+    problems = tested_package_problems(lock, installed, folder)
+    for problem in problems:
+        print(f"tested packages: {problem}")
+    if not problems:
+        built = git_builds(lock)
+        for name, version in tool_versions(lock).items():
+            print(f"tested packages: {name} {version} "
+                  f"({'git build ' + str(built[name]['commit'])[:12] if name in built else 'published'})"
+                  if installed[name] else f"tested packages: {name} not installed (the bundle ships {version})")
+    return 1 if problems else 0
 
 
 def engine_viewer_theme(lock: dict) -> bool:
@@ -1220,6 +1284,27 @@ def extract_single_root(archive: Path, dest: Path) -> None:
 GIT_EXPORT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=")
 
 
+# what git says when the repository answers but does not have the commit (a pin that was never pushed there)
+MISSING_COMMIT_MARKERS = ("not our ref", "couldn't find remote ref", "unadvertised object", "no such remote ref")
+
+
+def unfetchable_commit(repo_url: str, commit: str, git_stderr: str = "") -> str:
+    """Why a pinned commit could not be fetched, and what to do. Only when git reports that the repository does not
+    have the commit (MISSING_COMMIT_MARKERS) is it an unpushed pin: a commit that exists only in a local clone blocks
+    every build that fetches it from the lock's repository, CI's included. Any other failure (network, DNS, proxy,
+    access, rate limit, a wrong URL) is reported with git's own words and is no reason to re-pin."""
+    lines = dict.fromkeys(line.strip() for line in git_stderr.splitlines() if line.strip())  # both attempts, once
+    said = " ".join(list(lines)[-3:])
+    if any(marker in git_stderr.lower() for marker in MISSING_COMMIT_MARKERS):
+        return (f"commit {commit} is not in {repo_url} (git: {said}): a pinned commit (builds.<name>.commit, "
+                "harness.commit) must be pushed to the repository the lock names before CI, or any host without a "
+                "clone that has it, can build it. Push the commit (or re-pin the lock to a pushed one); on a host "
+                "with such a clone, --engine-repo/--kit-repo/--harness-repo may name it.")
+    return (f"commit {commit} could not be fetched from {repo_url}: git failed for another reason than a missing "
+            f"commit (git: {said or 'no message'}). Check the network, proxy, access and the repository URL, then "
+            "retry; this alone does not mean the pin is wrong.")
+
+
 def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
     """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``: a git archive (no
     checkout) with GIT_EXPORT_CONFIG, so the bytes do not depend on the host's git settings."""
@@ -1229,9 +1314,17 @@ def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
         run(["git", "init", "-q", "--bare", mirror])
     have = subprocess.run(["git", "-C", str(mirror), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
     if have.returncode != 0:
-        fetched = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", "--depth", "1", repo_url, commit])
-        if fetched.returncode != 0:
-            run(["git", "-C", mirror, "fetch", "-q", repo_url, commit])
+        said = ""
+        for depth in (["--depth", "1"], []):  # a shallow fetch first; some servers only serve the full history
+            fetched = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", *depth, repo_url, commit],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if fetched.stderr:
+                sys.stderr.write(fetched.stderr)  # git's own words stay in the log
+            said += fetched.stderr or ""
+            if fetched.returncode == 0:
+                break
+        else:
+            raise BuildError(unfetchable_commit(repo_url, commit, said))
     dest.mkdir(parents=True, exist_ok=True)
     data = subprocess.run(["git", *GIT_EXPORT_CONFIG, "-C", str(mirror), "archive", "--format=tar", commit],
                           capture_output=True, check=True).stdout
@@ -2768,6 +2861,8 @@ def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = 
                 "ci_python": [".".join(lock["python"]["version"].split(".")[:2])],
                 "playwright": tools.get("playwright", ""), "pillow": tools.get("pillow", ""),
                 "harness_repository": "/".join(harness[-2:]), "harness_commit": lock["harness"]["commit"],
+                # the packages CI builds from their pinned commits (its sources job) for its test job to install
+                "git_builds": list(git_builds(lock)),
                 "assets": [a["file"] for a in release_artifacts(lock)]})
     return out
 

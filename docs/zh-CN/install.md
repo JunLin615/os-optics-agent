@@ -226,8 +226,15 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
 - **与发布的引擎有何不同**见 `builds.os-optics.note`。对固定的构建在全部 Kit 案例上实测：结果和指标相同（两者下
   `os-optics-kit cases verify --all` 均一致）；运行记录的差别在于引擎版本和构建标识，以及调制器元件上 git 构建给出的
   模型保真度。换一个提交需要重新比较。
-- **CI：**测试作业安装发布的引擎（`workspace/requirements.txt` 跟随 `wheels.os-optics`），因此 Agent 自身的测试不在
-  git 构建的引擎上运行；发行包的冒烟测试和打包 GUI 检查（其 `engine-classic` 步骤）在发行包随附的引擎上运行。
+- **CI：**ci 工作流测试同一提交的发行包所随附的包。设置了 `builds.<name>` 时，其 `sources` 作业与分发工作流完全相同地
+  构建固定的 wheel（`tools/oso_bundle.py sources`），测试作业用 `packaging/constraints.txt` 安装它们，然后运行
+  `oso_bundle.check_tested_packages`：除非被测的引擎和 Kit 正是发行包随附的（git 构建的本地版本和锁定文件中的 wheel），
+  它会在任何测试运行之前使作业失败。没有 git 构建时，`sources` 作业被跳过，测试作业安装发布的 wheel。锁定文件有 git 构建
+  而 `sources` 作业失败或被跳过时，测试作业会失败，绝不会在其他包上通过。
+- **固定的提交必须已推送：**每次构建都从锁定文件指定的仓库获取 `builds.<name>.commit`（以及 `harness.commit`）。只存在于
+  本地克隆中的提交无法从那里获取，因此在它被推送、或锁定文件重新固定到已推送的提交之前，CI 的 `sources` 作业和测试作业
+  都会失败（消息会说明该提交必须推送）。本地构建可以使用包含该提交的克隆（`--engine-repo`、`--kit-repo`、
+  `--harness-repo`）。其他获取失败（网络、代理、访问权限）会附上 git 自身的消息报告，并不表示固定的提交有误。
 
 ### 版本、技能历史与桌面候选版
 

@@ -246,9 +246,10 @@ WORKBENCH_ORIGINS = {oso_launcher.DESKTOP_PARENT_ORIGIN: oso_launcher.DESKTOP_PA
 
 @pytest.mark.parametrize("origin", list(WORKBENCH_ORIGINS))
 def test_the_kit_is_given_each_workbench_origin_in_a_form_its_own_grammar_accepts(installed, origin):
-    """Against the real Kit (os_optics_kit.viewer.embed, the version CI installs from workspace/requirements.txt): the
-    value the launcher gives ``view --parent-origin`` must pass the Kit's validation and admit the page's origin.
-    Kit 0.8.0 refuses the exact ``dsh-app://app`` (EMBED_ORIGIN_INVALID) and accepts the scheme source ``dsh-app:``."""
+    """Against the real Kit (os_optics_kit.viewer.embed, the version CI's test job installs: the lock's git build when
+    builds.os-optics-kit is set, else the published wheel): the value the launcher gives ``view --parent-origin`` must
+    pass that Kit's validation and admit the page's origin. The published Kit 0.8.0 refuses the exact ``dsh-app://app``
+    (EMBED_ORIGIN_INVALID) and is given the scheme source ``dsh-app:``; the git-built Kit accepts the exact origin."""
     embed = pytest.importorskip("os_optics_kit.viewer.embed")
     source = oso_launcher.kit_parent_origin(oso_launcher.Bundle(installed), origin)
     admitted = embed.parent_origins([source])  # raises EMBED_ORIGIN_INVALID for a form the Kit refuses
