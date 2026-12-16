@@ -292,12 +292,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "34dda2589d11230ac8a5dd31d8a21f0b07f62690",
-      "note": "os-optics-kit candidate at 34dda25 (branch agent/claude/product-review-dec15, NOT on main and not pushed as of 2026-12-16): Live and classic Viewer light/dark themes (the whole stage follows Light), the workbench Start view's bundled no-model example, team briefs labelling the team's own criteria, a Project in a workspace publishing Live runs to the workspace's channel (agent-run Live runs reach the open Viewer under workspace-write), Inspect opening inside the Live page (an in-page audit overlay; no popup) with the exact dsh-app://app parent origin, the embedded Live page's engineering workspace layout (diagnostics on demand) beside its presentation layout, the host choosing which (the workbench opens in Command Center, the presentation layout, by default), the Light presentation's seats and results floating on the stage as in Dark, the skill's rule that an explicit user method choice wins, host-mediated saving from the embedded pages (os-optics.download) and the example identity in the Live page's ready message. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
-      "version": "0.8.0+git.34dda25",
+      "commit": "b70f2c27c749050d0ee15dda66a867aee9534d5b",
+      "note": "os-optics-kit candidate at b70f2c2 (branch agent/claude/product-review-dec15, NOT on main and not pushed as of 2026-12-16): Live and classic Viewer light/dark themes (the whole stage follows Light), the workbench Start view's bundled no-model example, team briefs labelling the team's own criteria, a Project in a workspace publishing Live runs to the workspace's channel (agent-run Live runs reach the open Viewer under workspace-write), Inspect opening inside the Live page (an in-page audit overlay; no popup) with the exact dsh-app://app parent origin, the embedded Live page's engineering workspace layout (diagnostics on demand) beside its presentation layout, the host choosing which (the workbench opens in Command Center, the presentation layout, by default), the Light presentation's seats and results floating on the stage as in Dark, the skill's rule that an explicit user method choice wins, host-mediated saving from the embedded pages (os-optics.download) and the example identity in the Live page's ready message. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
+      "version": "0.8.0+git.b70f2c2",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.8.0+git.34dda25-py3-none-any.whl",
-      "sha256": "67259d39771bb001c429d8fba8c2bddeb1b1209d32c8aab53b22a7416b5b8916",
+      "wheel": "os_optics_kit-0.8.0+git.b70f2c2-py3-none-any.whl",
+      "sha256": "9220a838349475b7d088bb360c5c019bdea06962987b9cd7662ff5655956a841",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -317,7 +317,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "032faccdfb346a13471c74e074f3bb51ebd5343ed95df7c234b43484c9030d0e",
+    "history_sha256": "b395eaf78d0dddd0d2326dbdae66428a09b687ce5ea493d4022db27847d83c7f",
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
     ],
@@ -328,7 +328,8 @@
       "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
       "0cb9eea0579a119ecd9e734d1db5e689d23700e0ed6a14617727d198d9741485",
       "e7c07fb189478fea8780986e5dd8025e1a0af6434fadd34ad7fdfe2a86e47e58",
-      "c93f70cc3a502b399f274c19a9552c6ecf3b9274e28ff79592002d8285ac2306"
+      "c93f70cc3a502b399f274c19a9552c6ecf3b9274e28ff79592002d8285ac2306",
+      "032faccdfb346a13471c74e074f3bb51ebd5343ed95df7c234b43484c9030d0e"
     ],
     "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
@@ -336,7 +337,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "086a46c343b4c90a1552a115603389fe7f4801e0",
+    "commit": "a64992c1fd2801ba9d8b04dc8a1c0f7567bcbe14",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
