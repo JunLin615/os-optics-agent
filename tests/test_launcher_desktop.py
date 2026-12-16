@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -67,6 +68,9 @@ def make_bundle(root: Path, version: str) -> Path:
         "data/oso/lan-model-hosts.txt": "# LAN hosts\n",
         "workspace/AGENTS.md": f"instructions {version}\n"})
     (root / "versions.lock.json").write_text(json.dumps({"product": {"version": version}}), encoding="utf-8")
+    (root / "app" / "launcher").mkdir(parents=True, exist_ok=True)  # where a bundle carries the launcher
+    for name in ("oso_launcher.py", "oso_import_helper.cjs"):
+        shutil.copy2(LAUNCHER_DIR / name, root / "app" / "launcher" / name)
     lines = [f"{digest}  {rel}\n" for rel, digest in oso_bundle.tree_listing(root) if rel != "SHA256SUMS"]
     (root / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
     return root
@@ -107,6 +111,16 @@ def listing(root: Path) -> dict[str, str]:
     return dict(oso_launcher.tree_listing(root))
 
 
+def bundled_launcher(root: Path) -> types.ModuleType:
+    """The launcher a bundle carries (<root>/app/launcher/oso_launcher.py), loaded from there: the desktop
+    supervisor takes its folder from its own place, never from OSO_ROOT (C1)."""
+    spec_ = importlib.util.spec_from_file_location(f"oso_launcher_{abs(hash(str(root)))}",
+                                                   root / "app" / "launcher" / "oso_launcher.py")
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    return module
+
+
 # ------------------------------------------------------------------------------------------------- data folder
 
 @pytest.mark.parametrize("os_name", ["win32", "darwin", "linux"])
@@ -139,10 +153,11 @@ def test_desktop_mode_never_follows_a_portable_oso_data_dir(installed, tmp_path,
 
 
 @pytest.mark.parametrize("inside", ["data", "resources/data"])
-def test_a_desktop_data_folder_inside_the_program_folder_is_refused(installed, monkeypatch, capsys, inside):
-    monkeypatch.setenv("OSO_ROOT", str(installed))
+def test_a_desktop_data_folder_inside_the_program_folder_is_refused(installed, tmp_path, monkeypatch, capsys,
+                                                                    inside):
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path / "another OS Optics"))  # a stale variable: not the folder served
     before = listing(installed)
-    code = oso_launcher.main(["--desktop-supervisor", "--data-dir", str(installed / inside)])
+    code = bundled_launcher(installed).main(["--desktop-supervisor", "--data-dir", str(installed / inside)])
     out, err = capsys.readouterr()
     assert code == 3 and "DESKTOP_DATA_IN_INSTALL" in err
     [line] = [line for line in out.splitlines() if line.startswith("OSO_DESKTOP_ERROR ")]
@@ -191,7 +206,10 @@ def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_
     ready = ready_line(out.getvalue())
     assert ready["schema"] == "os-optics-agent.desktop-ready" and ready["schema_version"] == 1
     assert ready["data_dir"] == str(bundle.data) and ready["workspace"] == str(bundle.data / "workspace")
-    assert ready["env"] == bundle.environment() and ready["env"]["DSH_HOME"] == str(bundle.data / "dsh")
+    assert ready["env"] == bundle.environment(shell="desktop") and ready["env"]["DSH_HOME"] == str(bundle.data / "dsh")
+    assert ready["env"][oso_launcher.SHELL_ENV] == "desktop" and ready["env"][oso_launcher.DATA_DIR_ENV] == ready[
+        "data_dir"]
+    assert ready["import"] is None  # no import was asked for
     assert ready["plugin"] == str((bundle.root / "plugins" / "dsh-plugin-os-optics-0.1.0.tgz").resolve())
     assert ready["viewer"] == {"parent_origin_required": oso_launcher.DESKTOP_PARENT_ORIGIN,
                                "url": "http://127.0.0.1:41001/", "instance_id": "abc", "reused": False}
@@ -240,7 +258,8 @@ def test_the_kit_is_given_each_workbench_origin_in_a_form_its_own_grammar_accept
 
 
 def test_without_an_importable_kit_the_same_rule_applies(installed, monkeypatch):
-    """The rule the launcher falls back on agrees with what the real Kit decides (when it is installed)."""
+    """Without a Kit the launcher gives the exact origin (canonical spelling); a Kit that accepts the exact origin
+    (C2) is given the same; only a Kit that refuses it (0.8.0) gets its scheme source."""
     bundle = oso_launcher.Bundle(installed)
     with_kit = {origin: oso_launcher.kit_parent_origin(bundle, origin) for origin in ("dsh-app://app",
                                                                                        "http://127.0.0.1:5173")}
@@ -248,8 +267,9 @@ def test_without_an_importable_kit_the_same_rule_applies(installed, monkeypatch)
     monkeypatch.delitem(sys.modules, "os_optics_kit.viewer", raising=False)
     monkeypatch.delitem(sys.modules, "os_optics_kit.viewer.embed", raising=False)
     without = {origin: oso_launcher.kit_parent_origin(bundle, origin) for origin in with_kit}
-    assert without == {"dsh-app://app": "dsh-app:", "http://127.0.0.1:5173": "http://127.0.0.1:5173"}
-    if importlib.util.find_spec("os_optics_kit") is not None:
+    assert without == {"dsh-app://app": "dsh-app://app", "http://127.0.0.1:5173": "http://127.0.0.1:5173"}
+    assert oso_launcher.kit_parent_origin(bundle, "DSH-APP://APP") == "dsh-app://app"
+    if importlib.util.find_spec("os_optics_kit") is not None and kit_accepts_exact_origin():
         assert with_kit == without
 
 
@@ -306,13 +326,25 @@ def test_desktop_overlays_follow_the_contract_order():
     assert [p.name for p in files] == ["c.yml", "g.yml", "d.yml", oso_launcher.IDENTITY_PATCH]
 
 
-def supervisor_process(installed: Path, data: Path, tmp_path: Path) -> subprocess.Popen:
-    """The real launcher as the desktop app runs it: a bundle without a Kit, so the Viewer is reported off."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("OSO_", "PYTHON"))}
-    env.update(OSO_ROOT=str(installed), PYTHONDONTWRITEBYTECODE="1", OSO_LANG="en")
-    return subprocess.Popen([sys.executable, "-I", str(LAUNCHER_DIR / "oso_launcher.py"), "--desktop-supervisor",
-                             "--data-dir", str(data)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env=env, cwd=tmp_path)
+def kit_accepts_exact_origin() -> bool:
+    try:
+        from os_optics_kit.viewer import embed
+        embed.validate_parent_origin(oso_launcher.DESKTOP_PARENT_ORIGIN)
+    except Exception:  # noqa: BLE001 - no Kit, or Kit 0.8.0 (EMBED_ORIGIN_INVALID)
+        return False
+    return True
+
+
+def supervisor_process(installed: Path, data: Path | bytes, tmp_path: Path, env: dict | None = None,
+                       lang: str = "en") -> subprocess.Popen:
+    """The real launcher as the desktop app runs it (the bundle's own copy, -I -B): a bundle without a Kit, so the
+    Viewer is reported off. OSO_ROOT names another folder: the supervisor never follows it (C1)."""
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("OSO_", "PYTHON", "LC_", "LANG"))}
+    base.update(OSO_ROOT=str(tmp_path / "stale OSO_ROOT"), OSO_DATA_DIR=str(tmp_path / "stale data"), OSO_LANG=lang)
+    base.update(env or {})
+    return subprocess.Popen([sys.executable, "-I", "-B", str(installed / "app" / "launcher" / "oso_launcher.py"),
+                             "--desktop-supervisor", "--data-dir", data], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base, cwd=tmp_path)
 
 
 @pytest.mark.parametrize("how", ["stdin", *(["sigterm"] if os.name == "posix" else [])])

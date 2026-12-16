@@ -443,26 +443,40 @@ def test_an_old_skill_digest_from_the_sources_lock_is_recognised(tmp_path, new_b
     assert not (new_bundle / "data" / "agents" / "skills" / "optical-design").exists()
 
 
-def test_a_failed_import_leaves_a_report_and_no_half_written_file_and_can_be_run_again(new_bundle, old_bundle,
-                                                                                      monkeypatch):
+def test_a_failed_import_takes_back_what_it_placed_and_can_be_run_again(new_bundle, old_bundle, monkeypatch):
+    """C3: an import that stops part-way (a file in use) leaves this data folder as it was: what it had already put
+    in place is removed again and what it replaced is back. Its report says so, and the same import then runs."""
+    data = new_bundle / "data"
+    started = oso_launcher.Bundle(new_bundle)
+    started.prepare_data()
+    started.default_workspace()  # a folder that was started once
+    write_tree(data, {"dsh/.env": "# defaults\n"})  # this version's default, which the import replaces
+    def state() -> tuple[dict, set]:
+        files = {rel: digest for rel, digest in listing(data).items() if not rel.startswith("oso/i/")}
+        folders = {Path(d).relative_to(data).as_posix() for d, _, _ in os.walk(data)}
+        return files, {d for d in folders if d != "oso/i" and not d.startswith("oso/i/")}
+
+    before = state()
     real_replace = os.replace
+    placed = []
 
     def failing_replace(src, dst):
         if Path(dst).name == "session-1.jsonl":
             raise OSError("file in use")
+        if Path(src).is_relative_to(data / "oso" / "i") and "/s/" in Path(src).as_posix():
+            placed.append(dst)
         return real_replace(src, dst)
 
     monkeypatch.setattr(oso_launcher.os, "replace", failing_replace)
     with pytest.raises(LaunchError) as caught:
         run_import(new_bundle, old_bundle)
     assert caught.value.code == "IMPORT_FAILED"
-    data = new_bundle / "data"
+    assert placed  # it had put files in place before it stopped
     [report_file] = (data / "oso" / "i").glob("*/report.json")
     doc = json.loads(read(report_file))
     assert doc["status"] == "failed" and "file in use" in doc["error"]
-    assert not (data / "dsh/sessions/项目 一/session-1.jsonl").exists()
-    for rel in doc["copied"]:  # what was moved into place is complete
-        assert read(data / rel) == read(old_bundle / "data" / rel)
+    assert doc["undone"]["kept_changed"] == [] and doc["undone"]["removed"]
+    assert state() == before  # this folder is exactly as it was, files and folders
     monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
     report = run_import(new_bundle, old_bundle)
     assert read(data / "dsh/sessions/项目 一/session-1.jsonl") == "{}\n"

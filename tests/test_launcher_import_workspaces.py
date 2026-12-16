@@ -1,7 +1,9 @@
-"""--import-data moves the absolute workspace paths with the data: the runtime's workspace list
-(dsh/storages/workspace.json) and the launcher's record of created design trees (oso/tree-stores.json) name this
-folder's workspace afterwards, with duplicate records merged, instead of the older folder's (a deleted or moved folder
-left every earlier Session under a workspace that no longer exists). Folder names hold Chinese characters and spaces."""
+"""--import-data and the runtime's workspace list (dsh/storages/workspace.json, C3): the older folder's workspace keeps
+its own record, marked as the older folder's, so the conversations started there stay listed (the runtime lists a
+Session under a record only while the record's folder is the Session's own folder or that folder is missing, and drops
+the others at its next change, durably); places that no longer exist (a moved folder's earlier place) are joined with
+the folder they became; records of other folders stay exactly as they are. The launcher's record of created design
+trees (oso/tree-stores.json) follows the design tree. Folder names hold Chinese characters and spaces."""
 from __future__ import annotations
 
 import importlib.util
@@ -98,53 +100,91 @@ def paths(doc: dict) -> list[str]:
     return [doc["tables"]["workspaces"][wid]["path"] for wid in doc["global"]["workspaceIds"]]
 
 
-def test_an_upgrade_names_this_folders_workspace_and_keeps_every_session(old, new):
+def runtime_listing(doc: dict, headers: dict[str, str]) -> dict[str, list[str]]:
+    """{record path: the Sessions the runtime keeps listed under it}: a model of @deepseek-ai/dsh-workspace
+    (dsh-v0.3.0-rc.2 entity.ts:110-112, index.ts:275 candidateMatches): a listed Session stays only while the realpath
+    of its header cwd is the record's path, or its header cwd no longer exists. ``headers``: {session id: header cwd}."""
+    kept = {}
+    for wid in doc["global"]["workspaceIds"]:
+        record_ = doc["tables"]["workspaces"][wid]
+        kept[record_["path"]] = [sid for sid in record_["sessionIds"] if sid in headers and (
+            not os.path.exists(headers[sid]) or os.path.realpath(headers[sid]) == record_["path"])]
+    return kept
+
+
+def test_an_upgrade_keeps_the_older_folders_record_so_its_sessions_stay_listed(old, new):
     """The usual upgrade: the new folder was started once (its list names its own workspace), then the older one is
-    imported. One record remains, this folder's, with the Sessions of both; the older folder is only read."""
+    imported. The older folder's workspace keeps its record (its folder, its Sessions, a title that says it is the
+    older folder's); this folder's record and an unrelated one are unchanged; the older folder is only read."""
     elsewhere = str(Path(old.root).parent / "其他 项目")
-    save(old.data, workspace_list({"w-old": record(workspace_of(old), ["s1", "s2"], title="我的 光学 项目"),
-                                   "w-else": record(elsewhere, ["s3"])}, default="w-old", pinnedSessionIds=["s2"]))
+    older_records = {"w-old": record(workspace_of(old), ["s1", "s2"], title="我的 光学 项目"),
+                     "w-else": record(elsewhere, ["s3"])}
+    save(old.data, workspace_list(older_records, default="w-old", pinnedSessionIds=["s2"]))
     old_list = (old.data / STORAGE).read_bytes()
     started(new.root)
-    save(new.data, workspace_list({"w-new": record(workspace_of(new), ["s9"], created="2026-12-10T00:00:00.000Z")},
-                                  default="w-new"))
+    mine = record(workspace_of(new), ["s9"], created="2026-12-10T00:00:00.000Z")
+    save(new.data, workspace_list({"w-new": mine}, default="w-new"))
     report = run_import(new, old.root)
     doc = load(new.data)
-    assert paths(doc) == [workspace_of(new), elsewhere]  # a workspace outside the data folder stays as it is
-    merged = doc["tables"]["workspaces"]["w-new"]
-    assert merged["sessionIds"] == ["s9", "s1", "s2"]
-    assert merged["title"] == "我的 光学 项目" and merged["createdAt"] == "2026-12-01T00:00:00.000Z"
+    assert paths(doc) == [workspace_of(new), workspace_of(old), elsewhere]
+    workspaces = doc["tables"]["workspaces"]
+    assert workspaces["w-new"] == mine  # this folder's own record is untouched
+    assert workspaces["w-else"] == older_records["w-else"]  # a workspace outside the older folder: copied unchanged
+    kept = workspaces["w-old"]
+    assert kept["path"] == workspace_of(old) and kept["sessionIds"] == ["s1", "s2"]
+    assert "我的 光学 项目" in kept["title"] and kept["title"] != "我的 光学 项目"  # marked as the older folder's
     assert doc["global"]["defaultWorkspaceId"] == "w-new" and doc["global"]["pinnedSessionIds"] == ["s2"]
-    assert doc["tables"]["workspaces"]["w-else"]["sessionIds"] == ["s3"]
     listed = report["workspace_list"]
-    assert listed["status"] == "merged" and listed["moved_sessions"] == 2 and len(listed["merged"]) == 1
+    assert listed["status"] == "merged" and listed["merged"] == [] and listed["rewritten"] == []
+    assert listed["older_records"] == [{"id": "w-old", "path": workspace_of(old), "title": kept["title"],
+                                        "sessions": 2, "read_only_intent": True}] and listed["older_sessions"] == 2
     assert STORAGE not in report["conflicts"]
     assert (old.data / STORAGE).read_bytes() == old_list  # the older folder still works as it did
 
 
-def test_an_import_before_the_first_start_rewrites_the_copied_list(old, new):
+def test_the_runtime_keeps_every_imported_session_listed_before_and_after_the_older_folder_goes(old, new, tmp_path):
+    """Against the runtime's own rule (runtime_listing): with the older folder present, and after it was deleted,
+    every Session of both folders stays listed under some record; the record moved onto this workspace (the round-one
+    behaviour) would have lost the older Sessions at the runtime's next change."""
+    save(old.data, workspace_list({"w-old": record(workspace_of(old), ["s1", "s2"])}, default="w-old"))
+    started(new.root)
+    save(new.data, workspace_list({"w-new": record(workspace_of(new), ["s9"])}, default="w-new"))
+    run_import(new, old.root)
+    headers = {"s1": workspace_of(old), "s2": workspace_of(old), "s9": workspace_of(new)}
+    listed = runtime_listing(load(new.data), headers)
+    assert sorted(sid for sessions in listed.values() for sid in sessions) == ["s1", "s2", "s9"]
+    shutil.rmtree(old.root)  # the user deletes the older folder later
+    listed = runtime_listing(load(new.data), headers)
+    assert sorted(sid for sessions in listed.values() for sid in sessions) == ["s1", "s2", "s9"]
+
+
+def test_an_import_before_the_first_start_copies_the_list_without_opening_the_older_workspace(old, new):
     save(old.data, workspace_list({"w-old": record(workspace_of(old), ["s1"])}, default="w-old"))
     report = run_import(new, old.root)
     doc = load(new.data)
-    assert paths(doc) == [workspace_of(new)] and doc["tables"]["workspaces"]["w-old"]["sessionIds"] == ["s1"]
+    assert paths(doc) == [workspace_of(old)] and doc["tables"]["workspaces"]["w-old"]["sessionIds"] == ["s1"]
+    assert "defaultWorkspaceId" not in doc["global"]  # the app opens its own workspace, never the older folder's
     assert report["workspace_list"]["status"] == "copied" and STORAGE in report["copied"]
 
 
-def test_the_reproduced_stale_records_of_a_moved_and_upgraded_folder_become_one(old, new, tmp_path):
+def test_the_stale_records_of_a_moved_older_folder_join_its_record(old, new, tmp_path):
     """desktop-product review of 2026-12-15 (observed on OS Optics 1.0.0): the older folder was started, moved
-    (started again at its new place: a second record) and imported; the list kept both older places beside the new
-    one. A 1.0 data folder records no earlier places, so a record of a folder that no longer exists and ends in the
-    same <data folder>/workspace is recognised as an earlier place too."""
+    (started again at its new place: a second record) and imported. A 1.0 data folder records no earlier places, so a
+    record of a folder that no longer exists and ends in the same <data folder>/workspace is recognised as an earlier
+    place: it joins the older folder's record (its Sessions' folder is missing, so the runtime keeps them listed)."""
     moved_away = str(tmp_path / "gone" / old.root.name / "data" / "workspace")  # where it was before the move
     unrelated = str(tmp_path / "gone" / "某个 项目")  # a missing folder that is no OS Optics workspace
     save(old.data, workspace_list({"a": record(workspace_of(old), ["s2"]), "b": record(moved_away, ["s1"]),
                                    "c": record(unrelated, ["s3"])}, default="b"))
     report = run_import(new, old.root)
     doc = load(new.data)
-    assert paths(doc) == [workspace_of(new), unrelated]
+    assert paths(doc) == [workspace_of(old), unrelated]
     assert doc["tables"]["workspaces"]["a"]["sessionIds"] == ["s2", "s1"]
-    assert doc["global"]["defaultWorkspaceId"] == "a"
+    assert doc["tables"]["workspaces"]["c"] == record(unrelated, ["s3"])
     assert report["workspace_list"]["missing_places"] == [moved_away]
+    assert report["workspace_list"]["rewritten"] == [{"from": moved_away, "to": workspace_of(old), "sessions": 1}]
+    headers = {"s1": moved_away, "s2": workspace_of(old), "s3": unrelated}
+    assert sorted(s for v in runtime_listing(doc, headers).values() for s in v) == ["s1", "s2", "s3"]
 
 
 def test_a_moved_data_folder_is_recognised_by_its_recorded_places(tmp_path, new):
@@ -158,15 +198,14 @@ def test_a_moved_data_folder_is_recognised_by_its_recorded_places(tmp_path, new)
     moved = tmp_path / "旧 数据 (moved)"
     first.rename(moved)
     report = run_import(new, moved)
-    assert paths(load(new.data)) == [workspace_of(new)]
+    assert paths(load(new.data)) == [os.path.realpath(moved / "workspace")]
     assert report["workspace_list"]["missing_places"] == []  # found through the record, not guessed
-    assert [m[0] for m in report["workspace_list"]["moves"]][:2] == [os.path.realpath(moved / "workspace"),
-                                                                     *recorded]
+    assert [m[0] for m in report["workspace_list"]["moves"]][:1] == recorded
 
 
-def test_this_folders_own_earlier_place_is_merged_too(old, new, tmp_path):
+def test_this_folders_own_earlier_place_joins_this_workspace(old, new, tmp_path):
     """The new folder was started, moved, and only then the older one imported: its own list names its earlier
-    place, which its record of places knows."""
+    place, which its record of places knows; that record follows this folder, the older one keeps its own."""
     before = tmp_path / "before the move"
     shutil.copytree(new.root, before)
     earlier = started(before)
@@ -176,8 +215,9 @@ def test_this_folders_own_earlier_place_is_merged_too(old, new, tmp_path):
     save(old.data, workspace_list({"w-old": record(workspace_of(old), ["s1"])}))
     run_import(new, old.root)
     doc = load(new.data)
-    assert paths(doc) == [workspace_of(new)]
-    assert doc["tables"]["workspaces"]["w-new"]["sessionIds"] == ["s9", "s1"]
+    assert paths(doc) == [workspace_of(new), workspace_of(old)]
+    assert doc["tables"]["workspaces"]["w-new"]["sessionIds"] == ["s9"]
+    assert doc["tables"]["workspaces"]["w-old"]["sessionIds"] == ["s1"]
 
 
 def test_a_session_belongs_to_one_workspace_and_ids_never_clash(old, new):
@@ -191,7 +231,7 @@ def test_a_session_belongs_to_one_workspace_and_ids_never_clash(old, new):
     assert len(workspaces) == 3 and len(set(doc["global"]["workspaceIds"])) == 3
     owners = [sid for record_ in workspaces.values() for sid in record_["sessionIds"]]
     assert sorted(owners) == ["s1", "s2", "s3", "s4"]  # each Session listed once
-    assert {r["path"] for r in workspaces.values()} == {"/projects/y", workspace_of(new), "/projects/x"}
+    assert {r["path"] for r in workspaces.values()} == {"/projects/y", workspace_of(old), "/projects/x"}
 
 
 def test_importing_again_changes_nothing(old, new):
@@ -218,14 +258,38 @@ def test_an_unknown_format_is_imported_as_a_plain_file_and_said(old, new, doc, m
     assert json.loads(report.read_text(encoding="utf-8"))["workspace_list"]["status"] == "unknown_format"
 
 
-def test_the_summary_says_where_the_conversations_went(old, new, monkeypatch, capsys):
-    save(old.data, workspace_list({"w-old": record(workspace_of(old), ["s1", "s2"])}))
+def session_log(data: Path, sid: str, cwd: str) -> None:
+    """A stored conversation's log as the runtime keeps it (dsh-v0.3.0-rc.2): sessions/<projectKey(cwd)>/<id>/, its
+    header the first line."""
+    header = {"type": "session", "version": 4, "id": sid, "createdAt": 1797368837204, "cwd": cwd}
+    write_tree(data / "dsh" / "sessions" / oso_launcher.project_key(cwd) / sid,
+               {"session.v4.jsonl": json.dumps(header) + "\n"})
+
+
+@pytest.mark.parametrize("logs", [True, False], ids=["logs-found", "no-logs"])
+def test_the_summary_says_where_the_conversations_are_and_how_they_continue(old, new, monkeypatch, capsys, logs):
+    """The notice promises a continuation only for the conversations the report lists (their logs were found and
+    their folder is the older one); records naming Sessions without a log are said to be listed only."""
+    save(old.data, workspace_list({"w-old": record(workspace_of(old), ["session-s1", "session-s2"])}))
+    if logs:
+        for sid in ("session-s1", "session-s2"):
+            session_log(old.data, sid, workspace_of(old))
     monkeypatch.setenv("OSO_ROOT", str(new.root))
     monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    monkeypatch.setenv("OSO_LANG", "en")
     assert oso_launcher.main(["--import-data", str(old.root)]) == 0
     out = capsys.readouterr().out
-    assert workspace_of(new) in out and workspace_of(old) in out
-    assert "2 conversations were started in the older folder" in out and "start a new conversation" in out
+    title = load(new.data)["tables"]["workspaces"]["w-old"]["title"]
+    [report] = (new.data / "oso" / "i").glob("*/report.json")
+    listed = json.loads(report.read_text(encoding="utf-8"))["sessions"]
+    assert len(listed) == (2 if logs else 0) and title in out
+    continued = "each one is continued in this workspace"
+    assert (f"{len(listed)} conversations were started in the older folder" in out and continued in out) == logs
+    assert ("not continued in this workspace" in out) == (not logs)
+    assert "would write into the older folder" in out  # the older folder's entry is not a place to work on
+    assert "can be read but not continued" not in out  # the round-one notice, which was not true
+    [status] = (new.data / "oso" / "i").glob("*/status.json")  # the app continues them at its next start
+    assert json.loads(status.read_text(encoding="utf-8"))["state"] == "done"
 
 
 def test_the_design_tree_record_follows_the_workspace(old, new):
@@ -255,7 +319,7 @@ def test_an_import_whose_paths_pass_the_windows_limit_stops_before_copying(old, 
     (observed on @deepseek-ai/dsh-session-persistence-jsonl 0.2.2-rc.5), so a deep folder counts twice. Without
     Windows long paths Python stops at MAX_PATH: the import measures every path first and stops with a plain message
     instead of failing half-way."""
-    key = "--" + workspace_of(old).replace(os.sep, "-").replace(" ", "~0020").strip("-") + "--"
+    key = oso_launcher.project_key(workspace_of(old))  # the runtime's own folder name: never a ':' (Windows)
     session = f"dsh/sessions/{key}/session-e11ba06b-e459-4dd8-83f4-5991711351cb/session.v4.jsonl.zstd"
     write_tree(old.data, {session: "zstd"})
     new.prepare_data()
@@ -271,3 +335,26 @@ def test_an_import_whose_paths_pass_the_windows_limit_stops_before_copying(old, 
     assert not (new.data / session).exists() and not (new.data / "dsh" / "sessions").exists()
     report = oso_launcher.import_user_data(new, source, max_path=longest)  # within the limit: imported
     assert (new.data / session).read_text(encoding="utf-8") == "zstd" and session in report["copied"]
+
+
+#: @deepseek-ai/dsh-session-persistence-jsonl projectKey test vectors (dsh-v0.3.0-rc.2 tests/jsonl.spec.ts:525-531).
+PROJECT_KEY_VECTORS = [("/Users/qyj/work/deepseek-harness", "--Users-qyj-work-deepseek-harness--"),
+                       ("C:\\work\\agent", "--C-work-agent--"), ("/开发/~agent", "--~5F00~53D1-~007Eagent--"),
+                       ("/", "--root--")]
+
+
+@pytest.mark.parametrize("cwd, key", PROJECT_KEY_VECTORS)
+def test_the_project_key_port_matches_the_runtimes_vectors(cwd, key):
+    assert oso_launcher.project_key(cwd) == key
+
+
+def test_the_project_key_port_keeps_the_runtimes_other_rules():
+    key = oso_launcher.project_key
+    assert key("/a/b-c") == key("/a-b/c")  # lossy by design: the header, not the folder, is the identity
+    assert len(key("/" + "x" * 1000)) == 255
+    with pytest.raises(ValueError, match="empty project path"):
+        key("")
+    for cwd in ("C:\\Users\\张三\\OS Optics (1)\\data\\workspace", "\\\\server\\share\\项目", "/tmp/😀 x"):
+        found = key(cwd)
+        assert ":" not in found and "\\" not in found and "/" not in found  # one valid file name on every system
+        assert found.startswith("--") and found.endswith("--") and len(found) <= 255

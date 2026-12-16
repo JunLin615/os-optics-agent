@@ -25,7 +25,8 @@ def test_an_api_key_reference_is_added_to_the_desktop_credentials(new_bundle, ol
     assert "secret: desktop-grant" in text and "web-grant" not in text  # this installation's grant stays
     assert "dsh/.credentials.yaml" not in report["conflicts"]
     assert report["credentials"] == {"path": "dsh/.credentials.yaml", "added_refs": ["LAB_GATEWAY_API_KEY"],
-                                     "kept_refs": [], "added_records": [], "kept_records": [],
+                                     "identical_refs": [], "kept_refs": [], "added_records": [],
+                                     "identical_records": [], "kept_records": [],
                                      "installation_records": ["client-connection/browser-session"]}
     if os.name == "posix":
         assert stat.S_IMODE((data / "dsh/.credentials.yaml").stat().st_mode) == 0o600
@@ -94,7 +95,8 @@ def test_the_older_folders_sign_ins_and_saved_keys_are_imported(new_bundle, old_
                                                      if key.startswith("llm-pi-ai/")}
     assert SIGN_INS in text  # each record as the older file holds it
     assert "web-grant" not in text and "web-remote" not in text  # this installation's records stay its own
-    assert report["credentials"] == {"path": "dsh/.credentials.yaml", "added_refs": [], "kept_refs": [],
+    assert report["credentials"] == {"path": "dsh/.credentials.yaml", "added_refs": [], "identical_refs": [],
+                                     "kept_refs": [], "identical_records": [],
                                      "added_records": ["llm-pi-ai/anthropic", "llm-pi-ai/openai"], "kept_records": [],
                                      "installation_records": ["client-connection/browser-session",
                                                               "client-remote-connection/browser-session",
@@ -106,6 +108,7 @@ def test_the_older_folders_sign_ins_and_saved_keys_are_imported(new_bundle, old_
 
     again = run_import(new_bundle, old_bundle)  # a repeated import: everything is already here
     assert read(data / "dsh/.credentials.yaml") == text and again["credentials"]["added_records"] == []
+    assert again["credentials"]["identical_records"] == ["llm-pi-ai/anthropic", "llm-pi-ai/openai"]
     assert "dsh/.credentials.yaml" not in again["conflicts"] + again["copied"]
 
 

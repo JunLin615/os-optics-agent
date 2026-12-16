@@ -86,7 +86,11 @@ DEFAULT_CONTRACT = {
 #: Variables a caller's shell could use to redirect the bundled runtimes; never inherited by OS Optics children.
 SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONPYCACHEPREFIX",
             "VIRTUAL_ENV", "CONDA_PREFIX", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS_OVERRIDE",
-            "DSH_CLIENT_BUILD_PROFILE")
+            "DSH_CLIENT_BUILD_PROFILE",
+            # the launch scripts' own choice of this OS Optics (launch.sh/launch.cmd set OSO_ROOT for their process;
+            # launch.cmd also leaves OSO_DATA) and a portable data folder: a child that starts another OS Optics, or a
+            # desktop app started from such a shell, must find its own folders, never this one's (os-optics-agent C1)
+            "OSO_ROOT", "OSO_DATA_DIR", "OSO_DATA")
 #: Prefixes of variables through which a separate DeepSeek Harness installation, or the caller's npm and pnpm, could
 #: reach the private runtime and its plugin manager (DSH_PROFILE, npm_config_prefix, PNPM_HOME, ...): every inherited
 #: one is dropped (case-insensitively); the launcher then sets its own DSH_* values.
@@ -167,10 +171,19 @@ TREE_STORES_RECORD = "oso/tree-stores.json"
 #: c/ (conflicts: the imported copies that were not put in place) and r/ (replaced: the defaults or the fresh design
 #: tree that the import replaced). Backups of a refresh or a retired skill go to oso/backup/<n>/.
 IMPORTS_DIR = "oso/i"
+#: Each import's journal (oso/i/<n>/placing.jsonl): one JSON line per change to the data folder, written before the
+#: change (undo_import_files reads it through journal_changes when an import was stopped).
+IMPORT_JOURNAL = "placing.jsonl"
 BACKUP_DIR = "oso/backup"
 #: The most a refresh or an import adds to a path of the data folder: a backup (oso/backup/<n>/, three digits), which
 #: is longer than an import folder (oso/i/<n>/s/) and a staged copy's suffix (.new-oso).
 DATA_PATH_EXTRA = len("oso/backup/999/")
+#: How the plugin's Host learns which shell runs it and where its data folder is (in-app import, C3): the desktop app
+#: (``desktop``: the supervisor relaunches the app for a request) or a portable start (``portable``: a request is
+#: honoured at the next start). Set in every child environment; an inherited value is replaced.
+SHELL_ENV = "OS_OPTICS_SHELL"
+DATA_DIR_ENV = "OS_OPTICS_DATA_DIR"
+SHELLS = ("desktop", "portable")
 #: Where the launcher records the folders the data folder's own workspace (``<data>/workspace``) has had: a moved
 #: OS Optics folder leaves absolute paths of its earlier places in the runtime's workspace list, which --import-data
 #: rewrites to the new place.
@@ -187,9 +200,10 @@ WORKSPACE_STORAGE_VERSIONS = (2,)
 DESKTOP_PROFILE = "desktop"
 WEB_PROFILE_PATCH = "dsh/profiles/web/cordis.patch.yml"
 DESKTOP_PROFILE_PATCH = f"dsh/profiles/{DESKTOP_PROFILE}/cordis.patch.yml"
-#: The desktop app's origin (Electron's privileged dsh-app scheme): the parent the Viewer must admit by default. The
-#: Kit is given it in the form its grammar accepts (kit_parent_origin: the scheme source ``dsh-app:``, observed on
-#: os-optics-kit 0.8.0 and Kit main 41f38c9, which accept no exact custom-scheme origin).
+#: The desktop app's origin (Electron's privileged dsh-app scheme): the parent the Viewer must admit by default, and
+#: exactly that one (C2): a Kit that accepts the exact custom-scheme origin is given it, and so is the Viewer when no
+#: Kit can be asked (kit_parent_origin). Only a Kit whose grammar refuses it (os-optics-kit 0.8.0, Kit 885b6ed and
+#: older) gets the scheme source ``dsh-app:``, the one form such a Kit offers.
 DESKTOP_PARENT_ORIGIN = "dsh-app://app"
 #: The per-user data folder of the desktop app, by platform (never inside the installed program folder).
 DESKTOP_DATA_NAMES = {"win32": "OS Optics", "darwin": "OS Optics", "linux": "os-optics"}
@@ -432,12 +446,48 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "it.",
         "import.profile_plugins": "The installed plugins (node_modules) of the profiles {names} were not imported; "
                                   "their plugin lists were. Install those plugins again in this version.",
-        "import.workspaces": "The workspace list now names {workspace} instead of the older folder's workspace "
-                             "({old}); duplicate entries merged: {merged}.",
-        "import.sessions_moved": "{count} conversations were started in the older folder. They are kept with this "
-                                 "workspace and are listed once the older folder is deleted or moved; they can be read "
-                                 "but not continued. To continue that work, start a new conversation here: this "
-                                 "workspace has the same files.",
+        "import.workspaces": "Workspace entries of folders that no longer exist ({old}) were joined with the "
+                             "folder each became; duplicate entries merged: {merged}.",
+        "import.sessions_moved": "{count} conversations were started in the older folder. They stay exactly as they "
+                                 "were, listed under the workspace \"{title}\". When OS Optics starts, each one is "
+                                 "continued in this workspace as a new conversation that carries its whole history; "
+                                 "Continue here does the same for any that is not. The older folder is only read, "
+                                 "never changed.",
+        "import.sessions_listed": "{count} conversations were started in the older folder. They stay exactly as they "
+                                  "were, listed under the workspace \"{title}\". Continue here continues one in this "
+                                  "workspace as a new conversation that carries its whole history. The older folder "
+                                  "is only read, never changed.",
+        "import.sessions_listed_only": "{count} conversations are listed under the workspace \"{title}\" of the "
+                                       "older folder. Their logs were not found among the older folder's "
+                                       "conversations, so they are not continued in this workspace.",
+        "import.older_records": "The workspace \"{title}\" is the older folder's own; it stays listed so that its "
+                                "conversations can still be read. Work on in this workspace: a new conversation "
+                                "started in that entry would write into the older folder.",
+        "import.older_workspace_title": "{title} (older OS Optics folder)",
+        "import.live": "Live history of the older folder added to this workspace: {count} designs ({names}).",
+        "import.live_conflicts": "Live designs with the same name but other runs are here already, so the older "
+                                 "folder's were kept in {folder}: {names}",
+        "import.routes": "Model routes of the older folder added beside this folder's own: {ids}.",
+        "import.routes_conflicts": "Model routes this folder already has with other settings kept this folder's "
+                                   "settings: {ids}. The older folder's are in {folder}.",
+        "import.default_model": "This folder's default model {kept} stays; the older folder used {older}. Choose it in "
+                                "Models (or Use the older folder's model) if you want it.",
+        "import.route_keys": "These imported model routes have no API key here yet (none saved for them, and no "
+                             "variable of that name is set): {routes}. Add the key in Models.",
+        "import.interrupted": "Import {import_id} was stopped before it finished (the app was closed or stopped while "
+                              "it ran). Everything it had put in this folder was taken out again, so nothing here "
+                              "changed; start the import again.",
+        "import.rollback_resumed": "Undoing import {import_id} was stopped before it finished; it is finished now.",
+        "import.request_invalid": "The import request could not be read ({reason}); nothing was imported. It was moved "
+                                  "to {path}.",
+        "import.deferred": "{product}: another start uses this data folder, so the requested import waits for a start "
+                           "that has the folder to itself.",
+        "import.failed": "The import did not run, and nothing in this folder changed [{code}]: {message}",
+        "import.rolled_back": "Import {import_id} was undone: {removed} imported files removed, {restored} earlier "
+                              "copies put back.",
+        "import.rollback_kept": "Files changed since the import were kept as they are (their earlier copies stay in "
+                                "the import's r/ folder): {paths}",
+        "import.rollback_failed": "The import could not be undone [{code}]: {message}",
         "import.workspaces_unknown": "The workspace list ({path}) has a format this version does not know, so its "
                                      "folder paths were not updated; choose the workspace again with Choose workspace.",
         "import.desktop": "The Models settings, the design mode and the default preset of the web workbench were "
@@ -448,6 +498,12 @@ MESSAGES: dict[str, dict[str, str]] = {
                                   "{ids}",
         "import.desktop_unread": "The web workbench's settings file ({path}) could not be read entry by entry, so it "
                                  "was not copied into the desktop app; set the models again in the desktop app.",
+        "import.settings_added": "Settings of the older folder that this folder did not have were added to its "
+                                 "settings ({profile}): {ids}.",
+        "import.settings_conflicts": "{count} settings of the older folder differ from this folder's; this folder's "
+                                     "were kept, and the older folder's are in {folder}: {ids}",
+        "import.settings_unread": "The older folder's settings file ({path}) could not be read entry by entry, so it "
+                                  "was kept whole in the import's c/ folder; this folder's settings did not change.",
         "import.report": "Report: {report}",
         "IMPORT_SOURCE.what": "the folder to import from is not an OS Optics folder or data folder.",
         "IMPORT_SOURCE.hint": "give the folder of the older OS Optics (the one with launch.sh, launch.command or "
@@ -460,10 +516,16 @@ MESSAGES: dict[str, dict[str, str]] = {
                                "folder: delete that file and import again.",
         "IMPORTING.what": "an import into this data folder (--import-data) is still running.",
         "IMPORTING.hint": "wait until the import has printed its summary, then start OS Optics again.",
-        "IMPORT_FAILED.what": "the import stopped before it finished; the files already moved into place are complete, "
-                              "the rest stayed in the import's staging folder.",
+        "IMPORT_FAILED.what": "the import stopped before it finished; what it had put in place was taken back, so this "
+                              "folder is as it was.",
         "IMPORT_FAILED.hint": "fix the cause shown below (often a full disk or a file in use), then run the same "
-                              "import again: it continues where it stopped.",
+                              "import again.",
+        "IMPORT_REQUEST_INVALID.what": "the in-app import request could not be read.",
+        "IMPORT_REQUEST_INVALID.hint": "start the import again from OS Optics.",
+        "IMPORT_ROLLBACK_UNAVAILABLE.what": "there is no completed import to undo.",
+        "IMPORT_ROLLBACK_UNAVAILABLE.hint": "only an import that completed, and was not undone already, can be undone.",
+        "IMPORT_ROLLBACK_NOT_LATEST.what": "only the latest import can be undone.",
+        "IMPORT_ROLLBACK_NOT_LATEST.hint": "undo the latest import first, then the earlier one.",
         "IMPORT_PATH_TOO_LONG.what": "a file to import would get a path of {length} characters, longer than Windows "
                                      "allows ({limit}); nothing was imported. Conversations are stored in folders "
                                      "named after their workspace's full path, so a long folder counts twice.",
@@ -573,15 +635,43 @@ MESSAGES: dict[str, dict[str, str]] = {
                               "请手动复制它指向的文件夹。",
         "import.profile_plugins": "配置 {names} 中已安装的插件（node_modules）未导入，但其插件列表已导入。请在本版本中重新安装"
                                   "这些插件。",
-        "import.workspaces": "工作区列表现在指向 {workspace}，不再指向旧文件夹的工作区（{old}）；合并了 {merged} 个重复条目。",
-        "import.sessions_moved": "有 {count} 个对话是在旧文件夹中开始的。它们归入本工作区，在旧文件夹被删除或移走后显示在列表中；"
-                                 "这些对话可以查看，但不能继续。要继续那些工作，请在这里新建一个对话：本工作区中的文件是一样的。",
+        "import.workspaces": "已不存在的文件夹（{old}）的工作区条目已并入它们各自现在的文件夹；合并了 {merged} 个重复条目。",
+        "import.sessions_moved": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，列在工作区“{title}”下。OS Optics "
+                                 "启动时，会在本工作区中把每个对话继续为一个带有完整历史的新对话；尚未继续的对话可以用“在此继续”"
+                                 "继续。旧文件夹只会被读取，不会被修改。",
+        "import.sessions_listed": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，列在工作区“{title}”下。用“在此继续”"
+                                  "可以在本工作区把其中一个对话继续为一个带有完整历史的新对话。旧文件夹只会被读取，不会被修改。",
+        "import.sessions_listed_only": "旧文件夹的工作区“{title}”下列有 {count} 个对话。在旧文件夹的对话记录中没有找到它们的日志，"
+                                       "因此它们不会在本工作区中继续。",
+        "import.older_records": "工作区“{title}”属于旧文件夹；保留它是为了仍能查看其中的对话。请在本工作区继续工作："
+                                "在那个条目中开始的新对话会写入旧文件夹。",
+        "import.older_workspace_title": "{title}（旧 OS Optics 文件夹）",
+        "import.live": "旧文件夹的 Live 历史已加入本工作区：{count} 个设计（{names}）。",
+        "import.live_conflicts": "本工作区已有同名但运行记录不同的 Live 设计，因此旧文件夹的这些设计保存在 {folder}：{names}",
+        "import.routes": "旧文件夹的模型线路已加入，本文件夹自己的线路保持不变：{ids}。",
+        "import.routes_conflicts": "本文件夹已有设置不同的同名模型线路，保留了本文件夹的设置：{ids}。旧文件夹的设置保存在 {folder}。",
+        "import.default_model": "本文件夹的默认模型 {kept} 保持不变；旧文件夹使用的是 {older}。如需使用它，请在“模型”中选择"
+                                "（或使用“采用旧文件夹的模型”）。",
+        "import.route_keys": "这些导入的模型线路在这里还没有 API 密钥（没有为它们保存密钥，也没有设置同名变量）：{routes}。"
+                             "请在“模型”中添加密钥。",
+        "import.interrupted": "导入 {import_id} 在完成前被停止（运行时应用被关闭或停止）。它已放入本文件夹的内容都已重新移出，"
+                              "因此这里没有任何改变；请重新开始导入。",
+        "import.rollback_resumed": "撤销导入 {import_id} 曾在完成前被停止；现已完成。",
+        "import.request_invalid": "无法读取导入请求（{reason}），没有导入任何内容。该请求已移到 {path}。",
+        "import.deferred": "{product}：另一个实例正在使用此数据文件夹，所请求的导入将在独占该文件夹的下一次启动时进行。",
+        "import.failed": "导入没有执行，本文件夹中的内容没有任何改变 [{code}]：{message}",
+        "import.rolled_back": "已撤销导入 {import_id}：删除了 {removed} 个导入的文件，恢复了 {restored} 个原有文件。",
+        "import.rollback_kept": "导入后被修改过的文件保持不变（它们原来的副本仍在本次导入的 r/ 文件夹中）：{paths}",
+        "import.rollback_failed": "无法撤销导入 [{code}]：{message}",
         "import.workspaces_unknown": "工作区列表（{path}）的格式本版本无法识别，因此其中的文件夹路径没有更新；请用“选择工作区”重新"
                                      "选择工作区。",
         "import.desktop": "网页工作台的模型设置、设计模式和默认预设已复制到桌面应用的设置（{profile}）：{ids}。",
         "import.desktop_conflicts": "有 {count} 项桌面应用设置与网页工作台的不同，已保持不变；网页工作台的设置保存在 {folder}：{ids}",
         "import.desktop_skipped": "仅适用于网页工作台的设置没有复制到桌面应用：{ids}",
         "import.desktop_unread": "无法逐项读取网页工作台的设置文件（{path}），因此没有复制到桌面应用；请在桌面应用中重新设置模型。",
+        "import.settings_added": "旧文件夹中本文件夹没有的设置已加入其设置（{profile}）：{ids}。",
+        "import.settings_conflicts": "旧文件夹有 {count} 项设置与本文件夹的不同；保留了本文件夹的设置，旧文件夹的设置保存在 {folder}：{ids}",
+        "import.settings_unread": "无法逐项读取旧文件夹的设置文件（{path}），因此它被完整保存在本次导入的 c/ 文件夹中；本文件夹的设置没有改变。",
         "import.report": "报告：{report}",
         "IMPORT_SOURCE.what": "要导入的文件夹不是 OS Optics 文件夹或数据文件夹。",
         "IMPORT_SOURCE.hint": "请指定旧版 OS Optics 的文件夹（含 launch.sh、launch.command 或 launch.cmd 的文件夹）、它的数据"
@@ -594,8 +684,14 @@ MESSAGES: dict[str, dict[str, str]] = {
                                "删除该文件后重新导入。",
         "IMPORTING.what": "仍有导入（--import-data）正在向这个数据文件夹写入。",
         "IMPORTING.hint": "等导入打印出摘要后，再重新启动 OS Optics。",
-        "IMPORT_FAILED.what": "导入在完成前中止；已移到位的文件是完整的，其余文件仍在本次导入的暂存文件夹中。",
-        "IMPORT_FAILED.hint": "排除下面显示的原因（通常是磁盘已满或文件被占用），然后再次运行同样的导入：它会从中断处继续。",
+        "IMPORT_FAILED.what": "导入在完成前中止；已放到位的内容都已撤回，本文件夹保持原样。",
+        "IMPORT_FAILED.hint": "排除下面显示的原因（通常是磁盘已满或文件被占用），然后再次运行同样的导入。",
+        "IMPORT_REQUEST_INVALID.what": "无法读取应用内的导入请求。",
+        "IMPORT_REQUEST_INVALID.hint": "请在 OS Optics 中重新开始导入。",
+        "IMPORT_ROLLBACK_UNAVAILABLE.what": "没有可以撤销的已完成导入。",
+        "IMPORT_ROLLBACK_UNAVAILABLE.hint": "只有已完成且尚未撤销的导入才能撤销。",
+        "IMPORT_ROLLBACK_NOT_LATEST.what": "只能撤销最近一次导入。",
+        "IMPORT_ROLLBACK_NOT_LATEST.hint": "请先撤销最近一次导入，再撤销更早的导入。",
         "IMPORT_PATH_TOO_LONG.what": "有文件导入后的路径将达到 {length} 个字符，超过 Windows 允许的长度（{limit}）；没有导入任何文件。"
                                      "对话保存在以其工作区完整路径命名的文件夹中，因此较长的文件夹路径会被计算两次。",
         "IMPORT_PATH_TOO_LONG.hint": "开启 Windows 长路径（见“故障排除”：它对导入有效），或把两个 OS Optics 文件夹都移到较短的路径，"
@@ -733,7 +829,7 @@ def path_entries(root: Path, os_name: str) -> list[str]:
 
 def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_name: str,
                       lan_hosts: list[str] = (), contract: dict | None = None, version: str = "",
-                      bytecode: bool = False) -> dict[str, str]:
+                      bytecode: bool = False, shell: str = "portable") -> dict[str, str]:
     """The environment of every OS Optics child process (Viewer, runtime, tools), from the caller's environment.
 
     The caller's proxy settings are kept for other destinations; loopback and the configured LAN model hosts are
@@ -756,7 +852,12 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     (a mirrored PYTHONPYCACHEPREFIX repeats the whole folder path and passes Windows MAX_PATH much sooner); a
     separate data folder (the desktop app, OSO_DATA_DIR) gets the cache there (PYTHONPYCACHEPREFIX=<data>/pyc), so the
     program folder, which may be read-only or signed, is never written. A cache file whose mirrored path would pass
-    MAX_PATH is not written (Python skips it silently; that module is compiled at each start)."""
+    MAX_PATH is not written (Python skips it silently; that module is compiled at each start).
+
+    ``shell`` (SHELLS) and the data folder are given to the plugin's Host as OS_OPTICS_SHELL and OS_OPTICS_DATA_DIR
+    (in-app import). The launch scripts' OSO_ROOT, OSO_DATA and a portable OSO_DATA_DIR are never passed on."""
+    if shell not in SHELLS:
+        raise ValueError(f"shell must be one of {SHELLS}, not {shell!r}")
     contract = contract or DEFAULT_CONTRACT
     windows = os_name == "win32"
     env = dict(inherited)
@@ -793,6 +894,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "OS_OPTICS_PRODUCT": PRODUCT,
         "OS_OPTICS_ROOT": str(root),
         "OS_OPTICS_DATA": str(data),
+        SHELL_ENV: shell,
+        DATA_DIR_ENV: str(data),
         # the Kit's user-scope private skills: the runtime's user skill folder in the data folder (#12)
         "OS_OPTICS_USER_SKILLS": str(data.joinpath(*KIT_USER_SKILLS.split("/"))),
         # the user's design mode (Autonomous or User-Directed), shared by the workbench header and the Kit (#12)
@@ -1233,14 +1336,21 @@ def copy_any(src: Path, dest: Path) -> None:
         shutil.copy2(src, dest, follow_symlinks=False)
 
 
-def move_aside(path: Path, dest: Path) -> Path:
-    """Move ``path`` to ``dest``, or to ``dest.2``, ``dest.3``... when that is taken; returns where it went. Only a
-    rename (backups and staging live inside the data folder, on its volume), never a copy and delete, so a file or
-    folder is either moved whole or left where it was: an OSError means nothing moved."""
+def aside_place(dest: Path) -> Path:
+    """``dest``, or ``dest.2``, ``dest.3``... when that is taken: where move_aside puts a file."""
     candidate, number = dest, 1
     while candidate.exists() or is_link(candidate):
         number += 1
         candidate = dest.with_name(f"{dest.name}.{number}")
+    return candidate
+
+
+def move_aside(path: Path, dest: Path, place: Path | None = None) -> Path:
+    """Move ``path`` to ``dest``, or to ``dest.2``, ``dest.3``... when that is taken (``place``: the one aside_place
+    chose); returns where it went. Only a rename (backups and staging live inside the data folder, on its volume),
+    never a copy and delete, so a file or folder is either moved whole or left where it was: an OSError means nothing
+    moved."""
+    candidate = place if place is not None else aside_place(dest)
     candidate.parent.mkdir(parents=True, exist_ok=True)
     os.rename(path, candidate)
     return candidate
@@ -1306,12 +1416,21 @@ def profile_plugins(package_json: Path) -> set[str]:
     return names
 
 
+#: The lock's lists of official skill digests the launcher recognises (C6): the published releases' and the
+#: pre-release builds' that testers may have installed, kept only for recognition. Older locks have only the first.
+SKILL_HISTORY_LISTS = ("released_history_sha256", "unreleased_history_sha256")
+
+
 def lock_skill_digests(lock: dict) -> set[str]:
-    """The official skill digests a versions.lock.json names: every released one (skill.released_history_sha256) and
-    the pinned one (skill.history_sha256)."""
+    """The official skill digests a versions.lock.json names: every released one (skill.released_history_sha256),
+    every pre-release one kept for recognition (skill.unreleased_history_sha256, absent from older locks) and the
+    one this lock builds (skill.history_sha256). An unchanged copy of any of them is OS Optics' own, not the user's."""
     skill = lock.get("skill") if isinstance(lock.get("skill"), dict) else {}
-    released = skill.get("released_history_sha256")
-    digests = {d for d in released if isinstance(d, str) and d} if isinstance(released, list) else set()
+    digests: set[str] = set()
+    for name in SKILL_HISTORY_LISTS:
+        listed = skill.get(name)
+        if isinstance(listed, list):
+            digests |= {d for d in listed if isinstance(d, str) and d}
     if isinstance(skill.get("history_sha256"), str) and skill["history_sha256"]:
         digests.add(skill["history_sha256"])
     return digests
@@ -1336,25 +1455,82 @@ def prune_up(folder: Path, top: Path) -> None:
         folder = folder.parent
 
 
+def project_key(cwd: str) -> str:
+    """The runtime's folder name for the Sessions of the project ``cwd`` (``dsh/sessions/<key>/``): a port of
+    @deepseek-ai/dsh-session-persistence-jsonl ``projectKey`` (src/format.ts, dsh-v0.3.0-rc.2), checked against its
+    test vectors. Over UTF-16 code units: ``/``, ``\\`` and ``:`` become ``-`` (a run of them one ``-``), ASCII
+    ``[A-Za-z0-9._-]`` stays, every other unit (``~``, a space, CJK, each half of a surrogate pair) becomes ``~XXXX``;
+    leading ``-`` are dropped (``root`` when nothing is left) and the result is cut to 251 units inside ``--...--``.
+    The path is used as given (no normalisation or case folding), and the key has no ``:``, so it is a valid Windows
+    file name."""
+    if not cwd:
+        raise ValueError("cannot encode an empty project path")
+    units = cwd.encode("utf-16-le", "surrogatepass")
+    readable: list[str] = []
+    separator_run = False
+    for index in range(0, len(units), 2):
+        code = int.from_bytes(units[index:index + 2], "little")
+        ch = chr(code)
+        if ch in "/\\:":
+            if not separator_run:
+                readable.append("-")
+            separator_run = True
+        elif ch != "~" and ch.isascii() and (ch.isalnum() or ch in "._-"):
+            readable.append(ch)
+            separator_run = False
+        else:
+            readable.append("~%04X" % code)
+            separator_run = False
+    slug = "".join(readable).lstrip("-") or "root"
+    return f"--{slug[:251]}--"
+
+
 def workspace_key(workspace: Path) -> str:
     return os.path.normcase(os.path.realpath(workspace))
 
 
-def data_in_use(data: Path) -> bool:
-    """Whether an OS Optics start runs from the data folder: a workbench start (oso/run/launcher.json) or a headless
-    run (oso/run/headless-<pid>.json whose process is alive)."""
+def data_users(data: Path) -> list[str]:
+    """The other OS Optics starts that run from the data folder, by kind: "workbench" (oso/run/launcher.json) and
+    one per live headless record (oso/run/headless-<pid>.json): "desktop" for the desktop app's supervisor, else
+    "headless". This process's own record does not count."""
     run = data / "oso" / "run"
+    users = []
     if running_instance(run / "launcher.json") is not None:
-        return True
-    for record in run.glob(HEADLESS_RECORD.format(pid="*")) if run.is_dir() else ():
+        users.append("workbench")
+    for record in sorted(run.glob(HEADLESS_RECORD.format(pid="*"))) if run.is_dir() else ():
         try:
-            pid = int(read_json(record).get("pid", 0))
+            doc = read_json(record)
+            pid = int(doc.get("pid", 0))
             age = time.time() - record.stat().st_mtime
         except (TypeError, ValueError, OSError):
             continue
         if pid != os.getpid() and age < HEADLESS_STALE_S and _alive(pid):  # an old record: its PID may be reused
-            return True
-    return False
+            users.append("desktop" if doc.get("kind") == "desktop" else "headless")
+    return users
+
+
+def data_in_use(data: Path) -> bool:
+    """Whether an OS Optics start runs from the data folder (data_users)."""
+    return bool(data_users(data))
+
+
+#: How long a start with a pending in-app import waits for the desktop app's earlier supervisor to finish stopping
+#: (the app relaunches for the import while its earlier instance still stops the Viewer), and how often it looks.
+HANDOVER_WAIT_S = 15.0
+HANDOVER_POLL_S = 0.2
+#: While the desktop supervisor imports, it prints OSO_DESKTOP_IMPORTING this often (the app's start timeout).
+IMPORT_PROGRESS_S = 10.0
+
+
+def handover_users(data: Path, wait_s: float = HANDOVER_WAIT_S, poll_s: float = HANDOVER_POLL_S) -> list[str]:
+    """data_users, after waiting up to ``wait_s`` for them to go while they are only desktop supervisors (they stop
+    with the app that relaunched); any other start is not waited for."""
+    deadline = time.monotonic() + wait_s
+    users = data_users(data)
+    while users and set(users) == {"desktop"} and time.monotonic() < deadline:
+        time.sleep(poll_s)
+        users = data_users(data)
+    return users
 
 
 def _keep_touching(path: Path, stop: threading.Event, every: float = HEADLESS_HEARTBEAT_S) -> threading.Thread:
@@ -1465,9 +1641,11 @@ class DataLock:
 # ------------------------------------------------------------------------------------------------- the bundle
 
 class Bundle:
-    def __init__(self, root: Path, data: Path | None = None) -> None:
+    def __init__(self, root: Path, data: Path | None = None, shell: str = "portable") -> None:
         self.root = root
         self.data = data or root / "data"
+        #: the shell this start serves (SHELLS): the desktop app's supervisor, or a portable start
+        self.shell = shell
         self.windows = sys.platform == "win32"
         lock = root / "versions.lock.json"
         self.lock = json.loads(lock.read_text(encoding="utf-8")) if lock.is_file() else {}
@@ -1512,11 +1690,11 @@ class Bundle:
             if profiles.is_dir() else []
         return hosts + [h for h in configured_model_hosts(texts) if h not in hosts]
 
-    def environment(self, environ: dict[str, str] | None = None) -> dict[str, str]:
+    def environment(self, environ: dict[str, str] | None = None, shell: str | None = None) -> dict[str, str]:
         environ = dict(os.environ if environ is None else environ)
         return child_environment(environ, root=self.root, data=self.data, os_name=sys.platform,
                                  lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version,
-                                 bytecode=self.bytecode)
+                                 bytecode=self.bytecode, shell=shell or self.shell)
 
     @property
     def official_skills_dir(self) -> Path:
@@ -1526,8 +1704,8 @@ class Bundle:
         return skill_folders(self.official_skills_dir)
 
     def known_official_digests(self, *extra_records: dict) -> set[str]:
-        """Digests of official skill folders that OS Optics shipped: this version's, every released one the lock
-        lists (skill.released_history_sha256, and the pinned skill.history_sha256), and the ones the data folder's
+        """Digests of official skill folders that OS Optics shipped: this version's, every one the lock lists
+        (lock_skill_digests: released, unreleased and the pinned skill.history_sha256), and the ones the data folder's
         managed.json (or another record given) has seen."""
         digests = {tree_digest(path) for path in self.official_skills().values() if path.is_dir()}
         digests |= lock_skill_digests(self.lock)
@@ -2109,14 +2287,26 @@ def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -
     return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=wait_s))
 
 
+def exact_origin(origin: str) -> str:
+    """``origin`` as a browser serializes it when it is a custom-scheme origin of one host label (``DSH-APP://APP`` is
+    ``dsh-app://app``); any other value unchanged (the Kit, when it can be asked, decides those)."""
+    parts = urlsplit(origin.strip())
+    scheme, host = (parts.scheme or "").lower(), parts.netloc.lower()
+    if scheme and scheme not in ("http", "https") and re.fullmatch(r"[a-z0-9-]+", host or "") and \
+            not parts.path and not parts.query and not parts.fragment:
+        return f"{scheme}://{host}"
+    return origin
+
+
 def kit_parent_origin(bundle: Bundle, origin: str) -> str:
     """The ``--parent-origin`` the bundled Kit is given so that its Viewer admits the workbench page at ``origin``.
 
-    The Kit's own grammar decides (os_optics_kit.viewer.embed: validate_parent_origin, origin_allowed): ``origin`` in
-    the Kit's canonical spelling when the Kit accepts it, else, for a custom-scheme origin such as the desktop app's
-    ``dsh-app://app``, the scheme source (``dsh-app:``), which admits every page of that scheme: the narrowest form
-    the Kit offers for it (a measured limit of Kit 0.8.0; a Kit that accepts the exact origin gets it). Without an
-    importable Kit the same rule is applied without the check, and the Viewer reports any refusal itself."""
+    The exact origin, in the Kit's canonical spelling, whenever the Kit accepts it (os_optics_kit.viewer.embed:
+    validate_parent_origin; a Kit with C2 accepts ``<custom-scheme>://<host>``, so the desktop app's ``dsh-app://app``
+    admits no other ``dsh-app://`` page). Without an importable Kit the exact origin is given too (exact_origin), and
+    the Viewer reports any refusal itself. Only a Kit whose grammar refuses the exact custom-scheme origin (Kit 0.8.0)
+    gets the scheme source (``dsh-app:``), the narrowest form such a Kit offers; verify_viewer then still requires
+    that the Viewer admits exactly what it was given."""
     parts = urlsplit(origin)
     scheme = (parts.scheme or "").lower()
     candidates = [origin] + ([f"{scheme}:"] if scheme and scheme not in ("http", "https") and parts.netloc else [])
@@ -2129,13 +2319,13 @@ def kit_parent_origin(bundle: Bundle, origin: str) -> str:
     finally:
         sys.path.pop(0)
     if embed is None or not hasattr(embed, "validate_parent_origin") or not hasattr(embed, "origin_allowed"):
-        return candidates[-1]
+        return exact_origin(origin)
     for candidate in candidates:
         try:
             canonical = embed.validate_parent_origin(candidate)
         except Exception:  # noqa: BLE001 - EMBED_ORIGIN_INVALID: try the next form
             continue
-        if candidate == origin or embed.origin_allowed(origin, (canonical,)):
+        if candidate == origin or embed.origin_allowed(exact_origin(origin), (canonical,)):
             return canonical  # the origin itself, in the Kit's spelling; else a source that admits it
     return origin
 
@@ -2437,10 +2627,8 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
 
 def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     step("step.data", data=bundle.data)
+    recovered = recover_at_start(bundle, hold)  # before prepare_data, which would recreate what a stop took out
     announce_data(bundle, bundle.prepare_data())
-    env = bundle.environment()
-    workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-    workspace.mkdir(parents=True, exist_ok=True)
     run_dir = bundle.data / "oso" / "run"
     state_file = bundle.data / "oso" / "state.json"
     lock_file = run_dir / "launcher.json"
@@ -2450,6 +2638,17 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             say("already_running", product=PRODUCT)
             _open(running["url"], args)
             return 0
+    imported = None  # an in-app import or rollback the plugin requested: before the workbench starts (C3)
+    users = (handover_users(bundle.data) if import_request_key(bundle.data) else data_users(bundle.data)) \
+        if hold.holding else ["lock"]
+    if not users:
+        imported = process_import_request(bundle, desktop=False) or recovered
+    elif import_request_key(bundle.data):
+        say("import.deferred", product=PRODUCT)
+        imported = deferred_import(bundle.data, users)
+    env = bundle.environment(shell="portable")
+    workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
+    workspace.mkdir(parents=True, exist_ok=True)
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     viewer = workbench = None
     viewer_info: dict = {}
@@ -2500,7 +2699,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         opened = register_workspace_or_warn(url, workspace)
         ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
-                 "workbench_pid": workbench.proc.pid, "workbench_workspace": opened}
+                 "workbench_pid": workbench.proc.pid, "workbench_workspace": opened, "import": imported}
         write_private(lock_file, ready)
         hold.release()
         shown = message("ready.viewer_off") if viewer_info.get("disabled") else \
@@ -2724,9 +2923,18 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     """--desktop-supervisor: prepare the data folder, the environment and the Kit Viewer for the desktop app, print
     one line ``OSO_DESKTOP_READY <json>`` (schema os-optics-agent.desktop-ready: the full environment the app gives its
     runtime Host, the overlays of the desktop profile, the workbench plugin's package, the Viewer, the workspace, the
-    data folder, the message language), then keep the Viewer running (restarting it when it stops, each time with a
+    data folder, the message language, and ``import``: the in-app import or rollback this start honoured, see
+    process_import_request, else null), then keep the Viewer running (restarting it when it stops, each time with a
     line ``OSO_DESKTOP_VIEWER <json>``) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
-    exit 0 (either is the app's way to stop it).
+    exit 0 (either is the app's way to stop it). A new in-app import request (oso/run/import-request.json, written by
+    the plugin's Host while the app runs) gives one line ``OSO_DESKTOP_RELAUNCH {"reason": "import"|"rollback"}``:
+    the app restarts through its normal quit (running tasks confirmed), and the next start honours the request
+    before the Host runs. That start first waits (handover_users, up to HANDOVER_WAIT_S) for the earlier instance's
+    supervisor, which may still be stopping; while it imports it prints ``OSO_DESKTOP_IMPORTING {"action",
+    "elapsed_s"}`` at once and every IMPORT_PROGRESS_S (an import may take long: the app should not time out). When
+    another start still uses the data folder, READY's ``import`` says "deferred" (IMPORT_DEFERRED) and the request
+    stays pending; once that start has gone, one OSO_DESKTOP_RELAUNCH follows. Every machine line is ASCII
+    (machine_line).
 
     The app never starts the workbench through the launcher: it starts its own Host with ``env``. While the
     supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
@@ -2746,9 +2954,37 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     info: dict = {}
     warned: set[str] = set()
 
+    emitting = threading.Lock()
+
     def emit(kind: str, payload: dict) -> None:
-        out.write(f"{kind} {json.dumps(payload, sort_keys=True, ensure_ascii=False)}\n")
-        out.flush()
+        with emitting:
+            machine_line(kind, payload, out)
+
+    def import_with_progress() -> dict | None:
+        """process_import_request, announcing it first and every IMPORT_PROGRESS_S while it runs (one line
+        ``OSO_DESKTOP_IMPORTING {"action", "elapsed_s"}`` each), so that the app does not take a long import for a
+        start that hangs."""
+        request, _why = read_import_request(bundle.data)
+        if request is None:
+            return process_import_request(bundle, desktop=True, file=sys.stderr)
+        action = request["action"]
+        done = threading.Event()
+        began = time.monotonic()
+
+        def beat() -> None:
+            while True:
+                with contextlib.suppress(Exception):
+                    emit("OSO_DESKTOP_IMPORTING", {"action": action, "elapsed_s": int(time.monotonic() - began)})
+                if done.wait(IMPORT_PROGRESS_S):
+                    return
+
+        beating = threading.Thread(target=beat, name="oso-desktop-importing", daemon=True)
+        beating.start()
+        try:
+            return process_import_request(bundle, desktop=True, file=sys.stderr)
+        finally:
+            done.set()
+            beating.join(2.0)
 
     def stop_viewer() -> None:
         if viewer is not None:
@@ -2772,8 +3008,20 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     restore_signals = install_stop_handlers(on_console_close=stop_viewer)
     try:
         try:
+            recovered = recover_at_start(bundle, hold, file=sys.stderr)  # before prepare_data (see there)
             announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
-            env = bundle.environment()
+            imported, relaunched, deferred = None, None, None
+            # the earlier instance of a relaunched app may still be stopping: a pending request waits for it
+            users = (handover_users(bundle.data) if import_request_key(bundle.data) else data_users(bundle.data)) \
+                if hold.holding else ["lock"]
+            if not users:  # no other start uses the folder: the Host is not up
+                imported = import_with_progress() or recovered
+            else:  # honoured once no other start uses the folder (the loop below then relaunches the app for it)
+                deferred = import_request_key(bundle.data)
+                if deferred:
+                    say("import.deferred", file=sys.stderr, product=PRODUCT)
+                    imported = deferred_import(bundle.data, users)
+            env = bundle.environment(shell="desktop")
             workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
             workspace.mkdir(parents=True, exist_ok=True)
             write_private(marker, {"pid": os.getpid(), "kind": "desktop", "started_at": time_stamp()})
@@ -2790,7 +3038,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             "version": bundle.version, "pid": os.getpid(), "env": env, "patch_files": [str(p) for p in patches],
             "plugin": str(plugin) if plugin else None, "viewer": desktop_viewer_info(info, parent_origin),
             "workspace": str(workspace), "data_dir": str(bundle.data), "lang": current_language(),
-            "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}})
+            "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}, "import": imported})
         closed = threading.Event()
 
         def watch_stdin() -> None:
@@ -2803,6 +3051,13 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
 
         threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
         while not closed.wait(1.0):
+            pending = import_request_key(bundle.data)  # an in-app import or rollback: the app restarts for it
+            if pending is not None and pending == deferred and not data_users(bundle.data) and \
+                    not (bundle.data / "oso" / "run" / DATA_LOCK).exists():
+                deferred = None  # the other start has gone: a restart can honour it now
+            if pending is not None and pending != relaunched and pending != deferred:
+                relaunched = pending
+                emit("OSO_DESKTOP_RELAUNCH", {"reason": pending.split(":", 1)[0]})
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
                 stop_viewer()
@@ -3014,29 +3269,66 @@ def workspace_moves(source: Path, data: Path) -> list[tuple[str, str]]:
     return moves
 
 
-def missing_workspace_moves(docs: list, folders: list[Path], data: Path,
-                            moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Earlier places of a data folder's own workspace that no record names (data folders of OS Optics 1.0 keep no
-    WORKSPACE_LOCATIONS): a workspace-list record whose folder no longer exists and whose last two names are those of
-    one of ``folders``' workspaces (``<data folder name>/workspace``, e.g. ``data/workspace`` of a moved OS Optics
-    folder). Only such a folder is moved to this data folder's workspace; any other missing folder stays as it is."""
-    new = os.path.realpath(Path(data) / "workspace")
-    tails = {tuple(_path_key(part) for part in (Path(folder).name, "workspace")) for folder in folders}
-    known = {_path_key(old) for old, _ in moves} | {_path_key(new)}
-    found: list[tuple[str, str]] = []
-    for doc in docs:
-        try:
-            records, order = _workspace_records(doc)
-        except UnknownStorageFormat:
-            continue
-        for wid in order:
-            path = records[wid]["path"]
-            parts = Path(path).parts
-            if (len(parts) >= 3 and Path(path).is_absolute() and _path_key(path) not in known
-                    and tuple(_path_key(part) for part in parts[-2:]) in tails and not os.path.lexists(path)):
-                found.append((path, new))
-                known.add(_path_key(path))
+def missing_places(doc, folder: Path, known: set[str]) -> list[str]:
+    """Earlier places of a data folder's own workspace that no record of places names (data folders of OS Optics 1.0
+    keep no WORKSPACE_LOCATIONS): the records of the workspace list ``doc`` whose folder no longer exists and whose
+    last two names are those of ``folder``'s workspace (``<data folder name>/workspace``, e.g. ``data/workspace`` of a
+    moved OS Optics folder), less the ``known`` path keys. Any other missing folder is no OS Optics workspace."""
+    tail = (_path_key(Path(folder).name), _path_key("workspace"))
+    found: list[str] = []
+    try:
+        records, order = _workspace_records(doc)
+    except UnknownStorageFormat:
+        return found
+    for wid in order:
+        path = records[wid]["path"]
+        parts = Path(path).parts
+        if (len(parts) >= 3 and Path(path).is_absolute() and _path_key(path) not in known
+                and tuple(_path_key(part) for part in parts[-2:]) == tail and not os.path.lexists(path)):
+            found.append(path)
+            known.add(_path_key(path))
     return found
+
+
+def workspace_list_places(source: Path, data: Path, incoming_doc: dict, target_doc: dict | None) -> dict:
+    """Where the records of an import's two workspace lists belong (merge_workspace_lists, C3).
+
+    ``older``: the older folder's workspace now (``older_workspace``) and the folders it lies in (``older_roots``:
+    the source data folder and, for an OS Optics folder, the folder itself); its records keep their path. Earlier
+    places that no longer exist (recorded in either folder's WORKSPACE_LOCATIONS, or recognised by their last two
+    names, missing_places) are joined with the folder they became: the older folder's with its workspace, this
+    folder's with this workspace. A place that still exists is never moved (its Sessions name it as their folder)."""
+    own = os.path.realpath(Path(data) / "workspace")
+    older_workspace = os.path.realpath(Path(source) / "workspace")
+    roots = [os.path.realpath(source)]
+    if Path(source).name == "data" and (Path(source).parent / "versions.lock.json").is_file():
+        roots.append(os.path.realpath(Path(source).parent))
+    known = {_path_key(own), _path_key(older_workspace)}
+    source_places = [p for p in workspace_locations(source) if _path_key(p) not in known and not os.path.lexists(p)]
+    known |= {_path_key(p) for p in source_places}
+    data_places = [p for p in workspace_locations(data) if _path_key(p) not in known and not os.path.lexists(p)]
+    known |= {_path_key(p) for p in data_places}
+    guessed_source = missing_places(incoming_doc, Path(source), known)
+    guessed_data = missing_places(target_doc, Path(data), known) if target_doc is not None else []
+    to_older = [(p, older_workspace) for p in source_places + guessed_source]
+    to_own = [(p, own) for p in data_places + guessed_data]
+    return {"workspace": own, "older_workspace": older_workspace, "older_roots": roots,
+            "incoming_moves": to_older + to_own, "target_moves": to_own + to_older,
+            "missing_places": guessed_source + guessed_data}
+
+
+def in_older_folder(path: str, roots: list[str]) -> bool:
+    """Whether ``path`` is one of ``roots`` or lies in one (whole folder names; case-insensitive on Windows), as
+    written or with its links resolved (``roots`` are real paths; a conversation's folder may name the older folder
+    through a link, a subst drive or /var for /private/var)."""
+    keys = {_path_key(path)}
+    with contextlib.suppress(OSError, ValueError):
+        keys.add(_path_key(os.path.realpath(path)))
+    for root in roots:
+        root_key = _path_key(root)
+        if any(key == root_key or key.startswith(root_key.rstrip(os.sep) + os.sep) for key in keys):
+            return True
+    return False
 
 
 class UnknownStorageFormat(ValueError):
@@ -3132,9 +3424,9 @@ def merge_credentials(target: str, incoming: str) -> dict | None:
     """This folder's credentials file with what the older folder's adds, merged by name: its API-key references
     (``refs``) and its credential records (``records``: provider sign-ins and API keys saved in Models, MCP sign-ins)
     that this folder lacks. Records of INSTALLATION_RECORD_SCOPES stay this folder's own. A name both have with
-    another value keeps this folder's value. Returns {"text", "added_refs", "kept_refs", "added_records",
-    "kept_records", "installation_records"} (names only: added, kept with this folder's value, and the older folder's
-    installation records not imported); ``text`` is ``target`` unchanged when nothing is added. None when either
+    another value keeps this folder's value. Returns {"text", "added_refs", "identical_refs", "kept_refs",
+    "added_records", "identical_records", "kept_records", "installation_records"} (names only: added, already here
+    with the same value, kept with this folder's value, and the older folder's installation records not imported); ``text`` is ``target`` unchanged when nothing is added. None when either
     file is not the plain layout: the caller then treats the file as a whole (a conflict kept in c/)."""
     mine, theirs = _credential_sections(target), _credential_sections(incoming)
     if mine is None or theirs is None:
@@ -3151,15 +3443,15 @@ def merge_credentials(target: str, incoming: str) -> dict | None:
     for line in mine.get("refs", []):
         name, value = _CREDENTIAL_REF.match(line).groups()
         refs[name] = value
-    result: dict = {"added_refs": [], "kept_refs": [], "added_records": [], "kept_records": [],
-                    "installation_records": []}
+    result: dict = {"added_refs": [], "identical_refs": [], "kept_refs": [], "added_records": [],
+                    "identical_records": [], "kept_records": [], "installation_records": []}
     for line in theirs.get("refs", []):
         name, value = _CREDENTIAL_REF.match(line).groups()
         if name not in refs:
             refs[name] = value
             result["added_refs"].append(name)
-        elif refs[name] != value:
-            result["kept_refs"].append(name)
+        else:
+            result["kept_refs" if refs[name] != value else "identical_refs"].append(name)
     records = dict(my_records)
     for key, lines in their_records.items():
         if key.split("/", 1)[0] in INSTALLATION_RECORD_SCOPES:
@@ -3167,8 +3459,8 @@ def merge_credentials(target: str, incoming: str) -> dict | None:
         elif key not in records:
             records[key] = lines
             result["added_records"].append(key)
-        elif records[key] != lines:
-            result["kept_records"].append(key)
+        else:
+            result["kept_records" if records[key] != lines else "identical_records"].append(key)
     if not (result["added_refs"] or result["added_records"]):
         return {"text": target, **result}  # nothing to add: the caller keeps this folder's file as it is
     text = ["version: 1"]
@@ -3179,35 +3471,46 @@ def merge_credentials(target: str, incoming: str) -> dict | None:
     return {"text": "\n".join(text) + "\n", **result}
 
 
-def merge_workspace_lists(target: dict | None, incoming: dict | None,
-                          moves: list[tuple[str, str]]) -> tuple[dict, dict]:
+def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: list[tuple[str, str]],
+                          incoming_moves: list[tuple[str, str]] | None = None, older=None, mark=None) -> tuple[dict, dict]:
     """The runtime's workspace list after an import: the records of ``target`` (this data folder's list, None when it
-    has none) and of ``incoming`` (the older folder's), every path moved by ``moves`` (relocate_path), and records
-    that then name the same folder merged into one: the first one's id and place (this folder's first), the Sessions of
-    both (each Session in one record only), the older creation time, the newer update time, and a title the user gave
-    rather than the default (the folder's name). Archived and pinned Sessions are joined. Returns the list and what
-    changed: {"rewritten": [{"from", "to", "sessions"}], "merged": [...], "moved_sessions": n}."""
+    has none) and of ``incoming`` (the older folder's). ``moves`` (relocate_path) apply to this folder's records and
+    ``incoming_moves`` (default ``moves``) to the older folder's; the import passes only places that no longer exist
+    (a moved folder's earlier place), whose Sessions the runtime keeps listed under any record (their folder is
+    missing). Records that then name the same folder are merged into one: the first one's id and place (this folder's
+    first), the Sessions of both (each Session in one record only), the older creation time, the newer update time,
+    and a title the user gave rather than the default (the folder's name). Archived and pinned Sessions are joined.
+
+    An older-folder record (``older(path)`` true for a record of ``incoming``: a workspace in the older folder) keeps
+    its own path and is never moved onto this folder's workspace: the runtime lists a Session under a record only
+    while the record's folder is the Session's own (its immutable header cwd) or that folder is missing, and drops
+    the others from the record at its next change for good. Its title is ``mark(title)`` (it says the record is the
+    older folder's), and it never becomes the default workspace. Records of other folders stay exactly as they are.
+
+    Returns the list and what changed: {"rewritten": [{"from", "to", "sessions"}], "merged": [...],
+    "older_records": [{"id", "path", "title", "sessions", "read_only_intent"}], "older_sessions": n}."""
     import copy  # noqa: PLC0415
-    info: dict = {"rewritten": [], "merged": [], "moved_sessions": 0}
+    info: dict = {"rewritten": [], "merged": [], "older_records": [], "older_sessions": 0}
     docs = [(doc, doc is incoming) for doc in (target, incoming) if doc is not None]
     if not docs:
         raise UnknownStorageFormat("no workspace list")
+    incoming_moves = moves if incoming_moves is None else incoming_moves
     parsed = [(_workspace_records(doc), from_incoming) for doc, from_incoming in docs]
     result = copy.deepcopy(docs[0][0])
     records: dict[str, dict] = {}
     order: list[str] = []
     by_path: dict[str, str] = {}
     ids: dict[tuple[bool, str], str] = {}
+    older_ids: list[str] = []
     for (source_records, source_order), from_incoming in parsed:
         for wid in source_order:
             record = copy.deepcopy(source_records[wid])
-            moved = relocate_path(record["path"], moves)
+            moved = relocate_path(record["path"], incoming_moves if from_incoming else moves)
             if moved is not None and moved != record["path"]:
-                sessions = len(record.get("sessionIds") or [])
-                info["rewritten"].append({"from": record["path"], "to": moved, "sessions": sessions})
-                if from_incoming:
-                    info["moved_sessions"] += sessions
+                info["rewritten"].append({"from": record["path"], "to": moved,
+                                          "sessions": len(record.get("sessionIds") or [])})
                 record["path"] = moved
+            from_older = bool(from_incoming and older is not None and older(record["path"]))
             key = _path_key(record["path"])
             if key in by_path:
                 keep = records[by_path[key]]
@@ -3217,11 +3520,19 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None,
                     values = [v for v in (keep.get(field), record.get(field)) if isinstance(v, str)]
                     if values:
                         keep[field] = pick(values)
-                if keep.get("title") == default_title and record.get("title") not in (None, "", default_title):
-                    keep["title"] = record["title"]
+                given = record.get("title") not in (None, "", default_title)
+                if keep.get("title") == default_title and (given or from_older and mark is not None):
+                    title = record["title"] if given else default_title
+                    keep["title"] = mark(title) if from_older and mark is not None else title
                 ids[(from_incoming, wid)] = by_path[key]
                 info["merged"].append({"path": keep["path"], "into": by_path[key], "from": wid})
+                if from_older and by_path[key] not in older_ids:
+                    older_ids.append(by_path[key])
                 continue
+            if from_older and mark is not None:
+                title = record.get("title") if isinstance(record.get("title"), str) and record.get("title") else \
+                    os.path.basename(os.path.normpath(record["path"]))
+                record["title"] = mark(title)
             new_id = wid
             while new_id in records:  # the same id for another folder (never between installations: UUIDs)
                 new_id = f"{wid}-{len(records)}"
@@ -3229,11 +3540,20 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None,
             order.append(new_id)
             by_path[key] = new_id
             ids[(from_incoming, wid)] = new_id
+            if from_older:
+                older_ids.append(new_id)
     owned: set = set()
     for wid in order:  # a Session belongs to one workspace: the first that lists it
         sessions = [s for s in records[wid].get("sessionIds") or [] if s not in owned]
         owned.update(sessions)
         records[wid]["sessionIds"] = sessions
+    for wid in older_ids:
+        count = len(records[wid].get("sessionIds") or [])
+        # read_only_intent: the record stays so that its conversations can be read; work there would write into the
+        # older folder, so the plugin offers Continue here instead (import.older_records says so)
+        info["older_records"].append({"id": wid, "path": records[wid]["path"], "title": records[wid].get("title"),
+                                      "sessions": count, "read_only_intent": True})
+        info["older_sessions"] += count
     states = [doc["global"] for doc, _ in docs]
     state = result["global"]
     state["workspaceIds"] = order
@@ -3241,7 +3561,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None,
     for field in ("archivedSessionIds", "pinnedSessionIds"):
         state[field] = _unique(item for s in states for item in (s.get(field) or []))
     defaults = [ids.get((from_incoming, s.get("defaultWorkspaceId"))) for s, (_, from_incoming) in zip(states, docs)]
-    defaults = [d for d in defaults if d]
+    defaults = [d for d in defaults if d and d not in older_ids]  # never open the older folder's workspace by default
     if defaults:
         state["defaultWorkspaceId"] = defaults[0]
     else:
@@ -3367,6 +3687,367 @@ def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[st
             "conflict_text": "".join(conflict_blocks)}
 
 
+# ------------------------------------------------------------------------------------------------- import: settings
+
+#: What standard-library Python cannot read for an import: the YAML settings layers (with the `yaml` package the
+#: runtime itself uses, app/node_modules/yaml) and zstd-compressed Session logs. Run with the bundled Node.js; it
+#: ships beside this file (app/launcher/), see its header for the requests it answers.
+IMPORT_HELPER = "oso_import_helper.cjs"
+IMPORT_HELPER_TIMEOUT_S = 120.0
+#: The settings entries an import merges below the entry level: the providers (model routes, by route id) of the
+#: Models settings, and the default model (observed on dsh 0.3.0-rc.2: llm-pi-ai config.ts, agent-default-model).
+LLM_ENTRY = "llm-pi-ai"
+DEFAULT_MODEL_ENTRY = "agent-default-model"
+#: The credential record of the API key or sign-in saved in Models for one route (llm-pi-ai auth.ts recordKeyFor).
+ROUTE_RECORD = "llm-pi-ai/{route}"
+#: The first lines of the file in c/ that keeps the older folder's differing settings entries.
+SETTINGS_CONFLICT_HEADER = (" Settings entries of the older OS Optics folder that differ from this folder's. This\n"
+                            " folder's own entries were kept; copy what you want from here into the profile.")
+
+
+class ImportHelperError(RuntimeError):
+    """The import helper could not run or answered with an error."""
+
+
+def import_tools_missing(bundle: "Bundle") -> list[str]:
+    """Which of the import's tools this OS Optics lacks: "node" (runtime/node), "helper" (app/launcher/
+    IMPORT_HELPER, beside this launcher) and "yaml" (app/node_modules/yaml); [] when it has them all."""
+    helper = Path(__file__).resolve().with_name(IMPORT_HELPER)
+    yaml_dir = bundle.root / "app" / "node_modules" / "yaml"
+    return [name for name, ok in (("node", bundle.node.is_file()), ("helper", helper.is_file()),
+                                  ("yaml", (yaml_dir / "package.json").is_file())) if not ok]
+
+
+def import_tools(bundle: "Bundle") -> tuple[Path, Path, Path] | None:
+    """(Node.js, the helper, the `yaml` package folder) of this OS Optics, or None when one is missing
+    (import_tools_missing; the import then falls back to reading settings entry by entry, and its report says which
+    part is missing: in a bundle with its runtime that is a packaging defect, "helper-missing")."""
+    if import_tools_missing(bundle):
+        return None
+    return bundle.node, Path(__file__).resolve().with_name(IMPORT_HELPER), bundle.root / "app" / "node_modules" / "yaml"
+
+
+def run_import_helper(tools: tuple[Path, Path, Path], request: dict) -> dict:
+    """One request to the import helper (IMPORT_HELPER) and its answer; ImportHelperError when it fails."""
+    node, helper, yaml_dir = tools
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in ("NODE_OPTIONS", "NODE_PATH") and not k.upper().startswith("NPM_CONFIG_")}
+    payload = json.dumps(dict(request, yaml=str(yaml_dir)), ensure_ascii=True).encode("ascii")
+    flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW: no console window from the desktop app
+    try:
+        done = subprocess.run([str(node), str(helper)], input=payload, capture_output=True, env=env,
+                              timeout=IMPORT_HELPER_TIMEOUT_S, creationflags=flags)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ImportHelperError(f"the import helper could not run: {type(exc).__name__}: {exc}") from exc
+    try:
+        answer = json.loads(done.stdout.decode("utf-8"))
+    except ValueError:
+        answer = None
+    if done.returncode != 0 or not isinstance(answer, dict):
+        why = answer.get("error") if isinstance(answer, dict) else done.stderr.decode("utf-8", "replace")[-500:]
+        raise ImportHelperError(f"the import helper failed (exit {done.returncode}): {why}")
+    return answer
+
+
+def _entry_config(value) -> dict:
+    config = value.get("config") if isinstance(value, dict) else None
+    return config if isinstance(config, dict) else {}
+
+
+def entry_providers(value) -> dict:
+    """The routes (``config.providers``: {route id: profile}) of a Models settings entry (LLM_ENTRY)."""
+    providers = _entry_config(value).get("providers")
+    return providers if isinstance(providers, dict) else {}
+
+
+def model_choice(value) -> dict | None:
+    """{"provider", "model"} of a default-model entry (DEFAULT_MODEL_ENTRY), or None when it names none."""
+    config = _entry_config(value)
+    provider, model = config.get("provider"), config.get("model")
+    if isinstance(provider, str) and provider and isinstance(model, str) and model:
+        return {"provider": provider, "model": model}
+    return None
+
+
+def route_offers(providers: dict, choice: dict | None) -> bool:
+    """Whether the routes ``providers`` serve the model ``choice``: its route exists and, when the route lists its
+    models, lists that model."""
+    if choice is None or not isinstance(providers.get(choice["provider"]), dict):
+        return False
+    models = providers[choice["provider"]].get("models")
+    if not isinstance(models, list) or not models:
+        return True
+    return any((m.get("id") if isinstance(m, dict) else m) == choice["model"] for m in models)
+
+
+def _without_routes(value) -> dict:
+    """A Models settings entry without its routes (the rest is compared as a whole)."""
+    if not isinstance(value, dict):
+        return {"value": value}
+    rest = {k: v for k, v in value.items() if k != "config"}
+    rest["config"] = {k: v for k, v in _entry_config(value).items() if k != "providers"}
+    return rest
+
+
+def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming: list[tuple[str | None, object]],
+                       skip: set[str] = frozenset()) -> dict:
+    """What an import does with a settings layer (a profile's cordis.patch.yml, parsed: [(entry id, value)]): pure
+    decisions, no file is read. ``target`` is this folder's layer (None: it has none), ``incoming`` the older folder's;
+    entries without an id, repeated ids and ``skip`` (web-only rows) are left out.
+
+    - an entry this folder lacks is added; an equal one is identical; another one keeps this folder's value and the
+      older entry is kept in c/ (a conflict, never dropped);
+    - the Models settings (LLM_ENTRY) merge route by route: a route this folder lacks is added, an equal one is
+      identical, another one keeps this folder's (``conflict-kept-this-folder``, the older entry kept in c/);
+    - the default model (DEFAULT_MODEL_ENTRY): this folder's stays; without one, the older folder's is taken only
+      when a route after the merge serves it, else it is kept in c/.
+
+    Returns {"add_entries": [incoming index], "add_routes": [route id], "conflict_entries": [incoming index],
+    "settings": {"added", "merged", "identical", "conflicts", "skipped"}, "routes": [{"id", "result",
+    "api_key_env"}] (the older folder's routes; api_key_env of the profile in use after the merge),
+    "default_model": {"kept", "older", "older_usable"}}."""
+    have: dict[str, object] = {}
+    for entry_id, value in target or ():
+        if entry_id and entry_id not in have:
+            have[entry_id] = value
+    settings: dict[str, list] = {"added": [], "merged": [], "identical": [], "conflicts": [], "skipped": []}
+    plan: dict = {"add_entries": [], "add_routes": [], "conflict_entries": [], "settings": settings, "routes": []}
+    providers_after = dict(entry_providers(have.get(LLM_ENTRY)))
+    seen: set[str] = set()
+    default_index: int | None = None
+
+    def conflict(index: int, entry_id: str) -> None:
+        settings["conflicts"].append(entry_id)
+        if index not in plan["conflict_entries"]:
+            plan["conflict_entries"].append(index)
+
+    for index, (entry_id, value) in enumerate(incoming):
+        if not isinstance(entry_id, str) or not entry_id or entry_id in skip or entry_id in seen:
+            settings["skipped"].append(entry_id if isinstance(entry_id, str) and entry_id else "?")
+            continue
+        seen.add(entry_id)
+        if entry_id == DEFAULT_MODEL_ENTRY:
+            default_index = index
+            continue
+        theirs = entry_providers(value) if entry_id == LLM_ENTRY else {}
+        if entry_id not in have:
+            plan["add_entries"].append(index)
+            settings["added"].append(entry_id)
+            for route, profile in theirs.items():
+                plan["routes"].append({"id": route, "result": "added", "profile": profile})
+                providers_after[route] = profile
+            continue
+        if have[entry_id] == value:
+            settings["identical"].append(entry_id)
+            plan["routes"] += [{"id": route, "result": "identical", "profile": profile}
+                               for route, profile in theirs.items()]
+            continue
+        if entry_id != LLM_ENTRY:
+            conflict(index, entry_id)
+            continue
+        mine = entry_providers(have[entry_id])
+        differs = _without_routes(have[entry_id]) != _without_routes(value)
+        for route, profile in theirs.items():
+            if route not in mine:
+                plan["add_routes"].append(route)
+                plan["routes"].append({"id": route, "result": "added", "profile": profile})
+                providers_after[route] = profile
+            elif mine[route] == profile:
+                plan["routes"].append({"id": route, "result": "identical", "profile": profile})
+            else:
+                plan["routes"].append({"id": route, "result": "conflict-kept-this-folder", "profile": mine[route]})
+                differs = True
+        if plan["add_routes"]:
+            settings["merged"].append(entry_id)
+        if differs:
+            conflict(index, entry_id)
+        elif not plan["add_routes"]:
+            settings["identical"].append(entry_id)
+    kept = model_choice(have.get(DEFAULT_MODEL_ENTRY))
+    older = model_choice(incoming[default_index][1]) if default_index is not None else None
+    if default_index is not None:
+        value = incoming[default_index][1]
+        if DEFAULT_MODEL_ENTRY in have:
+            if have[DEFAULT_MODEL_ENTRY] == value:
+                settings["identical"].append(DEFAULT_MODEL_ENTRY)
+            else:
+                conflict(default_index, DEFAULT_MODEL_ENTRY)
+        elif route_offers(providers_after, older):
+            plan["add_entries"].append(default_index)
+            settings["added"].append(DEFAULT_MODEL_ENTRY)
+            kept = older
+        else:  # no route here serves it: the older choice is kept in c/, not made the default
+            conflict(default_index, DEFAULT_MODEL_ENTRY)
+    plan["default_model"] = {"kept": kept, "older": older, "older_usable": route_offers(providers_after, older)}
+    for route in plan["routes"]:
+        profile = route.pop("profile")
+        env = profile.get("apiKeyEnv") if isinstance(profile, dict) else None
+        route["api_key_env"] = env if isinstance(env, str) and env else None
+    return plan
+
+
+def merge_profile_layers(tools: tuple[Path, Path, Path], target_text: str | None, incoming_text: str,
+                         skip: set[str] = frozenset()) -> dict:
+    """plan_profile_merge on two settings layers read with the runtime's YAML parser (the import helper), then the
+    plan applied to this folder's layer, its comments and the rest of its text kept. Returns the plan with "text"
+    (the new layer, None when nothing is added) and "conflict_text" (the older entries kept in c/, or None);
+    {"unreadable": True, "error"} when a layer is not a YAML list of entries."""
+    parsed = run_import_helper(tools, {"op": "parse-profiles", "texts": {"target": target_text,
+                                                                         "incoming": incoming_text}})
+    sides = {}
+    for name in ("target", "incoming"):
+        found = parsed.get(name)
+        if found is None and name == "target" and target_text is None:
+            sides[name] = None
+        elif isinstance(found, dict) and found.get("ok") and isinstance(found.get("entries"), list):
+            sides[name] = [(e.get("id") if isinstance(e, dict) else None, e.get("value") if isinstance(e, dict) else e)
+                           for e in found["entries"]]
+        else:
+            return {"unreadable": True, "error": f"{name}: {(found or {}).get('error', 'not read')}"}
+    plan = plan_profile_merge(sides["target"], sides["incoming"], skip)
+    applied = run_import_helper(tools, {"op": "apply-profile", "target": target_text, "incoming": incoming_text,
+                                        "add_entries": plan["add_entries"], "add_routes": plan["add_routes"],
+                                        "route_entry": LLM_ENTRY, "conflict_entries": plan["conflict_entries"],
+                                        "conflict_header": SETTINGS_CONFLICT_HEADER})
+    return plan | {"text": applied.get("text"), "conflict_text": applied.get("conflict_text")}
+
+
+# ------------------------------------------------------------------------------------------------- import: credentials
+
+def credential_names(text: str | None) -> dict | None:
+    """The names in a runtime credentials file: {"refs": set, "records": set} (never a value); None when it is not
+    the plain layout the runtime writes (merge_credentials)."""
+    if text is None:
+        return {"refs": set(), "records": set()}
+    sections = _credential_sections(text)
+    if sections is None:
+        return None
+    refs = set()
+    for line in sections.get("refs", []):
+        found = _CREDENTIAL_REF.match(line)
+        if not found:
+            return None
+        refs.add(found.group(1))
+    records = _credential_records(sections.get("records", []))
+    return None if records is None else {"refs": refs, "records": set(records)}
+
+
+def env_file_names(path: Path) -> set[str]:
+    """The variable names a dotenv file (``NAME=value`` lines, ``export`` allowed) gives a non-empty value."""
+    names: set[str] = set()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return names
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        name, sep, value = line.partition("=")
+        name, value = name.strip(), value.strip().strip("\"'")
+        if sep and value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            names.add(name)
+    return names
+
+
+def route_key_status(routes: list[dict], credentials: dict | None, env_files: list[Path],
+                     environ: dict[str, str]) -> list[dict]:
+    """For each route of the older folder: whether its key resolves after the import, by name only (C3; the runtime's
+    order: a ``refs`` entry of the credentials file, the process environment, a .env file), or through the route's
+    saved record (``records['llm-pi-ai/<route>']``). ``resolves`` is None for a route that names no key variable and
+    has no record (a keyless local model, or one signed in elsewhere)."""
+    refs = (credentials or {}).get("refs", set())
+    records = (credentials or {}).get("records", set())
+    from_files = set().union(*(env_file_names(path) for path in env_files)) if env_files else set()
+    out = []
+    for route in routes:
+        name, via = route.get("api_key_env"), None
+        if ROUTE_RECORD.format(route=route["id"]) in records:
+            via = "record"
+        elif name and name in refs:
+            via = "refs"
+        elif name and environ.get(name):
+            via = "environment"
+        elif name and name in from_files:
+            via = "env-file"
+        resolves = True if via else (False if name else None)
+        out.append({"route": route["id"], "result": route["result"], "api_key_env": name, "resolves": resolves,
+                    "via": via})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------- import: sessions
+
+#: A Session's log (session/session-persistence-jsonl format.ts generationLogFilename): ``session.v<n>.jsonl``,
+#: zstd-compressed with ``.zstd``; the highest generation is the one in use.
+SESSION_LOG = re.compile(r"^session\.v([0-9]+)\.jsonl(\.zstd)?$")
+SESSION_CACHE = "dsh/storages/session_projcache/sessions"
+
+
+def session_logs(dsh_home: Path) -> list[Path]:
+    """The log in use of every stored Session under ``<dsh home>/sessions/<project key>/<session>/``, links never
+    followed."""
+    root = dsh_home / "sessions"
+    found: list[Path] = []
+    if not root.is_dir() or is_link(root):
+        return found
+    for project in sorted(root.iterdir()):
+        if is_link(project) or not project.is_dir():
+            continue
+        for session in sorted(project.iterdir()):
+            if is_link(session) or not session.is_dir():
+                continue
+            logs = [(int(m.group(1)), p) for p in session.iterdir()
+                    if (m := SESSION_LOG.match(p.name)) and p.is_file() and not is_link(p)]
+            if logs:
+                found.append(max(logs)[1])
+    return found
+
+
+def _iso_ms(value) -> str | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(value / 1000)) + f".{int(value) % 1000:03d}Z"
+    return value if isinstance(value, str) and value else None
+
+
+def older_sessions(tools, source: Path, data: Path, belongs) -> list[dict]:
+    """The conversations an import brought from the older folder ``source`` whose folder (the immutable header cwd)
+    is in the older folder (``belongs(cwd)``) and whose log is now in ``data``: [{"id", "title", "created_at", "cwd",
+    "messages", "log"}] (C3: what the plugin continues in this workspace). The header is read from the log (zstd logs
+    through the import helper ``tools``; without it, the runtime's projection cache); the title and the number of
+    prompts (``messages``) from the projection cache, None when it has none."""
+    logs = session_logs(source / "dsh")
+    headers: dict[str, dict | None] = {}
+    packed = [str(p) for p in logs if p.name.endswith(".zstd")]
+    if packed and tools is not None:
+        with contextlib.suppress(ImportHelperError):
+            headers.update(run_import_helper(tools, {"op": "session-headers", "paths": packed}))
+    out: list[dict] = []
+    for log in logs:
+        header = headers.get(str(log))
+        if not log.name.endswith(".zstd"):
+            with contextlib.suppress(OSError, ValueError):
+                with open(log, encoding="utf-8") as handle:
+                    header = json.loads(handle.readline())
+        header = header if isinstance(header, dict) and header.get("type") == "session" else {}
+        sid = header.get("id") if isinstance(header.get("id"), str) else log.parent.name
+        cache = read_json(source / SESSION_CACHE / f"{sid}.json").get("record")
+        cache = cache if isinstance(cache, dict) else {}
+        identity = cache.get("identity") if isinstance(cache.get("identity"), dict) else {}
+        rows = cache.get("rows") if isinstance(cache.get("rows"), dict) else {}
+        cwd = header.get("cwd") if isinstance(header.get("cwd"), str) else identity.get("cwd")
+        rel = log.relative_to(source).as_posix()
+        if not isinstance(cwd, str) or not cwd or not belongs(cwd) or not (data / rel).is_file():
+            continue
+        title = (rows.get("title") or {}).get("val") if isinstance(rows.get("title"), dict) else None
+        outline = (rows.get("turnOutline") or {}).get("val") if isinstance(rows.get("turnOutline"), dict) else None
+        turns = outline.get("turns") if isinstance(outline, dict) else None
+        out.append({"id": sid, "title": title if isinstance(title, str) and title else None,
+                    "created_at": _iso_ms(header.get("createdAt", identity.get("createdAt"))), "cwd": cwd,
+                    "messages": len(turns) if isinstance(turns, list) else None, "log": rel})
+    return out
+
+
 def longest_import_path(source: Path, data: Path, folder: Path, rels: list[str]) -> tuple[int, str]:
     """The longest path an import of ``rels`` (relative to the data folders) reads or writes, and that path: the
     source file, its copy in this data folder, and its copies in the import's staging, conflicts and backup folders
@@ -3380,7 +4061,8 @@ def longest_import_path(source: Path, data: Path, folder: Path, rels: list[str])
     return longest
 
 
-def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_path: int | None = None) -> dict:
+def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_path: int | None = None, *,
+                     folder: Path | None = None, carry_conversations: bool = True, lang: str | None = None) -> dict:
     """Copy the user-owned files of an older OS Optics data folder ``source`` into ``bundle.data``; the report.
 
     A file missing here is copied; an identical one is skipped; an unchanged default of the older version (its
@@ -3389,27 +4071,36 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     differs stays as it is and the incoming copy goes to c/<path> (and counts as present when an earlier import
     already kept the same copy). The workspace's OS Optics folder (TREE_STORE_REL, the design tree) is one unit: it is
     imported whole when this workspace has none or a fresh one (tree_store_state; the fresh one goes to r/ without its
-    Live channel, TREE_STORE_KEPT_ON_IMPORT, which stays beside the imported tree), else kept whole in c/. The
-    credentials file merges by name (merge_credentials). Product-managed paths, caches, SQLite sidecars and unchanged legacy official skills are never
-    imported, links are never followed and the source is only read. Everything is first copied into oso/i/<n>/s
-    (staging), then renamed into place; oso/i/<n>/report.json says how far it got, so a failed import can simply be
-    run again. A file or folder that cannot be moved aside is left as it is and its incoming copy kept in c/.
+    Live channel, TREE_STORE_KEPT_ON_IMPORT, which stays beside the imported tree), else kept whole in c/. The older
+    workspace's Live history (its Live channel's designs) is added design by design. The credentials file merges by
+    name (merge_credentials). The settings layer of the profile this folder uses (the desktop profile with
+    ``desktop``, else the web profile) merges entry by entry and the model routes route by route (merge_profile_layers;
+    this folder's routes, keys and default model stay). Product-managed paths, caches, SQLite sidecars and unchanged
+    legacy official skills are never imported, links are never followed and the source is only read. Everything is
+    first copied into oso/i/<n>/s (staging), then renamed into place.
 
-    Absolute paths move with the data: the runtime's workspace list (WORKSPACE_STORAGE) is merged with this one's, its
-    records of the older folder's workspace (where it is now and where it was, workspace_moves) renamed to this
-    folder's workspace and duplicates merged (merge_workspace_lists); the record of launcher-created design trees
-    (TREE_STORES_RECORD) likewise. The Sessions themselves keep the folder they started in (the runtime never rewrites
-    a stored conversation). With ``desktop`` the data folder is the desktop app's: the web profile's user layer (Models
-    settings, design mode, default preset) is also mapped into the desktop profile's (map_web_to_desktop). The
-    credentials are owner-only (SECRET_FILES) afterwards.
+    The report (oso/i/<n>/report.json) lists every file the import placed (``files``: path, sha256, added or replaced
+    and where the replaced copy went in r/) and every folder it created, so that the import can be undone
+    (rollback_import). An import that fails part-way undoes what it placed: this folder stays as it was.
+
+    The runtime's workspace list (WORKSPACE_STORAGE) is merged with this one's (merge_workspace_lists): the older
+    folder's records keep their folder, marked as the older folder's, so its conversations stay listed (a record moved
+    onto this workspace loses them at the runtime's next change); records of other folders stay as they are. The
+    conversations themselves keep the folder they started in (the runtime never rewrites a stored conversation):
+    ``sessions`` lists those of the older folder, which the OS Optics plugin continues in this workspace when
+    ``carry_conversations`` is set. The record of launcher-created design trees (TREE_STORES_RECORD) follows the tree.
+    The credentials are owner-only (SECRET_FILES) afterwards.
 
     ``max_path``: the longest path the import may use (WINDOWS_MAX_PATH on Windows without long paths, where Python's
     file functions stop there; None elsewhere). A longer one stops the import before anything is copied
     (IMPORT_PATH_TOO_LONG): the runtime keeps each conversation in a folder named after its workspace's full path, so
-    deep data folders reach it with the users' own files, which the bundle's measured depth does not cover."""
+    deep data folders reach it with the users' own files, which the bundle's measured depth does not cover.
+    ``folder``: the import's folder (oso/i/<n>) when the caller created it; ``lang``: the language of the title that
+    marks the older folder's workspace."""
     data = bundle.data
+    lang = lang or current_language()
     imports = data / IMPORTS_DIR
-    earlier_folders = [p for p in sorted(imports.iterdir()) if p.is_dir()] if imports.is_dir() else []
+    earlier_folders = [p for p in sorted(imports.iterdir()) if p.is_dir() and p != folder] if imports.is_dir() else []
     for old in earlier_folders:
         # What a failed import left in its staging folder is a copy of its source. Clear it only when that source is
         # this one and still exists; otherwise it may be the last copy (the old folder was deleted), so keep it.
@@ -3421,7 +4112,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             with contextlib.suppress(OSError):
                 remove_any(old / "s")
     earlier = [old / "c" for old in earlier_folders]
-    folder = new_numbered_folder(imports)
+    folder = folder or new_numbered_folder(imports)
     staging, conflicts, replaced = folder / "s", folder / "c", folder / "r"
     official = bundle.official_skills()
     known = bundle.known_official_digests(*_source_records(source))
@@ -3431,15 +4122,19 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         if source.name == "data" and (source.parent / "versions.lock.json").is_file() else {}
     seed = bundle.root / "data"
     separate_seed = seed.is_dir() and not _same_or_nested(seed, data)
-    report: dict = {"schema": "os-optics-agent.import-report", "schema_version": 2, "product": PRODUCT,
-                    "version": bundle.version, "source": str(source), "target": str(data), "started_at": time_stamp(),
-                    "status": "planning", "copied": [], "replaced_defaults": [], "conflicts": [],
-                    "already_kept_conflicts": [], "identical": 0, "old_defaults_kept": [], "not_moved": [],
-                    "tree": None, "tree_unclean": [], "skipped_links": [], "skipped_product_files": [],
+    tools = import_tools(bundle)
+    report: dict = {"schema": "os-optics-agent.import-report", "schema_version": 3, "product": PRODUCT,
+                    "version": bundle.version, "import_id": folder.name, "source": str(source), "target": str(data),
+                    "desktop": bool(desktop), "carry_conversations": bool(carry_conversations), "lang": lang,
+                    "started_at": time_stamp(), "status": "planning", "copied": [], "replaced_defaults": [],
+                    "conflicts": [], "already_kept_conflicts": [], "identical": 0, "old_defaults_kept": [],
+                    "not_moved": [], "tree": None, "tree_unclean": [], "skipped_links": [], "skipped_product_files": [],
                     "web_plugins_not_imported": [], "skipped_sidecars": [], "unclean_databases": [],
                     "retired_official_skills": [], "tree_runtime_kept": [], "tree_runtime_aside": [],
                     "staging": str(staging), "conflicts_folder": str(conflicts), "replaced_folder": str(replaced),
-                    "workspace_list": None, "desktop_profile": None}
+                    "workspace_list": None, "desktop_profile": None, "providers": None, "default_model": None,
+                    "settings": None, "credentials": None, "sessions": [], "live": None, "skills": None,
+                    "attachments": None, "files": [], "created_dirs": [], "tree_aside": None}
     report_file = folder / "report.json"
 
     def save(status: str, **extra) -> None:
@@ -3461,14 +4156,79 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         os.replace(staged, dest)
         report["not_moved"].append({"path": rel, "error": f"{type(exc).__name__}: {exc}"})
 
+    journal_file = folder / IMPORT_JOURNAL
+    journal_handle: list = []
+
+    def journal(entry: dict) -> None:
+        """Record a change to this data folder BEFORE making it (IMPORT_JOURNAL): an import stopped at any point,
+        even by a kill, is undone from it (recover_interrupted_imports)."""
+        if not journal_handle:
+            journal_handle.append(open(journal_file, "a", encoding="utf-8"))  # noqa: SIM115 - closed below
+        journal_handle[0].write(json.dumps(entry, ensure_ascii=True, sort_keys=True) + "\n")
+        journal_handle[0].flush()
+
+    def make_parents(target: Path) -> None:
+        """Create the missing folders above ``target`` in this data folder, recording each (created_dirs)."""
+        missing, parent = [], target.parent
+        while parent != data and data in parent.parents and not (parent.exists() or is_link(parent)):
+            missing.append(parent)
+            parent = parent.parent
+        for path in reversed(missing):
+            rel_dir = path.relative_to(data).as_posix()
+            journal({"dir": rel_dir})
+            path.mkdir()
+            report["created_dirs"].append(rel_dir)
+
+    def file_entry(rel: str, content: Path, aside: Path | None) -> dict:
+        """The ``files`` entry of ``rel`` whose content is now at ``content`` (its staged copy, before the rename)."""
+        digest = file_sha256(content) if content.is_file() and not is_link(content) else None
+        return {"path": rel, "sha256": digest, "kind": "replaced" if aside is not None else "added",
+                "aside": aside.relative_to(folder).as_posix() if aside is not None else None}
+
+    def placed(entry: dict) -> None:
+        report["files"].append(entry)
+
+    def put(staged: Path, rel: str, replace: bool) -> bool:
+        """Rename the staged copy of ``rel`` into place (``replace``: this folder's copy moved to r/ first); False
+        when this folder's copy is in use or appeared meanwhile (the staged copy is then kept in c/)."""
+        target, aside = data / rel, None
+        there = target.exists() or is_link(target)
+        if there and not replace:  # created since planning (a start running meanwhile): keep it
+            keep_as_conflict(staged, rel, FileExistsError(f"{rel} appeared during the import"))
+            return False
+        place = aside_place(replaced / rel) if there else None
+        entry = file_entry(rel, staged, place)
+        journal({"file": entry})
+        if place is not None:
+            try:
+                aside = move_aside(target, replaced / rel, place)
+            except OSError as exc:  # in use: this folder's copy stays, the incoming copy is kept in c/
+                keep_as_conflict(staged, rel, exc)
+                return False
+        make_parents(target)
+        try:
+            os.replace(staged, target)
+        except OSError:
+            if aside is not None:
+                os.rename(aside, target)  # this folder's copy back before the import is undone
+            raise
+        placed(entry)
+        return True
+
     try:
         if not (data / "workspace").exists():
             bundle.default_workspace()  # this version's starter files win over the old copies (kept as conflicts)
         files, skipped = _incoming_files(source, official, known)
+        live_src = source / TREE_STORE_REL / "live" / "designs"
+        live_ok = live_src.is_dir() and not any(is_link(p) for p in (source / TREE_STORE_REL, live_src.parent,
+                                                                      live_src))
+        live_designs = [d for d in sorted(live_src.iterdir()) if d.is_dir() and not is_link(d)] if live_ok else []
         if max_path is not None:
             tree_files = [f"{TREE_STORE_REL}/{rel}" for rel, _ in store_listing(source / TREE_STORE_REL)] \
                 if (source / TREE_STORE_REL).is_dir() and not is_link(source / TREE_STORE_REL) else []
-            length, path = longest_import_path(source, data, folder, files + tree_files)
+            live_files = [f"{TREE_STORE_REL}/live/designs/{d.name}/{rel}" for d in live_designs
+                          for rel, _ in tree_listing(d)]
+            length, path = longest_import_path(source, data, folder, files + tree_files + live_files)
             if length > max_path:
                 raise LaunchError("IMPORT_PATH_TOO_LONG", f"the import would use the path {path} ({length} "
                                   f"characters; at most {max_path} without Windows long paths)",
@@ -3482,26 +4242,30 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             report["web_plugins_not_imported"] = sorted(profile_plugins(source / web_package) - profile_plugins(here))
         plan: list[tuple[str, str]] = []
         written: dict[str, bytes] = {}  # what a "write" action puts in place: content the import composed
-        moves = workspace_moves(source, data)
+        tree_moves = workspace_moves(source, data)
         if WORKSPACE_STORAGE in files:
             target_file = data / WORKSPACE_STORAGE
             try:
                 incoming_doc = json.loads((source / WORKSPACE_STORAGE).read_text(encoding="utf-8"))
                 target_doc = json.loads(target_file.read_text(encoding="utf-8")) \
                     if target_file.is_file() and not is_link(target_file) else None
-                guessed = missing_workspace_moves([incoming_doc, target_doc] if target_doc else [incoming_doc],
-                                                  [source, data], data, moves)
-                moves = moves + guessed
-                merged_doc, change = merge_workspace_lists(target_doc, incoming_doc, moves)
+                if not isinstance(incoming_doc, dict):
+                    raise UnknownStorageFormat("not a workspace list")
+                places = workspace_list_places(source, data, incoming_doc, target_doc)
+                merged_doc, change = merge_workspace_lists(
+                    target_doc, incoming_doc, places["target_moves"], places["incoming_moves"],
+                    older=lambda path: in_older_folder(path, places["older_roots"]),
+                    mark=lambda title: message("import.older_workspace_title", lang, title=title))
             except (OSError, ValueError) as exc:  # UnknownStorageFormat, a broken file: imported as a plain file
                 report["workspace_list"] = {"status": "unknown_format", "error": f"{type(exc).__name__}: {exc}"}
             else:
                 files.remove(WORKSPACE_STORAGE)
                 text = json.dumps(merged_doc, indent=2, ensure_ascii=False) + "\n"
-                report["workspace_list"] = {"status": "unchanged", **change,
-                                            "workspace": os.path.realpath(data / "workspace"),
-                                            "moves": [list(m) for m in moves],
-                                            "missing_places": [old for old, _ in guessed]}
+                report["workspace_list"] = {"status": "unchanged", **change, "workspace": places["workspace"],
+                                            "older_workspace": places["older_workspace"],
+                                            "older_roots": places["older_roots"],
+                                            "moves": [list(m) for m in places["incoming_moves"]],
+                                            "missing_places": places["missing_places"]}
                 if target_doc is None or merged_doc != target_doc:
                     written[WORKSPACE_STORAGE] = text.encode("utf-8")
                     plan.append(("write", WORKSPACE_STORAGE))
@@ -3510,41 +4274,117 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     report["identical"] += 1
         for rel in SECRET_FILES:  # merged by name: a start always writes this folder's own installation records
             target_file, incoming_file = data / rel, source / rel
-            if rel in files and target_file.is_file() and not is_link(target_file) \
-                    and not same_content(incoming_file, target_file):
-                merged = merge_credentials(target_file.read_text(encoding="utf-8", errors="replace"),
-                                           incoming_file.read_text(encoding="utf-8", errors="replace"))
-                if merged is not None:
-                    files.remove(rel)
-                    added = merged["added_refs"] or merged["added_records"]
-                    kept = merged["kept_refs"] or merged["kept_records"]
-                    if added:
-                        written[rel] = merged["text"].encode("utf-8")
-                        plan.append(("write", rel))
-                    elif not kept:  # everything the older file holds is already here (a repeated import)
+            if rel not in files:
+                continue
+            if not (target_file.is_file() and not is_link(target_file)):
+                # a folder never started: the older file without its installation records (they stay with each
+                # installation: a start writes this folder's own), merged against an empty file
+                merged = None if os.path.lexists(target_file) else \
+                    merge_credentials("version: 1\n", incoming_file.read_text(encoding="utf-8", errors="replace"))
+                if merged is None:  # a layout this merge does not read: copied whole, as before
+                    names = credential_names(incoming_file.read_text(encoding="utf-8", errors="replace"))
+                    report["credentials"] = {"path": rel, "added_refs": sorted((names or {}).get("refs", ())),
+                                             "added_records": sorted((names or {}).get("records", ())),
+                                             "unreadable": names is None}
+                    continue
+                files.remove(rel)
+                if merged["added_refs"] or merged["added_records"]:
+                    written[rel] = merged["text"].encode("utf-8")
+                    plan.append(("create", rel))  # composed, and only where this folder still has none
+                report["credentials"] = {"path": rel} | {k: v for k, v in merged.items() if k != "text"}
+                continue
+            if same_content(incoming_file, target_file):
+                names = credential_names(incoming_file.read_text(encoding="utf-8", errors="replace"))
+                report["credentials"] = {"path": rel, "identical_refs": sorted((names or {}).get("refs", ())),
+                                         "identical_records": sorted((names or {}).get("records", ())),
+                                         "unreadable": names is None}
+                continue
+            merged = merge_credentials(target_file.read_text(encoding="utf-8", errors="replace"),
+                                       incoming_file.read_text(encoding="utf-8", errors="replace"))
+            if merged is None:
+                report["credentials"] = {"path": rel, "unreadable": True}
+                continue
+            files.remove(rel)
+            added = merged["added_refs"] or merged["added_records"]
+            kept = merged["kept_refs"] or merged["kept_records"]
+            if added:
+                written[rel] = merged["text"].encode("utf-8")
+                plan.append(("write", rel))
+            elif not kept:  # everything the older file holds is already here (a repeated import)
+                report["identical"] += 1
+            report["credentials"] = {"path": rel} | {k: v for k, v in merged.items() if k != "text"}
+            if kept:  # names only, never values: the older copy is kept whole in c/
+                if any(same_content(incoming_file, old / rel) for old in earlier if (old / rel).is_file()):
+                    report["already_kept_conflicts"].append(rel)
+                else:
+                    copy_any(incoming_file, conflicts / rel)
+                    report["conflicts"].append(rel)
+        # the settings layer of the profile this folder uses: merged entry by entry, model routes route by route
+        profile = DESKTOP_PROFILE_PATCH if desktop else WEB_PROFILE_PATCH
+        incoming_profile = DESKTOP_PROFILE_PATCH if desktop and DESKTOP_PROFILE_PATCH in files else WEB_PROFILE_PATCH
+        incoming_file, target_file = source / incoming_profile, data / profile
+        if incoming_file.is_file() and not is_link(incoming_file) and (incoming_profile in files or
+                                                                         incoming_profile != profile):
+            plain = incoming_profile == profile and (
+                not (target_file.exists() or is_link(target_file)) or same_content(incoming_file, target_file)
+                or incoming_profile in source_shipped and file_sha256(incoming_file) == source_shipped[incoming_profile]
+                or target_file.is_file() and not is_link(target_file) and is_default(profile, target_file,
+                                                                                     incoming_file))
+            if not plain:
+                skip = web_only_rows(bundle.root) if incoming_profile != profile else set()
+                incoming_text = incoming_file.read_text(encoding="utf-8", errors="replace")
+                target_text = target_file.read_text(encoding="utf-8", errors="replace") \
+                    if target_file.is_file() and not is_link(target_file) else None
+                merged, how = None, "yaml"
+                if tools is not None:
+                    try:
+                        merged = merge_profile_layers(tools, target_text, incoming_text, skip)
+                    except ImportHelperError as exc:
+                        report["providers"] = {"profile": profile, "status": "helper-failed", "error": str(exc)}
+                if merged is None and incoming_profile != profile:  # the entry-level reading of OS Optics 1.0
+                    how = "entries"
+                    mapped = map_web_to_desktop(incoming_text, target_text, skip)
+                    merged = {"unreadable": True} if mapped.get("unreadable") else {
+                        "text": mapped["text"], "conflict_text": mapped["conflict_text"],
+                        "settings": {"added": mapped["added"], "merged": [], "identical": mapped["identical"],
+                                     "conflicts": mapped["conflicts"], "skipped": mapped["skipped"]},
+                        "routes": None, "default_model": None}
+                if merged is None:  # no helper: the file stays a whole-file conflict below
+                    missing = import_tools_missing(bundle) if tools is None else []
+                    report["providers"] = report["providers"] or {
+                        "profile": profile, "status": "helper-missing" if missing and "node" not in missing
+                        else "not-merged"} | ({"missing": missing} if missing else {})
+                elif merged.get("unreadable"):
+                    report["providers"] = {"profile": profile, "status": "unreadable", "error": merged.get("error")}
+                    report["desktop_profile"] = {"unreadable": True, "profile": profile, "from": incoming_profile}
+                else:
+                    if incoming_profile == profile:  # merged here; a web layer mapped into the desktop's stays a file
+                        files.remove(incoming_profile)
+                    saved = f"c/{profile}" if merged.get("conflict_text") else None
+                    if merged.get("text") is not None:
+                        written[profile] = merged["text"].encode("utf-8")
+                        plan.append(("write", profile))
+                    elif not merged["settings"]["conflicts"]:
                         report["identical"] += 1
-                    report["credentials"] = {"path": rel} | {k: v for k, v in merged.items() if k != "text"}
-                    if kept:  # names only, never values: the older copy is kept whole in c/
-                        if any(same_content(incoming_file, old / rel) for old in earlier if (old / rel).is_file()):
-                            report["already_kept_conflicts"].append(rel)
-                        else:
-                            copy_any(incoming_file, conflicts / rel)
-                            report["conflicts"].append(rel)
-        if desktop and DESKTOP_PROFILE_PATCH not in files and (source / WEB_PROFILE_PATCH).is_file():
-            target_file = data / DESKTOP_PROFILE_PATCH
-            mapped = map_web_to_desktop(
-                (source / WEB_PROFILE_PATCH).read_text(encoding="utf-8", errors="replace"),
-                target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else None,
-                web_only_rows(bundle.root))
-            report["desktop_profile"] = {key: value for key, value in mapped.items()
-                                         if key not in ("text", "conflict_text")} | {"profile": DESKTOP_PROFILE_PATCH}
-            if mapped.get("text") is not None:
-                written[DESKTOP_PROFILE_PATCH] = mapped["text"].encode("utf-8")
-                plan.append(("write", DESKTOP_PROFILE_PATCH))
-            if mapped.get("conflicts"):
-                dest = conflicts / DESKTOP_PROFILE_PATCH
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(mapped["conflict_text"], encoding="utf-8")
+                    if saved:
+                        dest = conflicts / profile
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_text(merged["conflict_text"], encoding="utf-8")
+                    settings = merged["settings"]
+                    report["settings"] = {"profile": profile, "from": incoming_profile, "how": how,
+                                          "saved": saved} | settings
+                    report["desktop_profile"] = {"profile": profile, "added": settings["added"] + settings["merged"],
+                                                 "identical": settings["identical"],
+                                                 "conflicts": settings["conflicts"], "skipped": settings["skipped"]}
+                    if merged.get("routes") is not None:
+                        report["providers"] = {"profile": profile, "status": "merged", "saved": saved,
+                                               "routes": merged["routes"]}
+                        report["default_model"] = merged["default_model"]
+                    else:  # a bundle with its runtime but without the helper or `yaml`: a packaging defect
+                        missing = import_tools_missing(bundle) if tools is None else []
+                        status = "helper-missing" if missing and "node" not in missing else "entry-level"
+                        report["providers"] = {"profile": profile, "status": status, "saved": saved} | (
+                            {"missing": missing} if missing else {})
         for rel in files:
             incoming, target = source / rel, data / rel
             if is_managed(rel):
@@ -3588,7 +4428,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
 
         save("staging")
         for action, rel in plan:
-            if action == "write":
+            if action in ("write", "create"):
                 (staging / rel).parent.mkdir(parents=True, exist_ok=True)
                 fd = os.open(staging / rel, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
                              0o600 if rel in SECRET_FILES else 0o666)
@@ -3604,34 +4444,45 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 raise OSError(f"the staged copy of {TREE_STORE_REL} differs from the source")
         save("moving")
         for action, rel in plan:
-            target = data / rel
-            if action == "replace" or action == "write" and (target.exists() or is_link(target)):
-                try:  # a composed file (write) replaces this folder's copy, which r/ keeps
-                    move_aside(target, replaced / rel)
-                except OSError as exc:  # in use: the default stays, the incoming copy is kept in c/
-                    keep_as_conflict(staging / rel, rel, exc)
-                    continue
-            elif target.exists() or is_link(target):  # created since planning (a start running meanwhile): keep it
-                keep_as_conflict(staging / rel, rel, FileExistsError(f"{rel} appeared during the import"))
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staging / rel, target)
-            report["replaced_defaults" if action == "replace" else "copied"].append(rel)
-            if rel in SECRET_FILES:
-                with contextlib.suppress(OSError):
-                    os.chmod(target, 0o600)
+            if put(staging / rel, rel, replace=action in ("replace", "write")):
+                report["replaced_defaults" if action == "replace" else "copied"].append(rel)
+                if rel in SECRET_FILES:
+                    with contextlib.suppress(OSError):
+                        os.chmod(data / rel, 0o600)
         if tree_action:
             report["tree"] = "imported"
             aside = None
             if tree_target.exists() or is_link(tree_target):  # a fresh store (or only its runtime folder)
+                place = aside_place(replaced / TREE_STORE_REL)
+                journal({"tree_aside": {"path": TREE_STORE_REL, "aside": place.relative_to(folder).as_posix()}})
                 try:
-                    aside = move_aside(tree_target, replaced / TREE_STORE_REL)
+                    aside = move_aside(tree_target, replaced / TREE_STORE_REL, place)
                 except OSError as exc:
                     keep_as_conflict(staging / TREE_STORE_REL, TREE_STORE_REL, exc)
                     report["tree"] = "not_moved"
             if report["tree"] == "imported":
-                tree_target.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(staging / TREE_STORE_REL, tree_target)
+                make_parents(tree_target)
+                staged_tree = staging / TREE_STORE_REL
+                tree_dirs = [TREE_STORE_REL] + sorted(
+                    f"{TREE_STORE_REL}/{Path(d).relative_to(staged_tree).as_posix()}"
+                    for d, _, _ in os.walk(staged_tree) if Path(d) != staged_tree)
+                tree_entries = [file_entry(f"{TREE_STORE_REL}/{rel}", staged_tree / rel, None)
+                                for rel, _ in incoming_tree]
+                for rel_dir in tree_dirs:
+                    journal({"dir": rel_dir})
+                for entry in tree_entries:
+                    journal({"file": entry})
+                try:
+                    os.rename(staged_tree, tree_target)
+                except OSError:
+                    if aside is not None:
+                        os.rename(aside, tree_target)
+                    raise
+                report["created_dirs"] += tree_dirs
+                if aside is not None:
+                    report["tree_aside"] = {"path": TREE_STORE_REL, "aside": aside.relative_to(folder).as_posix()}
+                for entry in tree_entries:
+                    placed(entry)
                 for name in TREE_STORE_KEPT_ON_IMPORT if aside is not None and not is_link(aside) else ():
                     kept = aside / name  # the staged store never holds it (copy_store leaves runtime folders out)
                     if (kept.exists() or is_link(kept)) and not (tree_target / name).exists():
@@ -3643,106 +4494,675 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                         else:
                             report["tree_runtime_kept"].append(name)
                 report["copied"] += [f"{TREE_STORE_REL}/{rel}" for rel, _ in incoming_tree]
+        # the older workspace's Live history: its Live channel's designs, each one whole (lock files are runtime)
+        live = {"this_folder": "kept" if report["tree_runtime_kept"] else
+                "aside" if report["tree_runtime_aside"] else None, "added": [], "identical": [], "conflicts": []}
+        for design in live_designs:
+            rel = f"{TREE_STORE_REL}/live/designs/{design.name}"
+            wanted = [(r, d) for r, d in tree_listing(design) if not r.endswith(".lock") and not d.startswith("link:")]
+            if not wanted:
+                continue
+            dest = data / rel
+            if dest.exists() or is_link(dest):
+                here = [(r, d) for r, d in tree_listing(dest) if not r.endswith(".lock")] if dest.is_dir() else None
+                if here == wanted:
+                    live["identical"].append(design.name)
+                else:
+                    for item, _ in wanted:
+                        copy_any(design / item, conflicts / rel / item)
+                    live["conflicts"].append(design.name)
+                continue
+            staged = staging / rel
+            for item, _ in wanted:
+                copy_any(design / item, staged / item)
+            if [(r, d) for r, d in tree_listing(staged)] != wanted:
+                raise OSError(f"the staged copy of {rel} differs from the source")
+            make_parents(dest)
+            design_dirs = [rel] + sorted(f"{rel}/{Path(d).relative_to(staged).as_posix()}"
+                                         for d, _, _ in os.walk(staged) if Path(d) != staged)
+            design_entries = [file_entry(f"{rel}/{item}", staged / item, None) for item, _ in wanted]
+            for rel_dir in design_dirs:
+                journal({"dir": rel_dir})
+            for entry in design_entries:
+                journal({"file": entry})
+            os.rename(staged, dest)
+            report["created_dirs"] += design_dirs
+            for entry in design_entries:
+                placed(entry)
+            live["added"].append(design.name)
+            report["copied"] += [f"{rel}/{item}" for item, _ in wanted]
+        report["live"] = live
         incoming_stores = read_json(source / TREE_STORES_RECORD)
         if incoming_stores or report["tree"] == "imported":
-            stores = merge_tree_stores(read_json(data / TREE_STORES_RECORD), incoming_stores, moves,
+            stores = merge_tree_stores(read_json(data / TREE_STORES_RECORD), incoming_stores, tree_moves,
                                        data / "workspace", report["tree"] == "imported")
             if stores != read_json(data / TREE_STORES_RECORD):
-                write_private(data / TREE_STORES_RECORD, stores)
+                staged = staging / TREE_STORES_RECORD
+                write_private(staged, stores)
+                put(staged, TREE_STORES_RECORD, replace=True)
         for rel in SECRET_FILES:  # owner-only, whatever mode the older copy had
             if (data / rel).is_file() and not is_link(data / rel):
                 with contextlib.suppress(OSError):
                     os.chmod(data / rel, 0o600)
+        summarize_import(report, tools, source, data)
         remove_any(staging)
         save("complete", finished_at=time_stamp())
     except LaunchError as exc:  # stopped before anything was copied
         with contextlib.suppress(Exception):
             save("failed", error=f"{exc.code}: {exc}")
         raise
-    except Exception as exc:
+    except BaseException as exc:  # an error, or a stop signal (SystemExit) or Ctrl+C: undo what was placed
+        for handle in journal_handle:
+            with contextlib.suppress(OSError):
+                handle.close()
+        journal_handle.clear()
+        undone = None
         with contextlib.suppress(Exception):
-            save("failed", error=f"{type(exc).__name__}: {exc}")
+            undone = undo_import_files(data, folder, journal_changes(folder), journal=True)
+        stopped = not isinstance(exc, Exception)
+        with contextlib.suppress(Exception):
+            save("failed", error=f"{type(exc).__name__}: {exc}", undone=undone, interrupted=stopped)
+        if stopped:
+            raise
         raise LaunchError("IMPORT_FAILED", f"the import from {source} stopped: {type(exc).__name__}: {exc}",
                           message("import.report", report=report_file)) from exc
+    finally:
+        for handle in journal_handle:
+            with contextlib.suppress(OSError):
+                handle.close()
     report["report"] = str(report_file)
     return report
+
+
+def summarize_import(report: dict, tools, source: Path, data: Path) -> None:
+    """The parts of the report the in-app result shows (C3): the older folder's conversations (``sessions``), the
+    model routes' keys by identity, the private skills and the attachments."""
+    listed = report.get("workspace_list") or {}
+    roots = listed.get("older_roots") or [os.path.realpath(source)]
+    places = {_path_key(p) for p in [*(m[0] for m in listed.get("moves") or []), *(listed.get("missing_places") or [])]}
+    report["sessions"] = older_sessions(tools, source, data,
+                                        lambda cwd: in_older_folder(cwd, roots) or _path_key(cwd) in places)
+    credentials = report.get("credentials") or {"path": SECRET_FILES[0]}
+    secret = data / SECRET_FILES[0]
+    names = credential_names(secret.read_text(encoding="utf-8", errors="replace")) \
+        if secret.is_file() and not is_link(secret) else credential_names(None)
+    routes = (report.get("providers") or {}).get("routes")
+    if routes is not None:
+        credentials["routes"] = route_key_status(routes, names, [data / "dsh" / ".env", data / "workspace" / ".env"],
+                                                 dict(os.environ))
+    report["credentials"] = credentials
+    copied = report["copied"] + report["replaced_defaults"]
+
+    def skills(paths: list[str]) -> list[str]:
+        return sorted({"/".join(p.split("/")[:3]) for p in paths
+                       if p.startswith(tuple(f"{d}/" for d in USER_SKILL_DIRS)) and p.count("/") >= 3})
+
+    report["skills"] = {"added": skills(copied), "conflicts": skills(report["conflicts"]),
+                        "retired": report["retired_official_skills"]}
+    report["attachments"] = {"added": sum(p.startswith("dsh/attachments/") for p in copied),
+                             "conflicts": sum(p.startswith("dsh/attachments/") for p in report["conflicts"])}
+
+
+def journal_changes(folder: Path) -> dict:
+    """What an import recorded in its journal (IMPORT_JOURNAL) before each change it made to the data folder, in the
+    form undo_import_files reads: {"files", "created_dirs", "tree_aside"}. A torn last line (the import was killed
+    while writing it) is left out: its change was never made."""
+    changes: dict = {"files": [], "created_dirs": [], "tree_aside": None}
+    try:
+        lines = (folder / IMPORT_JOURNAL).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return changes
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("file"), dict) and isinstance(entry["file"].get("path"), str):
+            changes["files"].append(entry["file"])
+        elif isinstance(entry.get("dir"), str):
+            changes["created_dirs"].append(entry["dir"])
+        elif isinstance(entry.get("tree_aside"), dict):
+            changes["tree_aside"] = entry["tree_aside"]
+    return changes
+
+
+def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = False) -> dict:
+    """Undo what an import placed (its report's ``files``, ``created_dirs`` and ``tree_aside``), newest first: a file
+    still as the import left it (same sha256) is removed and the copy it replaced (r/) put back; a file changed since is
+    left as it is and listed (``kept_changed``, with where the replaced copy is); folders the import created are
+    removed when empty; a design tree the import set aside comes back when the imported one is gone. A replaced copy
+    that is no longer in r/ was put back by an earlier undo that was stopped (the undo is resumable). ``journal``: the
+    entries come from the import's journal (journal_changes), recorded before each change, so an entry may name a
+    change that never happened: a file that is not the imported one and has no copy in r/ is then this folder's own
+    and is left alone. Returns {"removed", "restored", "kept_changed", "tree"}."""
+    result: dict = {"removed": [], "restored": [], "kept_changed": [], "tree": None}
+    for entry in reversed(report.get("files") or []):
+        rel, aside = entry["path"], entry.get("aside")
+        target = data / rel
+        there = target.exists() or is_link(target)
+        current = file_sha256(target) if there and target.is_file() and not is_link(target) else None
+        earlier = folder / aside if aside else None
+        earlier_there = earlier is not None and (earlier.exists() or is_link(earlier))
+        if there and current != entry.get("sha256"):
+            if journal and not earlier_there:
+                continue  # never placed: this folder's own file (or one whose move aside never happened)
+            if not journal and aside and not earlier_there:
+                result["restored"].append(rel)  # put back by an earlier, stopped undo
+                continue
+            result["kept_changed"].append({"path": rel, "aside": aside})
+            continue
+        if there:
+            target.unlink()
+        if earlier_there:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(earlier, target)
+            result["restored"].append(rel)
+        elif there:
+            result["removed"].append(rel)
+    tree_aside = report.get("tree_aside")
+    tree = data / TREE_STORE_REL
+    if tree_aside and (folder / tree_aside["aside"]).is_dir():  # (a journal may name a move never made)
+        set_aside = folder / tree_aside["aside"]
+        for name in TREE_STORE_RUNTIME:  # this workspace's runtime folders go back with its own store
+            here = tree / name
+            if not (here.exists() or is_link(here)):
+                continue
+            with contextlib.suppress(OSError):
+                if not (set_aside / name).exists():
+                    os.rename(here, set_aside / name)
+                elif name == "run":  # a Viewer descriptor of the imported tree: runtime only
+                    remove_any(here)
+    for rel in reversed(report.get("created_dirs") or []):
+        with contextlib.suppress(OSError):
+            os.rmdir(data / rel)
+    if tree_aside:
+        set_aside = folder / tree_aside["aside"]
+        if (set_aside.exists() or is_link(set_aside)) and not (tree.exists() or is_link(tree)):
+            os.rename(set_aside, tree)
+            result["tree"] = "restored"
+        elif set_aside.exists() or is_link(set_aside):
+            result["tree"] = "kept_aside"
+    return result
+
+
+def latest_import(data: Path) -> Path | None:
+    """The folder (oso/i/<n>) of the newest import that completed and was not undone."""
+    imports = data / IMPORTS_DIR
+    numbered = sorted((p for p in imports.iterdir() if p.name.isdigit() and p.is_dir()), key=lambda p: int(p.name),
+                      reverse=True) if imports.is_dir() else []
+    for folder in numbered:
+        if read_json(folder / "report.json").get("status") == "complete":
+            return folder
+    return None
+
+
+def rollback_check(bundle: Bundle, import_id: str) -> tuple[Path, Path, dict]:
+    """(folder, report file, report) of the import ``import_id`` (oso/i/<n>) when it can be undone: it completed and
+    is the latest one that did (latest_import). LaunchError IMPORT_ROLLBACK_UNAVAILABLE (no such completed import) or
+    IMPORT_ROLLBACK_NOT_LATEST."""
+    data = bundle.data
+    folder = data / IMPORTS_DIR / str(import_id)
+    report_file = folder / "report.json"
+    report = read_json(report_file)
+    if not str(import_id).isdigit() or not folder.is_dir() or report.get("status") != "complete":
+        raise LaunchError("IMPORT_ROLLBACK_UNAVAILABLE", f"there is no completed import {import_id} in {data} to undo",
+                          values={"import_id": str(import_id)})
+    latest = latest_import(data)
+    if latest is None or latest.name != folder.name:
+        raise LaunchError("IMPORT_ROLLBACK_NOT_LATEST", f"only the latest import ({latest.name if latest else '-'}) "
+                          f"can be undone, not {import_id}",
+                          values={"import_id": str(import_id), "latest": latest.name if latest else ""})
+    return folder, report_file, report
+
+
+def rollback_import(bundle: Bundle, import_id: str) -> dict:
+    """Undo the import ``import_id`` (rollback_check) with undo_import_files; its report is marked rolled back."""
+    folder, report_file, report = rollback_check(bundle, import_id)
+    result = undo_import_files(bundle.data, folder, report)
+    report.update(status="rolled-back", rolled_back_at=time_stamp(), rollback=result)
+    write_private(report_file, report)
+    return result | {"report": str(report_file)}
 
 
 def _listed(paths: list[str], limit: int = 10) -> str:
     return ", ".join(paths[:limit] + (["..."] if len(paths) > limit else []))
 
 
+def _choice(value: dict | None) -> str:
+    return f"{value['provider']}/{value['model']}" if value else "-"
+
+
+def import_summary(bundle: Bundle, report: dict, source_data: Path, file=None) -> None:
+    """The summary of an import for people, one line each (stdout; the desktop supervisor's on stderr)."""
+    def tell(key: str, **values) -> None:
+        say(key, file=file, **values)
+
+    imported = len(report["copied"]) + len(report["replaced_defaults"])
+    present = report["identical"] + len(report["already_kept_conflicts"])
+    if imported:
+        tell("import.done", product=PRODUCT, copied=imported, source=source_data, data=bundle.data, present=present)
+    elif not report["conflicts"] and report["tree"] != "conflict":
+        tell("import.nothing", product=PRODUCT, source=source_data, data=bundle.data, present=present)
+    if report["conflicts"]:
+        tell("import.conflicts", count=len(report["conflicts"]), folder=report["conflicts_folder"],
+             paths=_listed(report["conflicts"]))
+    if report["tree"] == "conflict":
+        tell("import.tree", folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL))
+    if report["tree"] == "unclean":
+        tell("import.tree_unclean", paths=_listed(report["tree_unclean"]))
+    for item in report["tree_runtime_aside"]:
+        tell("import.tree_runtime_aside", path=item["path"], workspace=bundle.data / TREE_STORE_REL)
+    live = report.get("live") or {}
+    if live.get("added"):
+        tell("import.live", count=len(live["added"]), names=_listed(live["added"]))
+    if live.get("conflicts"):
+        tell("import.live_conflicts", names=_listed(live["conflicts"]),
+             folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL) / "live" / "designs")
+    if report["unclean_databases"]:
+        tell("import.unclean", count=len(report["unclean_databases"]), paths=_listed(report["unclean_databases"]))
+    if report["not_moved"]:
+        paths = [item["path"] for item in report["not_moved"]]
+        tell("import.not_moved", count=len(paths), folder=report["conflicts_folder"], paths=_listed(paths))
+    if report["old_defaults_kept"]:
+        tell("import.old_defaults", paths=_listed(report["old_defaults_kept"]))
+    if report["web_plugins_not_imported"]:
+        tell("import.web_plugins", names=", ".join(report["web_plugins_not_imported"]))
+    if report["retired_official_skills"]:
+        tell("import.retired", names=", ".join(report["retired_official_skills"]))
+    listed = report.get("workspace_list") or {}
+    if listed.get("status") == "unknown_format":
+        tell("import.workspaces_unknown", path=bundle.data / WORKSPACE_STORAGE)
+    elif listed.get("rewritten"):
+        tell("import.workspaces", merged=len(listed.get("merged") or []),
+             old=", ".join(_unique(item["from"] for item in listed["rewritten"])))
+    older = listed.get("older_records") or []
+    title = older[0]["title"] if older else listed.get("older_workspace")
+    found = len(report.get("sessions") or [])
+    if found:  # the conversations the plugin continues here (or offers to, without carry_conversations)
+        tell("import.sessions_moved" if report.get("carry_conversations", True) else "import.sessions_listed",
+             count=found, title=title)
+    elif listed.get("older_sessions"):
+        tell("import.sessions_listed_only", count=listed["older_sessions"], title=title)
+    for record in older:
+        tell("import.older_records", title=record["title"])
+    routes = (report.get("providers") or {}).get("routes") or []
+    added = [r["id"] for r in routes if r["result"] == "added"]
+    differing = [r["id"] for r in routes if r["result"] == "conflict-kept-this-folder"]
+    if added:
+        tell("import.routes", ids=", ".join(added))
+    if differing:
+        tell("import.routes_conflicts", ids=", ".join(differing),
+             folder=Path(report["conflicts_folder"]) / Path(report["providers"]["profile"]))
+    model = report.get("default_model") or {}
+    if model.get("older") and model.get("kept") and model["older"] != model["kept"]:
+        tell("import.default_model", kept=_choice(model["kept"]), older=_choice(model["older"]))
+    added_routes = set(added)  # only the routes this import added: a route kept as this folder's is its own
+    missing = [r["route"] for r in (report.get("credentials") or {}).get("routes") or []
+               if r["resolves"] is False and r["route"] in added_routes]
+    if missing:
+        tell("import.route_keys", routes=", ".join(missing))
+    mapped = report.get("desktop_profile") or {}
+    settings = report.get("settings") or {}
+    profile = mapped.get("profile") or settings.get("profile") or (DESKTOP_PROFILE_PATCH if report.get("desktop")
+                                                                   else WEB_PROFILE_PATCH)
+    # the web workbench's settings mapped into the desktop app's, or a profile merged with the same profile
+    source_profile = settings.get("from") or mapped.get("from") or WEB_PROFILE_PATCH
+    from_web = source_profile == WEB_PROFILE_PATCH and profile == DESKTOP_PROFILE_PATCH
+    if mapped.get("unreadable"):
+        tell("import.desktop_unread" if from_web else "import.settings_unread", path=source_data / source_profile)
+    if mapped.get("added") and (report.get("desktop") or not from_web):
+        tell("import.desktop" if from_web else "import.settings_added", profile=bundle.data / profile,
+             ids=", ".join(mapped["added"]))
+    if mapped.get("conflicts"):
+        tell("import.desktop_conflicts" if from_web else "import.settings_conflicts", count=len(mapped["conflicts"]),
+             ids=", ".join(mapped["conflicts"]), folder=Path(report["conflicts_folder"]) / Path(profile))
+    if mapped.get("skipped") and report.get("desktop") and from_web:
+        tell("import.desktop_skipped", ids=", ".join(mapped["skipped"]))
+    if report["tree"] == "linked":
+        tell("import.tree_linked")
+    links = [rel for rel in report["skipped_links"] if rel != TREE_STORE_REL]
+    if links:
+        tell("import.links", count=len(links), paths=_listed(links))
+    profiles = sorted({rel.split("/")[2] for rel in report["skipped_product_files"]
+                       if rel.endswith("/node_modules") and rel.split("/")[2] != "web"})
+    if profiles:
+        tell("import.profile_plugins", names=", ".join(profiles))
+    tell("import.report", report=report["report"])
+
+
+def import_preflight(bundle: Bundle, source: Path) -> Path:
+    """The data folder to import from (import_source_data), checked: not this data folder (nor inside it or around
+    it), and no OS Optics runs from it. LaunchError IMPORT_SOURCE, IMPORT_SAME or IMPORT_RUNNING."""
+    source_data = Path(os.path.abspath(import_source_data(source)))  # the summary names it in full
+    if _same_or_nested(source_data, bundle.data):
+        raise LaunchError("IMPORT_SAME", f"{source_data} is, or overlaps, this OS Optics' data folder {bundle.data}",
+                          values={"source": str(source_data), "data": str(bundle.data)})
+    if data_in_use(source_data):
+        raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {source_data}",
+                          values={"source": str(source_data)})
+    return source_data
+
+
+def import_max_path() -> int | None:
+    return WINDOWS_MAX_PATH if sys.platform == "win32" and not long_paths_enabled() else None
+
+
+IMPORT_STATUS = "status.json"
+#: A rollback that was refused (not the latest import, or none to undo) is recorded here, never in the import's own
+#: status.json, which keeps saying how the import ended.
+ROLLBACK_STATUS = "rollback-status.json"
+
+
+def write_import_status(folder: Path, action: str, state: str, error: dict | None = None,
+                        name: str = IMPORT_STATUS, **extra) -> Path:
+    """oso/i/<n>/status.json (schema os-optics-agent.import-status v1, C3): the outcome of the last action on the
+    import <n> (``state`` "running" while it runs: one that a start finds still running was stopped, see
+    recover_interrupted_imports); messages are codes with their values, localized by the reader."""
+    status = folder / name
+    write_private(status, {"schema": "os-optics-agent.import-status", "v": 1, "action": action, "state": state,
+                           "import_id": folder.name, "error": error, "finished_at": time_stamp(), **extra})
+    return status
+
+
+def _status_or_none(folder: Path, action: str, state: str, error: dict | None = None, **extra) -> Path | None:
+    """write_import_status, None when the file cannot be written (the start goes on; READY still says it)."""
+    try:
+        return write_import_status(folder, action, state, error, **extra)
+    except OSError:
+        return None
+
+
+def _error_of(exc: BaseException) -> dict:
+    if isinstance(exc, LaunchError):
+        return {"code": exc.code, "params": {k: str(v) for k, v in exc.values.items()} | {"message": str(exc)}}
+    return {"code": "IMPORT_FAILED", "params": {"message": f"{type(exc).__name__}: {exc}"}}
+
+
+def _interrupted_error(folder: Path) -> dict:
+    return {"code": "IMPORT_INTERRUPTED", "params": {"import_id": folder.name}}
+
+
 def import_data(bundle: Bundle, source: Path, desktop: bool = False) -> int:
     """--import-data: check the source and that no OS Optics runs on either folder, prepare this data folder, import
     the source's user data and print a short summary; the workbench is not started. ``desktop``: this data folder is
-    the desktop app's (--desktop), so the web profile's settings are mapped into the desktop profile too."""
-    source_data = Path(os.path.abspath(import_source_data(source)))  # the summary names it in full
-    if _same_or_nested(source_data, bundle.data):
-        raise LaunchError("IMPORT_SAME", f"{source_data} is, or overlaps, this OS Optics' data folder {bundle.data}")
-    if data_in_use(source_data):
-        raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {source_data}")
+    the desktop app's (--desktop), so the web profile's settings are mapped into the desktop profile too. The import
+    also gets a status (oso/i/<n>/status.json), so that the app continues its conversations at the next start."""
+    source_data = import_preflight(bundle, source)
     with DataLock(bundle.data, kind="import") as locked:  # the source is only read, so it gets no lock file
         if not locked or data_in_use(bundle.data):
             raise LaunchError("IMPORT_RUNNING", f"an OS Optics start is running from the data folder {bundle.data}")
         step("step.data", data=bundle.data)
+        recover_interrupted_imports(bundle)  # before prepare_data, which would recreate what a stop took out
         announce_data(bundle, bundle.prepare_data())
-        max_path = WINDOWS_MAX_PATH if sys.platform == "win32" and not long_paths_enabled() else None
-        report = import_user_data(bundle, source_data.resolve(), desktop=desktop, max_path=max_path)
-    imported = len(report["copied"]) + len(report["replaced_defaults"])
-    present = report["identical"] + len(report["already_kept_conflicts"])
-    if imported:
-        say("import.done", product=PRODUCT, copied=imported, source=source_data, data=bundle.data, present=present)
-    elif not report["conflicts"] and report["tree"] != "conflict":
-        say("import.nothing", product=PRODUCT, source=source_data, data=bundle.data, present=present)
-    if report["conflicts"]:
-        say("import.conflicts", count=len(report["conflicts"]), folder=report["conflicts_folder"],
-            paths=_listed(report["conflicts"]))
-    if report["tree"] == "conflict":
-        say("import.tree", folder=Path(report["conflicts_folder"]) / Path(TREE_STORE_REL))
-    if report["tree"] == "unclean":
-        say("import.tree_unclean", paths=_listed(report["tree_unclean"]))
-    for item in report["tree_runtime_aside"]:
-        say("import.tree_runtime_aside", path=item["path"], workspace=bundle.data / TREE_STORE_REL)
-    if report["unclean_databases"]:
-        say("import.unclean", count=len(report["unclean_databases"]), paths=_listed(report["unclean_databases"]))
-    if report["not_moved"]:
-        paths = [item["path"] for item in report["not_moved"]]
-        say("import.not_moved", count=len(paths), folder=report["conflicts_folder"], paths=_listed(paths))
-    if report["old_defaults_kept"]:
-        say("import.old_defaults", paths=_listed(report["old_defaults_kept"]))
-    if report["web_plugins_not_imported"]:
-        say("import.web_plugins", names=", ".join(report["web_plugins_not_imported"]))
-    if report["retired_official_skills"]:
-        say("import.retired", names=", ".join(report["retired_official_skills"]))
-    listed = report.get("workspace_list") or {}
-    if listed.get("status") == "unknown_format":
-        say("import.workspaces_unknown", path=bundle.data / WORKSPACE_STORAGE)
-    elif listed.get("rewritten"):
-        say("import.workspaces", workspace=listed["workspace"], merged=len(listed.get("merged") or []),
-            old=", ".join(_unique(item["from"] for item in listed["rewritten"])))
-        if listed.get("moved_sessions"):
-            say("import.sessions_moved", count=listed["moved_sessions"])
-    mapped = report.get("desktop_profile") or {}
-    if mapped.get("unreadable"):
-        say("import.desktop_unread", path=source_data / WEB_PROFILE_PATCH)
-    if mapped.get("added"):
-        say("import.desktop", profile=bundle.data / DESKTOP_PROFILE_PATCH, ids=", ".join(mapped["added"]))
-    if mapped.get("conflicts"):
-        say("import.desktop_conflicts", count=len(mapped["conflicts"]), ids=", ".join(mapped["conflicts"]),
-            folder=Path(report["conflicts_folder"]) / Path(DESKTOP_PROFILE_PATCH))
-    if mapped.get("skipped"):
-        say("import.desktop_skipped", ids=", ".join(mapped["skipped"]))
-    if report["tree"] == "linked":
-        say("import.tree_linked")
-    links = [rel for rel in report["skipped_links"] if rel != TREE_STORE_REL]
-    if links:
-        say("import.links", count=len(links), paths=_listed(links))
-    profiles = sorted({rel.split("/")[2] for rel in report["skipped_product_files"]
-                       if rel.endswith("/node_modules") and rel.split("/")[2] != "web"})
-    if profiles:
-        say("import.profile_plugins", names=", ".join(profiles))
-    say("import.report", report=report["report"])
+        folder = new_numbered_folder(bundle.data / IMPORTS_DIR)
+        write_import_status(folder, "import", "running")
+        try:
+            report = import_user_data(bundle, source_data.resolve(), desktop=desktop, max_path=import_max_path(),
+                                      folder=folder)
+        except LaunchError as exc:
+            _status_or_none(folder, "import", "failed", _error_of(exc))
+            raise
+        except BaseException:  # Ctrl+C: import_user_data has undone what it placed
+            _status_or_none(folder, "import", "failed", _interrupted_error(folder))
+            raise
+        write_import_status(folder, "import", "done")
+    import_summary(bundle, report, source_data)
     return 0
+
+
+# ------------------------------------------------------------------------------------------------- in-app import
+
+#: The in-app import's request (C3): written by the OS Optics plugin's Host (a temporary file renamed into place),
+#: honoured by the next start before the Host runs (the desktop app's supervisor also relaunches the app for it).
+IMPORT_REQUEST = "oso/run/import-request.json"
+IMPORT_REQUEST_SCHEMA = "os-optics-agent.import-request"
+#: Where a request that cannot be read or honoured goes, so that it is not tried again (the reason is in READY's
+#: ``import``).
+IMPORT_REQUEST_REJECTED = "oso/run/import-request.rejected.json"
+
+
+def read_import_request(data: Path) -> tuple[dict | None, str | None]:
+    """The pending in-app import request of ``data``: (request, None), (None, reason) for one that is not valid, or
+    (None, None) when there is none."""
+    path = data / IMPORT_REQUEST
+    if not path.is_file() or is_link(path):
+        return None, None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"unreadable: {type(exc).__name__}"
+    if not isinstance(doc, dict) or doc.get("schema") != IMPORT_REQUEST_SCHEMA or doc.get("v") != 1:
+        return None, "not an os-optics-agent.import-request v1"
+    action = doc.get("action")
+    if action == "import":
+        if not isinstance(doc.get("source"), str) or not os.path.isabs(doc["source"]):
+            return None, "an import needs the absolute source folder"
+    elif action == "rollback":
+        if not (isinstance(doc.get("import_id"), str) and doc["import_id"].isdigit()):
+            return None, "a rollback needs the import_id of an import"
+    else:
+        return None, f"unknown action {action!r}"
+    carry = doc.get("carry_conversations", True)
+    lang = doc.get("lang") if doc.get("lang") in LANGUAGES else None
+    return {"action": action, "source": doc.get("source"), "import_id": doc.get("import_id"),
+            "carry_conversations": carry if isinstance(carry, bool) else True, "lang": lang,
+            "requested_at": doc.get("requested_at")}, None
+
+
+def import_request_key(data: Path) -> str | None:
+    """A fingerprint of the valid pending request (its bytes), None without one: the supervisor relaunches the app
+    once per request."""
+    request, _why = read_import_request(data)
+    if request is None:
+        return None
+    with contextlib.suppress(OSError):
+        return f"{request['action']}:{file_sha256(data / IMPORT_REQUEST)}"
+    return None
+
+
+def deferred_import(data: Path, users: list[str]) -> dict | None:
+    """READY's ``import`` for a valid pending request that this start cannot honour because other starts use the
+    data folder (``users``, data_users): state "deferred"; the request stays pending. None without a request."""
+    request, _why = read_import_request(data)
+    if request is None:
+        return None
+    return {"action": request["action"], "import_id": request["import_id"] if request["action"] == "rollback" else
+            None, "state": "deferred", "report": None, "status": None,
+            "error": {"code": "IMPORT_DEFERRED", "params": {"users": ",".join(users)}}}
+
+
+def interrupted_imports(data: Path) -> list[Path]:
+    """The import folders (oso/i/<n>, oldest first) whose import or rollback was stopped before it ended: status
+    "running", or an in-app request moved in without any status."""
+    imports = data / IMPORTS_DIR
+    found = []
+    numbered = sorted((p for p in imports.iterdir() if p.name.isdigit() and p.is_dir()), key=lambda p: int(p.name)) \
+        if imports.is_dir() else []
+    for folder in numbered:
+        status = folder / IMPORT_STATUS
+        if status.is_file() and read_json(status).get("state") == "running" or \
+                not status.is_file() and (folder / "request.json").is_file():
+            found.append(folder)
+    return found
+
+
+def recover_interrupted_imports(bundle: Bundle, file=None) -> dict | None:
+    """Finish what a stopped import or rollback left (a kill, a stop signal, a power cut while the app restarted for
+    it), at a start that holds the data lock and has the folder to itself. An import is undone from its journal
+    (journal_changes: every change it made is recorded before it is made) and its staging removed (kept when its
+    source is gone: it may be the last copy, as import_user_data keeps it): status "failed",
+    IMPORT_INTERRUPTED (its report says what was undone). One whose report says it completed is "done". A stopped
+    rollback is finished (the undo is resumable). Returns READY's ``import`` for the last one, None without one."""
+    data = bundle.data
+    last = None
+    for folder in interrupted_imports(data):
+        status = read_json(folder / IMPORT_STATUS)
+        report_file = folder / "report.json"
+        report = read_json(report_file)
+        if status.get("action") == "rollback":
+            result = undo_import_files(data, folder, report)
+            if report.get("status") != "rolled-back":
+                report.update(status="rolled-back", rolled_back_at=time_stamp(), rollback=result)
+                write_private(report_file, report)
+            path = write_import_status(folder, "rollback", "rolled-back", kept_changed=result["kept_changed"],
+                                       restored=len(result["restored"]), removed=len(result["removed"]),
+                                       tree=result["tree"], recovered=True)
+            say("import.rollback_resumed", file=file, import_id=folder.name)
+            last = {"action": "rollback", "import_id": folder.name, "state": "rolled-back",
+                    "report": str(report_file), "status": str(path), "error": None}
+        elif report.get("status") == "complete":
+            path = write_import_status(folder, "import", "done", recovered=True)
+            last = {"action": "import", "import_id": folder.name, "state": "done", "report": str(report_file),
+                    "status": str(path), "error": None}
+        else:
+            undone = undo_import_files(data, folder, journal_changes(folder), journal=True)
+            source = report.get("source")
+            if isinstance(source, str) and Path(source).is_dir():  # else its staging may be the last copy: kept
+                with contextlib.suppress(OSError):
+                    remove_any(folder / "s")
+            error = _interrupted_error(folder)
+            if report:
+                report.update(status="failed", error=f"IMPORT_INTERRUPTED: stopped while {report.get('status')}",
+                              undone=undone, interrupted=True)
+                write_private(report_file, report)
+            path = write_import_status(folder, "import", "failed", error, undone=undone)
+            say("import.interrupted", file=file, import_id=folder.name)
+            last = {"action": "import", "import_id": folder.name, "state": "failed",
+                    "report": str(report_file) if report_file.is_file() else None, "status": str(path),
+                    "error": error}
+    return last
+
+
+def recover_at_start(bundle: Bundle, hold: "DataLock", file=None) -> dict | None:
+    """recover_interrupted_imports at a start, before prepare_data (which would recreate a default file that a stopped
+    import or rollback had taken out, so its copy could not come back): only while this start holds the data lock and
+    no other start uses the folder. Never raises an error (the next start tries again)."""
+    if not hold.holding:
+        return None
+    try:
+        if not interrupted_imports(bundle.data) or data_users(bundle.data):
+            return None
+        return recover_interrupted_imports(bundle, file=file)
+    except Exception as exc:  # noqa: BLE001 - the start goes on
+        with contextlib.suppress(Exception):
+            say("import.failed", file=file, code="IMPORT_RECOVERY_FAILED", message=f"{type(exc).__name__}: {exc}")
+        return None
+
+
+def _set_request_aside(data: Path) -> None:
+    """Move the pending request out of the way (IMPORT_REQUEST_REJECTED), else remove it: never tried again."""
+    request_file = data / IMPORT_REQUEST
+    try:
+        os.replace(request_file, data / IMPORT_REQUEST_REJECTED)
+    except OSError:
+        with contextlib.suppress(OSError):
+            request_file.unlink()
+
+
+def process_import_request(bundle: Bundle, desktop: bool, file=None) -> dict | None:
+    """Honour the pending in-app import request (C3) at a start: inside the start's data lock, after prepare_data
+    (and recover_at_start before it), before the Host runs. An import runs
+    import_user_data (``desktop`` for the desktop app's data folder) after the same checks as --import-data; a
+    rollback runs rollback_import. The request moves to oso/i/<n>/request.json (a rollback's to
+    oso/i/<n>/rollback-request.json, beside its import's request) and oso/i/<n>/status.json says how it ended ("running"
+    while it runs; a refused rollback leaves it as it is and is recorded in rollback-status.json). A failure leaves
+    this data folder as it was and the start goes on: this never raises an error (a request it cannot even file is set
+    aside, IMPORT_REQUEST_REJECTED). Returns READY's ``import``: {"action", "import_id", "state" (done, failed,
+    rolled-back), "report", "status", "error"}, or None without a request."""
+    data = bundle.data
+    try:
+        return _process_import_request(bundle, desktop, file)
+    except Exception as exc:  # noqa: BLE001 - e.g. oso/i cannot be written: the request is set aside, READY follows
+        request, _why = read_import_request(data)
+        _set_request_aside(data)
+        error = _error_of(exc)
+        with contextlib.suppress(Exception):
+            say("import.failed", file=file, code=error["code"], message=error["params"].get("message", ""))
+        return {"action": request["action"] if request else None, "import_id": None, "state": "failed",
+                "report": None, "status": None, "error": error}
+
+
+def _process_import_request(bundle: Bundle, desktop: bool, file=None) -> dict | None:
+    data = bundle.data
+    request_file = data / IMPORT_REQUEST
+    request, why = read_import_request(data)
+    if request is None and why is None:
+        return None
+    if request is None:
+        _set_request_aside(data)
+        say("import.request_invalid", file=file, path=data / IMPORT_REQUEST_REJECTED, reason=why)
+        return {"action": None, "import_id": None, "state": "failed", "report": None, "status": None,
+                "error": {"code": "IMPORT_REQUEST_INVALID", "params": {"reason": why}}}
+    lang = request["lang"] or current_language()
+    if request["action"] == "rollback":
+        folder = data / IMPORTS_DIR / request["import_id"]
+        try:
+            rollback_check(bundle, request["import_id"])
+        except LaunchError as exc:  # refused: nothing changes; the import's own status stays as it is
+            error = _error_of(exc)
+            refused = None
+            if folder.is_dir():
+                os.replace(request_file, folder / "rollback-request.json")
+                refused = _status_or_none(folder, "rollback", "failed", error, name=ROLLBACK_STATUS)
+            else:
+                _set_request_aside(data)
+            say("import.rollback_failed", file=file, code=exc.code, message=str(exc))
+            return {"action": "rollback", "import_id": request["import_id"], "state": "failed", "report": None,
+                    "status": str(refused) if refused else None, "error": error}
+        os.replace(request_file, folder / "rollback-request.json")
+        write_import_status(folder, "rollback", "running")
+        with contextlib.suppress(OSError):
+            (folder / ROLLBACK_STATUS).unlink()  # an earlier refusal is superseded
+        try:
+            result = rollback_import(bundle, request["import_id"])
+        except Exception as exc:  # noqa: BLE001 - stopped part way: the import can be undone again (resumable)
+            error = _error_of(exc)
+            status = _status_or_none(folder, "rollback", "failed", error)
+            say("import.rollback_failed", file=file, code=error["code"], message=error["params"].get("message", ""))
+            return {"action": "rollback", "import_id": folder.name, "state": "failed", "report": None,
+                    "status": str(status) if status else None, "error": error}
+        status = _status_or_none(folder, "rollback", "rolled-back", kept_changed=result["kept_changed"],
+                                 restored=len(result["restored"]), removed=len(result["removed"]),
+                                 tree=result["tree"])
+        say("import.rolled_back", file=file, import_id=folder.name, removed=len(result["removed"]),
+            restored=len(result["restored"]))
+        if result["kept_changed"]:
+            say("import.rollback_kept", file=file, paths=_listed([item["path"] for item in result["kept_changed"]]))
+        return {"action": "rollback", "import_id": folder.name, "state": "rolled-back", "report": result["report"],
+                "status": str(status) if status else None, "error": None}
+    folder = new_numbered_folder(data / IMPORTS_DIR)
+    try:
+        os.replace(request_file, folder / "request.json")
+    except OSError:
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+        raise
+    write_import_status(folder, "import", "running")
+    try:
+        source_data = import_preflight(bundle, Path(request["source"]))
+        report = import_user_data(bundle, source_data.resolve(), desktop=desktop, max_path=import_max_path(),
+                                  folder=folder, carry_conversations=request["carry_conversations"], lang=lang)
+    except Exception as exc:  # noqa: BLE001 - every failure leaves the data folder as it was; the start goes on
+        error = _error_of(exc)
+        status = _status_or_none(folder, "import", "failed", error)
+        say("import.failed", file=file, code=error["code"], message=error["params"].get("message", ""))
+        report_file = folder / "report.json"
+        return {"action": "import", "import_id": folder.name, "state": "failed",
+                "report": str(report_file) if report_file.is_file() else None,
+                "status": str(status) if status else None, "error": error}
+    except BaseException:  # a stop signal: import_user_data has undone what it placed
+        _status_or_none(folder, "import", "failed", _interrupted_error(folder))
+        raise
+    status = _status_or_none(folder, "import", "done")
+    try:
+        import_summary(bundle, report, source_data, file=file)
+    except Exception:  # noqa: BLE001 - the import is done; its report has everything the summary would say
+        with contextlib.suppress(Exception):
+            say("import.report", file=file, report=report["report"])
+    return {"action": "import", "import_id": folder.name, "state": "done", "report": report["report"],
+            "status": str(status) if status else None, "error": None}
 
 
 #: Shipped files under data/ that --check verifies too: the installed workbench plugin code of the runtime's
@@ -3830,14 +5250,14 @@ def main(argv: list[str] | None = None) -> int:
                         f"{DESKTOP_PARENT_ORIGIN})")
     args = parser.parse_args(argv)
     args.desktop = args.desktop or args.desktop_supervisor
-    root = Path(os.environ.get("OSO_ROOT") or Path(__file__).resolve().parents[2])
+    root = launcher_root(dict(os.environ), args.desktop_supervisor)
     if args.data_dir:
         data = Path(args.data_dir).expanduser().resolve()
     elif args.desktop:  # never OSO_DATA_DIR: a portable setting must not redirect the desktop app
         data = default_desktop_data(dict(os.environ)).resolve()
     else:
         data = Path(os.environ["OSO_DATA_DIR"]).resolve() if os.environ.get("OSO_DATA_DIR") else None
-    bundle = Bundle(root, data)
+    bundle = Bundle(root, data, shell="desktop" if args.desktop else "portable")
     if __name__ == "__main__":  # this process, not a test that imports the module
         own_bytecode(bundle)
     try:
@@ -3875,16 +5295,46 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
 
-def desktop_error(code: str, technical: str, values: dict | None = None) -> None:
+def machine_line(kind: str, payload: dict, out=None) -> None:
+    """One machine-readable line of --desktop-supervisor on stdout (``<KIND> <json>``; C1): the JSON is pure ASCII
+    (``ensure_ascii``: every other character, a path's CJK or Latin-1 letters, an emoji as a surrogate pair, is a
+    ``\\uXXXX`` escape), written as bytes to the stream's binary buffer and flushed. ASCII reads the same in every
+    code page and locale, so the app's UTF-8 reader gets exactly the launcher's text whatever ANSI code page a
+    redirected stdout has under ``-I`` (which ignores PYTHONIOENCODING and PYTHONUTF8). A text-only stream (a test's
+    StringIO) gets the same ASCII text."""
+    out = sys.stdout if out is None else out
+    line = f"{kind} {json.dumps(payload, sort_keys=True, ensure_ascii=True)}\n".encode("ascii")
+    buffer = getattr(out, "buffer", None)
+    if buffer is not None:
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            out.flush()  # anything already written as text goes first
+        buffer.write(line)
+        buffer.flush()
+    else:
+        out.write(line.decode("ascii"))
+        out.flush()
+
+
+def launcher_root(environ: dict[str, str], desktop_supervisor: bool, here: Path | None = None) -> Path:
+    """The OS Optics folder this start serves. The launch scripts name it (OSO_ROOT, set for their own process); the
+    desktop app's supervisor always takes it from this file's place (``<root>/app/launcher/oso_launcher.py``): an
+    inherited OSO_ROOT (a desktop app started from a portable folder's shell, or a stale user variable) must never
+    point an installed app at another folder (C1)."""
+    here = Path(__file__).resolve() if here is None else here
+    if desktop_supervisor or not environ.get("OSO_ROOT"):
+        return here.parents[2]
+    return Path(environ["OSO_ROOT"])
+
+
+def desktop_error(code: str, technical: str, values: dict | None = None, out=None) -> None:
     """The machine-readable failure line of --desktop-supervisor (stdout): ``OSO_DESKTOP_ERROR <json>`` with the error
-    code, the technical message and the plain-words what and hint in the message language."""
+    code, the technical message and the plain-words what and hint in the message language (machine_line)."""
     what, hint = error_texts(code)
     values = dict(values or {})
     values.setdefault("check", launcher_command())
-    print("OSO_DESKTOP_ERROR " + json.dumps({"schema": "os-optics-agent.desktop-error", "code": str(code),
-                                             "message": technical, "lang": current_language(),
-                                             "what": message(what, **values), "hint": message(hint, **values)},
-                                            sort_keys=True, ensure_ascii=False), flush=True)
+    machine_line("OSO_DESKTOP_ERROR", {"schema": "os-optics-agent.desktop-error", "code": str(code),
+                                       "message": technical, "lang": current_language(),
+                                       "what": message(what, **values), "hint": message(hint, **values)}, out)
 
 
 def check_windows_paths(bundle: Bundle, long_paths: bool) -> None:
