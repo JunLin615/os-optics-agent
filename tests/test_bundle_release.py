@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -28,10 +29,23 @@ HOSTS = oso_bundle.load_hosts()
 MOVED = "9.9.9-rc.1"
 
 
+def released(lock: dict) -> dict:
+    """The lock of a release commit: its own official skill marked released (lock-refresh --mark-released), which a
+    tag check and the draft require."""
+    lock = copy.deepcopy(lock)
+    oso_bundle.add_released_skill(lock, lock["skill"]["history_sha256"])
+    return lock
+
+
+#: The committed lock as its release commit would have it.
+RELEASED = released(LOCK)
+
+
 def copy_repo(tmp_path: Path) -> Path:
     """The repository files the lock names, the notices, the documents with generated blocks."""
     repo = tmp_path / "repo"
-    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES, *oso_bundle.DOC_FILES):
+    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES, *oso_bundle.DOC_FILES,
+                oso_bundle.HOSTS_FILE.relative_to(REPO).as_posix()):
         src, dest = REPO / rel, repo / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         (shutil.copytree if src.is_dir() else shutil.copy2)(src, dest)
@@ -98,10 +112,11 @@ def test_a_consistent_version_change_passes_check_lock(tmp_path):
     """The pins move with the project (owner, 2026-12-15): a runtime, Node.js, Python and product version that all
     places state together is accepted; there is no rule that the runtime is a Node 24 or a Python 3.12 release."""
     repo = copy_repo(tmp_path)
-    assert oso_bundle.check_lock(LOCK, repo, strict=True) == []
+    assert oso_bundle.check_lock(RELEASED, repo, strict=True) == []
     major = int(LOCK["node"]["version"].split(".")[0])
     py_minor = int(LOCK["python"]["version"].split(".")[1])
-    lock = move_versions(LOCK, repo, dsh=MOVED, node=f"{major + 2}.1.0", python=f"3.{py_minor + 1}.9", product=MOVED)
+    lock = move_versions(RELEASED, repo, dsh=MOVED, node=f"{major + 2}.1.0", python=f"3.{py_minor + 1}.9",
+                         product=MOVED)
     assert oso_bundle.check_lock(lock, repo, strict=True, version=f"v{MOVED}") == []
 
 
@@ -158,7 +173,10 @@ def test_the_build_compares_the_installed_runtime_with_the_lock(tmp_path, monkey
         node = Path("node")
 
         def npm(self, args, cwd, env=None, capture=False):
-            pass
+            if args[0] == "ci":  # what the build checks of the install: the launcher's npm packages
+                for name in oso_bundle.LAUNCHER_NPM_PACKAGES:
+                    (Path(cwd) / "node_modules" / name).mkdir(parents=True)
+                    (Path(cwd) / "node_modules" / name / "package.json").write_text("{}", encoding="utf-8")
 
         def node_env(self, extra=None):
             return {}
@@ -176,24 +194,49 @@ def test_the_build_compares_the_installed_runtime_with_the_lock(tmp_path, monkey
         builder.node_app()
 
 
-@pytest.mark.parametrize("wrong", [None, "python", "node", "dsh", "os-optics-lens"])
-def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, wrong):
-    """The smoke test's versions check passes for any consistent set of versions and fails on each mismatch."""
-    lock = copy.deepcopy(LOCK)
+def published_wheel(lock: dict, name: str) -> dict:
+    """The lock as it would be with ``name`` switched back to its published wheel (builds.<name> deleted)."""
+    lock = copy.deepcopy(lock)
+    (lock.get("builds") or {}).pop(name, None)
+    return lock
+
+
+SMOKE_LOCKS = {"as-committed": LOCK, "published-engine": published_wheel(LOCK, "os-optics")}
+
+
+@pytest.mark.parametrize("which", sorted(SMOKE_LOCKS))
+@pytest.mark.parametrize("wrong", [None, "python", "node", "dsh", "os-optics-lens", "os-optics", "os-optics-kit",
+                                   "bin/os-optics", "published"])
+def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, wrong, which):
+    """The smoke test's versions check passes for any consistent set of versions and fails on each mismatch: the
+    installed os-optics and os-optics-kit are compared with the lock's whole version (a git build's local version),
+    so the published wheel installed in place of a git build (``published``: same release, no local part) fails."""
+    lock = copy.deepcopy(SMOKE_LOCKS[which])
     lock["dsh"]["version"], lock["node"]["version"], lock["python"]["version"] = MOVED, "99.0.0", "3.99.1"
-    kit = (lock.get("builds", {}).get("os-optics-kit") or {}).get("version") or lock["wheels"]["os-optics-kit"]
-    installed = {"os-optics": lock["wheels"]["os-optics"], "os-optics-kit": kit,
-                 "os-optics-lens": lock["wheels"]["os-optics-lens"], "python": lock["python"]["version"],
-                 "node": f"v{lock['node']['version']}", "dsh": lock["dsh"]["version"]}
-    if wrong:
+    versions = oso_smoke.tool_versions(lock)
+    assert versions == oso_bundle.tool_versions(lock)  # the smoke reads the lock as the build does
+    installed = {**versions, "python": lock["python"]["version"], "node": f"v{lock['node']['version']}",
+                 "dsh": lock["dsh"]["version"]}
+    bin_versions = dict(versions)
+    if wrong == "published":
+        built = oso_bundle.git_builds(lock)
+        if not built:
+            pytest.skip("this lock builds nothing from git")
+        for name in built:  # the published wheel of the same release: the version without its local part
+            installed[name] = bin_versions[name] = lock["wheels"][name]
+    elif wrong and wrong.startswith("bin/"):
+        bin_versions[wrong[4:]] += "1"  # 0.17.0+git.x1 or 0.17.01: a longer version, not the lock's
+    elif wrong:
         installed[wrong] += ".0"
+        if wrong in bin_versions:
+            bin_versions[wrong] = installed[wrong]
 
     def run(argv, *, env=None, cwd=None, timeout=600, offline=False):
         text = " ".join(str(a) for a in argv)
         if text.endswith("--version") and argv[0] in ("os-optics", "os-optics-kit"):
-            out = f"{argv[0]} {installed[argv[0]]}"
-        elif "os-optics-lens" in text:
-            out = installed["os-optics-lens"]
+            out = f"{argv[0]} {bin_versions[argv[0]]}"
+        elif "importlib.metadata" in text:
+            out = json.dumps({n: installed[n] for n in ("os-optics", "os-optics-kit", "os-optics-lens")})
         elif "python_version" in text:
             out = installed["python"]
         elif argv[-1] == "-v":
@@ -209,8 +252,155 @@ def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, w
     smoke.check_versions()
     [result] = smoke.results
     assert result["status"] == ("FAIL" if wrong else "PASS"), result
-    if wrong:
-        assert list(result["detail"]) == [wrong]
+    if wrong == "published":
+        assert set(oso_bundle.git_builds(lock)) <= set(result["detail"])
+    elif wrong:
+        assert wrong in result["detail"]
+        assert set(result["detail"]) <= {wrong, f"bin/{wrong}"}
+
+
+def test_the_build_compares_the_installed_engine_assets_with_its_wheel(tmp_path):
+    """build-info.json's engine_viewer_assets: the installed Viewer files are the engine wheel's, byte for byte (the
+    theme-capable viewer.js of a git build cannot be shadowed by another engine's)."""
+    prefix = oso_bundle.ENGINE_ASSETS
+    files = {"viewer.js": b"themeSupport", "viewer.css": b"a{}"}
+    wheel = tmp_path / "os_optics-1+git.a-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(prefix + name, data)
+        zf.writestr("os_optics/other.py", b"")
+    site = tmp_path / "site"
+    (site / prefix).mkdir(parents=True)
+    for name, data in files.items():
+        (site / prefix / name).write_bytes(data)
+    assert oso_bundle.engine_asset_problems(wheel, site) == []
+    (site / prefix / "viewer.js").write_bytes(b"old viewer")
+    (site / prefix / "stray.js").write_bytes(b"")
+    (site / prefix / "viewer.css").unlink()
+    found = oso_bundle.engine_asset_problems(wheel, site)
+    assert any("viewer.js differs" in p for p in found) and any("not in" in p and "stray.js" in p for p in found)
+    assert any(p.startswith("missing") and "viewer.css" in p for p in found)
+    empty = tmp_path / "empty.whl"
+    with zipfile.ZipFile(empty, "w") as zf:
+        zf.writestr("os_optics/other.py", b"")
+    assert oso_bundle.engine_asset_problems(empty, site) == [f"empty.whl has no {prefix}"]
+
+
+@pytest.mark.parametrize("change", [None, "edited", "missing", "extra", "other-wheel"])
+def test_the_smoke_compares_the_installed_engine_assets_with_the_shipped_wheel(tmp_path, change):
+    """engine-assets: the Viewer assets the installed engine serves are those of the os-optics wheel in wheels/ (the
+    one the lock names: a git build's or the published one), whatever their content."""
+    lock = copy.deepcopy(LOCK)
+    version = oso_bundle.tool_versions(lock)["os-optics"]
+    root = tmp_path / "bundle"
+    (root / "wheels").mkdir(parents=True)
+    files = {"viewer.js": b"viewer();\n", "viewer.css": b":root{}\n", "vendor/three.js": b"three\n"}
+    wheel_version = "0.0.1" if change == "other-wheel" else version
+    with zipfile.ZipFile(root / "wheels" / f"os_optics-{wheel_version}-py3-none-any.whl", "w") as zf:
+        for rel, data in files.items():
+            zf.writestr(oso_smoke.ENGINE_ASSETS + rel, data)
+        zf.writestr("os_optics/__init__.py", b"")
+    installed = {rel: oso_smoke.hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    if change == "edited":
+        installed["viewer.js"] = "0" * 64
+    elif change == "missing":
+        installed.pop("viewer.css")
+    elif change == "extra":
+        installed["stale.js"] = "1" * 64
+
+    smoke = object.__new__(oso_smoke.Smoke)
+    smoke.lock, smoke.results, smoke.root, smoke.python = lock, [], root, "python"
+    smoke.run = lambda argv, **k: types.SimpleNamespace(stdout=json.dumps(installed) + "\n", stderr="", returncode=0)
+    smoke.check_engine_assets()
+    [result] = smoke.results
+    assert result["check"] == "engine-assets"
+    assert result["status"] == ("FAIL" if change else "PASS"), result
+    if change is None:
+        assert result["detail"]["files"] == len(files)
+    assert "engine-assets" in oso_smoke.CHECKS
+
+
+def import_helper_answer(header: dict, paths: list[str], change: str | None) -> dict:
+    """What the import-helper check's probe prints for a bundle, as the launcher's run_import_helper answers."""
+    route = {"baseUrl": "http://127.0.0.1:9/v1", "models": ["smoke-model"]}
+    again = {**route, "models": []} if change == "alias" else route
+    headers = {path: header for path in paths}
+    if change == "zstd":
+        headers[paths[-1]] = None
+    return {"tools": ["/b/runtime/node/bin/node", "/b/app/launcher/oso_import_helper.cjs", "/b/app/node_modules/yaml"],
+            "profiles": {"smoke": {"ok": True, "entries": [
+                {"id": "llm-pi-ai", "value": {"id": "llm-pi-ai", "config": {"providers": {"smoke": route,
+                                                                                         "again": again}}}}]}},
+            "headers": headers, "paths": paths}
+
+
+@pytest.mark.parametrize("change", [None, "helper", "alias", "zstd", "node"])
+def test_the_smoke_runs_the_launchers_import_helper_on_the_bundled_node(tmp_path, change):
+    """import-helper: the launcher shipped in the bundle resolves its import tools and its helper answers on the bundled
+    Node.js; a bundle the launcher finds no helper (or yaml, or Node.js) in, an unresolved alias or an unread zstd
+    Session header fails the smoke."""
+    root = tmp_path / "bundle"
+    (root / "app" / "node_modules" / "yaml").mkdir(parents=True)
+    (root / "app" / "node_modules" / "yaml" / "package.json").write_text('{"version": "2.9.1"}', encoding="utf-8")
+    smoke = object.__new__(oso_smoke.Smoke)
+    smoke.results, smoke.root, smoke.scratch, smoke.python, smoke.node = [], root, tmp_path / "s", "python", "node"
+    smoke.scratch.mkdir()
+    calls = []
+
+    def run(argv, **k):
+        calls.append(argv)
+        if argv[0] == "node":
+            return types.SimpleNamespace(stdout="", stderr="no zstd", returncode=1 if change == "node" else 0)
+        if change == "helper":
+            return types.SimpleNamespace(stdout=json.dumps({"missing": ["helper"]}) + "\n", stderr="", returncode=0)
+        work = Path(argv[argv.index("-c") + 3])
+        header = json.loads((work / "plain.jsonl").read_text(encoding="utf-8"))
+        paths = [str(work / "plain.jsonl"), str(work / "packed.jsonl.zst")]
+        return types.SimpleNamespace(stdout=json.dumps(import_helper_answer(header, paths, change)) + "\n", stderr="",
+                                     returncode=0)
+
+    smoke.run = run
+    smoke.check_import_helper()
+    [result] = smoke.results
+    assert result["check"] == "import-helper"
+    assert result["status"] == ("FAIL" if change else "PASS"), result
+    if change == "helper":
+        assert "helper" in result["detail"]
+    if change != "node":
+        probe = calls[-1]
+        assert probe[0] == "python" and Path(probe[probe.index("-c") + 2]) == root  # the bundle's own launcher
+    assert oso_smoke.CHECKS.index("import-helper") < oso_smoke.CHECKS.index("launch")
+
+
+PAYLOAD = os.environ.get("OSO_TEST_PAYLOAD")
+
+
+@pytest.mark.skipif(not PAYLOAD, reason="OSO_TEST_PAYLOAD names no unpacked OS Optics bundle")
+@pytest.mark.parametrize("helper", [True, False])
+def test_the_import_helper_smoke_on_a_real_payload(tmp_path, helper):
+    """The import-helper check on a real bundle (its Python, Node.js, yaml and launcher): PASS; the same bundle without
+    app/launcher/oso_import_helper.cjs: FAIL naming the helper."""
+    payload = Path(PAYLOAD)
+    if not (payload / "app" / "launcher" / "oso_launcher.py").is_file():
+        pytest.skip("OSO_TEST_PAYLOAD has no app/launcher/oso_launcher.py")
+    root = tmp_path / "OSO payload 光学"
+    (root / "app" / "launcher").mkdir(parents=True)
+    for rel in ("runtime", "app/node_modules", "app/composition", "versions.lock.json", "build-info.json"):
+        os.symlink(payload / rel, root / rel, target_is_directory=(payload / rel).is_dir())
+    names = ["oso_launcher.py"] + (["oso_import_helper.cjs"] if helper else [])
+    for name in names:  # copies: the launcher finds its helper beside its own resolved path
+        shutil.copy2(payload / "app" / "launcher" / name, root / "app" / "launcher" / name)
+    smoke = oso_smoke.Smoke(root, "off")
+    try:
+        smoke.check_import_helper()
+    finally:
+        shutil.rmtree(smoke.scratch, ignore_errors=True)
+    [result] = smoke.results
+    assert result["status"] == ("PASS" if helper else "FAIL"), result
+    if helper:
+        assert result["detail"]["helper"] == "app/launcher/oso_import_helper.cjs"
+    else:
+        assert "helper" in result["detail"]
 
 
 # ------------------------------------------------------------------------------------------------- the plan
@@ -218,7 +408,7 @@ def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, w
 def example_lock(desktop=("win-x64", "darwin-arm64", "darwin-x64")) -> dict:
     """The owner's direction as a selection: portable archives for every buildable platform, the desktop app for
     Windows and macOS only (Linux desktop deferred), as if the harness's desktop build existed."""
-    lock = copy.deepcopy(LOCK)
+    lock = copy.deepcopy(RELEASED)
     lock["release"]["portable"] = list(oso_bundle.TARGETS)
     for target in desktop:
         lock["platforms"][target]["desktop"]["status"] = "available"
@@ -403,7 +593,7 @@ def lock_file_of(tmp_path: Path, lock: dict) -> Path:
     return path
 
 
-@pytest.mark.parametrize("lock", [LOCK, example_lock()], ids=["committed", "with-desktop"])
+@pytest.mark.parametrize("lock", [RELEASED, example_lock()], ids=["committed", "with-desktop"])
 def test_the_draft_is_exactly_the_selection_with_sums_over_every_asset(tmp_path, lock):
     lock_file = lock_file_of(tmp_path, lock)
     dist = fake_dist(tmp_path, lock, lock_file)
@@ -424,7 +614,7 @@ def test_the_draft_is_exactly_the_selection_with_sums_over_every_asset(tmp_path,
     assert {p.name for p in oso_bundle.release_assets(lock, dist, tag, lock_file)} == names
 
 
-@pytest.mark.parametrize("lock", [LOCK, example_lock()], ids=["committed", "with-desktop"])
+@pytest.mark.parametrize("lock", [RELEASED, example_lock()], ids=["committed", "with-desktop"])
 def test_dropping_any_selected_artifact_fails_the_draft(tmp_path, lock):
     lock_file = lock_file_of(tmp_path, lock)
     for index, artifact in enumerate(oso_bundle.release_artifacts(lock)):
@@ -446,17 +636,28 @@ def test_dropping_any_selected_artifact_fails_the_draft(tmp_path, lock):
      "is not a release build"),
 ])
 def test_a_stray_or_unverifiable_artifact_fails_the_draft(tmp_path, spoil, message):
-    lock_file = lock_file_of(tmp_path, LOCK)
-    dist = fake_dist(tmp_path, LOCK, lock_file)
-    spoil(dist, LOCK, oso_bundle.release_artifacts(LOCK)[0])
+    lock_file = lock_file_of(tmp_path, RELEASED)
+    dist = fake_dist(tmp_path, RELEASED, lock_file)
+    spoil(dist, RELEASED, oso_bundle.release_artifacts(RELEASED)[0])
     with pytest.raises(oso_bundle.BuildError, match=message):
-        oso_bundle.release_assets(LOCK, dist, f"v{LOCK['product']['version']}", lock_file)
+        oso_bundle.release_assets(RELEASED, dist, f"v{RELEASED['product']['version']}", lock_file)
 
 
 def test_the_draft_refuses_another_tag(tmp_path):
-    lock_file = lock_file_of(tmp_path, LOCK)
+    lock_file = lock_file_of(tmp_path, RELEASED)
     with pytest.raises(oso_bundle.BuildError, match="is not product.version"):
-        oso_bundle.release_assets(LOCK, fake_dist(tmp_path, LOCK, lock_file), "v0.0.0-other", lock_file)
+        oso_bundle.release_assets(RELEASED, fake_dist(tmp_path, RELEASED, lock_file), "v0.0.0-other", lock_file)
+
+
+def test_the_draft_refuses_a_lock_whose_skill_is_not_marked_released(tmp_path):
+    """A repin pins the candidate's skill without claiming a release (owner, 2026-12-16): the tag's draft, which is
+    that release, needs the release commit to have marked it (lock-refresh --mark-released)."""
+    lock = copy.deepcopy(RELEASED)
+    lock["skill"]["released_history_sha256"].remove(lock["skill"]["history_sha256"])
+    lock_file = lock_file_of(tmp_path, lock)
+    with pytest.raises(oso_bundle.BuildError, match="ships the skill"):
+        oso_bundle.release_assets(lock, fake_dist(tmp_path, lock, lock_file), f"v{lock['product']['version']}",
+                                  lock_file)
 
 
 def desktop_build_out(tmp_path: Path, lock: dict, target: str, lock_file: Path, **changes) -> Path:
@@ -630,13 +831,238 @@ def test_unpack_gives_the_bundle_folder(tmp_path):
         assert bundle.name == "OSO-x" and (bundle / "runtime" / "node" / "bin" / "node").is_file()
 
 
+# ------------------------------------------------------------------------------------------------- desktop candidates
+
+WORKFLOW = REPO / ".github" / "workflows" / "distribution.yml"
+
+
+def workflow_candidate_options() -> list[str]:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = text.split("desktop_candidates:", 1)[1].split("options:", 1)[1]
+    options = []
+    for line in block.splitlines()[1:]:
+        found = re.fullmatch(r"\s+- (\S+)", line)
+        if not found:
+            break
+        options.append(found.group(1))
+    return options
+
+
+def test_the_candidate_platforms_are_derived_from_the_lock_and_the_hosts():
+    """Unsigned desktop candidates (owner item 10, 2026-12-16): a selected portable archive (the payload), a desktop
+    entry and a desktop host, and not already a release app. Linux has no desktop host, so it is never one."""
+    allowed = oso_bundle.desktop_candidate_targets(LOCK, HOSTS)
+    assert allowed
+    for target in allowed:
+        assert target in LOCK["release"]["portable"] and target not in LOCK["release"]["desktop"]
+        assert HOSTS["platforms"][target]["desktop"]["runner"]
+    assert not set(allowed) & set(linux_desktop_targets(LOCK))
+    # a platform that becomes a release app is no longer a candidate; one without a desktop host never is
+    lock = example_lock(desktop=(allowed[0],))
+    assert allowed[0] not in oso_bundle.desktop_candidate_targets(lock, HOSTS)
+    hosts = copy.deepcopy(HOSTS)
+    del hosts["platforms"][allowed[-1]]["desktop"]
+    assert allowed[-1] not in oso_bundle.desktop_candidate_targets(LOCK, hosts)
+
+
+def test_the_workflow_offers_every_combination_of_the_candidate_platforms():
+    import itertools
+    allowed = oso_bundle.desktop_candidate_targets(LOCK, HOSTS)
+    options = workflow_candidate_options()
+    assert options[0] == oso_bundle.NO_CANDIDATES
+    combos = {",".join(c) for n in range(1, len(allowed) + 1) for c in itertools.combinations(allowed, n)}
+    assert len(options) == len(set(options)) and set(options[1:]) == combos
+    for option in options:
+        names = oso_bundle.parse_desktop_candidates(option, LOCK, HOSTS, dev=True)
+        assert ",".join(names) == ("" if option == oso_bundle.NO_CANDIDATES else option)
+
+
+@pytest.mark.parametrize("text, message", [
+    ("linux-x64", "is not a desktop candidate platform"),
+    ("win-x64,win-x64", "named twice"),
+    ("win-x64,,darwin-arm64", "is not a desktop candidate platform"),
+    ("nowhere", "is not a desktop candidate platform"),
+])
+def test_an_unknown_or_repeated_candidate_is_refused(text, message):
+    with pytest.raises(oso_bundle.BuildError, match=message):
+        oso_bundle.parse_desktop_candidates(text, LOCK, HOSTS, dev=True)
+
+
+def test_candidates_are_refused_outside_a_dev_run(tmp_path):
+    target = oso_bundle.desktop_candidate_targets(LOCK, HOSTS)[0]
+    assert oso_bundle.parse_desktop_candidates(None, LOCK, HOSTS, dev=False) == []
+    with pytest.raises(oso_bundle.BuildError, match="only in a dev run"):
+        oso_bundle.parse_desktop_candidates(target, LOCK, HOSTS, dev=False)
+    assert oso_bundle.main(["plan", "--desktop-candidates", target]) != 0
+    output = tmp_path / "out"
+    assert oso_bundle.main(["plan", "--dev", "--desktop-candidates", target, "--github-output", str(output)]) == 0
+
+
+def test_a_candidate_plan_adds_dev_named_apps_and_leaves_the_release_alone():
+    allowed = oso_bundle.desktop_candidate_targets(LOCK, HOSTS)
+    before = copy.deepcopy(LOCK)
+    plain = oso_bundle.plan(LOCK, HOSTS)
+    planned = oso_bundle.plan(LOCK, HOSTS, candidates=allowed)
+    assert LOCK == before
+    assert {k: v for k, v in planned.items() if k != "desktop"} == {k: v for k, v in plain.items() if k != "desktop"}
+    candidates = [e for e in planned["desktop"] if e.get("candidate")]
+    assert [e["target"] for e in candidates] == allowed
+    release_files = set(planned["assets"])
+    version = LOCK["product"]["version"]
+    for entry in candidates:
+        target = entry["target"]
+        dev_base = oso_bundle.archive_base(LOCK, f"{version}-dev", target)
+        assert entry["artifact"] == dev_base + DESKTOP_SUFFIX[LOCK["platforms"][target]["os"]]
+        assert entry["artifact"] not in release_files and entry["runner"] == HOSTS["platforms"][target]["desktop"]["runner"]
+
+
+def test_a_dev_plan_names_the_selected_desktop_apps_as_the_desktop_build_does():
+    """In a dev run the payload is not release grade, and the harness names every app of such a payload with -dev
+    (os-optics-harness desktop/scripts/lib/targets.mjs): the plan's matrix.artifact, which the desktop job checks for,
+    is that name for the release.desktop platforms too; a tag/release_grade plan keeps the release names."""
+    lock = example_lock()
+    assert lock["release"]["desktop"]
+    release_plan = oso_bundle.plan(lock, HOSTS)
+    dev_plan = oso_bundle.plan(lock, HOSTS, dev=True)
+    assert [e["target"] for e in dev_plan["desktop"]] == [e["target"] for e in release_plan["desktop"]]
+    assert dev_plan["assets"] == release_plan["assets"]
+    for released, dev in zip(release_plan["desktop"], dev_plan["desktop"]):
+        assert released["artifact"] in release_plan["assets"]
+        assert dev["artifact"] == oso_bundle.candidate_artifact(lock, dev["target"]) != released["artifact"]
+        assert {k: v for k, v in dev.items() if k != "artifact"} == {k: v for k, v in released.items() if k != "artifact"}
+
+
+@pytest.mark.parametrize("target", example_lock()["release"]["desktop"])
+def test_a_dev_run_records_the_dev_named_app_of_a_selected_platform(tmp_path, target):
+    """The desktop job of an ordinary dev dispatch: the app of a release.desktop platform built from the dev payload
+    has the dev name and is recorded; the release name from a dev payload, or the dev app in a draft, is refused."""
+    lock = example_lock()
+    lock_file = lock_file_of(tmp_path, lock)
+    version = lock["product"]["version"]
+    dev_name = oso_bundle.candidate_artifact(lock, target)
+    out = desktop_build_out(tmp_path, lock, target, lock_file)
+    info = json.loads((out / "desktop-build-info.json").read_text(encoding="utf-8"))
+    release_name = info["artifact"]
+    (out / release_name).rename(out / dev_name)
+    info["artifact"] = dev_name
+    info["payload"].update({"release_grade": False, "name": oso_bundle.archive_base(lock, f"{version}-dev", target)})
+    write_json(out / "desktop-build-info.json", info)
+    app = oso_bundle.desktop_record(lock, target, out, tmp_path / "dest", lock_file)
+    assert app.name == dev_name == oso_bundle.plan(lock, HOSTS, dev=True)["desktop"][
+        lock["release"]["desktop"].index(target)]["artifact"]
+    found = oso_bundle.desktop_info_problems(lock, target, info, release=True)
+    assert found and release_name in found[0]  # a dev app never passes for the release's
+    write_json(out / "desktop-build-info.json", {**info, "artifact": release_name})
+    with pytest.raises(oso_bundle.BuildError, match="the lock expects " + re.escape(dev_name)):
+        oso_bundle.desktop_record(lock, target, out, tmp_path / "dest2", lock_file)
+
+
+def candidate_build_out(tmp_path: Path, lock: dict, target: str, lock_file: Path, **changes) -> Path:
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    artifact = oso_bundle.candidate_artifact(lock, target)
+    (out / artifact).write_bytes(f"candidate {target}".encode())
+    version = lock["product"]["version"]
+    # the shape of a release app's record (desktop_info: of a lock that selects this app), from the dev payload
+    info = desktop_info(example_lock(desktop=(target,)), target, oso_bundle.sha256_file(out / artifact),
+                        oso_bundle.sha256_file(lock_file))
+    info.update({"artifact": artifact, "version": version})
+    info["payload"].update({"release_grade": False, "version": version,
+                            "name": oso_bundle.archive_base(lock, f"{version}-dev", target)})
+    for dotted, value in changes.items():
+        oso_bundle.set_dotted(info, dotted, value)
+    write_json(out / "desktop-build-info.json", info)
+    return out
+
+
+@pytest.mark.parametrize("target", oso_bundle.desktop_candidate_targets(LOCK, HOSTS))
+def test_a_candidate_app_from_a_dev_payload_is_recorded(tmp_path, target):
+    lock_file = lock_file_of(tmp_path, LOCK)
+    out = candidate_build_out(tmp_path, LOCK, target, lock_file)
+    app = oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest", lock_file, candidate=True)
+    assert app.name == oso_bundle.candidate_artifact(LOCK, target)
+    with pytest.raises(oso_bundle.BuildError, match="not in release.desktop"):  # never recorded as a release app
+        oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest2", lock_file)
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"payload.release_grade": True}, "dev payload"),
+    ({"payload.release_grade": None}, "dev payload"),
+    ({"artifact": "release-name"}, "the lock expects"),
+    ({"interim_payload": True}, "interim payload"),
+    ({"payload.sums_verified": False}, "SHA256SUMS"),
+], ids=lambda v: v if isinstance(v, str) else None)
+def test_a_candidate_that_could_pass_for_a_release_is_refused(tmp_path, changes, message):
+    target = oso_bundle.desktop_candidate_targets(LOCK, HOSTS)[0]
+    lock_file = lock_file_of(tmp_path, LOCK)
+    if changes.get("artifact") == "release-name":
+        changes = {"artifact": oso_bundle.archive_base(LOCK, LOCK["product"]["version"], target)
+                   + DESKTOP_SUFFIX[LOCK["platforms"][target]["os"]]}
+    out = candidate_build_out(tmp_path, LOCK, target, lock_file, **changes)
+    with pytest.raises(oso_bundle.BuildError, match=message):
+        oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest", lock_file, candidate=True)
+    assert not (tmp_path / "dest").exists()
+
+
+def test_a_release_app_is_never_a_candidate():
+    lock = example_lock()
+    target = lock["release"]["desktop"][0]
+    found = oso_bundle.desktop_info_problems(lock, target, {}, candidate=True)
+    assert found and "release.desktop" in found[0]
+
+
+def test_candidate_apps_never_reach_the_draft():
+    """The draft downloads the workflow artifacts matching its pattern; a candidate's upload name never matches."""
+    import fnmatch
+    text = WORKFLOW.read_text(encoding="utf-8")
+    pattern = re.search(r"pattern: (\S+)", text.split("draft-release:", 1)[1]).group(1)
+    upload = re.search(r"name: \$\{\{ matrix.candidate && '([^']+)' \|\| '([^']+)' \}\}-\$\{\{ matrix.target \}\}",
+                       text)
+    assert upload, "the desktop job's upload name"
+    candidate, release = upload.groups()
+    for target in oso_bundle.TARGETS:
+        assert fnmatch.fnmatch(f"{release}-{target}", pattern)
+        assert not fnmatch.fnmatch(f"{candidate}-{target}", pattern)
+
+
 # ------------------------------------------------------------------------------------------------- docs and notices
 
 def test_the_generated_documents_are_the_lock():
     assert oso_bundle.docs_problems(LOCK) == []
 
 
-def test_the_documents_follow_a_changed_version_and_selection(tmp_path):
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_the_appearance_limitation_follows_the_engine_the_lock_installs(lang):
+    """Whether the classic page's 3D scene follows the theme is the installed engine's (builds.os-optics.viewer_theme);
+    switching back to the published wheel (builds.os-optics deleted) changes what the limitations say, and only that,
+    so a docs --write after the switch never leaves the theme-capable statement behind."""
+    published = published_wheel(LOCK, "os-optics")
+    theming = copy.deepcopy(LOCK)
+    theming.setdefault("builds", {}).setdefault("os-optics", {})["viewer_theme"] = True
+    not_theming = copy.deepcopy(theming)
+    not_theming["builds"]["os-optics"]["viewer_theme"] = False
+    assert oso_bundle.engine_viewer_theme(theming) and not oso_bundle.engine_viewer_theme(not_theming)
+    assert not oso_bundle.engine_viewer_theme(published)
+    on, off = (oso_bundle.doc_block(lock, "appearance", lang) for lock in (theming, not_theming))
+    assert on != off and oso_bundle.doc_block(published, "appearance", lang) == off
+    for name in ("limitations", "platforms"):
+        assert oso_bundle.doc_block(theming, name, lang) == oso_bundle.doc_block(not_theming, name, lang)
+
+
+@pytest.mark.parametrize("change", [lambda lock: lock["builds"]["os-optics"].__setitem__("viewer_theme", "yes"),
+                                    lambda lock: lock["builds"]["os-optics-kit"].__setitem__("viewer_theme", True)],
+                         ids=["not-a-bool", "not-the-engine"])
+def test_only_the_engine_build_declares_viewer_theme(change):
+    lock = copy.deepcopy(LOCK)
+    if not {"os-optics", "os-optics-kit"} <= set(oso_bundle.git_builds(lock)):
+        pytest.skip("this lock builds neither package from git")
+    change(lock)
+    assert any("viewer_theme" in p for p in oso_bundle.check_lock(lock, strict=False))
+
+
+def test_the_guides_follow_a_changed_selection_and_the_readme_keeps_the_published_release(tmp_path):
+    """The README's downloads are the last published release's files (product.published), never the candidate's
+    (product.version), whose files do not exist until it is published (owner, 2026-12-16)."""
     lock = copy.deepcopy(LOCK)
     lock["product"]["version"] = MOVED
     dropped = lock["release"]["portable"].pop(1)
@@ -644,14 +1070,71 @@ def test_the_documents_follow_a_changed_version_and_selection(tmp_path):
     rendered, problems = oso_bundle.render_docs(lock, repo)
     assert problems == []
     readme = rendered["README.md"]
-    base = f"{lock['product']['repository']}/releases/download/v{MOVED}"
-    for artifact in oso_bundle.release_artifacts(lock):
-        assert f"[{artifact['file']}]({base}/{artifact['file']})" in readme
-    assert f"-{dropped}." not in readme and f"{base}/SHA256SUMS" in readme
+    assert readme == (REPO / "README.md").read_text(encoding="utf-8")  # a new candidate or selection: no change
+    assert MOVED not in readme and lock["product"]["version"] not in readme
     label = lock["platforms"][dropped]["label"]
     assert label["en"] in rendered["docs/en/limitations.md"].split("Not available yet:")[1]
     assert label["zh-CN"] in rendered["docs/zh-CN/install.md"].split("暂不提供：")[1]
-    assert oso_bundle.docs_problems(lock, repo)  # the committed documents are now stale
+    assert oso_bundle.docs_problems(lock, repo)  # the committed guides are now stale
+
+
+def test_the_readme_downloads_are_the_published_release(tmp_path):
+    published = LOCK["product"]["published"]
+    readme = oso_bundle.doc_block(LOCK, "downloads", "en")
+    base = f"{LOCK['product']['repository']}/releases/download/{published['tag']}"
+    assert f"{base}/SHA256SUMS" in readme and LOCK["product"]["version"] not in readme
+    for artifact in published["artifacts"]:
+        assert f"[{artifact['file']}]({base}/{artifact['file']})" in readme
+        spec = {"os": LOCK["platforms"][artifact["target"]]["os"], "floor": artifact["floor"]}
+        assert oso_bundle.floor_text(spec, "en", examples=False) in readme
+    # publishing a release moves the README to it, with that release's own minimum systems
+    lock = copy.deepcopy(LOCK)
+    target = published["artifacts"][0]["target"]
+    key = oso_bundle.FLOOR_KEYS[lock["platforms"][target]["os"]]
+    lock["product"]["published"] = {
+        "version": MOVED, "tag": f"v{MOVED}",
+        "artifacts": [{"kind": "portable", "target": target, "file": f"OSO-{MOVED}-{target}.x", "sha256": "a" * 64,
+                       "floor": {key: [99, 1]}}]}
+    moved = oso_bundle.doc_block(lock, "downloads", "en")
+    assert f"releases/download/v{MOVED}/OSO-{MOVED}-{target}.x" in moved and "99.1" in moved
+    assert published["version"] not in moved.replace(MOVED, "")
+
+
+def test_the_install_guide_names_the_gui_hosts_of_the_selection(tmp_path):
+    """Where the packaged-GUI check runs is the hosts file's (selected platforms with a gui host), never hand-written
+    text that drifts from it (owner, 2026-12-16)."""
+    gui = oso_bundle.gui_targets(LOCK, HOSTS)
+    assert gui == [e["target"] for e in oso_bundle.plan(LOCK, HOSTS)["gui"]]
+    for rel, lang in (("docs/install.md", "en"), ("docs/zh-CN/install.md", "zh-CN")):
+        text = (REPO / rel).read_text(encoding="utf-8")
+        block = text.split("oso-release:gui-hosts begin", 1)[1].split("oso-release:gui-hosts end", 1)[0]
+        for target in LOCK["release"]["portable"]:
+            assert (oso_bundle.platform_label(LOCK, target, lang) in block) is (target in gui), (rel, target)
+    repo = copy_repo(tmp_path)
+    hosts_file = repo / oso_bundle.HOSTS_FILE.relative_to(REPO)
+    hosts = copy.deepcopy(HOSTS)
+    dropped = gui[-1]
+    del hosts["platforms"][dropped]["gui"]
+    hosts_file.write_text(json.dumps(hosts), encoding="utf-8")
+    rendered, problems = oso_bundle.render_docs(LOCK, repo)
+    assert problems == []
+    block = rendered["docs/install.md"].split("oso-release:gui-hosts begin", 1)[1].split("end -->", 1)[0]
+    assert oso_bundle.platform_label(LOCK, dropped) not in block
+    assert any("docs/install.md" in p for p in oso_bundle.docs_problems(LOCK, repo))
+    hosts_file.unlink()
+    assert any("gui-hosts" in p for p in oso_bundle.render_docs(LOCK, repo)[1])
+
+
+def test_the_hand_written_guides_name_no_release_version():
+    """The documents describe main: a version appears only in generated blocks (product.published's downloads) and
+    in file-name patterns, so a new candidate or release leaves no stale "for 1.0.0" behind (owner, 2026-12-16)."""
+    versions = {LOCK["product"]["version"], LOCK["product"]["published"]["version"]}
+    for rel in ("README.md", "docs/install.md", "docs/zh-CN/install.md", "docs/en/troubleshooting.md",
+                "docs/zh-CN/troubleshooting.md", "docs/en/limitations.md", "docs/zh-CN/limitations.md"):
+        text = (REPO / rel).read_text(encoding="utf-8")
+        text = re.sub(r"<!-- oso-release:(\S+) begin.*?<!-- oso-release:\1 end -->", "", text, flags=re.S)
+        for version in versions:
+            assert not re.search(rf"(?<![\w.+-]){re.escape(version)}(?![\w+-]|\.\d)", text), (rel, version)
 
 
 def test_a_document_without_its_generated_block_is_reported(tmp_path):

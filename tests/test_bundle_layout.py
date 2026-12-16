@@ -242,11 +242,12 @@ def test_tree_digest_is_order_and_time_independent(tmp_path):
 
 def test_pins_files_parse():
     pins = oso_bundle.read_pins(REPO / "packaging" / "constraints.txt")
-    assert pins["os-optics"] == LOCK["wheels"]["os-optics"] and pins["os-optics-lens"] == LOCK["wheels"]["os-optics-lens"]
+    assert pins["os-optics-lens"] == LOCK["wheels"]["os-optics-lens"]
     lines = [line for line in (REPO / "packaging" / "constraints.txt").read_text().splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"
-    assert "os-optics-kit" not in pins
+    # the engine and the Kit are pinned by the lock (wheels.<name> published, builds.<name> from git), never here
+    assert not set(oso_bundle.GIT_BUILDABLE) & set(pins)
 
 
 
@@ -364,3 +365,74 @@ def test_names_the_desktop_packager_drops_are_refused_and_the_starter_workspace_
     assert (builder.stage / "workspace" / "scripts").is_dir()
     assert not [p for p in builder.stage.rglob("*") if p.name in oso_bundle.PACKAGER_DROPPED_NAMES]
     builder.check_paths()
+
+
+def load_launcher(path, name):
+    """The launcher module at ``path`` (a bundle's app/launcher/oso_launcher.py), loaded the way it runs there."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_built_payload_has_the_import_tools_the_launcher_resolves(tmp_path):
+    """The build copies the launcher's files into app/launcher/, and the launcher shipped there finds its import tools
+    (import_tools: the bundled Node.js, the helper beside itself, app/node_modules/yaml) in a bundle the layout check
+    passes; each tool it resolves that is taken away is named by the layout check as well as by the launcher, so a
+    payload without the helper or without yaml cannot be built (os-optics-agent C3: no "helper-missing" imports)."""
+    target = "linux-x64"
+    root = fake_bundle(tmp_path / f"OSO-0.1.0-{target}", target)
+    (root / "versions.lock.json").write_text(json.dumps(LOCK), encoding="utf-8")
+    version = LOCK["harness"]["plugin"]["version"]
+    # the build's own step writes app/launcher and app/composition (the skeleton's placeholders go first)
+    for rel in ("app/launcher", "app/composition"):
+        for path in sorted((root / rel).rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        (root / rel).rmdir()
+    (tmp_path / "sources" / "composition").mkdir(parents=True)
+    (tmp_path / "sources" / "composition" / "launcher-environment.json").write_text("{}", encoding="utf-8")
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.lock, builder.sources_dir = root, LOCK, tmp_path / "sources"
+    builder.spec = oso_bundle.target_specs(LOCK)[target]
+    builder.composition_and_launchers()
+    for name in os.listdir(REPO / "packaging" / "launcher"):
+        if (root / "app" / "launcher" / name).exists():
+            assert (root / "app" / "launcher" / name).read_bytes() == \
+                (REPO / "packaging" / "launcher" / name).read_bytes(), name
+
+    launcher = load_launcher(root / "app" / "launcher" / "oso_launcher.py", "oso_launcher_in_payload")
+    bundle = launcher.Bundle(root)
+    assert oso_bundle.layout_problems(root, target, version) == []
+    assert launcher.import_tools_missing(bundle) == []
+    node, helper, yaml_dir = launcher.import_tools(bundle)
+    # the npm packages check-lock requires of the app lockfile are the ones the launcher loads
+    assert yaml_dir.parent == root / "app" / "node_modules"
+    assert yaml_dir.name in oso_bundle.LAUNCHER_NPM_PACKAGES
+    resolved = {"node": node, "helper": helper, "yaml": yaml_dir / "package.json"}
+    for what, path in resolved.items():
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+        assert f"missing {rel}" not in oso_bundle.layout_problems(root, target, version), what
+        kept = path.read_bytes()
+        path.unlink()
+        assert launcher.import_tools_missing(bundle) == [what]
+        assert f"missing {rel}" in oso_bundle.layout_problems(root, target, version), what
+        path.write_bytes(kept)
+    assert launcher.import_tools_missing(bundle) == []
+
+
+def test_the_app_lockfile_installs_the_launchers_npm_packages_where_the_launcher_loads_them():
+    """The import helper loads `yaml` from app/node_modules/yaml, which the app gets only through the runtime's own
+    dependencies: check-lock requires the app lockfile to install it there as a runtime package (npm ci --omit=dev
+    keeps it), and refuses a lockfile that nests it, drops it or marks it dev."""
+    lockfile = json.loads((REPO / LOCK["dsh"]["lockfile"]).read_text(encoding="utf-8"))
+    assert oso_bundle.launcher_npm_problems(lockfile, "app lockfile") == []
+    for name in oso_bundle.LAUNCHER_NPM_PACKAGES:
+        entry = lockfile["packages"][f"node_modules/{name}"]
+        nested = {k: v for k, v in lockfile["packages"].items() if k != f"node_modules/{name}"}
+        nested[f"node_modules/some-parent/node_modules/{name}"] = entry
+        dev = {**lockfile["packages"], f"node_modules/{name}": {**entry, "dev": True}}
+        for broken in (nested, dev):
+            problems = oso_bundle.launcher_npm_problems({**lockfile, "packages": broken}, "app lockfile")
+            assert any(name in p for p in problems), broken.get(f"node_modules/{name}")

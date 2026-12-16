@@ -51,17 +51,26 @@ the proxy bypass list (`NO_PROXY`) of its own processes, keeping your other prox
 
 - private addresses (`10.x`, `172.16-31.x`, `192.168.x`, link-local) and non-public names (`gpu-node`, `*.local`,
   `*.lan`, `*.internal`) of the custom endpoints saved in **Settings -> Models**;
-- every host listed in `data/oso/lan-model-hosts.txt` (one per line; `#` starts a comment);
-- the hosts in the environment variable `OSO_LAN_MODEL_HOSTS=host1,host2`.
+- every host listed in `data/oso/lan-model-hosts.txt` (one per line; `#` starts a comment); in the desktop app, the
+  file `oso/lan-model-hosts.txt` in its data folder;
+- the hosts in the environment variable `OSO_LAN_MODEL_HOSTS=host1,host2` (portable bundle only).
 
 A public name is never added automatically, because the proxy may be its only route: list it in
 `lan-model-hosts.txt` if it must bypass the proxy. On Windows, wildcards (`*`, `?`) are not supported in the list.
 Restart OS Optics after changing the list.
 
+The desktop app ignores the variables `OSO_LAN_MODEL_HOSTS` and `OSO_LAN_ONLY` (it starts without any inherited
+`OSO_*` variable); they are for the portable bundle only. In the desktop app, list the hosts in
+`oso/lan-model-hosts.txt` and turn on LAN-only mode with an empty file `oso/lan-only`, both in the desktop app's data
+folder: `%LOCALAPPDATA%\OS Optics` (Windows), `~/Library/Application Support/OS Optics` (macOS) or
+`$XDG_DATA_HOME/os-optics` (Linux; by default `~/.local/share/os-optics`).
+
 ## LAN-only deployment
 
 For a computer that must not use the internet, start with `--lan-only` (`launch.sh --lan-only`,
-`launch.cmd --lan-only`), or create an empty file `data/oso/lan-only`, or set `OSO_LAN_ONLY=1`. Then:
+`launch.cmd --lan-only`), or create an empty file `data/oso/lan-only`, or set `OSO_LAN_ONLY=1` (portable bundle
+only). In the desktop app, create the empty file `oso/lan-only` in its data folder (see above) and restart the app.
+Then:
 
 - the agent is offered no web search or web fetch tool;
 - the DeepSeek cloud route is not registered; add your local or LAN model under **Custom model API** (do this before

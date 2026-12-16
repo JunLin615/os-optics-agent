@@ -24,8 +24,7 @@ Newer versions appear on the [latest release](https://github.com/JunLin615/os-op
 Download the archive for your platform (above), check it against its `.sha256` file, extract it to a folder you own
 and start `launch.cmd` (Windows),
 `launch.sh` (Linux) or `launch.command` (macOS). Windows: extract into a short folder such as `C:\OSO\`. Each
-version measures its deepest file, and the launcher names the longest folder path it accepts (80 characters for
-1.0.0). Turning on Windows long paths does not help Windows' own Extract All. The minimum system of each platform is in the table above. On macOS the
+version measures its deepest file, and the launcher names the longest folder path that version accepts. Turning on Windows long paths does not help Windows' own Extract All. The minimum system of each platform is in the table above. On macOS the
 first start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
 (`127.0.0.1`). Details, proxies and LAN models, upgrades and the folder layout: [docs/install.md](docs/install.md).
 
@@ -67,7 +66,15 @@ place that disagrees with it.
   `.github/distribution-hosts.json` (the runners; edit that file, not the lock), and `python tools/oso_bundle.py docs
   --write` rewrites the download and platform tables of this README and the guides.
 - A tag `v<product.version>` builds, smoke-tests and drafts exactly that selection; the draft fails when an artifact
-  is missing.
+  is missing. `product.version` is the candidate; the download table above comes from `product.published`, the last
+  published release, and check-lock requires the candidate to be newer. The release commit runs
+  `python tools/oso_bundle.py lock-refresh --mark-released --write` (a re-pin never marks its skill released).
+- **Engine and Kit from git** (`builds` in the lock): `python tools/oso_bundle.py sources --engine-repo ... --kit-repo
+  ...` builds the pinned commits into wheels with fixed versions (`<version>+git.<commit>`) and SHA-256s; a wheel built
+  another way is refused. Deleting `builds.<name>` and running `lock-refresh --wheels`, `notices --write` and
+  `docs --write` returns to the published wheel ([docs/install.md](docs/install.md#engine-and-kit-built-from-git)).
+- **Desktop candidates:** a dev dispatch with `desktop_candidates` builds unsigned Windows or macOS apps as workflow
+  artifacts, never released.
 - **Desktop apps** (`release.desktop`; Linux desktop is not a release target): each is built on its own OS by
   os-optics-harness `desktop/scripts/build.mjs` (at the lock's `harness.commit`) from a fresh extract of the
   smoke-tested portable archive, unsigned and never with `--interim-payload`. `python tools/oso_bundle.py

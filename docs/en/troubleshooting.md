@@ -46,8 +46,8 @@ Messages printed before the Python launcher starts:
 
 Windows programs that do not use long paths stop at 260 characters (`MAX_PATH`) for a whole file path. Windows'
 own **Extract All** and Command Prompt are such programs. The limit for the OS Optics folder is therefore 259 less the
-longest path inside the bundle, which the build measures (`max_relative_path` in `build-info.json`; 178 characters
-for 1.0.0, so a folder of at most 80 characters). The message names the limit of your version.
+longest path inside the bundle, which the build measures (`max_relative_path` in `build-info.json`; a deepest path
+of 178 characters, for example, leaves a folder of at most 80 characters). The message names the limit of your version.
 
 - **Extract All proposes a nested folder.** For `OSO-<version>-win-x64.zip` it proposes
   `C:\Users\<you>\Downloads\OSO-<version>-win-x64`, and the archive's own folder goes inside it. Choose a short

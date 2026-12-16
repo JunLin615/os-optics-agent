@@ -38,8 +38,15 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 the renderer's state; before/after pixels are recorded only: the stage animates)
   prefs-*       English/light, English/dark, Chinese/light, Chinese/dark set through Settings -> General (Language,
                 Appearance) as a user does; each time the workbench's own setting (its diagnostics, <html lang>)
-                and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree;
+                and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree,
+                and the Live page's 3D stage must be light in Light and dark in Dark in the window's pixels;
                 a screenshot shows the design tree, the status text, a chart and the conversation
+  engine-classic  the engine's classic page inside the workbench Viewer, opened as a user does from the Live page
+                (key A: the Live page's Inspect overlay, or with an older Kit the Viewer frame itself): the classic
+                page's engine frame is the bundled engine theming its own 3D scene (data-scene-theme "engine",
+                <html data-os-optics-theme-applied> = the workbench's Appearance) and its pixels are light in Light and
+                dark in Dark, at once, after switching the Appearance twice in place, back on the Live page (Escape;
+                the Live stage's pixels too) and after reopening it
   running       a held run (the mock answers only when released): language and theme switched while it runs; the run
                 keeps running and is not restarted, the composer draft survives, the Viewer keeps its document, its
                 selected design-tree node and its camera mode
@@ -49,7 +56,8 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 Continue; Continue completes the run
   scale         browser deviceScaleFactor 1.5 and 2 screenshots (browser scaling only, not OS display scaling)
   restart       the launcher is stopped and started again on the same data folder; a fresh browser profile (English,
-                light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows
+                light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows;
+                reconnected, the Live stage and the engine's classic page are dark in pixels too
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names)
 and the screenshots. No secret is written: the launcher's sign-in link is never logged or stored, the mock's key is a
@@ -76,6 +84,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oso_mock_model  # noqa: E402
@@ -603,6 +612,20 @@ class Workbench:
             return frames[0] if frames and frames[0].url.startswith("http") else None
         return wait_until(find, "the Viewer document inside the workbench iframe")
 
+    def classic_document(self, timeout: float = 30):
+        """The engine's classic (audit) page the Live page opened: its Inspect overlay frame (a same-origin child of
+        the Live page), or the Viewer document itself when the Kit's key A left the Live page for it (a Kit without
+        the overlay). Returns (frame, how)."""
+        def find():
+            viewer = self.viewer_frame()
+            for child in viewer.child_frames:
+                if urlsplit(child.url).path == "/audit":
+                    return child, "inspect-overlay"
+            if urlsplit(viewer.url).path == "/audit":
+                return viewer, "viewer-frame"
+            return None
+        return wait_until(find, "the engine's classic page inside the workbench Viewer", timeout)
+
     def viewer_prefs(self) -> dict:
         return self.viewer_frame().evaluate("""() => ({theme: document.documentElement.getAttribute('data-os-optics-theme'),
             lang: document.documentElement.getAttribute('lang'),
@@ -1055,6 +1078,65 @@ def look_problems(theme: str, background: str | None, mean_grey: float | None, h
     return problems
 
 
+#: The classic (audit) page's engine frame, read in that page's document: the page's theme, whether the active engine
+#: frame is the engine theming its own scene (viewer.js sets data-scene-theme "engine" when the engine's
+#: window.__opensciViewer.themeSupport is 1, "document" when it is not), the theme the Kit gave the engine document, the
+#: theme the engine says its 3D scene follows (data-os-optics-theme-applied, engine-theme.js contract) and the engine
+#: document's effective background. Names observed on os-optics-kit 0.8.0+git.885b6ed and its Inspect overlay rework
+#: (viewer.js, engine-theme.js) with os-optics 0.17.0+git.9509256 (viewer.js themeSupport 1).
+CLASSIC_STATE_JS = """() => { const f = document.querySelector('.engine-frame.active'); let d = null;
+    try { d = f && f.contentDocument; } catch (e) { d = null; }
+    const w = d && d.defaultView, v = w && w.__opensciViewer;
+    let bg = null;
+    for (let n = d && d.body; n; n = n.parentElement) { const b = w.getComputedStyle(n).backgroundColor;
+        if (b && b !== 'transparent' && !/^rgba\\(.*,\\s*0\\)$/.test(b)) { bg = b; break; } }
+    return {pageTheme: document.documentElement.getAttribute('data-os-optics-theme'), path: location.pathname,
+            frame: !!f, sceneTheme: f ? f.getAttribute('data-scene-theme') : null,
+            engineTheme: d ? d.documentElement.getAttribute('data-os-optics-theme') : null,
+            applied: d ? d.documentElement.getAttribute('data-os-optics-theme-applied') : null,
+            themeSupport: v ? (v.themeSupport ?? null) : null, engineBackground: bg,
+            loaded: !!(d && d.readyState === 'complete')} }"""
+
+#: A point of the Live page's 3D stage that nothing covers (relative to #stage), or null: a click there only gives the
+#: page the keyboard (the stage has no click action; an open tree closes on a press outside it).
+FREE_STAGE_POINT_JS = """() => { const st = document.getElementById('stage'); if (!st) return null;
+    const r = st.getBoundingClientRect();
+    for (const fy of [0.5, 0.4, 0.6, 0.3, 0.7]) for (const fx of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy, e = document.elementFromPoint(x, y);
+        if (e && st.contains(e)) return {x: Math.round(x - r.left), y: Math.round(y - r.top)}; }
+    return null }"""
+
+#: The engine document's 3D scene: the index of its largest visible canvas (the renderer's), or -1.
+ENGINE_SCENE_CANVAS_JS = """() => { let best = -1, area = 0;
+    document.querySelectorAll('canvas').forEach((c, i) => { const r = c.getBoundingClientRect();
+        if (r.width * r.height > area) { area = r.width * r.height; best = i; } });
+    return area >= 64 ? best : -1 }"""
+
+#: The Live page's 3D stage: the renderer's canvas (window.__live.stage, live-scene.js), for its box in the window.
+LIVE_STAGE_JS = """() => { const st = window.__live && window.__live.stage;
+    const c = st && st.renderer && st.renderer.domElement; return c && c.isConnected ? c : null }"""
+
+
+def engine_classic_problems(state: dict | None, theme: str) -> list[str]:
+    """Why the classic page's engine frame (CLASSIC_STATE_JS) does not show the bundled engine theming its own 3D
+    scene in ``theme``: an engine without theme support keeps the scene document's backdrop (data-scene-theme
+    "document") and never marks data-os-optics-theme-applied, whatever the Kit page around it does."""
+    if not state:
+        return ["no classic page"]
+    problems = []
+    if not state.get("frame"):
+        return ["the classic page has no active engine frame"]
+    if state.get("pageTheme") != theme:
+        problems.append(f"the classic page is {state.get('pageTheme')!r}, the workbench {theme!r}")
+    if state.get("themeSupport") != 1 or state.get("sceneTheme") != "engine":
+        problems.append(f"the engine does not theme its 3D scene (themeSupport {state.get('themeSupport')!r}, "
+                        f"data-scene-theme {state.get('sceneTheme')!r}): not the theme-capable engine")
+    if state.get("engineTheme") != theme or state.get("applied") != theme:
+        problems.append(f"the engine document is {state.get('engineTheme')!r} and its scene follows "
+                        f"{state.get('applied')!r} (data-os-optics-theme-applied), not {theme!r}")
+    return problems
+
+
 def agent_runs(before: dict, after: dict, case_key: str) -> list[str]:
     """The attempts of case ``case_key`` the Live page learnt of between two LIVE_STATE_JS states (``atts`` maps an
     attempt's key to its case; an older list of keys counts by its ``<case>/`` prefix)."""
@@ -1290,6 +1372,126 @@ def new_context(browser, **extra):
 def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes: list) -> None:
     alpha, beta, held, flaky = "alpha", "beta", "held", "flaky"
     pixels = Pixels(browser)
+
+    def _look(s, w, theme: str, name: str, locate, extra=lambda: []) -> dict:
+        """A surface in the window's pixels: ``locate()`` gives its (box, CSS background) or None while it is not
+        there; it must be light in Light and dark in Dark (look_problems) and ``extra()`` must name no problem. A
+        scene redraws after a theme change, so the check retries for a bounded time before it fails; the record is
+        the full-window screenshot it keeps and that screenshot's own measurement."""
+        last: dict = {}
+
+        def measured(image: bytes | None = None) -> list[str]:
+            got = locate()
+            if not got:
+                last.update({"problems": ["the surface is not on screen"]})
+                return last["problems"]
+            box, background = got
+            grey = pixels.measure([image or w.page.screenshot()], [box], VIEWPORT["width"])[0]["mean"]
+            host = w.host_document()
+            host_dark = host.get("dark") not in (None, "false")
+            problems = look_problems(theme, background, grey, host_dark) + extra()
+            last.update({"box": {k: round(box[k]) for k in ("x", "y", "width", "height")}, "background": background,
+                         "pixels_mean_grey": round(grey, 1), "host_dark": host.get("dark"), "problems": problems})
+            return problems
+        with contextlib.suppress(CheckFailed):
+            wait_until(lambda: not measured(), f"{name} {theme} in pixels", 20)
+        file = s.shot(name, page=w.page)
+        problems = measured((record.out / file).read_bytes())  # the kept screenshot's own measurement decides
+        for problem in problems:
+            s.check(False, f"{name}: {problem}")
+        return dict(last, screenshot=file)
+
+    def stage_look(s, w, theme: str, name: str) -> dict:
+        """The Live page's 3D stage (its renderer's canvas) in the window's pixels."""
+        def locate():
+            frame = w.viewer_frame()
+            handle = frame.evaluate_handle(LIVE_STAGE_JS).as_element()
+            box = handle.bounding_box() if handle else None
+            if not box or box["width"] < 8 or box["height"] < 8:
+                return None
+            return box, handle.evaluate(OPAQUE_BACKGROUND_JS)
+        return _look(s, w, theme, name, locate)
+
+    def classic_look(s, w, theme: str, name: str) -> dict:
+        """The 3D scene of the classic page's engine frame (its renderer's canvas) in the window's pixels, and the
+        engine's own theme state. The scene, not the whole frame: an engine without theme support still gets its
+        panels themed by the Kit, only its scene keeps the scene document's backdrop."""
+        holder: dict = {}
+
+        def locate():
+            classic, how = w.classic_document(10)
+            st = classic.evaluate(CLASSIC_STATE_JS)
+            holder.update(state=st, opened=how)
+            handle = classic.locator(".engine-frame.active").first.element_handle() if st.get("frame") else None
+            engine = handle.content_frame() if handle else None
+            if not st.get("loaded") or engine is None:
+                return None
+            index = engine.evaluate(ENGINE_SCENE_CANVAS_JS)
+            if index < 0:
+                return None
+            canvas = engine.locator("canvas").nth(index)
+            box = canvas.bounding_box()
+            if not box or box["width"] < 8 or box["height"] < 8:
+                return None
+            return box, canvas.evaluate(OPAQUE_BACKGROUND_JS)
+        found = _look(s, w, theme, name, locate, lambda: engine_classic_problems(holder.get("state"), theme))
+        return dict(found, engine=holder.get("state"), opened=holder.get("opened"))
+
+    def press_in(w, frame, key: str, click: str | None = None) -> None:
+        """A key pressed in ``frame``'s document, as on a keyboard. ``click``: a plain text element of that document
+        the user clicks first (a click is what moves the keyboard into a framed page for sure); otherwise the frames
+        from the workbench page down to it get the focus (their iframe elements, outermost first) and the document's
+        own focused control lets go of it. Then the key goes to the page."""
+        target = frame.locator(click).first if click else None
+        if target is not None and target.count() and target.is_visible():
+            target.click()
+            w.page.keyboard.press(key)
+            return
+        chain = []
+        f = frame
+        while f is not None and f.parent_frame is not None:
+            chain.append(f)
+            f = f.parent_frame
+        for inner in reversed(chain):
+            inner.frame_element().focus()
+        # the key belongs to this document, not to a frame inside it (the classic page's engine frame keeps the focus
+        # it had): a focus held by an inner frame moves to the document's first visible button
+        frame.evaluate("""() => { const a = document.activeElement;
+            if (a && a !== document.body && a.tagName !== 'IFRAME' && a.blur) a.blur();
+            if (document.activeElement && document.activeElement.tagName === 'IFRAME') {
+                const b = [...document.querySelectorAll('button')].find(x => x.offsetParent && !x.disabled);
+                if (b) b.focus(); } }""")
+        w.page.keyboard.press(key)
+
+    def open_classic(w) -> str:
+        """Key A on the Live page, as a user opens the classic page of what is on air."""
+        frame = w.viewer_frame()
+        wait_until(lambda: frame.evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        for attempt in range(3):  # a Live page that has just loaded may not listen for keys yet: the user presses again
+            point = frame.evaluate(FREE_STAGE_POINT_JS)
+            if point:  # a click on the bare stage gives the Live page the keyboard
+                frame.locator("#stage").first.click(position=point)
+                w.page.keyboard.press("a")
+            else:
+                press_in(w, frame, "a")
+            try:
+                return w.classic_document(10 if attempt < 2 else 30)[1]
+            except CheckFailed:
+                if attempt == 2:
+                    raise
+        raise AssertionError("unreachable")
+
+    def back_to_live(w, how: str) -> None:
+        """Escape on the classic page: the overlay closes (the Live page was never left), or the Kit's classic page
+        goes back to the Live page in the Viewer frame."""
+        classic, _ = w.classic_document(10)
+        press_in(w, classic, "Escape", click="#app-title")  # the classic page's title: plain text
+        if how == "inspect-overlay":
+            wait_until(lambda: not any(urlsplit(c.url).path == "/audit" for c in w.viewer_frame().child_frames),
+                       "the Inspect overlay closed", 15)
+        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        wait_until(lambda: w.viewer_state().get("state") == "connected"
+                   and w.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 60)
 
     # ---------------------------------------------------------------------------------------- 0 first run, no model
     def _step_0(s):
@@ -1761,6 +1963,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             wb.expect_viewer_prefs(lang, theme, s)
             wait_until(lambda: wb.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame",
                        60)
+            s.observe("live_stage_look", stage_look(s, wb, theme, f"live-stage-{lang}-{theme}"))
             frame = wb.viewer_frame()
             if viewer_ok and record.status("viewer-select") == "PASS":
                 dtree_open = frame.evaluate("() => !document.getElementById('dtree').hidden")
@@ -1786,8 +1989,44 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                    "Settings", f"Settings -> General -> Language {LANGUAGE_OPTION[lang]} and Appearance "
                    f"{LABELS[lang][theme]}: the workbench reports locale {lang} and theme {theme}; the Viewer "
                    f"document has data-os-optics-theme={theme}, lang={VIEWER_LOCALE[lang]}, data-host-prefs=1; "
+                   f"the Live page's 3D stage is {theme} in the window's pixels; "
                    "the screenshot shows the design tree, the status, a chart and the conversation",
                    requires=("workbench",), body=_step_5)
+
+    # ---------------------------------------------------------------------------------------- engine classic page
+    def _step_engine_classic(s):
+        s.page = page
+        wb.show_workbench()
+        wb.wait_ready()
+        theme = wb.diagnostics().get("Theme") or "light"
+        other = "light" if theme == "dark" else "dark"
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiClassicMark = 'kept' }")
+        how = open_classic(wb)
+        s.observe("opened_by", {"key": "A", "classic_page_in": how})
+        looks = {"open": classic_look(s, wb, theme, f"engine-classic-open-{theme}")}
+        for i, t in enumerate((other, theme)):  # switched in place, and back
+            wb.set_theme(t)
+            wb.close_settings()
+            looks[f"switched-{i + 1}-{t}"] = classic_look(s, wb, t, f"engine-classic-switched-{i + 1}-{t}")
+        back_to_live(wb, how)
+        looks["back-live"] = stage_look(s, wb, theme, f"engine-classic-back-live-{theme}")
+        kept = wb.viewer_frame().evaluate("() => window.__osGuiClassicMark || null") == "kept"
+        s.observe("live_page_kept_behind_the_classic_page", kept)
+        if how == "inspect-overlay":
+            s.check(kept, "the Live page was reloaded behind its Inspect overlay")
+        how_again = open_classic(wb)
+        looks["reopened"] = classic_look(s, wb, theme, f"engine-classic-reopened-{theme}")
+        back_to_live(wb, how_again)
+        s.observe("looks", looks)
+        s.observe("engine", {k: (looks["open"].get("engine") or {}).get(k) for k in ("themeSupport", "sceneTheme")})
+    record.run("engine-classic", "The engine's classic page inside the workbench follows the appearance",
+               "key A on the Live page opens the classic page inside the workbench Viewer (the Inspect overlay, or "
+               "the Viewer frame with an older Kit); its engine frame is the bundled engine theming its own 3D scene "
+               "(themeSupport 1, data-scene-theme engine, data-os-optics-theme-applied = the Appearance) and its "
+               "pixels are light in Light and dark in Dark: when opened, after the Appearance is switched and "
+               "switched back in place, back on the Live page (whose stage follows too) and when reopened",
+               requires=("workbench", "project"), body=_step_engine_classic)
 
     # ---------------------------------------------------------------------------------------- 5 switches while running
     def _step_6(s):
@@ -1983,6 +2222,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         w.wait_ready()
         w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
         s.shot("restart-zh-dark", page=p)
+        # reconnected to the restarted Viewer: the Live stage and the engine's classic page are dark in pixels too
+        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        s.observe("live_stage_look_after_restart", stage_look(s, w, "dark", "restart-live-stage-dark"))
+        if record.status("project") == "PASS":
+            how = open_classic(w)
+            s.observe("engine_classic_after_restart", classic_look(s, w, "dark", "restart-engine-classic-dark"))
+            back_to_live(w, how)
         state["final_stop"] = app.stop()
         s.observe("final_stop", state["final_stop"])
         s.check(state["final_stop"].get("within_60s") is True and not state["final_stop"].get("launcher_json_left"),
@@ -1991,7 +2237,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     record.run("restart", "Preferences persist across a restart of the app",
                "after Chinese/dark is set, the launcher stops cleanly and starts again; a fresh browser profile "
                "with English/light system preferences opens the workbench in Chinese/dark, and the Viewer "
-               "document follows (zh-CN, dark)", requires=("workbench",), body=_step_10)
+               "document follows (zh-CN, dark); reconnected, the Live stage and the engine's classic page are dark "
+               "in the window's pixels", requires=("workbench",), body=_step_10)
     pixels.close()
 
 if __name__ == "__main__":

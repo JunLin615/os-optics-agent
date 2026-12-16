@@ -23,18 +23,20 @@
 <!-- oso-release:limitations end -->
 - 工作台和 3D 查看器需要 IPv4 回环地址 `127.0.0.1`；不支持仅有 IPv6 回环的环境。
 - macOS 版本未经过公证，Windows 启动器未签名：Gatekeeper 和 SmartScreen 会询问一次。
-- Windows 上请解压到较短的文件夹，例如 `C:\OSO\`：每个版本都有文件夹路径长度上限（1.0.0 为 80 个字符），开启长路径也不能为 Windows 自带的“全部解压缩”放宽该上限（见 [故障排除](troubleshooting.md#windows-路径)）。
+- Windows 上请解压到较短的文件夹，例如 `C:\OSO\`：每个版本都有文件夹路径长度上限（启动器的提示会给出），开启长路径也不能为 Windows 自带的“全部解压缩”放宽该上限（见 [故障排除](troubleshooting.md#windows-路径)）。
 - 当某个上级文件夹可被其他用户修改时，OS Optics 会在没有 3D 查看器的情况下启动（见 [故障排除](troubleshooting.md#3d-查看器已关闭)）。
 
 ## 语言与外观
 
 - 启动器提示、本文档和智能体的回答提供英文和简体中文。
-- 工作台内的 3D 查看器页面跟随工作台的语言（英文或简体中文）和浅色/深色外观。使用 os-optics-kit 0.8.0 时，Live 页面的
-  3D 舞台本身在浅色模式下仍保持深色；OS Optics 采用 Live 舞台也跟随主题的 Kit 版本后，这一限制即消除。
+<!-- oso-release:appearance begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- 工作台内的 3D 查看器页面跟随工作台的语言（英文或简体中文）和浅色/深色外观，Live 页面的 3D 舞台和经典页面的 3D 场景也随之切换。保存和导出的图形始终保持其文档外观，不随主题变化。
+<!-- oso-release:appearance end -->
 
 ## 模型与网络
 
-- 没有“测试连接”按钮，也没有首次运行的模型向导：在 **Settings -> Models** 中添加模型后，发送一条简短消息即可检验。
+- **测试连接**（在“开始”视图和 **Settings -> Models** 中的每个提供方上）只检查模型能否应答，不检查模型能否很好地处理
+  OS Optics 的工具调用，这只有真实的设计运行才能体现。
 - 自定义模型 API 即使服务不校验密钥，也需要填写非空密钥。
 - 仅局域网模式会移除网页搜索和抓取，但智能体在终端中运行的命令不受网络限制：如需严格断网，请使用防火墙规则或没有互联网路由的
   网络。
