@@ -113,11 +113,19 @@ def listing(root: Path) -> dict[str, str]:
 
 def bundled_launcher(root: Path) -> types.ModuleType:
     """The launcher a bundle carries (<root>/app/launcher/oso_launcher.py), loaded from there: the desktop
-    supervisor takes its folder from its own place, never from OSO_ROOT (C1)."""
+    supervisor takes its folder from its own place, never from OSO_ROOT (C1).
+
+    Loaded the way the desktop app runs it (``python -I -B``): no bytecode is written next to it, so the program folder
+    stays exactly as installed. The interpreter's own setting is restored afterwards."""
     spec_ = importlib.util.spec_from_file_location(f"oso_launcher_{abs(hash(str(root)))}",
                                                    root / "app" / "launcher" / "oso_launcher.py")
     module = importlib.util.module_from_spec(spec_)
-    spec_.loader.exec_module(module)
+    dont_write = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec_.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = dont_write
     return module
 
 
