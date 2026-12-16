@@ -20,8 +20,9 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
   project       run the case with ``os-optics-kit live run`` (the Live page's case, results and activity) and record
                 it in the workspace design tree with ``os-optics-kit node commit``, through the bundle's bin/ tools
   first-open    open the launcher's URL in a fresh browser: with no user action the workbench is bound to a Session
-                in the launched workspace (which the launcher registered) and its connected Viewer shows the
-                workspace's delivered Project (the home scene) with a bench on the stage
+                in the launched workspace (which the launcher registered), in Command Center (no stored view choice),
+                and its connected Viewer shows the workspace's delivered Project (the home scene) with a bench on the
+                stage
   viewer-embedded  the framed Viewer is the launcher's, connected and authenticated, and the browser blocked none of
                 its responses
   brand         no DeepSeek Harness brand in the workbench chrome, in English/light and Chinese/dark: none of the
@@ -589,9 +590,9 @@ class Workbench:
         for line in text.splitlines():
             key, _, value = line.partition(": ")
             if key in ("Host locale", "Viewer locale", "Theme", "Viewer state", "Viewer page", "Run status",
-                       "Authenticated", "Kit version", "Presentation", "Workspace", "Refusal", "Refusal detail",
-                       "Viewer origin", "Viewer instance", "Verified instance", "Viewer started", "Pool",
-                       "Last endpoint read"):
+                       "Authenticated", "Kit version", "Presentation", "View", "Workspace", "Refusal",
+                       "Refusal detail", "Viewer origin", "Viewer instance", "Verified instance", "Viewer started",
+                       "Pool", "Last endpoint read"):
                 out[key] = value
         return out
 
@@ -1740,7 +1741,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         state["session_a"] = bound
         diag = wb.diagnostics()
         s.observe("first_open", {"session": bound, "workspace": diag.get("Workspace"),
-                                 "launched_workspace": app.workspace.name, "refusal": diag.get("Refusal")})
+                                 "launched_workspace": app.workspace.name, "refusal": diag.get("Refusal"),
+                                 "view": diag.get("View")})
+        # a workspace without a stored choice opens in Command Center (the Live page's presentation layout)
+        s.check(diag.get("View") == "presentation",
+                f"the workbench opens in view {diag.get('View')!r}, not Command Center (presentation)")
         if Path(diag.get("Workspace", "")).name != app.workspace.name:
             raise CheckFailed(f"the first page's Session is in {diag.get('Workspace')!r}, not the launched workspace "
                               f"{app.workspace.name!r} (the one the Viewer runs for)")
@@ -1766,7 +1771,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.check(not (shown or {}).get("noGL"), "the Viewer has no WebGL: the design is not drawn")
     record.run("first-open", "Open the launcher's URL in a fresh browser: the launched workspace and its design",
                "with no user action, the workbench is bound to a Session in the workspace the launcher started "
-               "(--workspace, registered by the launcher) and shows its connected Viewer with the workspace's "
+               "(--workspace, registered by the launcher), in Command Center (no stored view choice), and shows its "
+               "connected Viewer with the workspace's "
                "delivered Project (the home scene) and a bench on the stage", requires=("launch",), body=_step_3a)
 
     def _step_3b(s):
