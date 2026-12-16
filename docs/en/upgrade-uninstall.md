@@ -73,13 +73,14 @@ What the import does:
   key into it: the API keys and the model sign-ins saved in the old folder that the new one lacks are added. The new
   folder's own sign-in keys stay. When a key or sign-in is in both with different values, the new folder's value stays,
   the old file is kept in `c/`, and the report names it (names only, never values).
-- The design mode (Autonomous or User-Directed) is one setting kept in two places, the workbench's settings and
-  `oso/settings.json`, and at each start the file decides. The import treats it as one decision: a folder that has
-  its own design mode (its app was started, or it has its own `oso/settings.json` design mode) keeps it, and the old
-  file's design mode is not taken; a folder whose app never started takes the old folder's. Other entries of the old
-  `oso/settings.json` that the new one lacks are added; an entry the new one has with another value stays, and the
-  old file is kept in `c/`. The summary and the report (`design_mode`) say which mode is in force; Undo puts the
-  file back.
+- The design mode (Autonomous or User-Directed) is stored in one place, `oso/settings.json`. Earlier versions also
+  kept it in the workbench's settings; a User-Directed choice found only there is moved into `oso/settings.json` once
+  (at the first start of this version, or by the import). The import treats the mode as one decision: a folder that
+  chose its own design mode (its `oso/settings.json` holds one, or cannot be read) keeps it, and the old folder's is
+  not taken; a folder that never chose one, started or not, takes the mode the old folder ran. Other entries of the
+  old `oso/settings.json` that the new one lacks are added; an entry the new one has with another value stays, and
+  the old file is kept in `c/`. The summary and the report (`design_mode`) say which mode is in force, and from then
+  on `oso/settings.json` alone decides it; Undo puts the file back.
 - The workbench's workspace list (`dsh/storages/workspace.json`) names workspaces by their full path. The import
   merges the old list into the new one and renames the old folder's workspace, wherever it was (also before a move),
   to the new `data/workspace`; entries that then name the same folder become one, with all their conversations.
@@ -197,8 +198,8 @@ C:\OSO\OSO-<version>-win-x64\launch.cmd --import-data C:\OSO\OSO-<old>-win-x64 -
 
 It imports into the desktop data folder (`--data-dir DIR` chooses another one) as described above: keys,
 conversations, attachments, workspace, design tree, skills and your settings. The keys file stays readable by you
-only. It also copies the web workbench's Models settings, default model, design mode and default preset into the
-desktop app's settings (`dsh/profiles/desktop/cordis.patch.yml`). A setting the desktop app already has with another
+only. It also copies the web workbench's Models settings, default model and default preset into the desktop app's
+settings (`dsh/profiles/desktop/cordis.patch.yml`), and takes the design mode as described above. A setting the desktop app already has with another
 value stays as it is; the summary names it and the web workbench's value is saved in `oso/i/<n>/c/`. Settings that only
 apply to the web workbench, such as where it listens, are not copied.
 
