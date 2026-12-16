@@ -337,7 +337,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "f387b1363e567e42649f7857866813515b4a2651",
+    "commit": "512882fcad36134f46fc92a841b7308cbaa82abe",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
