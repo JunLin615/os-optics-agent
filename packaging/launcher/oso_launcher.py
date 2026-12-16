@@ -506,8 +506,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.rollback_failed": "The import could not be undone [{code}]: {message}",
         "import.workspaces_unknown": "The workspace list ({path}) has a format this version does not know, so its "
                                      "folder paths were not updated; choose the workspace again with Choose workspace.",
-        "import.desktop": "The Models settings, the design mode and the default preset of the web workbench were "
-                          "copied into the desktop app's settings ({profile}): {ids}.",
+        "import.desktop": "Settings of the web workbench that the desktop app did not have were copied into its "
+                          "settings ({profile}): {ids}.",
         "import.desktop_conflicts": "{count} desktop settings differ from the web workbench's and were kept as they "
                                     "are; the web workbench's are in {folder}: {ids}",
         "import.desktop_skipped": "Settings that only apply to the web workbench were not copied to the desktop app: "
@@ -520,6 +520,10 @@ MESSAGES: dict[str, dict[str, str]] = {
                                      "were kept, and the older folder's are in {folder}: {ids}",
         "import.settings_unread": "The older folder's settings file ({path}) could not be read entry by entry, so it "
                                   "was kept whole in the import's c/ folder; this folder's settings did not change.",
+        "import.design_mode_kept": "Design mode: this folder's ({mode}) stays; the older folder used {older}.",
+        "import.design_mode_older": "Design mode: {mode}, the older folder's (this folder had not chosen one).",
+        "design_mode.autonomous": "Autonomous",
+        "design_mode.user-directed": "User-directed",
         "import.report": "Report: {report}",
         "IMPORT_SOURCE.what": "the folder to import from is not an OS Optics folder or data folder.",
         "IMPORT_SOURCE.hint": "give the folder of the older OS Optics (the one with launch.sh, launch.command or "
@@ -690,13 +694,17 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.rollback_failed": "无法撤销导入 [{code}]：{message}",
         "import.workspaces_unknown": "工作区列表（{path}）的格式本版本无法识别，因此其中的文件夹路径没有更新；请用“选择工作区”重新"
                                      "选择工作区。",
-        "import.desktop": "网页工作台的模型设置、设计模式和默认预设已复制到桌面应用的设置（{profile}）：{ids}。",
+        "import.desktop": "桌面应用没有的网页工作台设置已复制到其设置（{profile}）：{ids}。",
         "import.desktop_conflicts": "有 {count} 项桌面应用设置与网页工作台的不同，已保持不变；网页工作台的设置保存在 {folder}：{ids}",
         "import.desktop_skipped": "仅适用于网页工作台的设置没有复制到桌面应用：{ids}",
         "import.desktop_unread": "无法逐项读取网页工作台的设置文件（{path}），因此没有复制到桌面应用；请在桌面应用中重新设置模型。",
         "import.settings_added": "旧文件夹中本文件夹没有的设置已加入其设置（{profile}）：{ids}。",
         "import.settings_conflicts": "旧文件夹有 {count} 项设置与本文件夹的不同；保留了本文件夹的设置，旧文件夹的设置保存在 {folder}：{ids}",
         "import.settings_unread": "无法逐项读取旧文件夹的设置文件（{path}），因此它被完整保存在本次导入的 c/ 文件夹中；本文件夹的设置没有改变。",
+        "import.design_mode_kept": "设计模式：保留本文件夹的“{mode}”；旧文件夹使用的是“{older}”。",
+        "import.design_mode_older": "设计模式：使用旧文件夹的“{mode}”（本文件夹此前没有选择过）。",
+        "design_mode.autonomous": "自主设计",
+        "design_mode.user-directed": "用户主导",
         "import.report": "报告：{report}",
         "IMPORT_SOURCE.what": "要导入的文件夹不是 OS Optics 文件夹或数据文件夹。",
         "IMPORT_SOURCE.hint": "请指定旧版 OS Optics 的文件夹（含 launch.sh、launch.command 或 launch.cmd 的文件夹）、它的数据"
@@ -3694,10 +3702,12 @@ def web_only_rows(root: Path) -> set[str]:
             (plugin == web_app or plugin.startswith(web_app + "/") or plugin.endswith("/dsh-host-webserver"))}
 
 
-def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[str]) -> dict:
+def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[str],
+                       keep: set[str] = frozenset()) -> dict:
     """The web profile's user layer (Models settings, design mode, default preset...) mapped into the desktop
     profile's: entries the desktop layer lacks are added, identical ones kept, differing ones kept as they are in the
-    desktop layer (conflicts), entries for web-only rows (``web_only``) and entries without an id left out.
+    desktop layer (conflicts), entries for web-only rows (``web_only``) and entries without an id left out. An entry
+    in ``keep`` that the desktop layer lacks is a conflict too: this folder decided it elsewhere (design_mode_plan).
     Returns {"text": new desktop text or None when unchanged, "added", "identical", "conflicts", "conflict_text",
     "skipped"}; {"unreadable": True} when either file is not in the block-list shape split_patch_entries reads."""
     web = split_patch_entries(web_text)
@@ -3717,6 +3727,9 @@ def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[st
             else:
                 conflicts.append(entry_id)
                 conflict_blocks.append(block)
+        elif entry_id in keep:
+            conflicts.append(entry_id)
+            conflict_blocks.append(block)
         else:
             added.append(entry_id)
             new_blocks.append(block)
@@ -3838,7 +3851,7 @@ def _without_routes(value) -> dict:
 
 
 def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming: list[tuple[str | None, object]],
-                       skip: set[str] = frozenset()) -> dict:
+                       skip: set[str] = frozenset(), keep: set[str] = frozenset()) -> dict:
     """What an import does with a settings layer (a profile's cordis.patch.yml, parsed: [(entry id, value)]): pure
     decisions, no file is read. ``target`` is this folder's layer (None: it has none), ``incoming`` the older folder's;
     entries without an id, repeated ids and ``skip`` (web-only rows) are left out.
@@ -3848,7 +3861,9 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
     - the Models settings (LLM_ENTRY) merge route by route: a route this folder lacks is added, an equal one is
       identical, another one keeps this folder's (``conflict-kept-this-folder``, the older entry kept in c/);
     - the default model (DEFAULT_MODEL_ENTRY): this folder's stays; without one, the older folder's is taken only
-      when a route after the merge serves it, else it is kept in c/.
+      when a route after the merge serves it, else it is kept in c/;
+    - an entry in ``keep`` that this folder lacks is a conflict all the same: this folder decided what it holds
+      elsewhere (the design mode in its settings file, design_mode_plan).
 
     Returns {"add_entries": [incoming index], "add_routes": [route id], "conflict_entries": [incoming index],
     "settings": {"added", "merged", "identical", "conflicts", "skipped"}, "routes": [{"id", "result",
@@ -3881,6 +3896,9 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
             default_index = index
             continue
         theirs = entry_providers(value) if entry_id == LLM_ENTRY else {}
+        if entry_id not in have and entry_id in keep:
+            conflict(index, entry_id)
+            continue
         if entry_id not in have:
             plan["add_entries"].append(index)
             settings["added"].append(entry_id)
@@ -3943,7 +3961,7 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
 
 
 def merge_profile_layers(tools: tuple[Path, Path, Path], target_text: str | None, incoming_text: str,
-                         skip: set[str] = frozenset()) -> dict:
+                         skip: set[str] = frozenset(), keep: set[str] = frozenset()) -> dict:
     """plan_profile_merge on two settings layers read with the runtime's YAML parser (the import helper), then the
     plan applied to this folder's layer, its comments and the rest of its text kept. Returns the plan with "text"
     (the new layer, None when nothing is added) and "conflict_text" (the older entries kept in c/, or None);
@@ -3960,7 +3978,7 @@ def merge_profile_layers(tools: tuple[Path, Path, Path], target_text: str | None
                            for e in found["entries"]]
         else:
             return {"unreadable": True, "error": f"{name}: {(found or {}).get('error', 'not read')}"}
-    plan = plan_profile_merge(sides["target"], sides["incoming"], skip)
+    plan = plan_profile_merge(sides["target"], sides["incoming"], skip, keep)
     applied = run_import_helper(tools, {"op": "apply-profile", "target": target_text, "incoming": incoming_text,
                                         "add_entries": plan["add_entries"], "add_routes": plan["add_routes"],
                                         "route_entry": LLM_ENTRY, "conflict_entries": plan["conflict_entries"],
@@ -4011,6 +4029,186 @@ def whole_layer_plan(tools: tuple[Path, Path, Path], target_text: str | None, in
     return {"settings": settings, "routes": routes,
             "default_model": {"kept": older, "older": older, "older_usable": route_offers(older_routes, older),
                               "before": model_choice(have.get(DEFAULT_MODEL_ENTRY))}}
+
+
+# ------------------------------------------------------------------------------------------------- import: design mode
+
+#: The workbench plugin's entry in a profile's settings layer; its ``config.designMode`` is the design mode it saved.
+WORKBENCH_ENTRY = "os-optics-workbench"
+#: The Kit user settings file (KIT_USER_SETTINGS): its schema, its design-mode key and the keys that describe the file.
+KIT_SETTINGS_SCHEMA = "os-optics-kit.settings"
+DESIGN_MODE_KEY = "design_mode"
+KIT_SETTINGS_FILE_KEYS = (DESIGN_MODE_KEY, "schema", "schema_version")
+DEFAULT_DESIGN_MODE = "autonomous"
+#: The names a stored design mode may have, as the plugin reads them (Harness design-mode.ts ALIASES).
+_DESIGN_MODE_NAMES = {"autonomous": "autonomous", "自主设计": "autonomous", "user-directed": "user-directed",
+                      "user_directed": "user-directed", "userdirected": "user-directed", "用户主导": "user-directed"}
+
+
+def design_mode_name(value) -> str | None:
+    """The design mode a stored value names (design-mode.ts normalizeMode), else None."""
+    if not isinstance(value, str):
+        return None
+    word = value.strip()
+    return _DESIGN_MODE_NAMES.get(word.lower().replace(" ", "-")) or _DESIGN_MODE_NAMES.get(word)
+
+
+def read_kit_settings(path: Path) -> tuple[str, dict | None]:
+    """The Kit user settings file as the plugin reads it (design-mode.ts readSettings): ("missing", None),
+    ("unreadable", None) when it is not UTF-8 JSON object text (or is a link, which an import never follows), or
+    ("ok", document)."""
+    if is_link(path):
+        return "unreadable", None
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return "missing", None
+    except OSError:
+        return "unreadable", None
+    try:
+        text = raw.decode("utf-8").removeprefix("\ufeff")
+        doc = json.loads(text) if text.strip() else {}
+    except ValueError:
+        return "unreadable", None
+    return ("ok", doc) if isinstance(doc, dict) else ("unreadable", None)
+
+
+def kit_settings_writable(doc: dict) -> bool:
+    """Whether the Kit and the plugin would write this settings document (its schema or none, version 1 at most)."""
+    schema, version = doc.get("schema"), doc.get("schema_version")
+    newer = isinstance(version, (int, float)) and not isinstance(version, bool) and float(version).is_integer() \
+        and version > 1
+    return schema in (None, KIT_SETTINGS_SCHEMA) and not newer
+
+
+def effective_design_mode(state: str, doc: dict | None, saved: str | None) -> str:
+    """The design mode the workbench runs after a start (design-mode.ts DesignModeSync, first sync): a readable
+    settings file decides, without a design_mode the default; the mode the profile saved stands in only for a file
+    that cannot be read. The plugin then saves that mode in the profile (and moves the default preset on a switch)."""
+    if state == "unreadable":
+        return saved or DEFAULT_DESIGN_MODE
+    return design_mode_name((doc or {}).get(DESIGN_MODE_KEY)) or DEFAULT_DESIGN_MODE
+
+
+def workbench_entries(tools, texts: dict[str, str | None]) -> dict[str, dict]:
+    """For each settings layer named in ``texts``: {"present": it has the plugin's entry (WORKBENCH_ENTRY),
+    "saved": the design mode that entry saved, or None}. Read with the runtime's YAML parser (the import helper), else
+    entry by entry (split_patch_entries) for the block style the runtime writes."""
+    out = {name: {"present": False, "saved": None} for name in texts}
+    parsed = None
+    if tools is not None:
+        with contextlib.suppress(ImportHelperError):
+            parsed = run_import_helper(tools, {"op": "parse-profiles", "texts": texts})
+    for name, text in texts.items():
+        if text is None:
+            continue
+        found = (parsed or {}).get(name)
+        if isinstance(found, dict) and found.get("ok") and isinstance(found.get("entries"), list):
+            for entry in found["entries"]:
+                if isinstance(entry, dict) and entry.get("id") == WORKBENCH_ENTRY:
+                    out[name] = {"present": True,
+                                 "saved": design_mode_name(_entry_config(entry.get("value")).get("designMode"))}
+                    break
+            continue
+        split = split_patch_entries(text)
+        for entry_id, block in split[1] if split else ():
+            if entry_id == WORKBENCH_ENTRY:
+                value = re.search(r"""^[ \t]+designMode\s*:\s*['"]?([^'"\n#]+?)['"]?[ \t]*(?:#.*)?$""", block,
+                                  re.MULTILINE)
+                out[name] = {"present": True, "saved": design_mode_name(value.group(1)) if value else None}
+                break
+    return out
+
+
+def plan_design_mode(this_file: tuple[str, dict | None], older_file: tuple[str, dict | None], this_entry: dict,
+                     older_entry: dict) -> dict:
+    """One decision for the design mode an import leaves (pure: nothing is read). It is stored twice, in the plugin's
+    profile entry (``this_entry``/``older_entry``: workbench_entries) and in the Kit user settings file
+    (``this_file``/``older_file``: read_kit_settings), and on every start the file decides (effective_design_mode).
+
+    - This folder has its own design mode (``own``): the plugin's entry in its settings layer (any start of the app
+      saves one there), or a design_mode, an unreadable file or another schema's file in its settings file. Then
+      this folder's mode stays: the older file's design_mode is not taken, and the profile merge keeps this
+      folder's entry (``keep_entry``: an entry this folder lacks is not added either).
+    - Otherwise (a folder whose app never started): the older folder's mode (as its own start would run it) comes
+      into the file with the older profile entry.
+    - Every other key of the older file is added where this folder's file lacks it; one it has with another value
+      stays as it is here (``kept_keys``); the older file is then kept whole in c/ (``save_older``), as it is when
+      its design mode was not taken or it could not be merged.
+
+    Returns {"own", "keep_entry", "before" (this folder's mode before the import), "older" (the older folder's),
+    "after" (the mode the next start runs), "result" (identical: both ran the same mode; kept: this folder's mode
+    stays; older: the older folder's is taken), "file": {"result" (absent: the older folder has no settings file;
+    identical; added; merged; not-taken: this folder has none and the older one only held what this folder decided;
+    kept-this-folder), "added_keys", "identical_keys", "kept_keys"}, "doc" (the file to place, None: none),
+    "copy_older" (that file is the older file as it is), "save_older"}."""
+    this_state, this_doc = this_file
+    older_state, older_doc = older_file
+    own = this_entry["present"] or this_state == "unreadable" or (
+        this_state == "ok" and (DESIGN_MODE_KEY in this_doc or not kit_settings_writable(this_doc)))
+    before = effective_design_mode(this_state, this_doc, this_entry["saved"])
+    older = effective_design_mode(older_state, older_doc, older_entry["saved"])
+    file: dict = {"result": "absent", "added_keys": [], "identical_keys": [], "kept_keys": []}
+    out = {"own": own, "keep_entry": own and not this_entry["present"], "before": before, "older": older,
+           "after": before, "result": None, "file": file, "doc": None, "copy_older": False, "save_older": False}
+    mergeable = older_doc if older_state == "ok" and kit_settings_writable(older_doc) else None
+    this_mergeable = this_state == "missing" or (this_state == "ok" and kit_settings_writable(this_doc))
+    if older_state != "missing" and not this_mergeable:
+        file["result"], out["save_older"] = "kept-this-folder", True
+    elif older_state != "missing":
+        base = dict(this_doc or {})
+        for key, value in (mergeable or {}).items():
+            if key in KIT_SETTINGS_FILE_KEYS:
+                continue
+            if key not in base:
+                base[key] = value
+                file["added_keys"].append(key)
+            elif base[key] == value:
+                file["identical_keys"].append(key)
+            else:
+                file["kept_keys"].append(key)
+        if not own:
+            if mergeable is not None and DESIGN_MODE_KEY in mergeable:
+                base[DESIGN_MODE_KEY] = mergeable[DESIGN_MODE_KEY]
+            elif older != DEFAULT_DESIGN_MODE:  # an older file the plugin read its saved mode for instead
+                base[DESIGN_MODE_KEY] = older
+        mode_left = own and older != before and (mergeable is None or DESIGN_MODE_KEY in mergeable)
+        out["save_older"] = bool(file["kept_keys"]) or mergeable is None or mode_left
+        if this_state == "missing":
+            if any(key not in ("schema", "schema_version") for key in base):
+                if mergeable is not None and base == {key: value for key, value in mergeable.items()
+                                                      if key not in ("schema", "schema_version")}:
+                    out["doc"], out["copy_older"] = mergeable, True
+                else:
+                    origin = mergeable or {}
+                    out["doc"] = base | {"schema": origin.get("schema") or KIT_SETTINGS_SCHEMA,
+                                         "schema_version": origin.get("schema_version") or 1}
+                file["result"] = "added"
+            else:
+                file["result"] = "not-taken" if out["save_older"] else "identical"
+        elif base != this_doc:
+            out["doc"] = base | {key: base.get(key) or default for key, default in
+                                 (("schema", KIT_SETTINGS_SCHEMA), ("schema_version", 1))}
+            file["result"] = "merged"
+        else:
+            file["result"] = "kept-this-folder" if out["save_older"] else "identical"
+    if out["doc"] is not None:
+        out["after"] = effective_design_mode("ok", out["doc"], None)
+    elif not own and older_state == "missing":
+        out["after"] = before  # neither file: the default, whatever the entries saved
+    out["result"] = "identical" if older == before else "kept" if out["after"] == before else "older"
+    return out
+
+
+def design_mode_line(report: dict, lang: str | None = None) -> str | None:
+    """The summary line about the design mode an import leaves (report ``design_mode``), None when there is none to
+    tell: both folders ran the same mode."""
+    mode = report.get("design_mode") or {}
+    if mode.get("result") not in ("kept", "older"):
+        return None
+    name = {m: message(f"design_mode.{m}", lang) for m in ("autonomous", "user-directed")}
+    return message(f"import.design_mode_{mode['result']}", lang, mode=name.get(mode.get("after"), mode.get("after")),
+                   older=name.get(mode.get("older"), mode.get("older")))
 
 
 # ------------------------------------------------------------------------------------------------- import: credentials
@@ -4430,7 +4628,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     "retired_official_skills": [], "tree_runtime_kept": [], "tree_runtime_aside": [],
                     "staging": str(staging), "conflicts_folder": str(conflicts), "replaced_folder": str(replaced),
                     "workspace_list": None, "desktop_profile": None, "providers": None, "default_model": None,
-                    "settings": None, "credentials": None, "sessions": [], "live": None, "skills": None,
+                    "settings": None, "design_mode": None, "credentials": None,
+                    "sessions": [], "live": None, "skills": None,
                     "attachments": None, "files": [], "created_dirs": [], "tree_aside": None}
     report_file = folder / "report.json"
 
@@ -4630,9 +4829,24 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         profile = DESKTOP_PROFILE_PATCH if desktop else WEB_PROFILE_PATCH
         incoming_profile = DESKTOP_PROFILE_PATCH if desktop and DESKTOP_PROFILE_PATCH in files else WEB_PROFILE_PATCH
         incoming_file, target_file = source / incoming_profile, data / profile
+        # the design mode, kept in the plugin's entry of that layer and in the Kit settings file: one decision for both
+        # (plan_design_mode), so that what the report says is what the next start runs
+        older_kit = read_kit_settings(source / KIT_USER_SETTINGS) if KIT_USER_SETTINGS in files else ("missing", None)
+        if KIT_USER_SETTINGS in files:
+            files.remove(KIT_USER_SETTINGS)
+
+        def layer_text(path: Path) -> str | None:
+            return path.read_text(encoding="utf-8", errors="replace") if path.is_file() and not is_link(path) else None
+
+        workbench = workbench_entries(tools, {"target": layer_text(target_file), "incoming": layer_text(incoming_file)})
+        mode_plan = plan_design_mode(read_kit_settings(data / KIT_USER_SETTINGS), older_kit, workbench["target"],
+                                     workbench["incoming"])
+        keep = {WORKBENCH_ENTRY} if mode_plan["keep_entry"] else set()
         if incoming_file.is_file() and not is_link(incoming_file) and (incoming_profile in files or
                                                                          incoming_profile != profile):
-            plain = incoming_profile == profile and (
+            # an older layer copied whole would bring its design-mode entry this folder decided against
+            forced = bool(keep) and workbench["incoming"]["present"] and tools is not None
+            plain = not forced and incoming_profile == profile and (
                 not (target_file.exists() or is_link(target_file)) or same_content(incoming_file, target_file)
                 or incoming_profile in source_shipped and file_sha256(incoming_file) == source_shipped[incoming_profile]
                 or target_file.is_file() and not is_link(target_file) and is_default(profile, target_file,
@@ -4663,12 +4877,12 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 merged, how = None, "yaml"
                 if tools is not None:
                     try:
-                        merged = merge_profile_layers(tools, target_text, incoming_text, skip)
+                        merged = merge_profile_layers(tools, target_text, incoming_text, skip, keep)
                     except ImportHelperError as exc:
                         report["providers"] = {"profile": profile, "status": "helper-failed", "error": str(exc)}
                 if merged is None and incoming_profile != profile:  # the entry-level reading of OS Optics 1.0
                     how = "entries"
-                    mapped = map_web_to_desktop(incoming_text, target_text, skip)
+                    mapped = map_web_to_desktop(incoming_text, target_text, skip, keep)
                     merged = {"unreadable": True} if mapped.get("unreadable") else {
                         "text": mapped["text"], "conflict_text": mapped["conflict_text"],
                         "settings": {"added": mapped["added"], "merged": [], "identical": mapped["identical"],
@@ -4711,6 +4925,27 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                         status = "helper-missing" if missing and "node" not in missing else "entry-level"
                         report["providers"] = {"profile": profile, "status": status, "saved": saved} | (
                             {"missing": missing} if missing else {})
+        kit_target, kit_incoming, kit_saved = data / KIT_USER_SETTINGS, source / KIT_USER_SETTINGS, None
+        if mode_plan["doc"] is not None:
+            if mode_plan["copy_older"]:
+                plan.append(("copy", KIT_USER_SETTINGS))
+            else:
+                written[KIT_USER_SETTINGS] = (json.dumps(mode_plan["doc"], indent=1, ensure_ascii=False)
+                                              + "\n").encode("utf-8")
+                plan.append(("write" if kit_target.exists() or is_link(kit_target) else "create", KIT_USER_SETTINGS))
+        if older_kit[0] != "missing":
+            if mode_plan["save_older"]:  # what was not taken of the older file: kept whole in c/, never dropped
+                if any(same_content(kit_incoming, old / KIT_USER_SETTINGS) for old in earlier
+                       if (old / KIT_USER_SETTINGS).is_file()):
+                    report["already_kept_conflicts"].append(KIT_USER_SETTINGS)
+                else:
+                    copy_any(kit_incoming, conflicts / KIT_USER_SETTINGS)
+                    report["conflicts"].append(KIT_USER_SETTINGS)
+                    kit_saved = f"c/{KIT_USER_SETTINGS}"
+            elif mode_plan["doc"] is None:
+                report["identical"] += 1
+        report["design_mode"] = {key: mode_plan[key] for key in ("before", "older", "after", "result", "own")} | {
+            "file": {"path": KIT_USER_SETTINGS, "saved": kit_saved} | mode_plan["file"]}
         for rel in files:
             incoming, target = source / rel, data / rel
             if is_managed(rel):
@@ -5402,6 +5637,9 @@ def import_summary(bundle: Bundle, report: dict, source_data: Path, file=None) -
              ids=", ".join(mapped["conflicts"]), folder=Path(report["conflicts_folder"]) / Path(profile))
     if mapped.get("skipped") and report.get("desktop") and from_web:
         tell("import.desktop_skipped", ids=", ".join(mapped["skipped"]))
+    mode_line = design_mode_line(report)
+    if mode_line:
+        print(mode_line, file=file or sys.stdout, flush=True)
     if report["tree"] == "linked":
         tell("import.tree_linked")
     links = [rel for rel in report["skipped_links"] if rel != TREE_STORE_REL]
