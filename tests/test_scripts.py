@@ -2,7 +2,7 @@
 import json
 
 import designs
-from conftest import script, write_project
+from conftest import REPO, script, write_project
 
 
 def test_evaluate_runs_and_records_a_pending_node(workspace):
@@ -170,3 +170,64 @@ def test_outcome_tolerates_bad_values(delivered, tmp_path):
     code, out, _ = script(ws, "outcome.py", "check")
     assert code == 1 and out["status"] == "INVALID"
 
+
+def _outcome_module(ws, monkeypatch, targets):
+    """outcome.py of a copied workspace, its run summary replaced by a fake one (no engine needed)."""
+    import importlib.util
+    import shutil
+    import sys
+
+    shutil.copytree(REPO / "workspace" / "scripts", ws / "scripts")
+    shutil.copytree(REPO / "workspace" / "schemas", ws / "schemas")
+    (ws / "results" / "runs" / "final").mkdir(parents=True)
+    (ws / "results" / "runs" / "final" / "manifest.json").write_text("{}", encoding="utf-8")
+    (ws / "deliverable").mkdir()
+    (ws / "deliverable" / "project.json").write_text("{}", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(ws / "scripts"))
+    monkeypatch.delitem(sys.modules, "_common", raising=False)  # each copy resolves its own workspace
+    spec = importlib.util.spec_from_file_location("outcome_under_test", ws / "scripts" / "outcome.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    summary = {"identity": {"project_hash": "h"}, "requirement_outcome": "PASS", "targets": targets}
+    monkeypatch.setattr(module, "run_record", lambda run: (
+        {"path": "results/runs/final", "project_hash": "h", "result_hash": None, "requirement_outcome": "PASS"},
+        summary))
+    monkeypatch.setattr(module, "project_hash", lambda path: "h")
+    return module
+
+
+def test_outcome_keeps_agent_chosen_targets_out_of_the_requirements(tmp_path, monkeypatch, capsys):
+    """Item 8 (2026-12-16): a threshold the agent chose (target id `assumed_...`) never becomes a requirement of the
+    outcome, and a Project that still carries one is not delivered."""
+    import jsonschema
+
+    user = {"id": "output_waist", "value": 2.0, "unit": "mm", "assessment": "MET"}
+    chosen = {"id": "assumed_rms_spot", "value": 0.01, "unit": "mm", "assessment": "MET"}
+    base = ["--summary", "x", "--run", "results/runs/final"]
+
+    # every target MET, but the delivered Project still carries the working choice: not delivered
+    mod = _outcome_module(tmp_path / "ws", monkeypatch, [user, chosen])
+    assert mod.main(["write", "--status", "DELIVERED", *base]) == 4
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["error"]["code"] == "WORKING_CHOICE_DELIVERED" and chosen["id"] in refused["error"]["targets"]
+    assert not (tmp_path / "ws" / "deliverable" / "outcome.json").exists()
+
+    # an unmet working choice is no reason for INFEASIBLE while the user's requirements are met
+    mod = _outcome_module(tmp_path / "ws2", monkeypatch, [user, {**chosen, "assessment": "UNMET"}])
+    assert mod.main(["write", "--status", "INFEASIBLE", *base]) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "OUTCOME_INCONSISTENT"
+
+    # INFEASIBLE on the user's requirement: the working choice is listed as an assumption, never a requirement
+    mod = _outcome_module(tmp_path / "ws3", monkeypatch, [{**user, "assessment": "UNMET"}, chosen])
+    assert mod.main(["write", "--status", "INFEASIBLE", *base, "--reason", "output_waist=bound"]) == 0
+    capsys.readouterr()
+    doc = json.loads((tmp_path / "ws3" / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+    assert [r["id"] for r in doc["requirements"]] == [user["id"]]
+    assert any(chosen["id"] in a and str(chosen["value"]) in a for a in doc["assumptions"])
+    schema = json.loads((tmp_path / "ws3" / "schemas" / "outcome.v1.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(doc, schema)
+
+    # a hand-written outcome that stores a working choice as a requirement does not check
+    doc["requirements"].append({"id": "cfg/assumed_rms_spot", "target": None, "value": 0.01, "unit": "mm",
+                                "assessment": "UNMET", "reason": "y"})
+    assert any(chosen["id"] in p for p in mod.problems_of(doc))

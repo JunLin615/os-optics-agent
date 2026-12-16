@@ -10,8 +10,11 @@
 brief requirements no target measures ({"id": .., "value": .., "unit": .., "assessment": .., "reason": ..}),
 lists committed nodes (--node) and the nodes still pending kit#137 (results/pending-nodes.jsonl), and records the
 engine and catalog of the run. Every RUN given is evidence; the first is the run of the delivered Project.
+A target whose id starts with 'assumed_' is the agent's working choice (a threshold it picked to steer a search), not
+a requirement: it is listed under the assumptions with its value and assessment, never as a requirement.
 It refuses an outcome that does not hold together:
-  DELIVERED   the Project's hash equals the first run's, and every requirement is MET or NOT_APPLICABLE
+  DELIVERED   the Project's hash equals the first run's, every requirement is MET or NOT_APPLICABLE, and the
+              delivered Project carries no 'assumed_' target (remove it and rerun)
   INFEASIBLE  at least one requirement is UNMET or INDETERMINATE, each with a reason
   BLOCKED     --blocker names the missing capability
 Schema: schemas/outcome.v1.schema.json. Prints one JSON line. Exit: 0 written/valid, 1 check found problems,
@@ -30,6 +33,7 @@ from _common import PENDING_NODES, WORKSPACE, ScriptError, emit, fail, project_h
 
 STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
 ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
+WORKING_CHOICE = "assumed_"  # id prefix of a target the agent chose to steer a search (never a user requirement)
 FIELDS = ("schema", "schema_version", "status", "summary", "project", "runs", "requirements", "assumptions",
           "nodes", "evidence", "engine", "catalog")
 
@@ -43,6 +47,11 @@ def confined(path: Any) -> bool:
     """True for a relative path that stays inside the workspace (the verifier reads nothing else)."""
     return isinstance(path, str) and bool(path) and not Path(path).is_absolute() and ".." not in Path(path).parts \
         and ":" not in path
+
+
+def working_choice(target_id: Any) -> bool:
+    """True for the id of an agent-chosen target; a configuration run names it `<configuration>/<id>`."""
+    return isinstance(target_id, str) and target_id.rsplit("/", 1)[-1].startswith(WORKING_CHOICE)
 
 
 def problems_of(doc: dict[str, Any]) -> list[str]:
@@ -66,6 +75,9 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
             found.append("requirement without an id")
         elif req.get("assessment") not in ASSESSMENTS:
             found.append(f"requirement {req['id']}: assessment must be one of {ASSESSMENTS}")
+        if isinstance(req, dict) and (working_choice(req.get("id")) or working_choice(req.get("target"))):
+            found.append(f"requirement {req.get('id')}: an '{WORKING_CHOICE}' target is a working choice, "
+                         "not a requirement")
     for path in doc["evidence"] if isinstance(doc["evidence"], list) else []:
         if not confined(path):
             found.append(f"evidence {path!r}: give a path inside the workspace, relative to it")
@@ -138,12 +150,21 @@ def write(args: argparse.Namespace) -> int:
     if malformed:
         raise ScriptError("BAD_ARGUMENT", f"--reason takes ID=TEXT; got {malformed[0]!r}")
     reasons = dict(item.split("=", 1) for item in args.reason)
-    requirements = []
+    requirements, working = [], []
     if summaries:
         for target in summaries[0].get("targets") or []:
             tid = target.get("id")
+            if working_choice(tid):
+                working.append(target)
+                continue
             requirements.append({"id": tid, "target": tid, "value": target.get("value"), "unit": target.get("unit"),
                                  "assessment": target.get("assessment"), "reason": reasons.pop(tid, None)})
+    if working and args.status == "DELIVERED":
+        raise ScriptError("WORKING_CHOICE_DELIVERED", "the delivered Project carries agent-chosen targets; remove them "
+                          "from it and rerun it before delivering", targets=[t.get("id") for t in working])
+    unit = lambda t: f" {t['unit']}" if t.get("unit") else ""  # noqa: E731
+    assumptions = [f"working choice {t.get('id')} (agent-chosen, not a requirement): value {t.get('value')}{unit(t)}, "
+                   f"{t.get('assessment')} in {runs[0]['path']}" for t in working] + list(args.assumption)
     for text in args.requirement:
         try:
             item = json.loads(text)
@@ -166,7 +187,7 @@ def write(args: argparse.Namespace) -> int:
     identity = (summaries[0].get("identity") or {}) if summaries else {}
     doc = {"schema": "os-optics-agent.outcome", "schema_version": 1, "status": args.status,
            "summary": args.summary, "project": project, "runs": runs, "requirements": requirements,
-           "assumptions": args.assumption, "nodes": nodes,
+           "assumptions": assumptions, "nodes": nodes,
            "evidence": [r["path"] for r in runs] + [rel(resolve(p)) for p in args.evidence],
            "engine": {"version": identity.get("engine_version"), "build_id": identity.get("engine_build_id")},
            "catalog": identity.get("catalog_version"), "blocker": args.blocker}

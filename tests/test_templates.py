@@ -163,17 +163,128 @@ def test_the_question_gate_asks_the_workspace_kit_then_the_command(tmp_path):
     assert _ask_gate(tmp_path, None, path=str(cli.parent), **bare).returncode == 2  # nothing answers: autonomous
 
 
-def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
+def _git_exec_path():
+    """`git --exec-path`, or None when there is no working git."""
+    import shutil
+    import subprocess
+
+    git = shutil.which("git")
+    if git is None:
+        return None
+    try:
+        done = subprocess.run([git, "--exec-path"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (done.stdout.strip() or None) if done.returncode == 0 else None
+
+
+def _is_wsl_launcher(path, system_root):
+    """The WSL `bash.exe` launcher: a bash in a Windows system folder (System32, Sysnative, SysWOW64, or anywhere
+    under `%SYSTEMROOT%`) or an app execution alias under WindowsApps. It starts Linux bash in a WSL distro (or fails
+    without one), not Git Bash."""
+    from pathlib import PureWindowsPath
+
+    parts = [part.lower() for part in PureWindowsPath(path).parts]
+    if "windowsapps" in parts or {"system32", "sysnative", "syswow64"} & set(parts[:-1]):
+        return True
+    prefix = [part.lower() for part in PureWindowsPath(system_root).parts] if system_root else []
+    return bool(prefix) and parts[:len(prefix)] == prefix
+
+
+def _question_gate_bash(*, platform=None, which=None, git_exec_path=_git_exec_path, is_file=None, system_root=None):
+    """The bash that runs the registered hook command as Claude Code runs it: `(path, None)` or `(None, reason)`.
+
+    Linux and macOS: the bash on PATH. Windows: Claude Code runs hooks with Git for Windows' bash, so this picks that
+    bash from `git --exec-path` (`<git>/mingw64/libexec/git-core` -> `<git>/bin/bash.exe`, else
+    `<git>/usr/bin/bash.exe`). A bash found on PATH is used only when it is not the WSL launcher, which a plain
+    Windows PATH lists first (`C:\\Windows\\System32\\bash.exe`): that one cannot run the gate on `C:\\...` paths.
+    """
     import os
     import shutil
+    import sys
+    from pathlib import PureWindowsPath
+
+    platform = sys.platform if platform is None else platform
+    which = shutil.which if which is None else which
+    is_file = os.path.isfile if is_file is None else is_file
+    if platform != "win32":
+        found = which("bash")
+        return (found, None) if found else (None, "no bash on PATH")
+    system_root = os.environ.get("SYSTEMROOT") if system_root is None else system_root
+    exec_path = git_exec_path()
+    if exec_path:
+        parts = PureWindowsPath(exec_path).parents
+        if len(parts) > 2:
+            root = parts[2]
+            for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+                if is_file(str(candidate)) and not _is_wsl_launcher(candidate, system_root):
+                    return str(candidate), None
+    found = which("bash")
+    if found and not _is_wsl_launcher(found, system_root):
+        return found, None
+    reason = ("host has no Git for Windows bash beside " + exec_path if exec_path
+              else "host has no Git for Windows bash (no git --exec-path)")
+    if found:
+        reason += f"; {found} is the WSL launcher, which cannot run this hook"
+    return None, reason
+
+
+def test_the_question_gate_test_picks_git_bash_and_never_the_wsl_launcher():
+    """The bash choice of the next test, on fake Windows and POSIX hosts (no files touched)."""
+    git_root = "C:\\Program Files\\Git"
+    exec_path = "C:/Program Files/Git/mingw64/libexec/git-core"
+    wsl = "C:\\Windows\\System32\\bash.exe"
+
+    def pick(*, platform="win32", on_path=wsl, git=exec_path, files=(), system_root="C:\\WINDOWS"):
+        present = {name.lower() for name in files}
+        return _question_gate_bash(platform=platform, which=lambda name: on_path, git_exec_path=lambda: git,
+                                   is_file=lambda path: path.lower() in present, system_root=system_root)
+
+    git_bin, git_usr = git_root + "\\bin\\bash.exe", git_root + "\\usr\\bin\\bash.exe"
+    # Git's bash wins over the WSL launcher that comes first on a plain Windows PATH
+    assert pick(files=[git_bin, git_usr]) == (git_bin, None)
+    assert pick(files=[git_usr]) == (git_usr, None)
+    # the launcher is refused whatever the case of its path or where Windows lives
+    for launcher, root in ((wsl, "C:\\WINDOWS"), ("c:\\windows\\system32\\BASH.EXE", "C:\\Windows"),
+                           ("D:\\Win\\Sysnative\\bash.exe", "D:\\Win"), ("D:\\Win\\SysWOW64\\bash.exe", None),
+                           ("C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", "C:\\Windows")):
+        found, reason = pick(on_path=launcher, git=None, system_root=root or "")
+        assert found is None and "WSL launcher" in reason and launcher in reason, (launcher, root)
+    # no git and no bash at all: a host reason, not a failure
+    found, reason = pick(on_path=None, git=None)
+    assert found is None and "Git for Windows" in reason
+    # a bash elsewhere under the Windows folder counts as the launcher too
+    assert pick(on_path="C:\\WINDOWS\\bash.exe", git=None)[0] is None
+    # a git whose bash is missing (MinGit) falls back to another bash on PATH, never to the launcher
+    assert pick(git=exec_path, on_path=wsl)[0] is None
+    assert pick(git=exec_path, on_path="C:\\msys64\\usr\\bin\\bash.exe") == ("C:\\msys64\\usr\\bin\\bash.exe", None)
+    # Linux and macOS: the bash on PATH, git not consulted
+    for platform in ("linux", "darwin"):
+        assert _question_gate_bash(platform=platform, which=lambda name: "/usr/bin/bash",
+                                   git_exec_path=lambda: 1 / 0) == ("/usr/bin/bash", None)
+        assert _question_gate_bash(platform=platform, which=lambda name: None, git_exec_path=lambda: 1 / 0)[0] is None
+
+
+def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
+    """Claude Code runs the registered hook command with bash from any folder; the gate must refuse a question in
+    `autonomous` and allow it otherwise.
+
+    Classification of the Windows failure of Dec 16, 2026 (`C:\\Windows\\System32\\bash.exe` exited 0 instead of 2):
+    an environment and fixture defect, not a product defect. A plain Windows PATH lists System32 before Git, so
+    `shutil.which("bash")` found the WSL launcher, which runs Linux bash (or nothing without a distro) and cannot see
+    the `C:\\...` workspace, so the hook command found no gate and allowed the question. Claude Code on Windows uses Git
+    for Windows' bash as its shell, and the owner's controlled retest with Git Bash passed. The test now picks that bash
+    (`_question_gate_bash`) and skips, naming the host gap, when the host has none; Linux and macOS are unchanged.
+    """
+    import os
     import subprocess
     import sys
 
     import pytest
 
-    bash = shutil.which("bash")
+    bash, reason = _question_gate_bash()
     if bash is None:
-        pytest.skip("no bash")
+        pytest.skip(f"host: {reason}")
     settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
     commands = [hook["command"] for entry in settings["hooks"]["PreToolUse"] if entry["matcher"] == "AskUserQuestion"
                 for hook in entry["hooks"]]
@@ -277,6 +388,55 @@ def test_handoffs_label_user_words_apart_from_agent_assumptions():
         assert "`user` (the user's words)" in flat and "`assumed` (your or a helper's choice)" in flat, name
         assert "never becomes a requirement in a later session" in flat, name
         assert "`assumed` values" in flat, name  # the final message names them
+
+
+def test_no_guide_or_default_outranks_an_explicit_user_decision():
+    """Item 8 (2026-12-16): the skill guides never win over the user, a stage sequence is a default for a method the
+    user left open, an explicit method or stage choice is one of the decisions that win, and that precedence leaves
+    the evidence rule standing."""
+    for name in OUTPUTS:
+        text = _rendered(name)
+        bullets = _bullets(text)
+        decision = [b for b in bullets if "explicit user decision" in b and "is a requirement" in b]
+        assert len(decision) == 1 and "stage" in decision[0].split("is a requirement", 1)[0], name
+        wins = decision[0].split("is a requirement", 1)[1]
+        assert "guide" in wins and "`MET`" in wins.split("guide", 1)[1], name  # evaluator truth still holds
+        guides = [b for b in bullets if "guides/context-budget.md" in b]
+        assert guides and not any("win over" in b or "wins over" in b for b in guides), name
+        staged = [b for b in bullets if "coarse sweep" in b]
+        assert len(staged) == 1, name
+        assert staged[0].index("left the method open") < staged[0].index("coarse sweep"), name
+        assert "user chose" in staged[0].split("coarse sweep", 1)[1], name
+
+
+def test_autonomous_mode_names_the_switch_for_a_user_who_wants_to_be_consulted():
+    """Item 8: in `autonomous` the hook refuses questions whatever the brief asks, so the instructions name the mode
+    switch, and the command they name is one the Kit's `mode` tool accepts."""
+    import re
+
+    import pytest
+
+    commands = set()
+    for name in OUTPUTS:
+        auto = [b for b in _bullets(_rendered(name)) if b.startswith("- `autonomous` (default)")]
+        assert len(auto) == 1, name
+        switch = re.findall(r"`os-optics-kit mode ([^`]+)`", auto[0])
+        assert switch and "user-directed" in switch[0] and auto[0].index("Never ask") < auto[0].index(switch[0]), name
+        commands.add(switch[0])
+    mode_tool = pytest.importorskip("os_optics_kit.mode_tool")
+    for command in commands:
+        assert mode_tool.build_parser().parse_args(command.split()).action == "set", command
+
+
+def test_agent_chosen_thresholds_stay_working_choices():
+    """Item 8: a threshold the agent picked to steer a search never becomes a user target later: a target that only
+    serves the search is marked `assumed_` and kept out of the delivered Project. (outcome.py's handling of such
+    targets is tested with the script.)"""
+    for name in OUTPUTS:
+        bullets = _bullets(_rendered(name))
+        working = [b for b in bullets if "working choice" in b]
+        assert len(working) == 1, name
+        assert "`assumed_`" in working[0] and "`deliverable/project.json`" in working[0], name
 
 
 def test_safety_lines_survive():

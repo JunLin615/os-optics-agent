@@ -1,5 +1,14 @@
 # OS Optics v1.0 pre-release UX: implementation checklist
 
+> **Historical record; current theme decision (note added Dec 16, 2026).** OS Optics switches between Light and
+> Dark, and each theme covers the whole surface: the workbench, the Kit Live page with its 3D stage, the classic page
+> and its engine-owned 3D view. Every "dark-only" or "stage stays dark" line below (the key fact that follows, the
+> Dec 13 kit bullet, section 1) describes the audit and plans of Dec 12-13, 2026, not the product; the owner's
+> correction is in [Update (Dec 15, 2026)](#update-dec-15-2026-owner-review-corrections). The broadcast
+> presentation look stays the Dark look, and exported scientific figures never follow the UI theme. Which pinned Kit
+> and Engine deliver this is recorded in `versions.lock.json`; [limitations](en/limitations.md) states any gap of the
+> pinned builds. The dated text below is kept as written.
+
 Audit of main on Dec 12, 2026: kit 2091642, harness 2a73a45, agent 5daecab.
 Status key: EXISTS (already shipped), PLAN (this round), DONE (merged and checked), LEFT (not this round, with reason).
 
