@@ -3,7 +3,8 @@
     python scripts/outcome.py write --status DELIVERED|INFEASIBLE|BLOCKED --summary TEXT --run RUN
                                     [--project deliverable/project.json] [--reason TARGET=TEXT]...
                                     [--requirement JSON]... [--assumption TEXT]... [--node ID[@BRANCH]]...
-                                    [--evidence PATH]... [--blocker TEXT] [--out deliverable/outcome.json]
+                                    [--evidence PATH]... [--blocker TEXT] [--review-waived SOURCE]
+                                    [--out deliverable/outcome.json]
     python scripts/outcome.py check [deliverable/outcome.json]
 
 'write' reads the run's targets (value, unit, assessment) as the requirements, adds --requirement entries for
@@ -17,25 +18,45 @@ It refuses an outcome that does not hold together:
               delivered Project carries no 'assumed_' target (remove it and rerun)
   INFEASIBLE  at least one requirement is UNMET or INDETERMINATE, each with a reason
   BLOCKED     --blocker names the missing capability
-Schema: schemas/outcome.v1.schema.json. Prints one JSON line. Exit: 0 written/valid, 1 check found problems,
-4 refused.
+
+It also records 'review': whether independent reviews were required (a design team record exists, the design tree
+has more than one branch, or the host saw substantive design work: DSH_OSO_REVIEW_EXPECTED=1), which optical and
+mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed independently:
+  REVIEWED      a final, independent optical review and mission review, with no design commit after them
+  PARTIAL       some of that is missing or stale; unreviewed_scope says what
+  UNREVIEWED    no independent final review at all
+  NOT_REQUIRED  none of the reasons above
+  WAIVED        the user decided against reviews: --review-waived SOURCE (with a team record, the id of the
+                user-change or constraint entry that records the decision)
+The review status never changes the physics status above, and nothing else here reads it as a pass.
+Schema: schemas/outcome.v2.schema.json ('check' also reads v1 outcomes, whose review is unknown). Prints one JSON
+line. Exit: 0 written/valid, 1 check found problems, 4 refused.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PENDING_NODES, WORKSPACE, ScriptError, emit, fail, project_hash, rel, run_summary  # noqa: E402
+from _common import (PENDING_NODES, WORKSPACE, ScriptError, emit, fail, kit, node_available, project_hash,  # noqa: E402
+                     rel, run_summary)
 
 STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
 ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
 WORKING_CHOICE = "assumed_"  # id prefix of a target the agent chose to steer a search (never a user requirement)
 FIELDS = ("schema", "schema_version", "status", "summary", "project", "runs", "requirements", "assumptions",
           "nodes", "evidence", "engine", "catalog")
+SCHEMA_VERSION = 2  # v2 = v1 + "review"; check still reads v1
+REVIEW_STATUSES = ("REVIEWED", "PARTIAL", "UNREVIEWED", "NOT_REQUIRED", "WAIVED")
+REVIEW_KINDS = ("optical", "mission")
+#: set to 1 by the OS Optics host once it saw substantive design work in this conversation (routes, criteria,
+#: optimisation, manufacturing trade-offs); other hosts may set it too
+REVIEW_EXPECTED_ENV = "DSH_OSO_REVIEW_EXPECTED"
+TEAM_JOURNAL = WORKSPACE / ".os-optics" / "team" / "journal.jsonl"
 
 
 def resolve(path: str | Path) -> Path:
@@ -56,11 +77,17 @@ def working_choice(target_id: Any) -> bool:
 
 def problems_of(doc: dict[str, Any]) -> list[str]:
     """Structural and consistency problems of an outcome document (empty when it holds together)."""
-    found = [f"missing field {name}" for name in FIELDS if name not in doc]
+    version = doc.get("schema_version")
+    found = [f"missing field {name}" for name in FIELDS + (("review",) if version == SCHEMA_VERSION else ())
+             if name not in doc]
     if found:
         return found
-    if doc["schema"] != "os-optics-agent.outcome" or doc["schema_version"] != 1:
-        found.append("schema must be os-optics-agent.outcome, schema_version 1")
+    if doc["schema"] != "os-optics-agent.outcome" or version not in (1, SCHEMA_VERSION):
+        found.append(f"schema must be os-optics-agent.outcome, schema_version {SCHEMA_VERSION} (or 1)")
+    if version == SCHEMA_VERSION:
+        found += review_problems(doc["review"])
+    elif "review" in doc:
+        found.append("a schema_version 1 outcome has no review block")
     status = doc["status"]
     if status not in STATUSES:
         found.append(f"status must be one of {STATUSES}")
@@ -114,6 +141,148 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
     elif status == "BLOCKED" and not str(doc.get("blocker") or "").strip():
         found.append("BLOCKED needs --blocker naming the missing capability")
     return found
+
+
+def review_problems(review: Any) -> list[str]:
+    """Whether a review block holds together (the physics status is checked apart from it, never through it)."""
+    if not isinstance(review, dict):
+        return ["review must be an object"]
+    found = []
+    status = review.get("status")
+    if status not in REVIEW_STATUSES:
+        return [f"review.status must be one of {REVIEW_STATUSES}"]
+    for name in ("required_because", "reviews", "unreviewed_scope"):
+        if not isinstance(review.get(name), list):
+            found.append(f"review.{name} must be a list")
+    if found:
+        return found
+    reviews = [r for r in review["reviews"] if isinstance(r, dict)]
+    if len(reviews) != len(review["reviews"]):
+        found.append("each review must be an object")
+    waiver = review.get("waiver_source")
+    if status == "WAIVED":
+        if not isinstance(waiver, str) or not waiver.strip():
+            found.append("review WAIVED needs the source of the user's decision")
+    elif waiver is not None:
+        found.append("review.waiver_source is only for WAIVED")
+    if status == "NOT_REQUIRED" and review["required_because"]:
+        found.append("review NOT_REQUIRED, yet it names reasons it is required")
+    if status in ("PARTIAL", "UNREVIEWED") and not review["unreviewed_scope"]:
+        found.append(f"review {status} must name the unreviewed scope")
+    if status == "REVIEWED":
+        if review["unreviewed_scope"]:
+            found.append("review REVIEWED, yet it names unreviewed scope")
+        for kind in REVIEW_KINDS:
+            if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
+                       for r in reviews):
+                found.append(f"review REVIEWED needs a final, independent {kind} review")
+    return found
+
+
+def team_status() -> dict[str, Any] | None:
+    """``os-optics-kit team status`` of this workspace, or None when there is no readable team record."""
+    code, out, _ = kit("team", "status", "--workspace", WORKSPACE)
+    return out if code == 0 and isinstance(out, dict) and out.get("status") == "COMPLETED" else None
+
+
+def design_branches() -> set[str]:
+    """The design tree's branches (``node log --all``) and those of nodes still pending kit#137."""
+    names: set[str] = set()
+    if node_available():
+        code, out, _ = kit("node", "log", "--all", "--workspace", WORKSPACE)
+        if code == 0 and isinstance(out, dict):
+            for node in out.get("nodes") or []:
+                names.update(r for r in (node.get("refs") or []) if isinstance(r, str) and r != "HEAD")
+    names.update(n["branch"] for n in pending_nodes() if isinstance(n.get("branch"), str) and n["branch"])
+    return names
+
+
+def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The team's reviews as the kit reports them; a kit without ``observations.reviews`` gives only the last
+    review of each kind, whose writer is unknown (independent null)."""
+    observations = (status or {}).get("observations") or {}
+    rows = observations.get("reviews")
+    if isinstance(rows, list):
+        keep = ("id", "kind", "stage", "independent", "reviewer", "problems", "commits_since_start")
+        return [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
+    out = []
+    for kind, last in (observations.get("last_review") or {}).items():
+        if isinstance(last, dict) and kind in REVIEW_KINDS:
+            since = (observations.get("commits_since_review") or {}).get(kind)
+            out.append({"id": last.get("id"), "kind": kind, "stage": last.get("stage"), "independent": None,
+                        "reviewer": None, "problems": ["unattested"], "commits_since_start": since})
+    return out
+
+
+def waiver_source(source: str, journal: bool) -> str:
+    """The user's decision against reviews: with a team record, the id of its user-change or constraint entry."""
+    source = source.strip()
+    if not source:
+        raise ScriptError("REVIEW_WAIVER_INVALID", "--review-waived needs where the user decided it")
+    if not journal:
+        return source
+    code, out, _ = kit("team", "ledger", "list", "--kind", "user-change", "--kind", "constraint",
+                       "--workspace", WORKSPACE)
+    entries = (out or {}).get("entries") if code == 0 and isinstance(out, dict) else None
+    entry = next((e for e in entries or [] if isinstance(e, dict) and e.get("id") == source), None)
+    if entry is None:
+        raise ScriptError("REVIEW_WAIVER_UNRECORDED", "with a team record, --review-waived takes the id of the "
+                          "user-change or constraint entry that records the user's decision: record it with "
+                          "'os-optics-kit team ledger add user-change TEXT --source WHERE', then pass its id",
+                          source=source)
+    return f"{entry['id']}: {entry.get('text')}"[:300]
+
+
+def review_block(waived: str | None) -> dict[str, Any]:
+    """The review block of a new outcome (module docstring)."""
+    journal = TEAM_JOURNAL.is_file()
+    status = team_status() if journal else None
+    because = []
+    if journal:
+        because.append("a design team record exists (.os-optics/team)")
+    branches = design_branches()
+    if len(branches) > 1:
+        shown = sorted(branches)
+        because.append(f"{len(shown)} design branches: {', '.join(shown[:8])}" + (" ..." if len(shown) > 8 else ""))
+    if os.environ.get(REVIEW_EXPECTED_ENV) == "1":
+        because.append("the host saw substantive design work in this conversation (routes, criteria, "
+                       "optimisation or manufacturing trade-offs)")
+    reviews = review_rows(status)
+    block: dict[str, Any] = {"status": "NOT_REQUIRED", "required_because": because, "reviews": reviews,
+                             "unreviewed_scope": [], "waiver_source": None}
+    if waived is not None:
+        block.update(status="WAIVED", waiver_source=waiver_source(waived, journal))
+        return block
+    if not because:
+        block["required_because"] = []
+        return block
+    scope, covered, stale = [], 0, 0
+    if journal and status is None:
+        scope.append("the team record could not be read (os-optics-kit team status failed)")
+    for kind in REVIEW_KINDS:
+        mine = [r for r in reviews if r["kind"] == kind]
+        good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True]
+        if good:
+            fresh = min(good, key=lambda r: r.get("commits_since_start") or 0)
+            later = fresh.get("commits_since_start") or 0
+            if later:
+                stale += 1
+                scope.append(f"{later} design commit(s) after {kind} review {fresh['id']}")
+            else:
+                covered += 1
+            continue
+        if not mine:
+            scope.append(f"no {kind} review")
+        for r in mine:
+            if r.get("stage") != "final":
+                scope.append(f"{kind} review {r['id']} not finished ({r.get('stage')})")
+            elif r.get("independent") is False:
+                scope.append(f"{kind} review {r['id']} not independent ({', '.join(r.get('problems') or [])})")
+            else:
+                scope.append(f"{kind} review {r['id']}: the host did not attest who wrote it")
+    block["status"] = "REVIEWED" if not scope else "PARTIAL" if covered or stale else "UNREVIEWED"
+    block["unreviewed_scope"] = scope
+    return block
 
 
 def run_record(run: Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -185,12 +354,13 @@ def write(args: argparse.Namespace) -> int:
         path = resolve(args.project)
         project = {"path": rel(path), "hash": project_hash(path) if path.is_file() else None}
     identity = (summaries[0].get("identity") or {}) if summaries else {}
-    doc = {"schema": "os-optics-agent.outcome", "schema_version": 1, "status": args.status,
+    review = review_block(args.review_waived)
+    doc = {"schema": "os-optics-agent.outcome", "schema_version": SCHEMA_VERSION, "status": args.status,
            "summary": args.summary, "project": project, "runs": runs, "requirements": requirements,
            "assumptions": assumptions, "nodes": nodes,
            "evidence": [r["path"] for r in runs] + [rel(resolve(p)) for p in args.evidence],
            "engine": {"version": identity.get("engine_version"), "build_id": identity.get("engine_build_id")},
-           "catalog": identity.get("catalog_version"), "blocker": args.blocker}
+           "catalog": identity.get("catalog_version"), "blocker": args.blocker, "review": review}
     found = problems_of(doc)
     if found:
         raise ScriptError("OUTCOME_INCONSISTENT", "the outcome does not hold together", problems=found)
@@ -198,7 +368,8 @@ def write(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     emit({"status": "WRITTEN", "out": rel(out), "outcome": args.status,
-          "requirements": {r["id"]: r["assessment"] for r in requirements}, "nodes": len(nodes)})
+          "requirements": {r["id"]: r["assessment"] for r in requirements}, "nodes": len(nodes),
+          "review": review["status"], "unreviewed_scope": review["unreviewed_scope"][:6]})
     return 0
 
 
@@ -209,8 +380,10 @@ def check(args: argparse.Namespace) -> int:
     except (OSError, json.JSONDecodeError) as exc:
         raise ScriptError("OUTCOME_UNREADABLE", f"{rel(path)}: {exc}") from exc
     found = problems_of(doc) if isinstance(doc, dict) else ["not a JSON object"]
-    emit({"status": "VALID" if not found else "INVALID", "file": rel(path), "outcome": doc.get("status"),
-          "problems": found})
+    review = doc.get("review") if isinstance(doc, dict) else None
+    emit({"status": "VALID" if not found else "INVALID", "file": rel(path),
+          "outcome": doc.get("status") if isinstance(doc, dict) else None,
+          "review": review.get("status") if isinstance(review, dict) else "UNKNOWN", "problems": found})
     return 0 if not found else 1
 
 
@@ -228,6 +401,9 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--node", action="append", default=[], metavar="ID[@BRANCH]")
     w.add_argument("--evidence", action="append", default=[])
     w.add_argument("--blocker")
+    w.add_argument("--review-waived", metavar="SOURCE",
+                   help="the user decided against independent reviews: with a team record, the id of the ledger "
+                        "entry that records it")
     w.add_argument("--out", default="deliverable/outcome.json")
     c = sub.add_parser("check")
     c.add_argument("file", nargs="?", default="deliverable/outcome.json")

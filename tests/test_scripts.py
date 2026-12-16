@@ -224,10 +224,223 @@ def test_outcome_keeps_agent_chosen_targets_out_of_the_requirements(tmp_path, mo
     doc = json.loads((tmp_path / "ws3" / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
     assert [r["id"] for r in doc["requirements"]] == [user["id"]]
     assert any(chosen["id"] in a and str(chosen["value"]) in a for a in doc["assumptions"])
-    schema = json.loads((tmp_path / "ws3" / "schemas" / "outcome.v1.schema.json").read_text(encoding="utf-8"))
+    schema = json.loads((tmp_path / "ws3" / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8"))
     jsonschema.validate(doc, schema)
 
     # a hand-written outcome that stores a working choice as a requirement does not check
     doc["requirements"].append({"id": "cfg/assumed_rms_spot", "target": None, "value": 0.01, "unit": "mm",
                                 "assessment": "UNMET", "reason": "y"})
     assert any(chosen["id"] in p for p in mod.problems_of(doc))
+
+
+# --- review block (outcome v2): independent reviews are reported apart from the physics status --------------------
+
+LEAD = {"session": "lead-1", "preset": "os-optics-lead", "context": "root"}
+
+
+def _review(rid, kind, *, stage="final", independent=True, problems=(), since=0):
+    reviewer = {"session": f"st-{rid}", "preset": "os-optics-staff", "context": "fresh"} if independent else LEAD
+    return {"id": rid, "kind": kind, "stage": stage, "started_by": LEAD, "reviewer": reviewer,
+            "sequence": "start>initial>history>final", "independent": independent, "problems": list(problems),
+            "commits_since_start": since}
+
+
+def _fake_kit(module, monkeypatch, *, reviews=None, status=None, branches=(), ledger=()):
+    """Answer the kit calls outcome.py makes: team status, node log --all, team ledger list."""
+    calls = []
+
+    def kit(*args, **kw):
+        calls.append(args)
+        if args[:2] == ("team", "status"):
+            if status is not None:
+                return 0, status, ""
+            if reviews is None:
+                return 4, None, "TEAM_NOT_FOUND"
+            return 0, {"status": "COMPLETED", "observations": {"reviews": reviews}}, ""
+        if args[:2] == ("node", "log"):
+            return 0, {"status": "COMPLETED", "nodes": [{"node_id": b, "refs": [b]} for b in branches]}, ""
+        if args[:3] == ("team", "ledger", "list"):
+            return 0, {"status": "COMPLETED", "entries": list(ledger)}, ""
+        return 4, None, "unexpected"
+
+    monkeypatch.setattr(module, "kit", kit)
+    monkeypatch.setattr(module, "node_available", lambda: True)
+    return calls
+
+
+def _with_team(ws):
+    journal = ws / ".os-optics" / "team" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text("{}\n", encoding="utf-8")
+
+
+def _written(ws, capsys):
+    line = json.loads(capsys.readouterr().out)
+    return line, json.loads((ws / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+
+
+MET = [{"id": "output_waist", "value": 2.0, "unit": "mm", "assessment": "MET"}]
+BASE = ["--summary", "x", "--run", "results/runs/final"]
+
+
+def test_review_not_required_for_a_simple_design(tmp_path, monkeypatch, capsys):
+    import jsonschema
+
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    _fake_kit(mod, monkeypatch, branches=["main"])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    line, doc = _written(ws, capsys)
+    assert doc["schema_version"] == 2 and doc["status"] == "DELIVERED"
+    assert doc["review"] == {"status": "NOT_REQUIRED", "required_because": [], "reviews": [], "unreviewed_scope": [],
+                             "waiver_source": None}
+    assert line["review"] == "NOT_REQUIRED"
+    jsonschema.validate(doc, json.loads((ws / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8")))
+
+
+def test_review_required_but_missing_never_changes_the_physics_status(tmp_path, monkeypatch, capsys):
+    """Routes or a team make reviews required; without them the design is still DELIVERED (physics), and the outcome
+    says plainly what nobody reviewed."""
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    _fake_kit(mod, monkeypatch, branches=["kep", "gal"])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    line, doc = _written(ws, capsys)
+    assert doc["status"] == "DELIVERED"
+    assert doc["review"]["status"] == "UNREVIEWED" and line["review"] == "UNREVIEWED"
+    assert any("2 design branches" in b for b in doc["review"]["required_because"])
+    assert doc["review"]["unreviewed_scope"] == ["no optical review", "no mission review"]
+    assert line["unreviewed_scope"] == doc["review"]["unreviewed_scope"]
+
+    # the host's observation alone also makes it required
+    monkeypatch.setenv("DSH_OSO_REVIEW_EXPECTED", "1")
+    ws2 = tmp_path / "ws2"
+    mod = _outcome_module(ws2, monkeypatch, [{**MET[0], "assessment": "UNMET"}])
+    _fake_kit(mod, monkeypatch, branches=["main"])
+    assert mod.main(["write", "--status", "INFEASIBLE", *BASE, "--reason", "output_waist=bound"]) == 0
+    _, doc = _written(ws2, capsys)
+    assert doc["status"] == "INFEASIBLE" and doc["review"]["status"] == "UNREVIEWED"
+    assert any("host saw substantive design work" in b for b in doc["review"]["required_because"])
+
+
+def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    cases = [
+        ([], "UNREVIEWED", ["no optical review", "no mission review"]),
+        ([_review("R1", "optical"), _review("R2", "mission")], "REVIEWED", []),
+        ([_review("R1", "optical", since=3), _review("R2", "mission")], "PARTIAL",
+         ["3 design commit(s) after optical review R1"]),
+        ([_review("R1", "optical"), _review("R2", "mission", stage="initial")], "PARTIAL",
+         ["mission review R2 not finished (initial)"]),
+        # a self-review or a forked reviewer is recorded, never counted as independent
+        ([_review("R1", "optical", independent=False, problems=["self-review"]),
+          _review("R2", "mission", independent=False, problems=["inherited-context"])], "UNREVIEWED",
+         ["optical review R1 not independent (self-review)", "mission review R2 not independent (inherited-context)"]),
+        ([_review("R1", "optical", independent=None, problems=["unattested"]), _review("R2", "mission")], "PARTIAL",
+         ["optical review R1: the host did not attest who wrote it"]),
+    ]
+    for n, (reviews, expected, scope) in enumerate(cases):
+        ws = tmp_path / f"ws{n}"
+        mod = _outcome_module(ws, monkeypatch, MET)
+        _with_team(ws)
+        _fake_kit(mod, monkeypatch, reviews=reviews, branches=["main"])
+        assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0, n
+        _, doc = _written(ws, capsys)
+        assert doc["status"] == "DELIVERED", n
+        assert (doc["review"]["status"], doc["review"]["unreviewed_scope"]) == (expected, scope), n
+        assert doc["review"]["required_because"] == ["a design team record exists (.os-optics/team)"], n
+        assert mod.problems_of(doc) == [], n
+
+
+def test_review_from_an_older_kit_is_never_counted_as_reviewed(tmp_path, monkeypatch, capsys):
+    """A kit without observations.reviews reports only the last review of each kind: its writer is unknown."""
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    _with_team(ws)
+    status = {"status": "COMPLETED", "observations": {
+        "last_review": {"optical": {"id": "R1", "stage": "final"}, "mission": {"id": "R2", "stage": "final"}},
+        "commits_since_review": {"optical": 0, "mission": 0}}}
+    _fake_kit(mod, monkeypatch, status=status)
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    _, doc = _written(ws, capsys)
+    assert doc["review"]["status"] == "UNREVIEWED"
+    assert [r["independent"] for r in doc["review"]["reviews"]] == [None, None]
+
+
+def test_review_waiver_needs_the_users_recorded_decision(tmp_path, monkeypatch, capsys):
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    _with_team(ws)
+    _fake_kit(mod, monkeypatch, reviews=[], ledger=[{"id": "L4", "kind": "user-change", "text": "no reviews"}])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE, "--review-waived", "the user said so"]) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "REVIEW_WAIVER_UNRECORDED"
+    assert not (ws / "deliverable" / "outcome.json").exists()
+    assert mod.main(["write", "--status", "DELIVERED", *BASE, "--review-waived", "L4"]) == 0
+    _, doc = _written(ws, capsys)
+    assert doc["review"]["status"] == "WAIVED" and doc["review"]["waiver_source"] == "L4: no reviews"
+
+    # without a team record the user's words are the source
+    ws2 = tmp_path / "ws2"
+    mod = _outcome_module(ws2, monkeypatch, MET)
+    _fake_kit(mod, monkeypatch, branches=["a", "b"])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE, "--review-waived", "brief: skip reviews"]) == 0
+    _, doc = _written(ws2, capsys)
+    assert doc["review"]["status"] == "WAIVED" and doc["review"]["waiver_source"] == "brief: skip reviews"
+
+
+def test_review_with_the_real_kit_team_record(tmp_path, monkeypatch, capsys):
+    """Against the installed kit: a team record makes reviews required; with none done the outcome is UNREVIEWED."""
+    import subprocess
+    import sys
+
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    for variable in ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID", "DSH_OSO_PRESET", "DSH_OSO_CONTEXT"):
+        monkeypatch.delenv(variable, raising=False)
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    monkeypatch.setattr(mod, "node_available", lambda: False)
+    done = subprocess.run([sys.executable, "-m", "os_optics_kit", "team", "init", "--text", "a 5x expander",
+                           "--workspace", str(ws)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    _, doc = _written(ws, capsys)
+    assert doc["status"] == "DELIVERED" and doc["review"]["status"] == "UNREVIEWED"
+    assert doc["review"]["unreviewed_scope"] == ["no optical review", "no mission review"]
+
+
+def test_check_reads_v1_and_v2_outcomes(tmp_path, monkeypatch, capsys):
+    import jsonschema
+
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    _with_team(ws)
+    _fake_kit(mod, monkeypatch, reviews=[_review("R1", "optical"), _review("R2", "mission")])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    _, doc = _written(ws, capsys)
+    path = ws / "deliverable" / "outcome.json"
+    assert mod.main(["check"]) == 0
+    assert json.loads(capsys.readouterr().out)["review"] == "REVIEWED"
+
+    # an outcome written before v2: valid, its review unknown
+    legacy = {k: v for k, v in doc.items() if k != "review"} | {"schema_version": 1}
+    jsonschema.validate(legacy, json.loads((ws / "schemas" / "outcome.v1.schema.json").read_text(encoding="utf-8")))
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert mod.main(["check"]) == 0
+    assert json.loads(capsys.readouterr().out) | {"file": None} == {
+        "status": "VALID", "file": None, "outcome": "DELIVERED", "review": "UNKNOWN", "problems": []}
+
+    # a review block that claims more than it holds does not check
+    for review, needle in (({**doc["review"], "reviews": [_review("R1", "optical", independent=False)]},
+                            "final, independent optical review"),
+                           ({**doc["review"], "status": "PARTIAL"}, "unreviewed scope"),
+                           ({**doc["review"], "status": "WAIVED"}, "source of the user's decision"),
+                           ({**doc["review"], "status": "PASS"}, "review.status")):
+        path.write_text(json.dumps({**doc, "review": review}), encoding="utf-8")
+        assert mod.main(["check"]) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert any(needle in p for p in out["problems"]), (needle, out)
+    path.write_text(json.dumps({k: v for k, v in doc.items() if k != "review"}), encoding="utf-8")
+    assert mod.main(["check"]) == 1
+    assert "missing field review" in json.loads(capsys.readouterr().out)["problems"]

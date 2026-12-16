@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JunLin615/os-optics-agent/workspace/schemas/outcome.v2.schema.json",
+  "title": "os-optics-agent.outcome v2",
+  "description": "The terminal outcome of one autonomous design session: written by scripts/outcome.py to deliverable/outcome.json. v2 = v1 plus the required review block, which never changes the physics status.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "status",
+    "summary",
+    "project",
+    "runs",
+    "requirements",
+    "assumptions",
+    "nodes",
+    "evidence",
+    "engine",
+    "catalog",
+    "review"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "os-optics-agent.outcome"
+    },
+    "schema_version": {
+      "const": 2
+    },
+    "status": {
+      "enum": [
+        "DELIVERED",
+        "INFEASIBLE",
+        "BLOCKED"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "project": {
+      "description": "The delivered or best Project, relative to the workspace, and its engine content hash.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "path",
+        "hash"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "runs": {
+      "description": "Saved runs that back the requirement values; the first is the run of the delivered Project.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "project_hash",
+          "requirement_outcome"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "project_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirement_outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "value",
+          "unit",
+          "assessment",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Project target that measures it, when one does."
+          },
+          "value": {
+            "type": [
+              "number",
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "assessment": {
+            "enum": [
+              "MET",
+              "UNMET",
+              "INDETERMINATE",
+              "NOT_APPLICABLE",
+              "NOT_EVALUATED"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "branch",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "COMMITTED",
+              "PENDING_KIT_NODE"
+            ]
+          },
+          "project_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "engine": {
+      "type": "object",
+      "required": [
+        "version",
+        "build_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "build_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "catalog": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "blocker": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "For BLOCKED: the missing capability."
+    },
+    "review": {
+      "description": "Independent optical and mission reviews of this design: whether they were required, which were done and what was left unreviewed. Reported apart from the physics status (DELIVERED, INFEASIBLE, BLOCKED), which never depends on it.",
+      "type": "object",
+      "required": [
+        "status",
+        "required_because",
+        "reviews",
+        "unreviewed_scope",
+        "waiver_source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "REVIEWED",
+            "PARTIAL",
+            "UNREVIEWED",
+            "NOT_REQUIRED",
+            "WAIVED"
+          ],
+          "description": "REVIEWED: an independent, final optical and mission review cover the delivered design; PARTIAL: some scope is unreviewed; UNREVIEWED: none is reviewed; NOT_REQUIRED: a simple design (no team record, one branch, no substantive work seen by the host); WAIVED: the user decided against reviews."
+        },
+        "required_because": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reviews": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "stage",
+              "independent",
+              "reviewer",
+              "problems"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "enum": [
+                  "optical",
+                  "mission"
+                ]
+              },
+              "stage": {
+                "enum": [
+                  "pending",
+                  "initial",
+                  "final"
+                ]
+              },
+              "independent": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "null: the host did not attest who wrote it"
+              },
+              "reviewer": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "preset": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "commits_since_start": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "unreviewed_scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "waiver_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For WAIVED: where the user decided it (a team ledger id, or the user's words)."
+        }
+      }
+    }
+  }
+}

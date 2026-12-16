@@ -70,7 +70,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
 - `autonomous`: organise as you judge; a long or hard brief works as a team (`os-optics-kit skills show design-team`),
   route and criteria reviewed independently. `user-directed`: no team unless asked. Keep trying while a target is
-  unmet, unless the user says to stop or changes course.
+  unmet, unless the user says to stop or changes course. Independent optical and mission reviews come from fresh
+  staff (`os-optics-kit team review start`), never from you.
 - `python scripts/post.py RUN [--mtf PLANE]` writes evidence (summary, monitors, layout, MTF): `--artifact ROLE=FILE`.
 
 ## Deliver or terminate
@@ -83,7 +84,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
 - Write it with `python scripts/outcome.py write --status S --summary TEXT --run RUN ...` (requirements with value,
   unit, assessment and reason; assumptions; nodes; evidence), which refuses an incoherent outcome; then `... check`.
 - End with a short message: status, key values with units, node ids, unmet requirements, `assumed` values and any
-  action only the user may authorise (publishing, spending), left undone.
+  action only the user may authorise (publishing, spending), left undone. If `outcome.py` reports a review missing,
+  state the unreviewed scope apart from the physical results; never call the work reviewed.
 
 ## Answer in the user's language
 - Write your messages to the user in the language of the brief: Simplified Chinese if the brief is written in Chinese,
