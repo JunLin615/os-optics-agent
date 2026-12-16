@@ -48,6 +48,17 @@
 - Real vLLM, Ollama, SGLang and gateway servers, their tool-call and reasoning parsers, and behaviour on a real
   air-gapped network are tested per deployment, not by the automated tests of this release.
 
+## Design team and progress
+
+- **Review isolation is best effort.** An independent review starts from a fresh helper with your request and the
+  facts, and the workbench keeps the team's earlier conclusions from it where it can, but this is not a sandbox: a
+  reviewer that runs commands in the workspace can still find the team's record. The outcome's `review` block
+  reports what the reviews covered; it is not a certificate.
+- **Progress updates depend on the model.** The lead is asked to write a short update in your language between its
+  steps; how often it does, and how much it says, varies with the model.
+- **Team role names.** The portable web workbench shows the team presets' names (OS Optics lead, staff, commander,
+  secretary) in English, also when the workbench is in Chinese; the desktop app shows them in its language.
+
 ## Workspace
 
 - One OS Optics folder runs one instance at a time.
