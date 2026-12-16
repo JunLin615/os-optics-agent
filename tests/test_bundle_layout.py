@@ -381,8 +381,11 @@ def test_a_built_payload_has_the_import_tools_the_launcher_resolves(tmp_path):
     """The build copies the launcher's files into app/launcher/, and the launcher shipped there finds its import tools
     (import_tools: the bundled Node.js, the helper beside itself, app/node_modules/yaml) in a bundle the layout check
     passes; each tool it resolves that is taken away is named by the layout check as well as by the launcher, so a
-    payload without the helper or without yaml cannot be built (os-optics-agent C3: no "helper-missing" imports)."""
-    target = "linux-x64"
+    payload without the helper or without yaml cannot be built (os-optics-agent C3: no "helper-missing" imports).
+    The bundle is one for this host's OS (the launcher resolves the layout of the OS it runs on: runtime/node/node.exe
+    on Windows, runtime/node/bin/node elsewhere)."""
+    host_os = "linux" if sys.platform.startswith("linux") else sys.platform
+    target = next(name for name, spec in sorted(oso_bundle.TARGETS.items()) if spec["os"] == host_os)
     root = fake_bundle(tmp_path / f"OSO-0.1.0-{target}", target)
     (root / "versions.lock.json").write_text(json.dumps(LOCK), encoding="utf-8")
     version = LOCK["harness"]["plugin"]["version"]

@@ -320,14 +320,17 @@ def test_the_smoke_compares_the_installed_engine_assets_with_the_shipped_wheel(t
     assert "engine-assets" in oso_smoke.CHECKS
 
 
-def import_helper_answer(header: dict, paths: list[str], change: str | None) -> dict:
-    """What the import-helper check's probe prints for a bundle, as the launcher's run_import_helper answers."""
+def import_helper_answer(root: Path, header: dict, paths: list[str], change: str | None) -> dict:
+    """What the import-helper check's probe prints for the bundle at ``root``, as the launcher's run_import_helper
+    answers (its tools are the bundle's own)."""
     route = {"baseUrl": "http://127.0.0.1:9/v1", "models": ["smoke-model"]}
     again = {**route, "models": []} if change == "alias" else route
     headers = {path: header for path in paths}
     if change == "zstd":
         headers[paths[-1]] = None
-    return {"tools": ["/b/runtime/node/bin/node", "/b/app/launcher/oso_import_helper.cjs", "/b/app/node_modules/yaml"],
+    tools = [root / "runtime" / "node" / "bin" / "node", root / "app" / "launcher" / "oso_import_helper.cjs",
+             root / "app" / "node_modules" / "yaml"]
+    return {"tools": [str(tool) for tool in tools],
             "profiles": {"smoke": {"ok": True, "entries": [
                 {"id": "llm-pi-ai", "value": {"id": "llm-pi-ai", "config": {"providers": {"smoke": route,
                                                                                          "again": again}}}}]}},
@@ -356,14 +359,16 @@ def test_the_smoke_runs_the_launchers_import_helper_on_the_bundled_node(tmp_path
         work = Path(argv[argv.index("-c") + 3])
         header = json.loads((work / "plain.jsonl").read_text(encoding="utf-8"))
         paths = [str(work / "plain.jsonl"), str(work / "packed.jsonl.zst")]
-        return types.SimpleNamespace(stdout=json.dumps(import_helper_answer(header, paths, change)) + "\n", stderr="",
-                                     returncode=0)
+        answer = import_helper_answer(root, header, paths, change)
+        return types.SimpleNamespace(stdout=json.dumps(answer) + "\n", stderr="", returncode=0)
 
     smoke.run = run
     smoke.check_import_helper()
     [result] = smoke.results
     assert result["check"] == "import-helper"
     assert result["status"] == ("FAIL" if change else "PASS"), result
+    if not change:
+        assert result["detail"]["helper"] == "app/launcher/oso_import_helper.cjs"
     if change == "helper":
         assert "helper" in result["detail"]
     if change != "node":

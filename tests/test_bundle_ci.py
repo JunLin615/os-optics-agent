@@ -200,6 +200,16 @@ def test_a_fetch_that_fails_for_another_reason_does_not_ask_for_a_push(tmp_path)
         assert "pushed" not in oso_bundle.unfetchable_commit("https://example.invalid/r.git", commit, said)
 
 
+@pytest.mark.parametrize("repo", ["C:\\Users\\someone\\AppData\\Local\\Temp\\pytest-0\\test_x0\\remote.git",
+                                  "e:\\work\\remote.git\\", "C:/work/remote.git", "/home/someone/work/remote.git/",
+                                  "https://example.invalid/org/remote.git"])
+def test_the_mirror_of_a_repository_is_named_by_its_last_part_on_any_host(tmp_path, repo):
+    """The cache folder of a repository's mirror (git_export) is the last part of its URL or path, a Windows path
+    (backslashes) included: it does not repeat the whole local path, which on Windows put a local clone's mirror
+    objects past MAX_PATH (git init / fetch: "Filename too long" with Windows Git's default core.longpaths=false)."""
+    assert oso_bundle.git_mirror(repo, tmp_path / "cache") == tmp_path / "cache" / "git" / "remote-git"
+
+
 # ------------------------------------------------------------------------------------------------- the workflow
 
 def workflow_jobs(path: Path) -> dict[str, str]:

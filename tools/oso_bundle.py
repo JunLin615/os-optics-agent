@@ -1305,10 +1305,17 @@ def unfetchable_commit(repo_url: str, commit: str, git_stderr: str = "") -> str:
             "retry; this alone does not mean the pin is wrong.")
 
 
+def git_mirror(repo_url: str, cache: Path) -> Path:
+    """The cache folder of a repository's mirror, named by the last part of its URL or path; a backslash ends a part
+    too (a Windows path), so the folder does not repeat the whole local path (Windows MAX_PATH)."""
+    name = re.split(r"[\\/]", repo_url.rstrip("/\\"))[-1]
+    return cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")
+
+
 def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
     """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``: a git archive (no
     checkout) with GIT_EXPORT_CONFIG, so the bytes do not depend on the host's git settings."""
-    mirror = cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", repo_url.rstrip("/").rsplit("/", 1)[-1]).strip("-")
+    mirror = git_mirror(repo_url, cache)
     if not (mirror / "HEAD").is_file():
         mirror.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q", "--bare", mirror])

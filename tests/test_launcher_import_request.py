@@ -1203,10 +1203,13 @@ def live_files(data: Path, design_rel: str) -> dict[str, str]:
 def test_the_v1_live_history_of_the_older_workspace_is_added_here_and_undone(older, tmp_path, no_viewer):
     ws = os.path.realpath(older.data / "workspace")
     (older.data / "workspace" / "notes").mkdir(exist_ok=True)
-    # where the older folder was before it was moved: its workspace by its last two names (data/workspace)
-    earlier = str(Path("/媒体/旧 位置/OS Optics 1.0") / older.data.name / "workspace")
+    # where the older folder was before it was moved: its workspace by its last two names (data/workspace), recorded
+    # as the Kit of OS Optics 1.0 on this OS did (live/registry.py: Path.resolve().as_posix(), on Windows with its
+    # drive, C:/...; live/channel.py: on Windows the channel in LOCALAPPDATA, named by the lowercased path)
+    earlier = Path(Path(tmp_path.anchor), "媒体", "旧 位置", "OS Optics 1.0", older.data.name, "workspace").as_posix()
     ours = {"older-live": put_v1_design(older.data, f"{ws}/deliverable/older-live.json", "older-live"),
-            "beam-expander": put_v1_design(older.data, f"{earlier}/deliverable/project.json", "beam-expander"),
+            "beam-expander": put_v1_design(older.data, f"{earlier}/deliverable/project.json", "beam-expander",
+                                           windows=sys.platform == "win32"),
             "Windows case": put_v1_design(older.data, f"{ws}/lens.json", "Windows case", windows=True),
             "notes-case": put_v1_design(older.data, f"{ws}/notes/p.json", "notes-case", records=False)}
     elsewhere = put_v1_design(older.data, f"{ELSEWHERE}/telescope.json", "telescope")
@@ -1615,6 +1618,28 @@ def test_a_live_channel_of_another_folders_workspace_that_is_still_there_is_not_
     assert "theirs" not in live["added"]
     [item] = [item for item in live["not_carried"] if "theirs" in item["designs"]]
     assert item["reason"] == "other-folder" and item["channel"] == str(Path(theirs).parent.parent.as_posix())
+
+
+def test_a_windows_1_0_live_channel_finds_its_folder_in_the_moved_workspace_by_windows_rules(tmp_path, monkeypatch):
+    """A channel the Kit of OS Optics 1.0 wrote on Windows (in LOCALAPPDATA, named by the lowercased backslash path of
+    the Project's folder; its records name the Project as Path.resolve().as_posix(), C:/...) names that folder, which
+    lies in the older workspace by Windows rules (here ntpath's on any host: names and drive letters in any case,
+    either separator) at a place it records and at the place the older folder was moved away from, and in no other
+    folder."""
+    import ntpath
+    folder = "C:\\Users\\Someone\\Desktop\\OSO-1.0.0-win-x64\\data\\workspace\\deliverable"
+    channel = tmp_path / oso_launcher.kit_channel_key(folder, True)
+    write_tree(channel, {"designs/beam-expander/versions/v1.json":
+                         json.dumps({"project": ntpath.join(folder, "project.json").replace("\\", "/")})})
+    assert oso_launcher.channel_folder(channel, True) == folder
+    monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
+    source = tmp_path / "data"
+    moved = ["e:\\Moved\\OSO-1.0.0-win-x64\\data\\workspace"]
+    assert oso_launcher.older_workspace_rel(folder, moved, source) == "deliverable"  # the place it was moved from
+    chosen = [*moved, "c:/users/someone/documents/OPTICS work"]  # a place the runtime's workspace list records
+    assert oso_launcher.older_workspace_rel("C:\\Users\\Someone\\Documents\\Optics Work\\deliverable\\sub", chosen,
+                                            source) == "deliverable/sub"
+    assert oso_launcher.older_workspace_rel("C:\\Users\\Someone\\Projects\\lens", chosen, source) is None
 
 
 def test_live_records_of_kits_before_1_0_are_named_in_the_summary(older, tmp_path):
