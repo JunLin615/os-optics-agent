@@ -292,12 +292,12 @@
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "94d3755e9c06519903fadf1bb2be7e4ef015a13e",
+      "commit": "f5266a76571668734f4f6a9a10fed1d18f996509",
       "note": "os-optics-kit candidate at b87d34a (branch agent/claude/prd17-kit-identity, NOT pushed as of 2026-12-17), main 8c9a4ae (the earlier candidate b70f2c2, merged as PR #186) plus the December 17 repair round: Live records which conversation published each run (--session, else DSH_OSO_ROOT_SESSION_ID, then DSH_SESSION_ID) and a Live page with the scope capability shows the focused conversation's design (a waiting state, other conversations' cases marked, a held one labelled a reference); the team record attests who did each step (actor from the host's DSH_OSO_* identity), journals review-history reads, refuses a final judgement before the history is read (HISTORY_NOT_READ) and reports per-review independence (team status observations.reviews); review start is idempotent on a retry; team status counts a review as independent only when one attested fresh os-optics-staff helper of the starter's conversation (not the starter, never seen in the team record before the review, its context fresh) wrote every step and read the history before its final judgement (else independent false with not-staff-reviewer, other-conversation, context-not-fresh or reviewer-not-fresh, or null when unattested), and reports the mandate changes (requirement, user-change, criterion) recorded since the review started (mandate_changes_since_start), so a review of an older goal is not current; each review's started_by names the conversation (root) that opened it, and a pending review is reused only within that conversation; render keeps the document's own look (backdrop, beam colours) with an Engine page that follows the browser theme, as the Engine's Save PNG does; skill pages team 0.2.0 and design-team 0.2.0. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
-      "version": "0.8.0+git.94d3755",
+      "version": "0.8.0+git.f5266a7",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.8.0+git.94d3755-py3-none-any.whl",
-      "sha256": "81cdc105bb1b25da16c9d89de15bdbaf9e29e1d148170f4a97732c1489f3d6d2",
+      "wheel": "os_optics_kit-0.8.0+git.f5266a7-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -341,7 +341,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "c9c3a0a44b893f1645d6216b550ceef14be12904",
+    "commit": "1584ea1a347eead4070bf6905e56f588bc0550f9",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -349,7 +349,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
     },
-    "plugin_sha256": "4735edacf53b30de4f27ba6b90dd66855d1c4a6471ed20b2319977efa6b9f8bf",
+    "plugin_sha256": null,
     "templates": "dsh/composition",
     "templates_sha256": "64be283c330309f05628a367df6050014841521a518538a0715b9ee2b6c087bc",
     "runtime_overlay": {
