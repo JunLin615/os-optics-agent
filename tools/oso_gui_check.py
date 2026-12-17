@@ -2253,13 +2253,22 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         if copied.returncode != 0 or not source.is_file():
             raise CheckFailed(f"cases copy {case_name}: exit {copied.returncode}: {copied.stderr[-600:]}")
         shutil.copy2(source, app.workspace / "deliverable" / f"{key}.json")
-        command = (f"os-optics project run deliverable/{key}.json --progress json --out-dir results/runs/{key}"
-                   if ordinary else f"os-optics-kit live run deliverable/{key}.json --out-dir results/{key} "
+        # the Project by its absolute path (a user input the agent reads), the outputs relative to the call's folder:
+        # a conversation the runtime binds to a design on this write is told its working folder and runs there
+        project = json.dumps((app.workspace / "deliverable" / f"{key}.json").as_posix())
+        command = (f"os-optics project run {project} --progress json --out-dir results/runs/{key}"
+                   if ordinary else f"os-optics-kit live run {project} --out-dir results/{key} "
                    f"--case {key} --agent {seat}")
         mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command,
                                                   "workdir": str(app.workspace), "timeoutMs": 600_000})
         s.observe(f"{key}_command", command)
         return tag
+
+    def agent_run_dir(tag: str, rel: Path) -> Path:
+        """Where a scripted call of ``tag`` wrote ``rel``: the working folder the runtime named when it bound the
+        conversation to a design (the mock ran the call again there), else the workspace."""
+        folders = [r.get("scope_folder") for r in mock.requests(tag=tag) if r.get("scope_folder")]
+        return (Path(folders[-1]) if folders else app.workspace) / rel
 
     def agent_turn(s, tag: str, brief: str) -> dict:
         """Submit the brief of a scripted Live-run turn and wait for its answer: the Kit's documents of the agent's
@@ -2309,7 +2318,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         _pause(1)
         second = page.screenshot()
         docs = agent_turn(s, tag, "Run the second design.")
-        run_dir = app.workspace / "results" / "runs" / AGENT_LIVE_KEY
+        run_dir = agent_run_dir(tag, Path("results") / "runs" / AGENT_LIVE_KEY)
         ran = (run_dir / "manifest.json").is_file()
         s.check(ran, f"the agent's ordinary project run left no run directory ({run_dir})")
         s.check(docs["live"] is None, "the agent's tool call published through live run, not the ordinary path")

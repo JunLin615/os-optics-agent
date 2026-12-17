@@ -204,6 +204,34 @@ def test_a_scripted_turn_calls_the_first_offered_tool_and_logs_its_result(mock):
     assert all("tool_result" not in r and "scripted_tool" not in r for r in mock.requests(tag="plain"))
 
 
+def test_a_scripted_turn_denied_by_the_design_scope_runs_once_more_in_the_named_folder(mock):
+    """The runtime binds the conversation on its first design write and denies the call, naming the working folder:
+    the scripted turn calls the same tool again there, once; the next result is the logged one."""
+    args = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k",
+            "workdir": "/w"}
+    mock.script_tool("scoped", ("bash",), args)
+    brief = {"role": "user", "content": "Go. [os-optics-mock-tag:scoped]"}
+    folder = "/w/designs/second-design-a1b2c3/main"
+    denial = (f"This conversation had no design yet ... Its working folder is {folder}: the workdir /w is outside "
+              f"it. Run every shell command with workdir {json.dumps(folder)} (or a folder below it) and ...")
+    _, frames = chat_with_tools(mock.port, [brief], ["bash"])
+    assert tool_call_of(frames) == ("bash", args)
+    _, frames = chat_with_tools(mock.port, [brief, {"role": "assistant", "content": None},
+                                            {"role": "tool", "content": denial}], ["bash"])
+    assert tool_call_of(frames) == ("bash", {**args, "workdir": folder})
+    ran = [brief, {"role": "assistant", "content": None}, {"role": "tool", "content": denial},
+           {"role": "assistant", "content": None}]
+    _, frames = chat_with_tools(mock.port, ran + [{"role": "tool", "content": "done"}], ["bash"])
+    assert text_of(frames).endswith("[task scoped]")
+    first, retry, final = mock.requests(tag="scoped")
+    assert retry["scope_folder"] == folder and retry["classification"] == "tool-call"
+    assert final["tool_result"] == "done" and "scope_folder" not in final
+    # a second denial is not retried again: the turn ends with it as the logged result
+    _, frames = chat_with_tools(mock.port, ran + [{"role": "tool", "content": denial}], ["bash"])
+    assert text_of(frames).endswith("[task scoped]")
+    assert mock.requests(tag="scoped")[-1]["tool_result"] == denial
+
+
 def test_a_scripted_turn_with_none_of_its_tools_offered_says_so(mock):
     mock.script_tool("shell", ("wanted",), {"command": "x"})
     _, frames = chat_with_tools(mock.port, [{"role": "user", "content": "Go. [os-optics-mock-tag:shell]"}],

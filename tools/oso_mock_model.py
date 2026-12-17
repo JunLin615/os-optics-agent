@@ -50,6 +50,9 @@ FINAL_TEXT = "MOCK-FINAL: OS Optics brief processed. The harmless tool ran and t
 TOOL = {"name": "todo_write", "args": {"todos": [{"content": "Record the OS Optics brief", "status": "completed"}]}}
 #: How much of a scripted tool's result the log keeps (the result itself goes to the runtime, not to this log).
 TOOL_RESULT_MAX = 6000
+#: The OS Optics runtime's design scope denial of a bound Session's shell call names its working folder (the plugin's
+#: ``scopeMessage``): a scripted turn denied this way calls its tool once more in that folder, as a model does.
+SCOPE_FOLDER = re.compile(r'Run every shell command with workdir ("(?:[^"\\]|\\.)*")')
 TAG_MARKER = re.compile(r"\[os-optics-mock-tag:([a-z0-9-]{1,32})\]", re.I)
 HOLD_MARKER = "[oso-gui-hold]"
 FAIL_ONCE_MARKER = "[oso-gui-fail-once]"
@@ -186,6 +189,7 @@ class MockModel:
         self._seq = 0
         self._gates: dict[str | None, threading.Event] = {}
         self._failed: set[str | None] = set()
+        self._scope_retried: set[str] = set()
         self._scripted: dict[str, tuple[tuple[str, ...], dict]] = {}
         self._log_file = log_file
         owner = self
@@ -234,7 +238,19 @@ class MockModel:
                     else:
                         call = (name, scripted[1])
                 elif scripted is not None:
-                    entry["tool_result"] = last_tool_result(body.get("messages"))[-TOOL_RESULT_MAX:]
+                    result = last_tool_result(body.get("messages"))
+                    denied = SCOPE_FOLDER.search(result)
+                    if denied is not None and owner._retry_in_scope(c["tag"]):
+                        # the runtime bound the conversation to a design and named its working folder: the same call
+                        # again, run there (once per tag)
+                        folder = json.loads(denied.group(1))
+                        c = {**c, "classification": "tool-call"}
+                        name = next((n for n in scripted[0] if n in offered_tools(body)), None)
+                        entry.update(classification="tool-call", scripted_tool=name, scope_folder=folder,
+                                     scope_denial=result[-TOOL_RESULT_MAX:])
+                        call = None if name is None else (name, {**scripted[1], "workdir": folder})
+                    else:
+                        entry["tool_result"] = result[-TOOL_RESULT_MAX:]
                 if c["classification"] in ("tool-call", "final") and c["fail_once"] and owner._fail_now(c["tag"]):
                     owner._record(entry | {"answer": "connection-dropped"}, self)
                     # a recoverable connection error: the request is read, then the socket closes with no response
@@ -316,6 +332,13 @@ class MockModel:
             if tag in self._failed:
                 return False
             self._failed.add(tag)
+            return True
+
+    def _retry_in_scope(self, tag: str | None) -> bool:
+        with self._lock:
+            if tag is None or tag in self._scope_retried:
+                return False
+            self._scope_retried.add(tag)
             return True
 
     def script_tool(self, tag: str, names, arguments: dict) -> None:
