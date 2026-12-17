@@ -2382,11 +2382,13 @@ def _wait_exit(child: "Child", timeout: float, message: str, *, raise_error: boo
                               "\n".join(child.stderr[-20:])) from None
 
 
-def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict) -> tuple[Child | None, dict]:
+def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
+                 target_of=None) -> tuple[Child | None, dict]:
     """Start (or reuse) the Viewer of ``workspace`` for the workbench page at ``parent_origin``; it is given that origin
-    in the form the bundled Kit accepts (kit_parent_origin) and verified to admit exactly that."""
+    in the form the bundled Kit accepts (kit_parent_origin) and verified to admit exactly that. ``target_of`` chooses
+    the Viewer's input (viewer_target, the OS Optics workspace's; project_viewer_target for a project's)."""
     parent_origin = kit_parent_origin(bundle, parent_origin)
-    target = viewer_target(bundle, workspace, env)
+    target = (target_of or viewer_target)(bundle, workspace, env)
     tree_root = Path(target[target.index("--tree") + 1]) if "--tree" in target else None
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
@@ -2479,12 +2481,13 @@ def viewer_off_warning(info: dict, bundle: "Bundle | None" = None, language: str
 
 
 def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
-                        warned: set | None = None) -> tuple[Child | None, dict]:
+                        warned: set | None = None, target_of=None) -> tuple[Child | None, dict]:
     """``start_viewer``; a VIEWER_OPTIONAL_ERRORS refusal gives no Viewer (None) and its ``viewer_off`` record, after
     a warning on stderr (once per reason in ``warned``). The workbench then shows that no Viewer runs for the
     workspace: no descriptor is published."""
     try:
-        return start_viewer(bundle, workspace, parent_origin, env)
+        return start_viewer(bundle, workspace, parent_origin, env, target_of) if target_of is not None else \
+            start_viewer(bundle, workspace, parent_origin, env)
     except LaunchError as exc:
         if exc.code not in VIEWER_OPTIONAL_ERRORS:
             raise
@@ -2494,6 +2497,317 @@ def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env
         if warned is not None:
             warned.add(info["reason"])
         return None, info
+
+
+# ------------------------------------------------------------------------------------------------- project Viewers
+
+#: The projects (workspaces other than the OS Optics workspace) whose Viewer the workbench wants now: written only by
+#: the workbench plugin's Host (os-optics-harness ``src/workspace-viewer.ts``), after it checked that each one is a
+#: workspace of the runtime's own list and that a workbench window shows it in a view with the Viewer.
+VIEWER_REQUESTS = "oso/run/viewer-requests.json"
+VIEWER_REQUESTS_SCHEMA = "os-optics-agent.viewer-requests"
+#: What this start does about each requested project (read by the plugin's Host for the Viewer pane).
+VIEWER_STATUS = "oso/run/viewer-status.json"
+VIEWER_STATUS_SCHEMA = "os-optics-agent.viewer-status"
+#: At most this many project Viewers run at once, besides the OS Optics workspace's (the Host asks for no more; the
+#: newest requests win).
+PROJECT_VIEWERS_MAX = 3
+#: Starts of one project's Viewer that may fail (or end on their own) in a row before it is reported ``failed`` and
+#: left alone until the project is asked for again.
+PROJECT_VIEWER_TRIES = 3
+#: Wait before the next try, after a failed start or an exit.
+PROJECT_VIEWER_RETRY_S = 5.0
+#: How often a reused Viewer (one this launcher did not start) is checked to be still running.
+PROJECT_REUSED_CHECK_S = 10.0
+#: The Viewer's home Project in a project without a delivery: in the project's private OS Optics folder, never at its
+#: root (the user's own files).
+PROJECT_HOME_REL = (".os-optics", "run", "viewer-home.json")
+#: Folders of the data folder that are OS Optics' own (never a project).
+PRIVATE_DATA_FOLDERS = ("dsh", "oso", "agents", "xdg", "tmp", "appdata", "localappdata", "mpl", "pyc", "opensci")
+
+
+def read_viewer_requests(data: Path) -> list[Path]:
+    """The project folders requested in ``data``'s VIEWER_REQUESTS, newest request first (as the Host writes them):
+    absolute paths only, each once, at most PROJECT_VIEWERS_MAX; [] without a valid file."""
+    path = data / VIEWER_REQUESTS
+    if not path.is_file() or is_link(path):
+        return []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(doc, dict) or doc.get("schema") != VIEWER_REQUESTS_SCHEMA or doc.get("v") != 1 or \
+            not isinstance(doc.get("workspaces"), list):
+        return []
+    found: list[Path] = []
+    seen: set[str] = set()
+    for item in doc["workspaces"]:
+        where = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(where, str) or not where or len(where) > 4096 or not os.path.isabs(where):
+            continue
+        key = os.path.normcase(os.path.normpath(where))
+        if key not in seen:
+            seen.add(key)
+            found.append(Path(where))
+    return found[:PROJECT_VIEWERS_MAX]
+
+
+def project_refusal(bundle: Bundle, folder: Path) -> tuple[str, str] | None:
+    """Why no Viewer is started for the project ``folder`` (code, plain reason), or None. A Viewer keeps its design
+    tree and endpoint in ``<folder>/.os-optics``, so the folder must be a real project folder: not a whole drive or the
+    home folder, and not one of OS Optics' own program or data folders."""
+    try:
+        resolved = folder.resolve()
+    except OSError:
+        resolved = folder
+    if not folder.is_absolute() or not resolved.is_dir():
+        return "PROJECT_MISSING", f"the project folder {folder} does not exist"
+    home = None
+    with contextlib.suppress(RuntimeError, OSError):
+        home = Path.home().resolve()
+    if resolved.parent == resolved or (home is not None and _same_path(resolved, home)):
+        return "PROJECT_TOO_WIDE", f"{folder} is a whole drive or the home folder, not a project folder"
+    def real(path: Path) -> Path:
+        return Path(os.path.normcase(os.path.realpath(path)))
+
+    here, root, data = real(resolved), real(bundle.root), real(bundle.data)
+    in_root = here.is_relative_to(root) and not here.is_relative_to(data)  # a portable data folder is in the root
+    if here in (root, data) or in_root or any(here.is_relative_to(real(bundle.data / name))
+                                              for name in PRIVATE_DATA_FOLDERS):
+        return "PROJECT_PRIVATE", f"{folder} is one of OS Optics' own folders"
+    return None
+
+
+def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
+    """The Viewer input for a project (viewer_target's rules, with the home Project in the project's private
+    ``.os-optics/run`` folder instead of at its root): the delivered Project if there is one, else the catalog-free
+    starter, and ``--tree <workspace>`` so that the Viewer shows the project's own design tree and live channel and
+    publishes its descriptor at ``<workspace>/.os-optics/run/viewer.json``. Embedded for a conversation, the Live page
+    never presents the home Project as that conversation's design (the Kit's scope rule)."""
+    workspace = workspace.resolve()
+    has_store = ensure_tree_store(bundle, workspace, env)
+    if not (has_store and viewer_supports_tree(bundle, env)):
+        return viewer_target(bundle, workspace, env)
+    delivered = workspace / "deliverable" / "project.json"
+    if delivered.is_file():
+        return [str(delivered), "--tree", str(workspace)]
+    home = workspace.joinpath(*PROJECT_HOME_REL)
+    if not home.is_file():
+        home.parent.mkdir(parents=True, exist_ok=True)
+        home.write_bytes(starter_project(bundle, env))
+    return [str(home), "--tree", str(workspace)]
+
+
+class ProjectViewers:
+    """The Viewers of the projects the workbench shows (VIEWER_REQUESTS), next to the OS Optics workspace's Viewer,
+    which the supervisor and the portable start keep as before.
+
+    Who and when: the plugin's Host lists a project while a workbench window shows one of its conversations in a view
+    with the Viewer (Command Center, Engineering View), and takes it off when no window has for a while, when a
+    window switches to Chat Only, or when the project leaves the runtime's workspace list. Each ``tick`` (the start's
+    1 s loop) compares the list with what runs: a newly listed project gets its Viewer, started by the bundled Kit
+    exactly as the OS Optics workspace's is (start_viewer: ``view ... --tree <project> --live --embed --ensure
+    --port 0 --parent-origin <this start's workbench origin>``, verify_viewer: canonical descriptor at
+    ``<project>/.os-optics/run/viewer.json``, exactly this origin, the project's design tree, the authenticated
+    instance check); one that is no longer listed is stopped (Child.stop: the process group on POSIX, CTRL_BREAK and
+    then TerminateProcess on Windows) and its descriptor retracted when it still names the stopped instance. A
+    Viewer the Kit reused (``--ensure`` found a healthy one of the same project and input that this launcher did not
+    start) is used but never stopped. Starts run one at a time on a worker thread, so the loop never waits for one.
+    At most PROJECT_VIEWERS_MAX run; a project whose Viewer fails PROJECT_VIEWER_TRIES times in a row is reported
+    ``failed`` until it is listed afresh. ``close`` (the app quits, or the portable start ends) stops them all.
+
+    What the plugin reads (VIEWER_STATUS): per listed project ``starting``, ``running``, ``reused``, ``off`` (the Kit
+    refused the folder, e.g. EMBED_ENDPOINT_UNPROTECTED), ``refused`` (project_refusal) or ``failed``, with a code and
+    a plain reason. Nothing here reads or runs anything from the project folder."""
+
+    def __init__(self, bundle: Bundle, parent_origin: str, env: dict, startup: Path | None, warned: set | None = None,
+                 clock=time.monotonic) -> None:
+        self.bundle, self.parent_origin, self.env = bundle, parent_origin, env
+        self.startup = startup.resolve() if startup is not None else None
+        self.warned = warned if warned is not None else set()
+        self.clock = clock
+        self.entries: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._jobs: list[str] = []
+        self._wake = threading.Event()
+        self._closed = False
+        self._worker: threading.Thread | None = None
+        self._written: str | None = None
+        with contextlib.suppress(OSError):
+            (bundle.data / VIEWER_REQUESTS).unlink()  # an earlier start's list: no window of this start asked yet
+        self._write_status()
+
+    @staticmethod
+    def key(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(str(path)))
+
+    def _is_startup(self, path: Path) -> bool:
+        with contextlib.suppress(OSError):
+            return self.startup is not None and _same_path(path.resolve(), self.startup)
+        return False
+
+    # -- the loop
+
+    def tick(self) -> None:
+        """One comparison of the requested projects with the running Viewers (never blocks on a start)."""
+        wanted = [p for p in read_viewer_requests(self.bundle.data) if not self._is_startup(p)]
+        now = self.clock()
+        stopping: list[dict] = []
+        with self._lock:
+            if self._closed:
+                return
+            keys = {self.key(p): p for p in wanted}
+            for key in list(self.entries):
+                if key not in keys:
+                    stopping.append(self.entries.pop(key))
+            for key, path in keys.items():
+                entry = self.entries.get(key)
+                if entry is None:
+                    entry = self.entries[key] = {"path": path, "state": "new", "tries": 0, "next": now,
+                                                 "child": None, "info": {}, "checked": now}
+                    refusal = project_refusal(self.bundle, path)
+                    if refusal is not None:
+                        entry.update(state="refused", code=refusal[0], reason=refusal[1])
+                self._advance(key, entry, now)
+            self._write_status()
+        for entry in stopping:
+            self._stop(entry)
+
+    def _advance(self, key: str, entry: dict, now: float) -> None:
+        state = entry["state"]
+        if state in ("refused", "off", "failed", "starting"):
+            return
+        child = entry["child"]
+        if state == "running" and child is not None and child.proc.poll() is not None:
+            print(f"The Viewer of the project {entry['path']} stopped.", file=sys.stderr, flush=True)
+            self._retract(entry)
+            entry.update(child=None, state="exited", next=now + PROJECT_VIEWER_RETRY_S)
+            entry["tries"] += 1
+        elif state == "reused" and now - entry["checked"] >= PROJECT_REUSED_CHECK_S:
+            entry["checked"] = now
+            pid = entry["info"].get("pid")
+            if not isinstance(pid, int) or not _alive(pid):
+                entry.update(state="exited", next=now)
+        if entry["state"] in ("new", "exited") and now >= entry["next"]:
+            if entry["tries"] >= PROJECT_VIEWER_TRIES:
+                entry.update(state="failed", code=entry.get("code") or "VIEWER_FAILED",
+                             reason=entry.get("reason") or "the Viewer stopped again after each start")
+                return
+            entry["state"] = "starting"
+            self._jobs.append(key)
+            self._ensure_worker()
+            self._wake.set()
+
+    def _ensure_worker(self) -> None:
+        if self._worker is None or not self._worker.is_alive():
+            self._worker = threading.Thread(target=self._work, name="oso-project-viewers", daemon=True)
+            self._worker.start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if self._closed:
+                    return
+                key = self._jobs.pop(0) if self._jobs else None
+                entry = self.entries.get(key) if key is not None else None
+                path = entry["path"] if entry is not None else None
+            if key is None:
+                if not self._wake.wait(5.0):
+                    with self._lock:
+                        if not self._jobs:
+                            self._worker = None
+                            return
+                self._wake.clear()
+                continue
+            if entry is None:
+                continue
+            child, info, outcome = None, {}, "running"
+            try:
+                child, info = start_viewer_or_off(self.bundle, path, self.parent_origin, self.env, self.warned,
+                                                  target_of=project_viewer_target)
+                outcome = "off" if info.get("disabled") else "running" if child is not None else "reused"
+            except LaunchError as exc:
+                outcome, info = "error", {"disabled": exc.code, "reason": str(exc)}
+            except (OSError, subprocess.SubprocessError) as exc:
+                outcome, info = "error", {"disabled": "VIEWER_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+            orphan = None
+            with self._lock:
+                if self._closed or self.entries.get(key) is not entry:  # released (or quitting) while it started
+                    orphan = {"child": child, "info": info}
+                else:
+                    now = self.clock()
+                    if outcome in ("running", "reused"):
+                        entry.update(child=child, info=info, state=outcome, checked=now, code=None, reason=None)
+                    elif outcome == "off":
+                        entry.update(state="off", code=info.get("disabled"), reason=info.get("reason"))
+                    else:
+                        entry["tries"] += 1
+                        entry.update(state="exited", next=now + PROJECT_VIEWER_RETRY_S, code=info.get("disabled"),
+                                     reason=info.get("reason"))
+                        print(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
+                              file=sys.stderr, flush=True)
+                    self._write_status()
+            if orphan is not None:
+                self._stop(orphan)
+
+    # -- stopping
+
+    def _retract(self, entry: dict, wait_s: float = 0.5) -> None:
+        with contextlib.suppress(Exception):
+            retract_descriptor(self.bundle, entry.get("info"), wait_s=wait_s)
+
+    def _stop(self, entry: dict) -> None:
+        """Stop a Viewer this launcher started (never a reused one) and retract its descriptor once it has exited."""
+        child = entry.get("child")
+        if child is None:
+            return
+        child.stop(2.0)
+        with contextlib.suppress(Exception):
+            if child.proc.poll() is not None:
+                self._retract(entry)
+
+    def close(self, wait_s: float = 10.0) -> None:
+        """Stop every project Viewer (a start still running ends first, within ``wait_s``, and is stopped too), and
+        remove the request and status files."""
+        with self._lock:
+            self._closed = True
+            entries = list(self.entries.values())
+            self.entries.clear()
+            worker = self._worker
+        self._wake.set()
+        for entry in entries:
+            self._stop(entry)
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(wait_s)  # its start, if any, finds the set closed and stops what it started
+        for rel in (VIEWER_REQUESTS, VIEWER_STATUS):
+            with contextlib.suppress(OSError):
+                (self.bundle.data / rel).unlink()
+
+    # -- status
+
+    def status(self) -> dict:
+        shown = []
+        for entry in self.entries.values():
+            state = {"new": "starting", "exited": "starting"}.get(entry["state"], entry["state"])
+            item = {"path": str(entry["path"]), "state": state}
+            if state in ("running", "reused"):
+                item |= {k: entry["info"][k] for k in ("url", "instance_id") if k in entry["info"]}
+            for name in ("code", "reason"):
+                if entry.get(name) and state not in ("running", "reused"):
+                    item[name] = entry[name]
+            shown.append(item)
+        return {"schema": VIEWER_STATUS_SCHEMA, "v": 1, "pid": os.getpid(), "max": PROJECT_VIEWERS_MAX,
+                "startup": str(self.startup) if self.startup is not None else None, "workspaces": shown}
+
+    def _write_status(self) -> None:
+        if self._closed:
+            return
+        doc = self.status()
+        text = json.dumps(doc, sort_keys=True)
+        if text != self._written:
+            with contextlib.suppress(OSError):
+                write_private(self.bundle.data / VIEWER_STATUS, doc)
+                self._written = text
 
 
 # ------------------------------------------------------------------------------------------------- the workbench
@@ -2686,6 +3000,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     viewer = workbench = None
     viewer_info: dict = {}
     warned: set[str] = set()
+    projects: ProjectViewers | None = None  # the Viewers of the projects the workbench shows (ProjectViewers)
 
     def retract_stopped(child: "Child | None", info: dict, wait_s: float = 2.0) -> None:
         """After stopping a Viewer this launcher started: retract its descriptor, only once its process has exited
@@ -2700,6 +3015,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
 
     def stop_children(grace: float = 8.0) -> None:
         # reads the current viewer and workbench (a restarted Viewer included)
+        if projects is not None:
+            projects.close(wait_s=2.0 if grace < 8.0 else 10.0)
         for child in (workbench, viewer):
             if child is not None:
                 child.stop(grace)
@@ -2728,6 +3045,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                     raise
                 step("step.port_busy")
         write_private(state_file, {"workbench_port": port})
+        projects = ProjectViewers(bundle, origin, env, workspace, warned)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
         ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,
@@ -2751,6 +3069,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                 viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
                 if viewer_info.get("disabled"):
                     write_private(lock_file, ready | {"viewer": viewer_info})
+            projects.tick()
             time.sleep(1.0)
         return workbench.proc.returncode or 0
     except KeyboardInterrupt:
@@ -2973,7 +3292,11 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
     and imports of the data folder wait for it. Every message for people goes to stderr; stdout carries only the
     machine-readable lines. A Viewer that cannot start is reported in ``viewer`` (``disabled``) rather than stopping
-    the app."""
+    the app.
+
+    Next to the OS Optics workspace's Viewer, the supervisor keeps the Viewers of the projects the workbench shows
+    (ProjectViewers: VIEWER_REQUESTS from the plugin's Host, at most PROJECT_VIEWERS_MAX, each stopped once no window
+    shows it) and stops them all, before the workspace's Viewer, when it stops."""
     stdin = sys.stdin if stdin is None else stdin
     out = sys.stdout if out is None else out
     parent_origin = args.parent_origin or DESKTOP_PARENT_ORIGIN
@@ -2986,6 +3309,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     viewer: Child | None = None
     info: dict = {}
     warned: set[str] = set()
+    projects: ProjectViewers | None = None  # the Viewers of the projects the workbench shows (ProjectViewers)
 
     emitting = threading.Lock()
 
@@ -3020,6 +3344,8 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             beating.join(2.0)
 
     def stop_viewer() -> None:
+        if projects is not None:
+            projects.close(wait_s=2.0)
         if viewer is not None:
             viewer.stop(2.0)
             with contextlib.suppress(Exception):
@@ -3063,6 +3389,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         _keep_touching(marker, heartbeat)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         viewer, info = viewer_or_off(workspace, env)
+        projects = ProjectViewers(bundle, parent_origin, env, workspace, warned)
         plugin = workbench_plugin(bundle)
         patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile=DESKTOP_PROFILE,
                                 lan_only=lan_only)
@@ -3093,9 +3420,12 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                 emit("OSO_DESKTOP_RELAUNCH", {"reason": pending.split(":", 1)[0]})
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
-                stop_viewer()
+                viewer.stop(2.0)
+                with contextlib.suppress(Exception):
+                    retract_descriptor(bundle, info, wait_s=0.5)
                 viewer, info = viewer_or_off(workspace, env)
                 emit("OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin))
+            projects.tick()
         return 0
     except (KeyboardInterrupt, SystemExit):  # a stop signal (SIGTERM from the app) is the documented way to stop
         return 0

@@ -30,6 +30,14 @@ session picked in the sidebar or in the history, a reload and a restart all land
 entry in the sidebar. The view you pick in the workbench header (**Command Center**, the default; **Engineering
 View**; **Chat Only**, which closes the viewer) is kept for each workspace.
 
+A project folder you add from the sidebar gets its own 3D viewer by itself while a window shows one of its
+conversations in **Command Center** or **Engineering View**; there is nothing to start and no need to go back to the
+OS Optics workspace. The pane says "Starting the 3D Viewer for this project…" until it is ready. It keeps that
+folder's design tree in `.os-optics/` (the viewer's starter design goes to `.os-optics/run/viewer-home.json`, never
+next to your files). At most three projects have a viewer at a time; one stops when no window has shown it for two
+minutes, at once when you switch to **Chat Only**, and all of them when OS Optics quits. A whole drive, your home
+folder, a folder of OS Optics itself or a folder others can change gets no viewer; the pane says why and what to do.
+
 The viewer's Live page shows the results of the conversation you are in, those of the helpers it started included.
 A new conversation shows "Waiting for this design's first visualization" until its first result arrives; it never
 shows another conversation's result as its own. Results of other conversations in the same workspace stay reachable
@@ -51,6 +59,7 @@ header says "Live shows every design in this workspace".
 | `data/agents/skills/` | your own skills too (empty when shipped) |
 | `data/oso/logs/` | `viewer.log`, `workbench.log` |
 | `data/oso/run/launcher.json` | the running start: address, sign-in link, viewer state |
+| `data/oso/run/viewer-requests.json`, `viewer-status.json` | the projects whose 3D viewer the workbench shows, and their viewers' state |
 | `app/skills/` | the official skills (`optical-design`), replaced by every new version |
 | `runtime/`, `app/`, `plugins/`, `wheels/` | the bundled Node.js, Python, runtime, workbench plugin and Python packages |
 | `SHA256SUMS`, `versions.lock.json`, `build-info.json` | checksums and the exact version of every component |
