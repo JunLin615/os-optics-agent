@@ -40,7 +40,7 @@
       "maxLength": 2000
     },
     "project": {
-      "description": "The delivered or best Project, relative to the workspace, and its engine content hash.",
+      "description": "The delivered or best Project, relative to the data root (a bound working copy's folder, else the workspace), and its engine content hash.",
       "type": [
         "object",
         "null"
@@ -412,6 +412,37 @@
                   "type": "string"
                 },
                 "description": "The ledger ids of those mandate changes."
+              },
+              "basis": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "the variant (branch) the review started on; null: the baseline"
+                  },
+                  "node": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "the branch's head node when the review started"
+                  },
+                  "project_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "that node's Project content hash (osc1)"
+                  }
+                },
+                "description": "What the review started on, as the kit reports it (null: recorded before review scopes). Bound to a design, only a review whose basis is the outcome's branch and the first run's project counts."
               },
               "design": {
                 "type": "string",
