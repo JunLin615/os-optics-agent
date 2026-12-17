@@ -297,7 +297,7 @@
       "version": "0.8.0+git.f5266a7",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.8.0+git.f5266a7-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "24725605b83b63592f7f256e1d93af29aed422b3c7846f8968adb11e157a728d",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -317,7 +317,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "0ca21fc515121a54aadcfcc55a036e5394511dd7c3e1989cbcb8d8a4cc22c5a3",
+    "history_sha256": "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
     ],
@@ -333,7 +333,8 @@
       "b395eaf78d0dddd0d2326dbdae66428a09b687ce5ea493d4022db27847d83c7f",
       "4fa77f3740bcedc1e5381ffb361d11a21e641806897bb2b497c641d173593071",
       "07aceee655ca335e337367ee994e55885c2213179c01eecfd78a39fe7b20e743",
-      "47a2e187f15a3a010ac2dfb2a18f80161918f9c910add5d7b71da4d559c6042a"
+      "47a2e187f15a3a010ac2dfb2a18f80161918f9c910add5d7b71da4d559c6042a",
+      "0ca21fc515121a54aadcfcc55a036e5394511dd7c3e1989cbcb8d8a4cc22c5a3"
     ],
     "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
@@ -349,7 +350,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
     },
-    "plugin_sha256": null,
+    "plugin_sha256": "279a0904dd1caf6c8d3ce3ab3a119ab47f9b5130fb50a04545440f607f0ac03e",
     "templates": "dsh/composition",
     "templates_sha256": "fc2e3ff0b27f3dca1091b998eb74a29ac4cd4c18e90ccb8bf490ab4b1d23bb07",
     "runtime_overlay": {
