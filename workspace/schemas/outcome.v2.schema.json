@@ -260,7 +260,7 @@
             "NOT_REQUIRED",
             "WAIVED"
           ],
-          "description": "REVIEWED: an independent, final optical and mission review cover the delivered design; PARTIAL: some scope is unreviewed; UNREVIEWED: none is reviewed; NOT_REQUIRED: a simple design (no team record, one branch, no substantive work seen by the host); WAIVED: the user decided against reviews."
+          "description": "REVIEWED: an independent, final optical and mission review cover the delivered design and the current mandate; PARTIAL: some scope is unreviewed; UNREVIEWED: none is reviewed; NOT_REQUIRED: a simple design (no team record, one branch, no substantive work seen by the host); WAIVED: the user decided against reviews."
         },
         "required_because": {
           "type": "array",
@@ -339,6 +339,23 @@
                   "integer",
                   "null"
                 ]
+              },
+              "mandate_changes_since_start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Requirements, user changes, constraints and criteria recorded or superseded after the review started (null: the kit did not report it, so the review cannot count)."
+              },
+              "mandate_changes": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "The ledger ids of those mandate changes."
               }
             }
           }

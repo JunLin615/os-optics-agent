@@ -238,11 +238,11 @@ def test_outcome_keeps_agent_chosen_targets_out_of_the_requirements(tmp_path, mo
 LEAD = {"session": "lead-1", "preset": "os-optics-lead", "context": "root"}
 
 
-def _review(rid, kind, *, stage="final", independent=True, problems=(), since=0):
+def _review(rid, kind, *, stage="final", independent=True, problems=(), since=0, mandate=()):
     reviewer = {"session": f"st-{rid}", "preset": "os-optics-staff", "context": "fresh"} if independent else LEAD
     return {"id": rid, "kind": kind, "stage": stage, "started_by": LEAD, "reviewer": reviewer,
             "sequence": "start>initial>history>final", "independent": independent, "problems": list(problems),
-            "commits_since_start": since}
+            "commits_since_start": since, "mandate_changes_since_start": len(mandate), "mandate_changes": list(mandate)}
 
 
 def _fake_kit(module, monkeypatch, *, reviews=None, status=None, branches=(), ledger=()):
@@ -326,6 +326,8 @@ def test_review_required_but_missing_never_changes_the_physics_status(tmp_path, 
 
 
 def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
+    import jsonschema
+
     monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
     cases = [
         ([], "UNREVIEWED", ["no optical review", "no mission review"]),
@@ -339,7 +341,17 @@ def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
           _review("R2", "mission", independent=False, problems=["inherited-context"])], "UNREVIEWED",
          ["optical review R1 not independent (self-review)", "mission review R2 not independent (inherited-context)"]),
         ([_review("R1", "optical", independent=None, problems=["unattested"]), _review("R2", "mission")], "PARTIAL",
-         ["optical review R1: the host did not attest who wrote it"]),
+         ["optical review R1: the record lacks the evidence of who wrote it (unattested)"]),
+        # a requirement-class change after the reviews: they no longer cover the mandate, with no new design commit
+        ([_review("R1", "optical", mandate=["L7"]), _review("R2", "mission", mandate=["L7"])], "PARTIAL",
+         ["the mandate changed after optical review R1 (1 requirement, user change, constraint or criterion: L7)",
+          "the mandate changed after mission review R2 (1 requirement, user change, constraint or criterion: L7)"]),
+        # a kit that reports independence but not the mandate changes (the December 17 team-record kit) never counts
+        ([{k: v for k, v in _review("R1", "optical").items() if not k.startswith("mandate")},
+          {k: v for k, v in _review("R2", "mission").items() if not k.startswith("mandate")}], "UNREVIEWED",
+         [f"{kind} review {rid}: the team record lacks the evidence that it covers this design and mandate (no count "
+          "of design commits and mandate changes since it started; a newer os-optics-kit reports them)"
+          for kind, rid in (("optical", "R1"), ("mission", "R2"))]),
     ]
     for n, (reviews, expected, scope) in enumerate(cases):
         ws = tmp_path / f"ws{n}"
@@ -352,6 +364,7 @@ def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
         assert (doc["review"]["status"], doc["review"]["unreviewed_scope"]) == (expected, scope), n
         assert doc["review"]["required_because"] == ["a design team record exists (.os-optics/team)"], n
         assert mod.problems_of(doc) == [], n
+        jsonschema.validate(doc, json.loads((ws / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8")))
 
 
 def test_review_from_an_older_kit_is_never_counted_as_reviewed(tmp_path, monkeypatch, capsys):
@@ -434,6 +447,12 @@ def test_check_reads_v1_and_v2_outcomes(tmp_path, monkeypatch, capsys):
     # a review block that claims more than it holds does not check
     for review, needle in (({**doc["review"], "reviews": [_review("R1", "optical", independent=False)]},
                             "final, independent optical review"),
+                           ({**doc["review"], "reviews": [_review("R1", "optical", mandate=["L3"]),
+                                                           _review("R2", "mission")]},
+                            "no mandate change after it started"),
+                           ({**doc["review"], "reviews": [
+                               {k: v for k, v in _review("R1", "optical").items() if not k.startswith("mandate")},
+                               _review("R2", "mission")]}, "final, independent optical review"),
                            ({**doc["review"], "status": "PARTIAL"}, "unreviewed scope"),
                            ({**doc["review"], "status": "WAIVED"}, "source of the user's decision"),
                            ({**doc["review"], "status": "PASS"}, "review.status")):
@@ -444,3 +463,168 @@ def test_check_reads_v1_and_v2_outcomes(tmp_path, monkeypatch, capsys):
     path.write_text(json.dumps({k: v for k, v in doc.items() if k != "review"}), encoding="utf-8")
     assert mod.main(["check"]) == 1
     assert "missing field review" in json.loads(capsys.readouterr().out)["problems"]
+
+
+# --- review block against the real kit: who reviewed, and for which mandate (owner's reproduction, December 17) ----
+
+ACTOR = {"session": "DSH_SESSION_ID", "root": "DSH_OSO_ROOT_SESSION_ID", "parent": "DSH_OSO_PARENT_SESSION_ID",
+         "preset": "DSH_OSO_PRESET", "name": "DSH_OSO_AGENT_NAME", "context": "DSH_OSO_CONTEXT"}
+KIT_LEAD = ("lead-1", {"root": "lead-1", "preset": "os-optics-lead", "context": "root"})
+
+
+def _staff(name, root="lead-1"):
+    return name, {"root": root, "parent": root, "preset": "os-optics-staff", "name": name, "context": "fresh"}
+
+
+class _Team:
+    """A team record in an outcome workspace, written through the installed kit's own API as attested agents (the
+    host's DSH_* environment of each command), as the OS Optics host does for every shell call."""
+
+    def __init__(self, ws, monkeypatch):
+        from os_optics_kit.team import api
+
+        self.api, self.ws, self.mp, self.n = api, ws, monkeypatch, 0
+        monkeypatch.setenv("OS_OPTICS_USER_SETTINGS", str(ws.parent / f"{ws.name}-settings.json"))
+        monkeypatch.delenv("OS_OPTICS_DESIGN_MODE", raising=False)
+
+    def act(self, who):
+        for variable in ACTOR.values():
+            self.mp.delenv(variable, raising=False)
+        if who is not None:
+            self.mp.setenv(ACTOR["session"], who[0])
+            for field, value in who[1].items():
+                self.mp.setenv(ACTOR[field], value)
+        return self.api
+
+    def file(self, text):
+        self.n += 1
+        path = self.ws.parent / f"{self.ws.name}-judgement-{self.n}.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def review(self, kind, reviewer, starter=KIT_LEAD):
+        rid = self.act(starter).review_start(kind, workspace=self.ws)["id"]
+        self.act(reviewer).review_submit(rid, self.file("first"), stage="initial", workspace=self.ws)
+        self.api.review_history(rid, workspace=self.ws)
+        self.api.review_submit(rid, self.file("second"), stage="final", workspace=self.ws)
+        return rid
+
+
+def _team_outcome(tmp_path, monkeypatch, name):
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    ws = tmp_path / name
+    mod = _outcome_module(ws, monkeypatch, MET)
+    monkeypatch.setattr(mod, "node_available", lambda: False)
+    team = _Team(ws, monkeypatch)
+    team.act(KIT_LEAD).init(text="Design a 4x beam expander for 633 nm.", workspace=ws)
+    return mod, team
+
+
+def _block(mod, team):
+    team.act(None)  # outcome.py runs in the lead's shell; the block must not depend on who asks
+    block = mod.review_block(None)
+    assert mod.review_problems(block) == [], block
+    return block
+
+
+def test_real_kit_two_fresh_staff_reviews_are_reviewed_and_self_review_is_not(tmp_path, monkeypatch):
+    mod, team = _team_outcome(tmp_path, monkeypatch, "good")
+    team.review("optical", _staff("st-1"))
+    team.review("mission", _staff("st-2"))
+    block = _block(mod, team)
+    assert (block["status"], block["unreviewed_scope"]) == ("REVIEWED", [])
+    assert [(r["independent"], r["mandate_changes_since_start"]) for r in block["reviews"]] == [(True, 0), (True, 0)]
+
+    mod, team = _team_outcome(tmp_path, monkeypatch, "self")
+    team.review("optical", KIT_LEAD)
+    team.review("mission", KIT_LEAD)
+    block = _block(mod, team)
+    assert block["status"] == "UNREVIEWED"
+    assert all("self-review" in r["problems"] and r["independent"] is False for r in block["reviews"])
+
+
+def test_real_kit_reviews_by_the_wrong_reviewers_are_never_reviewed(tmp_path, monkeypatch):
+    """Counterexamples 1-3: another root conversation, a commander, or the optical reviewer reused for the mission
+    review. Each gave REVIEWED before; the kit now names the problem and the outcome never says REVIEWED."""
+    other_lead = ("lead-2", {"root": "lead-2", "preset": "os-optics-lead", "context": "root"})
+    commander = ("cmd", {**_staff("cmd")[1], "preset": "os-optics-commander"})
+    cases = {
+        "other-conversation": ((other_lead, other_lead), "UNREVIEWED",
+                               {"optical": "other-conversation", "mission": "other-conversation"}),
+        "commander": ((commander, commander), "UNREVIEWED",
+                      {"optical": "not-staff-reviewer", "mission": "reviewer-not-fresh"}),
+        "reused": ((_staff("st-1"), _staff("st-1")), "PARTIAL", {"mission": "reviewer-not-fresh"}),
+    }
+    for name, ((optical, mission), expected, needles) in cases.items():
+        mod, team = _team_outcome(tmp_path, monkeypatch, name)
+        team.review("optical", optical)
+        team.review("mission", mission)
+        block = _block(mod, team)
+        assert block["status"] == expected, (name, block)
+        for kind, needle in needles.items():
+            assert any(line.startswith(f"{kind} review") and "not independent" in line and needle in line
+                       for line in block["unreviewed_scope"]), (name, kind, block["unreviewed_scope"])
+
+
+def test_real_kit_a_new_requirement_is_not_covered_by_earlier_reviews(tmp_path, monkeypatch):
+    """Counterexample 4: valid reviews, then another lead records a user change in the same workspace, with no design
+    commit after it. The old approvals do not cover the new mandate."""
+    mod, team = _team_outcome(tmp_path, monkeypatch, "changed")
+    team.review("optical", _staff("st-1"))
+    team.review("mission", _staff("st-2"))
+    change = team.act(("lead-2", {"root": "lead-2", "preset": "os-optics-lead", "context": "root"})).ledger_add(
+        "user-change", "Replace the 4x goal with 12x and use a different wavelength.", source="synthetic spec update",
+        workspace=team.ws)["id"]
+    block = _block(mod, team)
+    assert block["status"] == "PARTIAL"
+    assert block["unreviewed_scope"] == [
+        f"the mandate changed after {kind} review {rid} (1 requirement, user change, constraint or criterion: {change})"
+        for kind, rid in (("optical", "R1"), ("mission", "R2"))]
+    assert [r["independent"] for r in block["reviews"]] == [True, True]
+
+
+def test_real_kit_same_design_continuations_keep_their_reviews(tmp_path, monkeypatch):
+    """A rewound or resumed lead continuing the same design (no design commit, no mandate change) keeps the reviews,
+    and so does a review a commander opened for a fresh staff reviewer of the same conversation."""
+    mod, team = _team_outcome(tmp_path, monkeypatch, "continued")
+    team.review("optical", _staff("st-1"))
+    commander = ("cmd-1", {"root": "lead-1", "parent": "lead-1", "preset": "os-optics-commander", "context": "fresh"})
+    team.review("mission", ("st-2", {**_staff("st-2")[1], "parent": "cmd-1"}), starter=commander)
+    api = team.act(("lead-1r", {"root": "lead-1r", "preset": "os-optics-lead", "context": "root"}))
+    api.ledger_add("assumption", "N-BK7 only", workspace=team.ws)
+    api.route_open("kep", intent="two positive groups", workspace=team.ws)
+    api.review_history("R1", workspace=team.ws)
+    block = _block(mod, team)
+    assert (block["status"], block["unreviewed_scope"]) == ("REVIEWED", [])
+
+
+def test_real_kit_host_run_reviews_count_and_older_records_do_not(tmp_path, monkeypatch):
+    """Lane B's contract: the host opens each review with the lead's attested identity (DSH_SESSION_ID = root lead,
+    preset os-optics-lead, context root), after `team init --text` when there was no record, and a fresh
+    os-optics-staff child of the lead does the three steps. A host that attested only the session (an older host or
+    journal) never gives REVIEWED."""
+    import subprocess
+    import sys
+
+    ws = tmp_path / "host"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    monkeypatch.setattr(mod, "node_available", lambda: False)
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+    team = _Team(ws, monkeypatch)
+    team.act(KIT_LEAD)
+    done = subprocess.run([sys.executable, "-m", "os_optics_kit", "team", "init", "--text",
+                           "Design a 4x beam expander for 633 nm.", "--workspace", str(ws)],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    team.review("optical", _staff("oso-review-optical"))
+    team.review("mission", _staff("oso-review-mission"))
+    block = _block(mod, team)
+    assert (block["status"], block["unreviewed_scope"]) == ("REVIEWED", [])
+
+    mod, team = _team_outcome(tmp_path, monkeypatch, "session-only")
+    team.review("optical", ("st-1", {}), starter=("lead-1", {}))
+    team.review("mission", ("st-2", {}), starter=("lead-1", {}))
+    block = _block(mod, team)
+    assert block["status"] == "UNREVIEWED"
+    assert [r["independent"] for r in block["reviews"]] == [None, None]
+    assert all("attestation-incomplete" in line for line in block["unreviewed_scope"]), block["unreviewed_scope"]

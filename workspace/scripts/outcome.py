@@ -22,12 +22,15 @@ It refuses an outcome that does not hold together:
 It also records 'review': whether independent reviews were required (a design team record exists, the design tree
 has more than one branch, or the host saw substantive design work: DSH_OSO_REVIEW_EXPECTED=1), which optical and
 mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed independently:
-  REVIEWED      a final, independent optical review and mission review, with no design commit after them
+  REVIEWED      a final optical review and mission review that the kit reports independent, with no design commit
+                and no change of the mandate (a requirement, user change, constraint or criterion) after they started
   PARTIAL       some of that is missing or stale; unreviewed_scope says what
   UNREVIEWED    no independent final review at all
   NOT_REQUIRED  none of the reasons above
   WAIVED        the user decided against reviews: --review-waived SOURCE (with a team record, the id of the
                 user-change or constraint entry that records the decision)
+A review counts only when the kit reports the evidence for it: a kit that does not report both the design commits
+and the mandate changes since each review started never gives REVIEWED (unreviewed_scope says the record lacks it).
 The review status never changes the physics status above, and nothing else here reads it as a pass.
 Schema: schemas/outcome.v2.schema.json ('check' also reads v1 outcomes, whose review is unknown). Prints one JSON
 line. Exit: 0 written/valid, 1 check found problems, 4 refused.
@@ -174,8 +177,10 @@ def review_problems(review: Any) -> list[str]:
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
             if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
+                       and evidenced(r) and r["commits_since_start"] == 0 and r["mandate_changes_since_start"] == 0
                        for r in reviews):
-                found.append(f"review REVIEWED needs a final, independent {kind} review")
+                found.append(f"review REVIEWED needs a final, independent {kind} review with no design commit and "
+                             "no mandate change after it started")
     return found
 
 
@@ -203,14 +208,20 @@ def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
     observations = (status or {}).get("observations") or {}
     rows = observations.get("reviews")
     if isinstance(rows, list):
-        keep = ("id", "kind", "stage", "independent", "reviewer", "problems", "commits_since_start")
-        return [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
+        keep = ("id", "kind", "stage", "independent", "reviewer", "problems", "commits_since_start",
+                "mandate_changes_since_start", "mandate_changes")
+        out = [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
+        for row in out:
+            ids = row["mandate_changes"]
+            row["mandate_changes"] = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else None
+        return out
     out = []
     for kind, last in (observations.get("last_review") or {}).items():
         if isinstance(last, dict) and kind in REVIEW_KINDS:
             since = (observations.get("commits_since_review") or {}).get(kind)
             out.append({"id": last.get("id"), "kind": kind, "stage": last.get("stage"), "independent": None,
-                        "reviewer": None, "problems": ["unattested"], "commits_since_start": since})
+                        "reviewer": None, "problems": ["unattested"], "commits_since_start": since,
+                        "mandate_changes_since_start": None, "mandate_changes": None})
     return out
 
 
@@ -231,6 +242,13 @@ def waiver_source(source: str, journal: bool) -> str:
                           "'os-optics-kit team ledger add user-change TEXT --source WHERE', then pass its id",
                           source=source)
     return f"{entry['id']}: {entry.get('text')}"[:300]
+
+
+def evidenced(review: dict[str, Any]) -> bool:
+    """Whether the kit reported how many design commits and mandate changes followed the start of ``review`` (a kit
+    without these facts cannot show that the review covers the delivered design and the current mandate)."""
+    return all(isinstance(review.get(k), int) and not isinstance(review.get(k), bool) and review[k] >= 0
+               for k in ("commits_since_start", "mandate_changes_since_start"))
 
 
 def review_block(waived: str | None) -> dict[str, Any]:
@@ -261,13 +279,19 @@ def review_block(waived: str | None) -> dict[str, Any]:
         scope.append("the team record could not be read (os-optics-kit team status failed)")
     for kind in REVIEW_KINDS:
         mine = [r for r in reviews if r["kind"] == kind]
-        good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True]
+        good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True and evidenced(r)]
         if good:
-            fresh = min(good, key=lambda r: r.get("commits_since_start") or 0)
-            later = fresh.get("commits_since_start") or 0
+            fresh = min(good, key=lambda r: (r["commits_since_start"] + r["mandate_changes_since_start"],
+                                             r["mandate_changes_since_start"]))
+            later, changed = fresh["commits_since_start"], fresh["mandate_changes_since_start"]
             if later:
-                stale += 1
                 scope.append(f"{later} design commit(s) after {kind} review {fresh['id']}")
+            if changed:
+                ids = [i for i in fresh.get("mandate_changes") or [] if isinstance(i, str)]
+                scope.append(f"the mandate changed after {kind} review {fresh['id']} ({changed} requirement, "
+                             "user change, constraint or criterion" + (f": {', '.join(ids[:8])}" if ids else "") + ")")
+            if later or changed:
+                stale += 1
             else:
                 covered += 1
             continue
@@ -278,8 +302,13 @@ def review_block(waived: str | None) -> dict[str, Any]:
                 scope.append(f"{kind} review {r['id']} not finished ({r.get('stage')})")
             elif r.get("independent") is False:
                 scope.append(f"{kind} review {r['id']} not independent ({', '.join(r.get('problems') or [])})")
+            elif r.get("independent") is True:
+                scope.append(f"{kind} review {r['id']}: the team record lacks the evidence that it covers this "
+                             "design and mandate (no count of design commits and mandate changes since it started; "
+                             "a newer os-optics-kit reports them)")
             else:
-                scope.append(f"{kind} review {r['id']}: the host did not attest who wrote it")
+                scope.append(f"{kind} review {r['id']}: the record lacks the evidence of who wrote it "
+                             f"({', '.join(r.get('problems') or ['unattested'])})")
     block["status"] = "REVIEWED" if not scope else "PARTIAL" if covered or stale else "UNREVIEWED"
     block["unreviewed_scope"] = scope
     return block

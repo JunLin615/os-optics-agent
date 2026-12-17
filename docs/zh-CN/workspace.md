@@ -135,8 +135,9 @@ macOS 上办公文档预览的字体缓存（`~/Library/Caches/libreoffice-kit`�
   当即决定如何组织：委派、安排独立评审，或继续独立完成并记录理由。以你的指示为准。
 - 独立的光学评审和使命审查由新启动的参谋完成，绝不由主智能体自己完成：评审者先根据你的需求和客观事实作出判断，之后才查阅团队
   的历史。结果与物理结果分开报告：`deliverable/outcome.json` 中的 `review` 部分给出评审状态（`REVIEWED`、`PARTIAL`、
-  `UNREVIEWED`、`NOT_REQUIRED` 或 `WAIVED`）和未评审的范围。缺少评审不会改变 `DELIVERED`、`INFEASIBLE` 或 `BLOCKED`，
-  智能体也绝不会把未评审的工作说成已评审。
+  `UNREVIEWED`、`NOT_REQUIRED` 或 `WAIVED`）和未评审的范围。只有当团队记录表明评审由本对话中新启动、且在记录中没有做过其他
+  工作的参谋完成时，评审才算数，而且只覆盖它所评审的目标：设计改动或你的需求变更之后，先前的评审不再覆盖这些工作。缺少评审不会
+  改变 `DELIVERED`、`INFEASIBLE` 或 `BLOCKED`，智能体也绝不会把未评审的工作说成已评审。
 - 记录和简报由 `os-optics-kit team` 生成，因此打开同一工作区的其他智能体工具也能继续团队的工作。
 
 团队学到的东西归你所有。`os-optics-kit team skill new NAME --scope task|project|user` 把记录下来的经验变成私有技能，并附上
