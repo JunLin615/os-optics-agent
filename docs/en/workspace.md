@@ -12,7 +12,7 @@ later starts open the workspace you used last. Workspaces you added yourself sta
 | Path | What it holds |
 | --- | --- |
 | `deliverable/project.json` | the delivered design: the editable OS Optics Project with its requirements as targets |
-| `deliverable/outcome.json` | the outcome: status (`DELIVERED`, `INFEASIBLE`, `BLOCKED`), every requirement with its value, unit, assessment and reason, the assumptions, the design-tree nodes and the evidence |
+| `deliverable/outcome.json` | the outcome: status (`DELIVERED`, `INFEASIBLE`, `BLOCKED`), every requirement with its value, unit, assessment and reason, the assumptions, the design-tree nodes, the evidence and, apart from them, the independent reviews' status (`review`) |
 | `results/` | the runs of the engine (`results/runs/<name>/`), sweeps, optimization histories, plots and reports |
 | `.os-optics/` | the design tree: every accepted design state, with its metrics and evidence; `.os-optics/run/viewer.json` is the 3D viewer's connection record; `.os-optics/skills/` holds the project's private skills; `.os-optics/team/` is the design team's record (below) |
 | `scripts/` | helper scripts the agent uses (`evaluate.py`, `sweep.py`, `merit.py`, `post.py`, `outcome.py`) |
@@ -22,6 +22,22 @@ later starts open the workspace you used last. Workspaces you added yourself sta
 | `.os-optics-viewer-start.json` | the starter design the 3D viewer shows before the first delivery |
 
 The 3D viewer shows `deliverable/project.json` once it exists, and the starter design before that.
+
+## The workbench
+
+Every conversation opens in the OS Optics workbench: the conversation with the 3D viewer beside it. A new session, a
+session picked in the sidebar or in the history, a reload and a restart all land there; there is no separate OS Optics
+entry in the sidebar. The view you pick in the workbench header (**Command Center**, the default; **Engineering
+View**; **Chat Only**, which closes the viewer) is kept for each workspace.
+
+The viewer's Live page shows the results of the conversation you are in, those of the helpers it started included.
+A new conversation shows "Waiting for this design's first visualization" until its first result arrives; it never
+shows another conversation's result as its own. Results of other conversations in the same workspace stay reachable
+as tabs marked "From another conversation", and one you hold on the stage carries the banner "Reference result, not
+this design"; results published outside a conversation (from a terminal, for example) are marked "Not linked to a
+conversation". When a conversation continues another one's design, the design becomes its own and the earlier
+versions are marked "earlier conversation". With a design tool too old to tell conversations apart, the workbench
+header says "Live shows every design in this workspace".
 
 ## The OS Optics folder
 
@@ -90,12 +106,13 @@ Your skills in the data folder are OS Optics' own: a separate DeepSeek Harness i
 ## Design mode
 
 The **Design mode** setting in the workbench header decides how far the agent organises a design on its own. Your
-choice is saved (in `data/oso/settings.json`) and kept across restarts and upgrades.
+choice is saved in one place, `data/oso/settings.json`, and kept across restarts and upgrades. If that file cannot be
+read, the default (Autonomous) applies and the file is left as it is until you fix or remove it.
 
 | Mode | What the agent does |
 | --- | --- |
-| **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset, unless you chose another default preset in Settings. The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, starts the design team below, with independent reviews. |
-| **User-Directed** | The agent does not adopt the design team on its own; it follows you. Every tool, skill and preset, the team presets included, stays available for you to choose. The agent may ask you when a choice is yours. |
+| **Autonomous** (the default) | New sessions start on the **OS Optics lead** preset, unless you chose another default preset in Settings, with agent teamwork on (below). The agent decides per brief how much organisation it needs: it works alone on a simple brief and, for a long or hard one, organises the design team below, with independent reviews. |
+| **User-Directed** | The agent does not adopt the design team on its own; it follows you. New sessions start with agent teamwork off. Every tool, skill and preset, the team presets included, stays available for you to choose. The agent may ask you when a choice is yours. |
 
 In Autonomous mode nobody needs to be at the screen. The agent and every helper it starts settle ordinary ambiguity
 themselves, record each assumption and keep going; none of them asks you to confirm, approve or choose. The workbench
@@ -112,9 +129,10 @@ stop or change course. What the agent chose on its own, such as a threshold or t
 a shortlist, is marked `assumed` apart from your words (`user`) in its notes, handoffs and final report, so that a
 later session never takes it for one of your requirements; it stays open to revision.
 
-The mode applies to sessions started after the change; a running session keeps its preset. It is the same setting as
-`os-optics-kit mode`, so another agent tool working in this workspace reads it too (`os-optics-kit mode set
-user-directed` changes it from a terminal, and the header follows within a second or so).
+The mode applies to sessions started after the change; a running session keeps its preset and its teamwork setting.
+A default preset you chose yourself in Settings stays when you switch modes. The mode is the same setting as
+`os-optics-kit mode`, so another agent tool working in this workspace reads it too, and `os-optics-kit mode set
+user-directed` changes it from a terminal.
 
 ## Long designs: the design team
 
@@ -124,12 +142,29 @@ the record. The team's record lives in `.os-optics/team/`: your request word for
 assumptions kept apart from your requirements, facts kept apart from opinions, the routes tried and stopped, and
 the independent reviews. A stopped route records a decision to stop investing, not proof that it cannot work.
 
-- In the Autonomous design mode (above), new sessions start on the **OS Optics lead** preset; in User-Directed mode,
-  choose it in the workbench's preset menu when you want a team. Its helpers start as
-  `os-optics-staff` (read and run commands, with no file-editing tools and no helpers of their own),
-  `os-optics-commander` or `os-optics-secretary`, up to three levels deep; a helper started without a preset gets
-  the lead's. Presets guide the team; they are not a security boundary. Other presets work as before.
-- Nothing is required: a short brief needs no team, and the lead decides when reviews or helpers are worth it.
+- In the Autonomous design mode (above), new sessions start on the **OS Optics lead** preset with **Enable agent
+  teamwork** on: the lead and its helpers share a task board. It adds the board's instructions to every request, so
+  it costs some tokens; turn it off for a session in its model menu if you prefer. In User-Directed mode, choose the
+  lead preset in the workbench's preset menu when you want a team, and turn teamwork on there if you like. The lead's
+  helpers start as `os-optics-staff` (read and run commands, with no file-editing tools and no helpers of their own),
+  `os-optics-commander` or `os-optics-secretary`; a helper started without a preset gets the lead's. Presets guide
+  the team; they are not a security boundary. Other presets work as before. The desktop app shows the team presets'
+  names and descriptions in its language; the portable web workbench shows them in English.
+- How large the team may grow is set in one place, **Settings -> Subagent**: **Maximum recursion depth** (OS Optics'
+  default 3: helpers, their helpers and theirs; 0 turns helpers off for every preset) and the subagent parallelism
+  limit (8 helpers at once across the whole team). **Settings -> Agent loop -> Parallel tool calls** (OS Optics'
+  default 16) is how many parallel-safe calls one step may run at once, such as reads, web lookups and helper starts;
+  commands in the terminal and computations still run one at a time. These numbers are adjustable defaults, not
+  rules: change them there, and Reset brings OS Optics' defaults back.
+- Nothing is required: a short brief needs no team, and the lead decides when reviews or helpers are worth it. In
+  Autonomous mode, the first time the work shows it is long or hard (a second design route, the team's own criteria,
+  a target still unmet after optimization, manufacturing work), the workbench asks the lead once to decide how to
+  organise it: delegate, commission independent reviews, or continue alone and record why. Your own instructions win.
+- Independent optical and mission reviews come from fresh staff, never from the lead itself: a reviewer first judges
+  your request and the facts, and reads the team's history only afterwards. The outcome reports them apart from the
+  physical results: `deliverable/outcome.json` has a `review` block with its status (`REVIEWED`, `PARTIAL`,
+  `UNREVIEWED`, `NOT_REQUIRED` or `WAIVED`) and the unreviewed scope. A missing review never changes `DELIVERED`,
+  `INFEASIBLE` or `BLOCKED`, and the agent never calls unreviewed work reviewed.
 - The record and the briefs come from `os-optics-kit team`, so another agent tool that opens the same workspace can
   continue the team's work.
 

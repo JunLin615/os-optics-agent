@@ -51,7 +51,8 @@ The console window shows what OS Optics is doing, one line per step:
 -> Opening the workbench in your browser...
 ```
 
-The workbench then opens in your browser, with the 3D viewer showing a starter design. Keep the console window open
+The workbench then opens in your browser: the conversation with the 3D viewer beside it. Every conversation opens
+there ([Workspace layout](workspace.md#the-workbench)). Keep the console window open
 while you work: closing it, or pressing Ctrl+C in it, stops OS Optics. If something goes wrong, the window says what
 happened and what to try (on Windows it stays open until you press a key); see
 [Troubleshooting](troubleshooting.md).
@@ -60,6 +61,9 @@ The messages follow your system language (English or Simplified Chinese). To cho
 `OSO_LANG=zh-CN` before starting. That variable is for the portable bundle: the desktop app's own messages (start-up
 errors, the results of an import and its undo) follow the language chosen in the app's Settings, from the next start
 after a change, and an `OSO_LANG` set elsewhere does not change them.
+
+The desktop app shows its welcome window until you press **Get started** once; later starts open the workbench
+directly.
 
 ## 4. Connect a model
 
@@ -78,7 +82,10 @@ the system must achieve with numbers and tolerances, and the limits (number of l
 Ready-to-paste briefs are in [Examples](examples.md).
 
 The agent then works on its own until it finishes: it never asks a question, and nobody needs to approve anything.
-Where the brief leaves a choice open, it decides and records the choice as an assumption.
+Where the brief leaves a choice open, it decides and records the choice as an assumption. While it works it writes
+short progress updates in the conversation, in your language: what it found and what it does next. The viewer's Live
+page shows this conversation's results only; until the first one arrives it says it is waiting for this design's
+first visualization.
 
 ## 6. Review the result
 
@@ -93,6 +100,11 @@ The run ends with one of three outcomes:
 The files are in the workspace (by default `data/workspace` inside the OS Optics folder): the editable design in
 `deliverable/project.json`, the outcome with every requirement's value in `deliverable/outcome.json`, and the runs,
 plots and reports under `results/`. The 3D viewer shows the delivered design. See [Workspace layout](workspace.md).
+
+When the work was organised as a team or tried several design routes, the outcome also says whether independent
+optical and mission reviews covered it (`review` in `outcome.json`: `REVIEWED`, `PARTIAL`, `UNREVIEWED`, ...), apart
+from the physical results above. A part that no review covered is named as unreviewed scope, never passed off as
+reviewed, and never changes the outcome itself.
 
 A `DELIVERED` design is verified against the engine's models, not certified for manufacture: read
 [Known limitations](limitations.md) before you build it.

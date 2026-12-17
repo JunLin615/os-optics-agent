@@ -1,24 +1,28 @@
-"""The design mode across an import is one decision (prd15 wave 3, EVMIG3 NEW-1).
+"""The design mode across an import is one decision, stored in one place.
 
-The workbench keeps the design mode in two places: its profile entry (``os-optics-workbench``, ``config.designMode``)
-and the Kit user settings file (``<data>/oso/settings.json``, ``design_mode``). On each start the plugin's first sync
-lets a readable settings file decide (no ``design_mode`` there: the default, autonomous) and rewrites the profile
-entry to match, moving the default preset on a switch (Harness packages/dsh-plugin-os-optics/src/design-mode.ts,
-DesignModeSync.step, the ``this.mode === undefined`` branch). So whatever the import reports about the design mode
-must be what that first sync finds afterwards:
+The Kit user settings file (``<data>/oso/settings.json``, ``design_mode``) is the only store of the design mode: the
+workbench header, ``os-optics-kit mode`` and every agent read it with the Kit's precedence (``OS_OPTICS_DESIGN_MODE``
+> the file > the default, autonomous; an unreadable file or a value that is not a mode gives the default). An older
+workbench plugin also saved the mode in its profile entry (``os-optics-workbench``, ``config.designMode``); that
+field counts once only: a start whose settings file has no ``design_mode`` (and may be written) moves an old
+``user-directed`` there (the one-shot migration). So whatever an import reports about the design mode must be what
+the next start runs:
 
-- this folder has its own design mode (the plugin's entry in its settings layer, or a design_mode in its settings
-  file): it stays, and the older file's design_mode is not taken; the older file's other keys are added where this
-  folder lacks them, never overwriting this folder's;
-- this folder never had one (an import into a folder never started): the older folder's mode comes with its file;
-- the report says which (``design_mode``), and Undo takes the file back.
+- this folder chose a mode (a design_mode, an unreadable file or another schema's file in its settings file, or a
+  migration it still owes): it stays, and the older file's design_mode is not taken; the older file's other keys are
+  added where this folder lacks them, never overwriting this folder's;
+- this folder never chose one (the default applied, even when it has started): the older folder's mode, as the
+  older folder's own start would run it, comes into this folder's file;
+- afterwards the file alone decides (no migration is left to run), the report says which mode (``design_mode``), and
+  Undo takes the file back.
 
 The older folder is the OS Optics 1.0 layout (data/dsh/profiles/web/cordis.patch.yml and data/oso/settings.json, as
 the real v1.0.0 folder has them). Set OSO_TEST_OLDER_V1 to a real unpacked v1.0.0 portable folder
 (OSO-1.0.0-linux-x64, only read: it is checked to stay byte- and mtime-identical) to run the same matrix on it; set
-OSO_TEST_HARNESS_PLUGIN to the Harness plugin package (packages/dsh-plugin-os-optics) to run the plugin's own first
-sync (design-mode.ts, loaded by Node.js with type stripping) on the imported folder as well. Without them those
-tests skip, saying so. No model is contacted."""
+OSO_TEST_HARNESS_PLUGIN to the Harness plugin package (packages/dsh-plugin-os-optics) to have the plugin's own
+resolver (src/policy.ts, loaded by Node.js with type stripping) read every imported file as well. Without them those
+tests skip, saying so. With the Kit installed, its own resolver reads every imported file too. No model is
+contacted."""
 from __future__ import annotations
 
 import json
@@ -27,6 +31,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -53,14 +58,14 @@ def preset_registry(selected: str) -> dict:
             "config": {"default": "standard", "selectedDefault": selected}}
 
 
-# ------------------------------------------------------------------------------------------------- the plugin's sync
+# ------------------------------------------------------------------------------------------------- the next start
 
 ALIASES = {"autonomous": "autonomous", "自主设计": "autonomous", "user-directed": "user-directed",
            "user_directed": "user-directed", "userdirected": "user-directed", "用户主导": "user-directed"}
 
 
 def mode_name(value) -> str | None:
-    """design-mode.ts normalizeMode."""
+    """The Kit's normalize."""
     if not isinstance(value, str):
         return None
     word = value.strip()
@@ -82,85 +87,79 @@ def entry_config(data: Path, entry: str) -> dict:
     return {}
 
 
-def first_sync(data: Path) -> dict:
-    """What the plugin's first sync after a start does in ``data`` (design-mode.ts DesignModeSync.step with
-    ``mode === undefined``, then presetChange): the mode in force, whether it rewrites the profile's saved mode, and
-    the default-preset change it makes ({"set"}, {"unset"} or None)."""
+def next_start(data: Path) -> dict:
+    """What the next start runs in ``data`` (env aside): {"mode", "migrates": whether it still moves the profile
+    entry's old mode into the file}. The Kit's reading of the file, then the one-shot migration of the Harness
+    policy (an old ``designMode: user-directed`` and a file without design_mode that may be written)."""
     saved = mode_name(entry_config(data, "os-optics-workbench").get("designMode"))
     path = data / SETTINGS
     try:
         text = path.read_bytes().decode("utf-8")
-        doc = json.loads(text.lstrip("\ufeff")) if text.strip() else {}
+        doc = json.loads(text.lstrip("﻿")) if text.strip() else {}
         state = "ok" if isinstance(doc, dict) else "unreadable"
     except FileNotFoundError:
         state, doc = "missing", None
     except (OSError, ValueError):
         state, doc = "unreadable", None
+    writable = state == "ok" and doc.get("schema") in (None, "os-optics-kit.settings") and not (
+        isinstance(doc.get("schema_version"), int) and doc["schema_version"] > 1)
+    migrates = saved == "user-directed" and (state == "missing" or writable and "design_mode" not in doc)
     from_file = mode_name(doc.get("design_mode")) if state == "ok" else None
-    mode = (saved or "autonomous") if state == "unreadable" else (from_file or "autonomous")
-    switched = saved is not None and saved != mode
-    selected = entry_config(data, "agent-preset-registry").get("selectedDefault")
-    change = None
-    if mode == "autonomous":
-        if selected is None or (switched and selected == "standard"):
-            change = {"set": "os-optics-lead"}
-    elif switched and selected == "os-optics-lead":
-        change = {"unset": True}
-    return {"mode": mode, "rewrites_profile": saved != mode, "preset": change}
+    return {"mode": "user-directed" if migrates else from_file or "autonomous", "migrates": migrates}
 
 
-SYNC_DRIVER = r"""
-const [plugin, settingsPath, saved, selected] = process.argv.slice(2)
-const m = await import(plugin + '/src/design-mode.ts')
-const writes = []
-const presets = []
-const ports = {
-  readVolatile: () => saved === '' ? undefined : saved,
-  writeVolatile: async (mode) => { writes.push(mode) },
-  readFile: () => m.readSettings(settingsPath),
-  writeFile: async (mode) => { writes.push('file:' + mode); return true },
-  selectedDefault: () => selected === '' ? undefined : selected,
-  setDefault: async (change) => { presets.push(change) },
-  leadAvailable: async () => true,
-  warn: () => {},
-}
-const sync = new m.DesignModeSync(ports)
-await sync.sync()
-process.stdout.write(JSON.stringify({ mode: sync.current, writes, presets }))
+def kit_reads(data: Path) -> str | None:
+    """The mode the Kit's own resolver reads from ``data``'s settings file, None without the Kit."""
+    try:
+        from os_optics_kit import design_mode as kit_mode
+    except ImportError:
+        return None
+    env = {"OS_OPTICS_USER_SETTINGS": str(data / SETTINGS), "OS_OPTICS_DESIGN_MODE": ""}
+    with mock.patch.dict(os.environ, env):
+        return kit_mode.resolve()["mode"]
+
+
+#: Reads a settings file with the plugin's policy module (Harness src/policy.ts: readSettings, resolveMode).
+POLICY_DRIVER = r"""
+const [plugin, settingsPath] = process.argv.slice(2)
+const m = await import(plugin + '/src/policy.ts')
+const file = typeof m.readSettings === 'function' ? await m.readSettings(settingsPath) : undefined
+const resolved = await m.resolveMode({ env: {}, file, path: settingsPath })
+process.stdout.write(JSON.stringify({ mode: typeof resolved === 'string' ? resolved : resolved.mode }))
 """
 
 
-def plugin_first_sync(data: Path, tmp_path: Path) -> dict | None:
-    """The plugin's own first sync (its design-mode.ts) on ``data``, when OSO_TEST_HARNESS_PLUGIN and a Node.js that
-    strips types are there; None otherwise."""
+def plugin_policy() -> tuple[str, Path] | None:
+    """(Node.js, the plugin package) when OSO_TEST_HARNESS_PLUGIN names a plugin with the policy module (src/policy.ts)
+    and a Node.js is there; None otherwise."""
     tools = payload_tools()
     node = shutil.which("node") if tools is None else str(tools[0] / "bin" / "node")
-    if not HARNESS_PLUGIN or node is None:
+    if not HARNESS_PLUGIN or node is None or not (Path(HARNESS_PLUGIN) / "src" / "policy.ts").is_file():
         return None
-    driver = tmp_path / "first-sync.mjs"
-    driver.write_text(SYNC_DRIVER, encoding="utf-8")
-    saved = mode_name(entry_config(data, "os-optics-workbench").get("designMode")) or ""
-    selected = entry_config(data, "agent-preset-registry").get("selectedDefault") or ""
-    done = subprocess.run([node, str(driver), str(Path(HARNESS_PLUGIN).resolve()), str(data / SETTINGS), saved,
-                           selected], capture_output=True, timeout=60)
+    return node, Path(HARNESS_PLUGIN).resolve()
+
+
+def plugin_reads(data: Path, tmp_path: Path) -> str | None:
+    """The mode the plugin's own resolver (policy.ts resolveMode, env aside) reads from ``data``'s settings file,
+    None without the plugin (plugin_policy)."""
+    found = plugin_policy()
+    if found is None:
+        return None
+    driver = tmp_path / "policy-driver.mjs"
+    driver.write_text(POLICY_DRIVER, encoding="utf-8")
+    done = subprocess.run([found[0], str(driver), str(found[1]), str(data / SETTINGS)], capture_output=True,
+                          timeout=60, env={k: v for k, v in os.environ.items() if k != "OS_OPTICS_DESIGN_MODE"})
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    return json.loads(done.stdout)
+    return json.loads(done.stdout)["mode"]
 
 
-def check_after_start(data: Path, tmp_path: Path, expected: str) -> None:
-    """The next start runs ``expected`` and the plugin does not switch the mode the profile saved (so it neither
-    rewrites the profile's mode nor moves the default preset); a profile without a saved mode (never started) only
-    gets the plugin's usual first-start writes."""
-    saved = mode_name(entry_config(data, "os-optics-workbench").get("designMode"))
-    sync = first_sync(data)
-    assert sync["mode"] == expected and not (saved is not None and sync["rewrites_profile"]), sync
-    if saved is not None:
-        assert sync["preset"] is None, sync
-    real = plugin_first_sync(data, tmp_path)
-    if real is not None:
-        assert real["mode"] == expected, real
-        if saved is not None:
-            assert real["writes"] == [] and real["presets"] == [], real
+def check_after_import(data: Path, tmp_path: Path, expected: str) -> None:
+    """The next start runs ``expected`` from the settings file alone (no migration left), and the Kit's and the
+    plugin's resolvers (when there) read the same."""
+    start = next_start(data)
+    assert start == {"mode": expected, "migrates": False}, start
+    for reader in (kit_reads(data), plugin_reads(data, tmp_path)):
+        assert reader in (None, expected), reader
 
 
 # ------------------------------------------------------------------------------------------------- folders
@@ -186,9 +185,9 @@ def older_folder(root: Path, mode_file: str | None, profile_mode: str = "user-di
 
 def desktop_folder(tmp_path: Path, own_file: str | None, profile_mode: str | None = "autonomous",
                    helper: bool = False) -> oso_launcher.Bundle:
-    """The desktop app after its first start: the plugin saved ``profile_mode`` in its entry (None: never started,
-    no entry and no preset choice) beside the lead preset; ``own_file`` is its settings file (None: never saved one,
-    as when the mode was never switched)."""
+    """The desktop app: an earlier plugin saved ``profile_mode`` in its entry beside the lead preset (None: never
+    started, no entry and no preset choice); ``own_file`` is its settings file (None: none, the mode was never
+    chosen)."""
     root = make_bundle(tmp_path / "Programs" / "OS Optics", "1.1.0", helper=helper)
     bundle = oso_launcher.Bundle(root, tmp_path / "用户 数据" / "OS Optics", shell="desktop")
     bundle.prepare_data()
@@ -204,15 +203,15 @@ def import_and_undo(new: oso_launcher.Bundle, source: Path, tmp_path: Path, expe
     """Import ``source`` in-app, check the design mode the next start runs and what the report says, then undo and
     check this folder is as before. Returns the report."""
     before = snapshot(new.data, RUNTIME)
-    mode_before = first_sync(new.data)["mode"]
+    start_before = next_start(new.data)
     request(new.data, action="import", source=str(source))
     done = desktop_start(new)["import"]
     assert done["state"] == "done", done
     report = json.loads(Path(done["report"]).read_text(encoding="utf-8"))
-    check_after_start(new.data, tmp_path, expected)
+    check_after_import(new.data, tmp_path, expected)
     reported = report["design_mode"]
     assert reported["after"] == expected and reported["result"] == result, reported
-    assert reported["before"] == mode_before
+    assert reported["before"] == start_before["mode"]
     if result == "kept":  # the settings layer's entry is reported kept too, or was never there to take
         assert "os-optics-workbench" not in ((report.get("settings") or {}).get("added") or [])
     request(new.data, action="rollback", import_id=done["import_id"])
@@ -220,24 +219,42 @@ def import_and_undo(new: oso_launcher.Bundle, source: Path, tmp_path: Path, expe
     status = status_of(new.data, done["import_id"])
     assert not [item for item in status["kept_changed"] if item["path"] in (SETTINGS, PROFILE)], status
     assert snapshot(new.data, RUNTIME) == before
-    check_after_start(new.data, tmp_path, mode_before)
+    assert next_start(new.data) == start_before
     return report
+
+
+def saved_mode(data: Path) -> str | None:
+    return json.loads((data / SETTINGS).read_text(encoding="utf-8")).get("design_mode")
 
 
 # ------------------------------------------------------------------------------------------------- the matrix
 
-@pytest.mark.parametrize("own", [None, "autonomous"], ids=["this-without-settings", "this-with-settings"])
 @pytest.mark.parametrize("older_file", [True, False], ids=["older-with-settings", "older-without-settings"])
 @pytest.mark.parametrize("helper", [True, False], ids=["yaml-helper", "entry-fallback"])
-def test_a_folder_with_its_own_design_mode_keeps_it_after_the_import_and_the_next_start(tmp_path, no_viewer, own,
-                                                                                       older_file, helper):
+def test_a_folder_that_chose_its_design_mode_keeps_it_after_the_import_and_the_next_start(tmp_path, no_viewer,
+                                                                                         older_file, helper):
+    # the older folder runs User-Directed from its file, or (no file) through the migration of its profile entry
     older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed") if older_file else None)
-    new = desktop_folder(tmp_path, kit_settings(own) if own else None, helper=helper)
+    new = desktop_folder(tmp_path, kit_settings("autonomous"), helper=helper)
     older_before = full_snapshot(older)
-    report = import_and_undo(new, older, tmp_path, "autonomous", "kept" if older_file else "identical")
+    report = import_and_undo(new, older, tmp_path, "autonomous", "kept")
+    assert report["design_mode"]["older"] == "user-directed"
     if older_file:  # the older value is kept aside, never dropped
         assert (Path(report["conflicts_folder"]) / SETTINGS).is_file()
     assert full_snapshot(older) == older_before
+
+
+@pytest.mark.parametrize("profile_mode", [None, "autonomous"], ids=["never-started", "started-on-the-default"])
+@pytest.mark.parametrize("older_file", [True, False], ids=["older-with-settings", "older-without-settings"])
+@pytest.mark.parametrize("helper", [True, False], ids=["yaml-helper", "entry-fallback"])
+def test_a_folder_that_never_chose_a_design_mode_takes_the_older_folders(tmp_path, no_viewer, profile_mode,
+                                                                         older_file, helper):
+    """A start on the default is no choice: the older folder's User-Directed (from its file, or from its profile
+    entry, which the older folder's own next start would migrate) comes into this folder's file."""
+    older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed") if older_file else None)
+    new = desktop_folder(tmp_path, None, profile_mode=profile_mode, helper=helper)
+    report = import_and_undo(new, older, tmp_path, "user-directed", "older")
+    assert report["design_mode"]["older"] == "user-directed" and report["design_mode"]["own"] is False
 
 
 def test_other_settings_of_the_older_file_are_added_without_overwriting_this_folders(tmp_path, no_viewer):
@@ -250,29 +267,21 @@ def test_other_settings_of_the_older_file_are_added_without_overwriting_this_fol
     assert doc["design_mode"] == "autonomous" and doc["units"] == "inch" and doc["grid"] == "fine"
     file = report["design_mode"]["file"]
     assert file["added_keys"] == ["grid"] and file["kept_keys"] == ["units"]
-    check_after_start(new.data, tmp_path, "autonomous")
+    check_after_import(new.data, tmp_path, "autonomous")
     request(new.data, action="rollback", import_id=done["import_id"])
     desktop_start(new)
     assert (new.data / SETTINGS).read_text(encoding="utf-8") == kit_settings("autonomous", units="inch")
 
 
-def test_a_folder_without_a_settings_file_gets_only_the_older_files_other_settings(tmp_path, no_viewer):
+def test_a_folder_without_a_settings_file_gets_the_older_files_mode_and_other_settings(tmp_path, no_viewer):
     older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed", grid="fine"))
     new = desktop_folder(tmp_path, None)
     request(new.data, action="import", source=str(older))
     report = json.loads(Path(desktop_start(new)["import"]["report"]).read_text(encoding="utf-8"))
     doc = json.loads((new.data / SETTINGS).read_text(encoding="utf-8"))
-    assert doc.get("grid") == "fine" and "design_mode" not in doc
-    assert report["design_mode"]["result"] == "kept"
-    check_after_start(new.data, tmp_path, "autonomous")
-
-
-@pytest.mark.parametrize("helper", [True, False], ids=["yaml-helper", "entry-fallback"])
-def test_a_folder_that_never_chose_a_design_mode_takes_the_older_folders(tmp_path, no_viewer, helper):
-    older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed"))
-    new = desktop_folder(tmp_path, None, profile_mode=None, helper=helper)
-    report = import_and_undo(new, older, tmp_path, "user-directed", "older")
-    assert report["design_mode"]["older"] == "user-directed"
+    assert doc.get("grid") == "fine" and doc.get("design_mode") == "user-directed"
+    assert report["design_mode"]["result"] == "older"
+    check_after_import(new.data, tmp_path, "user-directed")
 
 
 def test_this_folders_own_settings_file_decides_even_when_its_profile_has_no_entry_yet(tmp_path, no_viewer):
@@ -282,7 +291,41 @@ def test_this_folders_own_settings_file_decides_even_when_its_profile_has_no_ent
     request(new.data, action="import", source=str(older))
     report = json.loads(Path(desktop_start(new)["import"]["report"]).read_text(encoding="utf-8"))
     assert report["design_mode"]["result"] == "kept" and report["design_mode"]["after"] == "autonomous"
-    assert first_sync(new.data)["mode"] == "autonomous"
+    check_after_import(new.data, tmp_path, "autonomous")
+
+
+def test_an_unreadable_settings_file_runs_the_default_and_is_never_rewritten(tmp_path, no_viewer):
+    """The Kit's precedence: an unreadable file gives the default, whatever an older plugin saved in the profile;
+    the import leaves the file as it is and keeps the older one aside."""
+    older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed", grid="fine"))
+    new = desktop_folder(tmp_path, "{ not json", profile_mode="user-directed")
+    assert next_start(new.data)["mode"] == "autonomous"
+    report = import_and_undo(new, older, tmp_path, "autonomous", "kept")
+    assert report["design_mode"]["own"] is True
+    request(new.data, action="import", source=str(older))
+    assert desktop_start(new)["import"]["state"] == "done"
+    assert (new.data / SETTINGS).read_text(encoding="utf-8") == "{ not json"
+
+
+def test_a_migration_this_folder_still_owes_is_its_own_choice_and_lands_in_the_file(tmp_path, no_viewer):
+    """An older plugin saved User-Directed in this folder's profile and the file has none: that is this folder's
+    choice (its next start migrates it), so it stays against the older folder's Autonomous, and the import writes it
+    into the file so that the file alone decides; Undo takes the file away again."""
+    older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("autonomous", grid="fine"), "autonomous")
+    new = desktop_folder(tmp_path, None, profile_mode="user-directed")
+    assert next_start(new.data) == {"mode": "user-directed", "migrates": True}
+    report = import_and_undo(new, older, tmp_path, "user-directed", "kept")
+    assert report["design_mode"]["own"] is True
+    assert not (new.data / SETTINGS).exists()  # undone: the migration is still owed, as before the import
+
+
+def test_an_older_profile_entry_never_overrides_the_older_folders_unreadable_file(tmp_path, no_viewer):
+    """The older folder's own start runs the default (its file is unreadable), so that is what this folder gets,
+    even though the older profile entry, merged into this folder's layer, says User-Directed."""
+    older = older_folder(tmp_path / "旧版 OS Optics", "{ not json", profile_mode="user-directed")
+    new = desktop_folder(tmp_path, None, profile_mode=None, helper=payload_tools() is not None)
+    report = import_and_undo(new, older, tmp_path, "autonomous", "identical")
+    assert report["design_mode"]["older"] == "autonomous"
 
 
 def test_the_summary_says_which_design_mode_is_in_force(tmp_path, no_viewer):
@@ -299,21 +342,36 @@ def test_the_summary_says_which_design_mode_is_in_force(tmp_path, no_viewer):
 
 
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
-def test_the_desktop_summary_never_says_the_design_mode_was_copied_when_it_was_kept(tmp_path, no_viewer, monkeypatch,
-                                                                                    capsys, lang):
+@pytest.mark.parametrize("own", [True, False], ids=["kept", "older"])
+def test_the_desktop_summary_names_the_design_mode_in_force(tmp_path, no_viewer, monkeypatch, capsys, lang, own):
     monkeypatch.setenv("OSO_LANG", lang)
     monkeypatch.setattr(oso_launcher, "_LANGUAGE", None)
     older = older_folder(tmp_path / "旧版 OS Optics", kit_settings("user-directed"))
-    new = desktop_folder(tmp_path, None)
+    new = desktop_folder(tmp_path, kit_settings("autonomous") if own else None)
     request(new.data, action="import", source=str(older))
     capsys.readouterr()
     assert desktop_start(new)["import"]["state"] == "done"
     lines = capsys.readouterr().err.splitlines()
-    kept, older_name = (("Autonomous", "User-directed") if lang == "en" else ("自主设计", "用户主导"))
-    [mode_line] = [line for line in lines if kept in line]
-    assert older_name in mode_line and mode_line.index(kept) < mode_line.index(older_name)
+    autonomous, user_directed = (("Autonomous", "User-directed") if lang == "en" else ("自主设计", "用户主导"))
     design_word = "design mode" if lang == "en" else "设计模式"
-    assert [line for line in lines if design_word in line.lower()] == [mode_line]
+    [mode_line] = [line for line in lines if design_word in line.lower()]
+    if own:  # this folder's mode first, the older folder's named after it
+        assert autonomous in mode_line and mode_line.index(autonomous) < mode_line.index(user_directed)
+    else:  # the older folder's mode is the one in force; this folder had none to keep
+        assert user_directed in mode_line and autonomous not in mode_line
+    assert saved_mode(new.data) == ("autonomous" if own else "user-directed")
+
+
+def test_the_plugins_policy_reads_an_imported_file_as_the_launcher_reports_it(tmp_path, no_viewer):
+    if plugin_policy() is None:
+        pytest.skip("OSO_TEST_HARNESS_PLUGIN names no Harness plugin package with src/policy.ts (and Node.js)")
+    for own, expected in ((kit_settings("autonomous"), "autonomous"), (None, "user-directed")):
+        case = tmp_path / ("own" if own else "none")
+        older = older_folder(case / "旧版 OS Optics", kit_settings("user-directed"))
+        new = desktop_folder(case, own)
+        request(new.data, action="import", source=str(older))
+        assert desktop_start(new)["import"]["state"] == "done"
+        assert plugin_reads(new.data, case) == expected
 
 
 # ------------------------------------------------------------------------------------------------- the real v1 folder
@@ -337,15 +395,40 @@ def real_older(tmp_path: Path, with_settings: bool) -> tuple[Path, Path]:
     return copy / "data", copy / "data"
 
 
+def older_runs(older_data: Path) -> str:
+    """The mode the older folder's own next start would run (its web profile's old entry and its settings file)."""
+    saved = None
+    profile = older_data / "dsh" / "profiles" / "web" / "cordis.patch.yml"
+    split = oso_launcher.split_patch_entries(profile.read_text(encoding="utf-8")) if profile.is_file() else None
+    for entry_id, block in split[1] if split else ():
+        if entry_id == "os-optics-workbench":
+            found = re.search(r"^\s+designMode\s*:\s*['\"]?([^'\"\n#]+?)['\"]?\s*$", block, re.MULTILINE)
+            saved = mode_name(found.group(1)) if found else None
+    try:
+        text = (older_data / SETTINGS).read_bytes().decode("utf-8")
+        doc = json.loads(text.lstrip("﻿")) if text.strip() else {}
+        doc = doc if isinstance(doc, dict) else None
+        missing = False
+    except FileNotFoundError:
+        doc, missing = None, True
+    except (OSError, ValueError):
+        doc, missing = None, False
+    if saved == "user-directed" and (missing or doc is not None and "design_mode" not in doc):
+        return "user-directed"
+    return mode_name((doc or {}).get("design_mode")) or "autonomous"
+
+
 @pytest.mark.parametrize("own", [None, "autonomous"], ids=["this-without-settings", "this-with-settings"])
 @pytest.mark.parametrize("with_settings", [True, False], ids=["older-with-settings", "older-without-settings"])
-def test_the_real_v1_folder_leaves_this_folders_design_mode_and_lead_preset_in_place(tmp_path, no_viewer, own,
-                                                                                    with_settings):
+def test_the_real_v1_folder_leaves_the_design_mode_its_report_names(tmp_path, no_viewer, own, with_settings):
     if payload_tools() is None:
         pytest.skip(NO_HELPER)
     older, older_data = real_older(tmp_path, with_settings)
     older_before = full_snapshot(older_data)
+    older_mode = older_runs(older_data)
     new = desktop_folder(tmp_path, kit_settings(own) if own else None, helper=True)
-    report = import_and_undo(new, older, tmp_path, "autonomous", "kept" if with_settings else "identical")
-    assert report["design_mode"]["older"] == ("user-directed" if with_settings else "autonomous")
+    expected = "autonomous" if own else older_mode
+    result = "identical" if older_mode == "autonomous" else "kept" if own else "older"
+    report = import_and_undo(new, older, tmp_path, expected, result)
+    assert report["design_mode"]["older"] == older_mode
     assert full_snapshot(older_data) == older_before

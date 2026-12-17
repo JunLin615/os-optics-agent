@@ -3707,7 +3707,7 @@ def map_web_to_desktop(web_text: str, desktop_text: str | None, web_only: set[st
     """The web profile's user layer (Models settings, design mode, default preset...) mapped into the desktop
     profile's: entries the desktop layer lacks are added, identical ones kept, differing ones kept as they are in the
     desktop layer (conflicts), entries for web-only rows (``web_only``) and entries without an id left out. An entry
-    in ``keep`` that the desktop layer lacks is a conflict too: this folder decided it elsewhere (design_mode_plan).
+    in ``keep`` that the desktop layer lacks is a conflict too: this folder decided it elsewhere (plan_design_mode).
     Returns {"text": new desktop text or None when unchanged, "added", "identical", "conflicts", "conflict_text",
     "skipped"}; {"unreadable": True} when either file is not in the block-list shape split_patch_entries reads."""
     web = split_patch_entries(web_text)
@@ -3863,7 +3863,7 @@ def plan_profile_merge(target: list[tuple[str | None, object]] | None, incoming:
     - the default model (DEFAULT_MODEL_ENTRY): this folder's stays; without one, the older folder's is taken only
       when a route after the merge serves it, else it is kept in c/;
     - an entry in ``keep`` that this folder lacks is a conflict all the same: this folder decided what it holds
-      elsewhere (the design mode in its settings file, design_mode_plan).
+      elsewhere (the design mode in its settings file, plan_design_mode).
 
     Returns {"add_entries": [incoming index], "add_routes": [route id], "conflict_entries": [incoming index],
     "settings": {"added", "merged", "identical", "conflicts", "skipped"}, "routes": [{"id", "result",
@@ -4033,20 +4033,24 @@ def whole_layer_plan(tools: tuple[Path, Path, Path], target_text: str | None, in
 
 # ------------------------------------------------------------------------------------------------- import: design mode
 
-#: The workbench plugin's entry in a profile's settings layer; its ``config.designMode`` is the design mode it saved.
+#: The workbench plugin's entry in a profile's settings layer. Its ``config.designMode`` is the design mode older
+#: workbench plugins saved there (deprecated): it is read only for the one-shot migration (migrated_design_mode).
 WORKBENCH_ENTRY = "os-optics-workbench"
 #: The Kit user settings file (KIT_USER_SETTINGS): its schema, its design-mode key and the keys that describe the file.
+#: The file is the only store of the design mode (Harness policy.ts, the Kit's os_optics_kit.design_mode).
 KIT_SETTINGS_SCHEMA = "os-optics-kit.settings"
 DESIGN_MODE_KEY = "design_mode"
 KIT_SETTINGS_FILE_KEYS = (DESIGN_MODE_KEY, "schema", "schema_version")
 DEFAULT_DESIGN_MODE = "autonomous"
-#: The names a stored design mode may have, as the plugin reads them (Harness design-mode.ts ALIASES).
+#: The mode an old profile entry hands to the settings file once (the only value the migration carries).
+MIGRATED_DESIGN_MODE = "user-directed"
+#: The names a stored design mode may have, as the Kit and the plugin read them (os_optics_kit.design_mode._ALIASES).
 _DESIGN_MODE_NAMES = {"autonomous": "autonomous", "自主设计": "autonomous", "user-directed": "user-directed",
                       "user_directed": "user-directed", "userdirected": "user-directed", "用户主导": "user-directed"}
 
 
 def design_mode_name(value) -> str | None:
-    """The design mode a stored value names (design-mode.ts normalizeMode), else None."""
+    """The design mode a stored value names (the Kit's normalize), else None."""
     if not isinstance(value, str):
         return None
     word = value.strip()
@@ -4054,9 +4058,8 @@ def design_mode_name(value) -> str | None:
 
 
 def read_kit_settings(path: Path) -> tuple[str, dict | None]:
-    """The Kit user settings file as the plugin reads it (design-mode.ts readSettings): ("missing", None),
-    ("unreadable", None) when it is not UTF-8 JSON object text (or is a link, which an import never follows), or
-    ("ok", document)."""
+    """The Kit user settings file as the Kit and the plugin read it: ("missing", None), ("unreadable", None) when it
+    is not UTF-8 JSON object text (or is a link, which an import never follows), or ("ok", document)."""
     if is_link(path):
         return "unreadable", None
     try:
@@ -4081,19 +4084,26 @@ def kit_settings_writable(doc: dict) -> bool:
     return schema in (None, KIT_SETTINGS_SCHEMA) and not newer
 
 
-def effective_design_mode(state: str, doc: dict | None, saved: str | None) -> str:
-    """The design mode the workbench runs after a start (design-mode.ts DesignModeSync, first sync): a readable
-    settings file decides, without a design_mode the default; the mode the profile saved stands in only for a file
-    that cannot be read. The plugin then saves that mode in the profile (and moves the default preset on a switch)."""
-    if state == "unreadable":
-        return saved or DEFAULT_DESIGN_MODE
-    return design_mode_name((doc or {}).get(DESIGN_MODE_KEY)) or DEFAULT_DESIGN_MODE
+def migrated_design_mode(state: str, doc: dict | None, saved: str | None) -> str | None:
+    """The mode the one-shot migration writes into the settings file on a start (Harness policy.ts): an old profile
+    entry's ``designMode: user-directed`` (``saved``) when the file has no design_mode and may be written (missing,
+    or readable in the Kit's schema). None when there is nothing to migrate: the file decides."""
+    writable = state == "missing" or (state == "ok" and DESIGN_MODE_KEY not in doc and kit_settings_writable(doc))
+    return MIGRATED_DESIGN_MODE if writable and saved == MIGRATED_DESIGN_MODE else None
+
+
+def effective_design_mode(state: str, doc: dict | None, saved: str | None = None) -> str:
+    """The design mode a start runs (env aside), with the Kit's precedence: the settings file's design_mode, else the
+    default (also for an unreadable file or a value that is not a mode); ``saved`` (an old profile entry's mode)
+    counts only through the one-shot migration (migrated_design_mode)."""
+    named = design_mode_name(doc.get(DESIGN_MODE_KEY)) if state == "ok" else None
+    return migrated_design_mode(state, doc, saved) or named or DEFAULT_DESIGN_MODE
 
 
 def workbench_entries(tools, texts: dict[str, str | None]) -> dict[str, dict]:
     """For each settings layer named in ``texts``: {"present": it has the plugin's entry (WORKBENCH_ENTRY),
-    "saved": the design mode that entry saved, or None}. Read with the runtime's YAML parser (the import helper), else
-    entry by entry (split_patch_entries) for the block style the runtime writes."""
+    "saved": the design mode an older plugin saved in that entry, or None}. Read with the runtime's YAML parser (the
+    import helper), else entry by entry (split_patch_entries) for the block style the runtime writes."""
     out = {name: {"present": False, "saved": None} for name in texts}
     parsed = None
     if tools is not None:
@@ -4122,19 +4132,22 @@ def workbench_entries(tools, texts: dict[str, str | None]) -> dict[str, dict]:
 
 def plan_design_mode(this_file: tuple[str, dict | None], older_file: tuple[str, dict | None], this_entry: dict,
                      older_entry: dict) -> dict:
-    """One decision for the design mode an import leaves (pure: nothing is read). It is stored twice, in the plugin's
-    profile entry (``this_entry``/``older_entry``: workbench_entries) and in the Kit user settings file
-    (``this_file``/``older_file``: read_kit_settings), and on every start the file decides (effective_design_mode).
+    """One decision for the design mode an import leaves (pure: nothing is read). The Kit user settings file
+    (``this_file``/``older_file``: read_kit_settings) is its only store; a profile entry of an older plugin
+    (``this_entry``/``older_entry``: workbench_entries) counts only through the one-shot migration
+    (effective_design_mode).
 
-    - This folder has its own design mode (``own``): the plugin's entry in its settings layer (any start of the app
-      saves one there), or a design_mode, an unreadable file or another schema's file in its settings file. Then
-      this folder's mode stays: the older file's design_mode is not taken, and the profile merge keeps this
-      folder's entry (``keep_entry``: an entry this folder lacks is not added either).
-    - Otherwise (a folder whose app never started): the older folder's mode (as its own start would run it) comes
-      into the file with the older profile entry.
+    - This folder has its own design mode (``own``): a design_mode, an unreadable file or another schema's file in
+      its settings file, or a migration it still owes (its entry saved user-directed and its file has no
+      design_mode). Then this folder's mode stays: the older file's design_mode is not taken, and the profile merge
+      keeps the older folder's entry out when this folder has none (``keep_entry``).
+    - Otherwise this folder never chose a mode (the default applies): the older folder's mode (as its own start
+      would run it) comes into the file.
     - Every other key of the older file is added where this folder's file lacks it; one it has with another value
       stays as it is here (``kept_keys``); the older file is then kept whole in c/ (``save_older``), as it is when
       its design mode was not taken or it could not be merged.
+    - Afterwards the file alone decides: where the next start would still migrate a profile entry's mode, the import
+      writes the mode it reports into the file itself (a missing or writable file only).
 
     Returns {"own", "keep_entry", "before" (this folder's mode before the import), "older" (the older folder's),
     "after" (the mode the next start runs), "result" (identical: both ran the same mode; kept: this folder's mode
@@ -4144,10 +4157,11 @@ def plan_design_mode(this_file: tuple[str, dict | None], older_file: tuple[str, 
     "copy_older" (that file is the older file as it is), "save_older"}."""
     this_state, this_doc = this_file
     older_state, older_doc = older_file
-    own = this_entry["present"] or this_state == "unreadable" or (
-        this_state == "ok" and (DESIGN_MODE_KEY in this_doc or not kit_settings_writable(this_doc)))
     before = effective_design_mode(this_state, this_doc, this_entry["saved"])
     older = effective_design_mode(older_state, older_doc, older_entry["saved"])
+    own = this_state == "unreadable" or (this_state == "ok" and (
+        DESIGN_MODE_KEY in this_doc or not kit_settings_writable(this_doc))) or \
+        migrated_design_mode(this_state, this_doc, this_entry["saved"]) is not None
     file: dict = {"result": "absent", "added_keys": [], "identical_keys": [], "kept_keys": []}
     out = {"own": own, "keep_entry": own and not this_entry["present"], "before": before, "older": older,
            "after": before, "result": None, "file": file, "doc": None, "copy_older": False, "save_older": False}
@@ -4170,7 +4184,7 @@ def plan_design_mode(this_file: tuple[str, dict | None], older_file: tuple[str, 
         if not own:
             if mergeable is not None and DESIGN_MODE_KEY in mergeable:
                 base[DESIGN_MODE_KEY] = mergeable[DESIGN_MODE_KEY]
-            elif older != DEFAULT_DESIGN_MODE:  # an older file the plugin read its saved mode for instead
+            elif older != DEFAULT_DESIGN_MODE:  # the older folder's migration, done here
                 base[DESIGN_MODE_KEY] = older
         mode_left = own and older != before and (mergeable is None or DESIGN_MODE_KEY in mergeable)
         out["save_older"] = bool(file["kept_keys"]) or mergeable is None or mode_left
@@ -4192,10 +4206,20 @@ def plan_design_mode(this_file: tuple[str, dict | None], older_file: tuple[str, 
             file["result"] = "merged"
         else:
             file["result"] = "kept-this-folder" if out["save_older"] else "identical"
-    if out["doc"] is not None:
-        out["after"] = effective_design_mode("ok", out["doc"], None)
-    elif not own and older_state == "missing":
-        out["after"] = before  # neither file: the default, whatever the entries saved
+    # the file alone decides from now on: where the next start would migrate the profile entry it finds (this
+    # folder's, else the older folder's unless the merge keeps it out) or would not run the mode this decision
+    # reports, that mode goes into the file (a missing or writable one: `own` is otherwise already in force)
+    entry_after = this_entry["saved"] if this_entry["present"] else None if out["keep_entry"] else older_entry["saved"]
+    state_after, doc_after = ("ok", out["doc"]) if out["doc"] is not None else this_file
+    intended = before if own else older
+    if migrated_design_mode(state_after, doc_after, entry_after) or \
+            effective_design_mode(state_after, doc_after, entry_after) != intended:
+        doc = dict(doc_after or {})
+        out["doc"] = doc | {DESIGN_MODE_KEY: intended, "schema": doc.get("schema") or KIT_SETTINGS_SCHEMA,
+                            "schema_version": doc.get("schema_version") or 1}
+        out["copy_older"] = False
+        state_after, doc_after = "ok", out["doc"]
+    out["after"] = effective_design_mode(state_after, doc_after)
     out["result"] = "identical" if older == before else "kept" if out["after"] == before else "older"
     return out
 
@@ -4829,8 +4853,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         profile = DESKTOP_PROFILE_PATCH if desktop else WEB_PROFILE_PATCH
         incoming_profile = DESKTOP_PROFILE_PATCH if desktop and DESKTOP_PROFILE_PATCH in files else WEB_PROFILE_PATCH
         incoming_file, target_file = source / incoming_profile, data / profile
-        # the design mode, kept in the plugin's entry of that layer and in the Kit settings file: one decision for both
-        # (plan_design_mode), so that what the report says is what the next start runs
+        # the design mode, stored in the Kit settings file (an older plugin's entry in that layer counts only for the
+        # one-shot migration): one decision (plan_design_mode), so that what the report says is what the next start runs
         older_kit = read_kit_settings(source / KIT_USER_SETTINGS) if KIT_USER_SETTINGS in files else ("missing", None)
         if KIT_USER_SETTINGS in files:
             files.remove(KIT_USER_SETTINGS)
