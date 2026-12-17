@@ -35,6 +35,9 @@ Under an agent host that names this conversation (DSH_OSO_ROOT_SESSION_ID, else 
 'conversation') a review counts only when the kit reports this conversation as the root of the agent that started it:
 another conversation's review in a shared workspace, or one whose starter's conversation is unknown, is named in
 unreviewed_scope and never counted. Without such a host every review of the workspace counts, as before.
+Under a design binding (DSH_OSO_DESIGN_ID, the Kit's design_scope) the team record is the design's own
+(.os-optics/designs/<id>/team), a review counts when the kit reports it started for that design (by any conversation
+of it), and the outcome records 'design' (and 'variant'); the workspace-wide record is unscoped history, never read.
 The review status never changes the physics status above, and nothing else here reads it as a pass.
 Schema: schemas/outcome.v2.schema.json ('check' also reads v1 outcomes, whose review is unknown). Prints one JSON
 line. Exit: 0 written/valid, 1 check found problems, 4 refused.
@@ -49,8 +52,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (PENDING_NODES, WORKSPACE, ScriptError, emit, fail, kit, node_available, project_hash,  # noqa: E402
-                     rel, run_summary)
+from _common import (DESIGN_ID, PENDING_NODES, WORKSPACE, ScriptError, emit, fail, kit, node_available,  # noqa: E402
+                     project_hash, rel, require_binding, run_summary)
 
 STATUSES = ("DELIVERED", "INFEASIBLE", "BLOCKED")
 ASSESSMENTS = ("MET", "UNMET", "INDETERMINATE", "NOT_APPLICABLE", "NOT_EVALUATED")
@@ -63,11 +66,11 @@ REVIEW_KINDS = ("optical", "mission")
 #: set to 1 by the OS Optics host once it saw substantive design work in this conversation (routes, criteria,
 #: optimisation, manufacturing trade-offs); other hosts may set it too
 REVIEW_EXPECTED_ENV = "DSH_OSO_REVIEW_EXPECTED"
-TEAM_JOURNAL = WORKSPACE / ".os-optics" / "team" / "journal.jsonl"
+TEAM_JOURNAL = WORKSPACE / ".os-optics" / "team" / "journal.jsonl"  # unbound: the workspace-wide team record
 #: the agent host's names for this conversation, first found wins: the conversation's root session (set for every
 #: agent of it, the root lead included), else the calling agent's own session (a host that names only that)
 CONVERSATION_ENV = ("DSH_OSO_ROOT_SESSION_ID", "DSH_SESSION_ID")
-ACTOR_FIELDS = ("session", "root", "preset", "context", "name")  # what a row keeps of a kit actor
+ACTOR_FIELDS = ("session", "root", "preset", "context", "name", "design", "variant")  # what a row keeps of an actor
 
 
 def resolve(path: str | Path) -> Path:
@@ -99,6 +102,14 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
         found += review_problems(doc["review"])
     elif "review" in doc:
         found.append("a schema_version 1 outcome has no review block")
+    for name in ("design", "variant"):
+        if name in doc and not (isinstance(doc[name], str) and DESIGN_ID.fullmatch(doc[name])):
+            found.append(f"{name}, when present, names the design (or variant) the outcome was written for")
+    if "variant" in doc and "design" not in doc:
+        found.append("a variant outcome names its design")
+    design = (doc.get("review") or {}).get("design") if isinstance(doc.get("review"), dict) else None
+    if design is not None and design != doc.get("design"):
+        found.append("review.design differs from the outcome's design")
     status = doc["status"]
     if status not in STATUSES:
         found.append(f"status must be one of {STATUSES}")
@@ -183,15 +194,21 @@ def review_problems(review: Any) -> list[str]:
     here = review.get("conversation")
     if "conversation" in review and not (isinstance(here, str) and here):
         found.append("review.conversation, when present, is the id of the conversation the outcome was written for")
+    design = review.get("design")
+    if "design" in review and not (isinstance(design, str) and DESIGN_ID.fullmatch(design)):
+        found.append("review.design, when present, is the id of the design the outcome was written for")
+        design = None
     if status == "REVIEWED":
         if review["unreviewed_scope"]:
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
             if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
                        and evidenced(r) and r["commits_since_start"] == 0 and r["mandate_changes_since_start"] == 0
-                       and applies(r, here) for r in reviews):
+                       and applies(r, here, design) for r in reviews):
                 found.append(f"review REVIEWED needs a final, independent {kind} review with no design commit and "
-                             "no mandate change after it started" + (", started in conversation " + here
+                             "no mandate change after it started" + (", started for design " + design
+                                                                     if isinstance(design, str) else
+                                                                     ", started in conversation " + here
                                                                      if isinstance(here, str) else ""))
     return found
 
@@ -206,20 +223,36 @@ def conversation() -> str | None:
     return None
 
 
-def applies(row: dict[str, Any], here: Any) -> bool:
-    """Whether a review row may count for conversation ``here``: any row when no conversation is named, else only a
-    row whose starter the kit attested with that conversation as its root. A starter without an attested root is
-    unknown provenance, never matched by its session: the reviews of every conversation share one workspace."""
+def applies(row: dict[str, Any], here: Any, design: Any = None) -> bool:
+    """Whether a review row may count. Bound to ``design``: only a row whose starter the kit attested with that design
+    (any conversation of the design: a continuation keeps its reviews). Else for conversation ``here``: any row when
+    no conversation is named, else only a row whose starter the kit attested with that conversation as its root. A
+    starter without an attested root is unknown provenance, never matched by its session: the reviews of every
+    conversation share one workspace."""
+    starter = row.get("started_by")
+    if isinstance(design, str):
+        return isinstance(starter, dict) and starter.get("design") == design
     if not isinstance(here, str):
         return True
-    starter = row.get("started_by")
     return isinstance(starter, dict) and starter.get("root") == here
 
 
-def team_status() -> dict[str, Any] | None:
-    """``os-optics-kit team status`` of this workspace, or None when there is no readable team record."""
+def team_journal(bound: dict[str, Any] | None) -> Path:
+    """The team journal this outcome reads: the bound design's own (``.os-optics/designs/<id>/team``), else the
+    workspace-wide one."""
+    if bound is None:
+        return TEAM_JOURNAL
+    return WORKSPACE / ".os-optics" / "designs" / bound["design"] / "team" / "journal.jsonl"
+
+
+def team_status(design: str | None = None) -> dict[str, Any] | None:
+    """``os-optics-kit team status`` of this workspace, or None when there is no readable team record. Bound to
+    ``design``, only the Kit's answer for that design's own record counts (a Kit that does not name the design it
+    read may have read the workspace-wide record, which is never the design's)."""
     code, out, _ = kit("team", "status", "--workspace", WORKSPACE)
-    return out if code == 0 and isinstance(out, dict) and out.get("status") == "COMPLETED" else None
+    if not (code == 0 and isinstance(out, dict) and out.get("status") == "COMPLETED"):
+        return None
+    return out if design is None or out.get("design") == design else None
 
 
 def design_branches() -> set[str]:
@@ -289,13 +322,20 @@ def evidenced(review: dict[str, Any]) -> bool:
                for k in ("commits_since_start", "mandate_changes_since_start"))
 
 
-def review_block(waived: str | None) -> dict[str, Any]:
-    """The review block of a new outcome (module docstring)."""
-    journal = TEAM_JOURNAL.is_file()
-    status = team_status() if journal else None
+_FROM_ENV: Any = object()
+
+
+def review_block(waived: str | None, bound: Any = _FROM_ENV) -> dict[str, Any]:
+    """The review block of a new outcome (module docstring); ``bound``: the design binding (default: the
+    environment's, ``require_binding``)."""
+    if bound is _FROM_ENV:
+        bound = require_binding()
+    path = team_journal(bound)
+    journal = path.is_file()
+    status = team_status((bound or {}).get("design")) if journal else None
     because = []
     if journal:
-        because.append("a design team record exists (.os-optics/team)")
+        because.append(f"a design team record exists ({rel(path.parent)})")
     branches = design_branches()
     if len(branches) > 1:
         shown = sorted(branches)
@@ -305,10 +345,13 @@ def review_block(waived: str | None) -> dict[str, Any]:
                        "optimisation or manufacturing trade-offs)")
     reviews = review_rows(status)
     here = conversation()
+    design = (bound or {}).get("design")
     block: dict[str, Any] = {"status": "NOT_REQUIRED", "required_because": because, "reviews": reviews,
                              "unreviewed_scope": [], "waiver_source": None}
     if here is not None:  # absent: no host named a conversation, and every review of the workspace may count
         block["conversation"] = here
+    if design is not None:  # bound: the design's reviews count, whichever of its conversations started them
+        block["design"] = design
     if waived is not None:
         block.update(status="WAIVED", waiver_source=waiver_source(waived, journal))
         return block
@@ -320,7 +363,7 @@ def review_block(waived: str | None) -> dict[str, Any]:
         scope.append("the team record could not be read (os-optics-kit team status failed)")
     for kind in REVIEW_KINDS:
         everyone = [r for r in reviews if r["kind"] == kind]
-        mine = [r for r in everyone if applies(r, here)]
+        mine = [r for r in everyone if applies(r, here, design)]
         good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True and evidenced(r)]
         if good:
             fresh = min(good, key=lambda r: (r["commits_since_start"] + r["mandate_changes_since_start"],
@@ -339,7 +382,12 @@ def review_block(waived: str | None) -> dict[str, Any]:
             continue
         # another conversation's review never stands in for this one's (a shared workspace holds both); said only
         # where this conversation lacks the review, so its own reviews still give REVIEWED
-        for r in (r for r in everyone if not applies(r, here)):
+        for r in (r for r in everyone if not applies(r, here, design)):
+            if design is not None:
+                other = (r.get("started_by") or {}).get("design")
+                scope.append(f"{kind} review {r['id']} belongs to another design ({other}); not counted" if other
+                             else f"{kind} review {r['id']} was started for an unknown design; not counted")
+                continue
             root = (r.get("started_by") or {}).get("root")
             scope.append(f"{kind} review {r['id']} belongs to another conversation ({root}); not counted" if root
                          else f"{kind} review {r['id']} was started by an unknown conversation; not counted")
@@ -387,6 +435,7 @@ def pending_nodes() -> list[dict[str, Any]]:
 
 
 def write(args: argparse.Namespace) -> int:
+    bound = require_binding()
     runs, summaries = [], []
     for run in args.run:
         record, summary = run_record(resolve(run).resolve())
@@ -431,13 +480,17 @@ def write(args: argparse.Namespace) -> int:
         path = resolve(args.project)
         project = {"path": rel(path), "hash": project_hash(path) if path.is_file() else None}
     identity = (summaries[0].get("identity") or {}) if summaries else {}
-    review = review_block(args.review_waived)
+    review = review_block(args.review_waived, bound)
     doc = {"schema": "os-optics-agent.outcome", "schema_version": SCHEMA_VERSION, "status": args.status,
            "summary": args.summary, "project": project, "runs": runs, "requirements": requirements,
            "assumptions": assumptions, "nodes": nodes,
            "evidence": [r["path"] for r in runs] + [rel(resolve(p)) for p in args.evidence],
            "engine": {"version": identity.get("engine_version"), "build_id": identity.get("engine_build_id")},
            "catalog": identity.get("catalog_version"), "blocker": args.blocker, "review": review}
+    if bound is not None:
+        doc["design"] = bound["design"]
+        if bound.get("variant"):
+            doc["variant"] = bound["variant"]
     found = problems_of(doc)
     if found:
         raise ScriptError("OUTCOME_INCONSISTENT", "the outcome does not hold together", problems=found)
