@@ -269,6 +269,43 @@ def test_close_stops_every_viewer_and_a_start_still_running(projects):
     assert not (projects.bundle.data / oso_launcher.VIEWER_REQUESTS).exists()
 
 
+def test_an_unexpected_start_failure_is_this_projects_failure_and_its_kit_process_is_stopped(projects, monkeypatch):
+    """Any error of a start (not only LaunchError/OSError) is reported for that project and retried a few times: the
+    worker thread survives, the project never stays 'starting', and a Kit process the failed start spawned is stopped."""
+    monkeypatch.setattr(oso_launcher, "PROJECT_VIEWER_RETRY_S", 0.0)
+    a, b = project(projects.tmp, "a"), project(projects.tmp, "b")
+    spawned: list[FakeViewer] = []
+    plain = projects.starts
+
+    def start(bundle, workspace, parent_origin, env, warned=None, target_of=None, on_spawn=None):
+        if Path(workspace).name == "a":
+            viewer = FakeViewer()
+            spawned.append(viewer)
+            if on_spawn is not None:
+                on_spawn(viewer)
+            raise KeyError("boom")
+        return plain(bundle, workspace, parent_origin, env, warned, target_of, on_spawn)
+
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", start)
+    request(projects.bundle, a)
+    settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "failed")
+    assert state_of(projects.bundle, a)["code"] == "VIEWER_FAILED"
+    assert "KeyError" in state_of(projects.bundle, a)["reason"]
+    assert len(spawned) == oso_launcher.PROJECT_VIEWER_TRIES and all(v.stopped == 1 for v in spawned)
+    request(projects.bundle, b, a)  # the worker still serves the next project
+    settle(projects.pv, lambda: (state_of(projects.bundle, b) or {}).get("state") == "running")
+
+
+def test_a_request_path_with_a_nul_character_is_ignored_and_the_loop_goes_on(projects):
+    a = project(projects.tmp, "a")
+    oso_launcher.write_private(projects.bundle.data / oso_launcher.VIEWER_REQUESTS, {
+        "schema": oso_launcher.VIEWER_REQUESTS_SCHEMA, "v": 1,
+        "workspaces": [{"path": str(a) + "\x00b", "workspace_id": "w0"}, {"path": str(a), "workspace_id": "w1"}]})
+    assert oso_launcher.read_viewer_requests(projects.bundle.data) == [a]
+    settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "running")
+    assert [Path(w["path"]) for w in status(projects.bundle)["workspaces"]] == [a]
+
+
 def test_quitting_while_a_start_is_under_way_stops_its_kit_process_without_waiting_for_it(projects):
     """The app quits (close with a short wait) while a project's Viewer is still getting ready: close stops the Kit
     process itself, so nothing survives when the process ends before the worker thread finishes."""

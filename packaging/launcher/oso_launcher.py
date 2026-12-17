@@ -2547,7 +2547,8 @@ def read_viewer_requests(data: Path) -> list[Path]:
     seen: set[str] = set()
     for item in doc["workspaces"]:
         where = item.get("path") if isinstance(item, dict) else None
-        if not isinstance(where, str) or not where or len(where) > 4096 or not os.path.isabs(where):
+        if not isinstance(where, str) or not where or len(where) > 4096 or "\x00" in where or \
+                not os.path.isabs(where):
             continue
         key = os.path.normcase(os.path.normpath(where))
         if key not in seen:
@@ -2654,7 +2655,7 @@ class ProjectViewers:
         return os.path.normcase(os.path.normpath(str(path)))
 
     def _is_startup(self, path: Path) -> bool:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             return self.startup is not None and _same_path(path.resolve(), self.startup)
         return False
 
@@ -2740,8 +2741,12 @@ class ProjectViewers:
                 outcome = "off" if info.get("disabled") else "running" if child is not None else "reused"
             except LaunchError as exc:
                 outcome, info = "error", {"disabled": exc.code, "reason": str(exc)}
-            except (OSError, subprocess.SubprocessError) as exc:
+            except Exception as exc:  # noqa: BLE001 - any other failure is this project's, never the loop's end
                 outcome, info = "error", {"disabled": "VIEWER_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+                with self._lock:
+                    leftover = self._spawned
+                if leftover is not None and leftover.proc.poll() is None:  # a Kit process the failed start left
+                    self._stop_spawned(leftover)
             orphan = None
             with self._lock:
                 self._spawned = None
