@@ -2383,16 +2383,20 @@ def _wait_exit(child: "Child", timeout: float, message: str, *, raise_error: boo
 
 
 def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
-                 target_of=None) -> tuple[Child | None, dict]:
+                 target_of=None, on_spawn=None) -> tuple[Child | None, dict]:
     """Start (or reuse) the Viewer of ``workspace`` for the workbench page at ``parent_origin``; it is given that origin
     in the form the bundled Kit accepts (kit_parent_origin) and verified to admit exactly that. ``target_of`` chooses
-    the Viewer's input (viewer_target, the OS Optics workspace's; project_viewer_target for a project's)."""
+    the Viewer's input (viewer_target, the OS Optics workspace's; project_viewer_target for a project's).
+    ``on_spawn(child)`` is called as soon as the Kit process exists, before it is ready (ProjectViewers.close stops a
+    start that is still under way through it)."""
     parent_origin = kit_parent_origin(bundle, parent_origin)
     target = (target_of or viewer_target)(bundle, workspace, env)
     tree_root = Path(target[target.index("--tree") + 1]) if "--tree" in target else None
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
+    if on_spawn is not None:
+        on_spawn(child)
     record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
     if record is None or record.get("error"):
         _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
@@ -2481,13 +2485,13 @@ def viewer_off_warning(info: dict, bundle: "Bundle | None" = None, language: str
 
 
 def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
-                        warned: set | None = None, target_of=None) -> tuple[Child | None, dict]:
+                        warned: set | None = None, target_of=None, on_spawn=None) -> tuple[Child | None, dict]:
     """``start_viewer``; a VIEWER_OPTIONAL_ERRORS refusal gives no Viewer (None) and its ``viewer_off`` record, after
     a warning on stderr (once per reason in ``warned``). The workbench then shows that no Viewer runs for the
     workspace: no descriptor is published."""
     try:
-        return start_viewer(bundle, workspace, parent_origin, env, target_of) if target_of is not None else \
-            start_viewer(bundle, workspace, parent_origin, env)
+        return start_viewer(bundle, workspace, parent_origin, env, target_of, on_spawn) \
+            if target_of is not None or on_spawn is not None else start_viewer(bundle, workspace, parent_origin, env)
     except LaunchError as exc:
         if exc.code not in VIEWER_OPTIONAL_ERRORS:
             raise
@@ -2598,6 +2602,13 @@ def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[st
     return [str(home), "--tree", str(workspace)]
 
 
+def clear_viewer_requests(data: Path) -> None:
+    """Remove an earlier start's VIEWER_REQUESTS (one that ended without its cleanup): no window of this start asked
+    yet. Called before the workbench runtime starts, so its plugin Host never adopts that list."""
+    with contextlib.suppress(OSError):
+        (data / VIEWER_REQUESTS).unlink()
+
+
 class ProjectViewers:
     """The Viewers of the projects the workbench shows (VIEWER_REQUESTS), next to the OS Optics workspace's Viewer,
     which the supervisor and the portable start keep as before.
@@ -2621,7 +2632,7 @@ class ProjectViewers:
     a plain reason. Nothing here reads or runs anything from the project folder."""
 
     def __init__(self, bundle: Bundle, parent_origin: str, env: dict, startup: Path | None, warned: set | None = None,
-                 clock=time.monotonic) -> None:
+                 clock=time.monotonic, clear: bool = True) -> None:
         self.bundle, self.parent_origin, self.env = bundle, parent_origin, env
         self.startup = startup.resolve() if startup is not None else None
         self.warned = warned if warned is not None else set()
@@ -2633,8 +2644,9 @@ class ProjectViewers:
         self._closed = False
         self._worker: threading.Thread | None = None
         self._written: str | None = None
-        with contextlib.suppress(OSError):
-            (bundle.data / VIEWER_REQUESTS).unlink()  # an earlier start's list: no window of this start asked yet
+        self._spawned: Child | None = None  # the Kit process of the start under way, before it is ready
+        if clear:  # before the workbench runtime (and so the plugin's Host) starts; the portable start clears earlier
+            clear_viewer_requests(bundle.data)
         self._write_status()
 
     @staticmethod
@@ -2724,7 +2736,7 @@ class ProjectViewers:
             child, info, outcome = None, {}, "running"
             try:
                 child, info = start_viewer_or_off(self.bundle, path, self.parent_origin, self.env, self.warned,
-                                                  target_of=project_viewer_target)
+                                                  target_of=project_viewer_target, on_spawn=self._on_spawn)
                 outcome = "off" if info.get("disabled") else "running" if child is not None else "reused"
             except LaunchError as exc:
                 outcome, info = "error", {"disabled": exc.code, "reason": str(exc)}
@@ -2732,6 +2744,7 @@ class ProjectViewers:
                 outcome, info = "error", {"disabled": "VIEWER_FAILED", "reason": f"{type(exc).__name__}: {exc}"}
             orphan = None
             with self._lock:
+                self._spawned = None
                 if self._closed or self.entries.get(key) is not entry:  # released (or quitting) while it started
                     orphan = {"child": child, "info": info}
                 else:
@@ -2750,7 +2763,37 @@ class ProjectViewers:
             if orphan is not None:
                 self._stop(orphan)
 
+    def _on_spawn(self, child: Child) -> None:
+        """The start's Kit process exists: ``close`` can now stop it; if the set closed meanwhile, stop it at once."""
+        with self._lock:
+            closed = self._closed
+            if not closed:
+                self._spawned = child
+        if closed:
+            self._stop_spawned(child)
+
     # -- stopping
+
+    def _stop_spawned(self, child: Child) -> None:
+        """Stop the Kit process of a start that is not ready yet, and retract the descriptor it may have published
+        already (one that names this process)."""
+        child.stop(2.0)
+        if child.proc.poll() is None:
+            return
+        with contextlib.suppress(Exception):
+            sys.path.insert(0, str(_site_packages(self.bundle)))
+            try:
+                from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+            finally:
+                sys.path.pop(0)
+            target = Path(child.proc.args[child.proc.args.index("--tree") + 1]) if "--tree" in child.proc.args \
+                else None
+            if target is not None:
+                place = endpoint.default_endpoint_file(target)
+                descriptor = endpoint.read_descriptor(place)
+                if isinstance(descriptor, dict) and descriptor.get("pid") == child.proc.pid and \
+                        descriptor.get("instance_id"):
+                    endpoint.retract(place, descriptor["instance_id"], wait_s=0.5)
 
     def _retract(self, entry: dict, wait_s: float = 0.5) -> None:
         with contextlib.suppress(Exception):
@@ -2767,14 +2810,16 @@ class ProjectViewers:
                 self._retract(entry)
 
     def close(self, wait_s: float = 10.0) -> None:
-        """Stop every project Viewer (a start still running ends first, within ``wait_s``, and is stopped too), and
-        remove the request and status files."""
+        """Stop every project Viewer, a start still under way included (its Kit process is stopped here, so a quit
+        that does not wait for the worker thread leaves nothing running), and remove the request and status files."""
         with self._lock:
             self._closed = True
             entries = list(self.entries.values())
             self.entries.clear()
-            worker = self._worker
+            worker, spawned, self._spawned = self._worker, self._spawned, None
         self._wake.set()
+        if spawned is not None:  # a start under way: its process is stopped here, not left to the worker thread
+            self._stop_spawned(spawned)
         for entry in entries:
             self._stop(entry)
         if worker is not None and worker is not threading.current_thread():
@@ -3027,6 +3072,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
 
     restore_signals = install_stop_handlers(on_console_close=lambda: stop_children(grace=2.0))
     try:
+        clear_viewer_requests(bundle.data)  # before the workbench's plugin Host could adopt it (ProjectViewers)
         for attempt in range(3):
             port = choose_port(state_file)
             origin = f"http://{LOOPBACK}:{port}"
@@ -3045,7 +3091,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                     raise
                 step("step.port_busy")
         write_private(state_file, {"workbench_port": port})
-        projects = ProjectViewers(bundle, origin, env, workspace, warned)
+        projects = ProjectViewers(bundle, origin, env, workspace, warned, clear=False)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
         ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,

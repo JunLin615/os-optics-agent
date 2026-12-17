@@ -65,10 +65,19 @@ class Starts:
         self.plan: dict[str, object] = {}
         self.gate: threading.Event | None = None
 
-    def __call__(self, bundle, workspace, parent_origin, env, warned=None, target_of=None):
+    def __call__(self, bundle, workspace, parent_origin, env, warned=None, target_of=None, on_spawn=None):
         self.calls.append({"workspace": Path(workspace), "origin": parent_origin, "target_of": target_of})
+        spawned = None
         if self.gate is not None:
+            if on_spawn is not None and self.plan.get(Path(workspace).name) == "spawn":
+                spawned = FakeViewer()  # the Kit process exists; its readiness is what the gate holds
+                self.viewers.append(spawned)
+                on_spawn(spawned)
             self.gate.wait(10)
+        if spawned is not None:
+            if spawned.stopped:
+                raise LaunchError("VIEWER_FAILED", "the OS Optics Viewer could not start: it exited")
+            return spawned, {"url": "http://127.0.0.1:41001/", "instance_id": "spawned", "reused": False}
         answer = self.plan.get(Path(workspace).name)
         if isinstance(answer, Exception):
             raise answer
@@ -260,6 +269,60 @@ def test_close_stops_every_viewer_and_a_start_still_running(projects):
     assert not (projects.bundle.data / oso_launcher.VIEWER_REQUESTS).exists()
 
 
+def test_quitting_while_a_start_is_under_way_stops_its_kit_process_without_waiting_for_it(projects):
+    """The app quits (close with a short wait) while a project's Viewer is still getting ready: close stops the Kit
+    process itself, so nothing survives when the process ends before the worker thread finishes."""
+    a = project(projects.tmp, "a")
+    projects.starts.plan["a"] = "spawn"
+    projects.starts.gate = threading.Event()
+    request(projects.bundle, a)
+    settle(projects.pv, lambda: len(projects.starts.viewers) == 1)  # spawned, not ready
+    started = time.monotonic()
+    projects.pv.close(wait_s=0.1)
+    assert time.monotonic() - started < 2.0
+    assert projects.starts.viewers[0].stopped == 1  # stopped by close, the worker still waiting
+    projects.starts.gate.set()
+    worker = projects.pv._worker
+    if worker is not None:
+        worker.join(5)
+    assert projects.starts.viewers[0].stopped >= 1 and len(projects.starts.viewers) == 1
+
+
+def test_the_portable_start_clears_an_earlier_list_before_the_workbench_runtime_starts(tmp_path, monkeypatch):
+    """A start after an unclean end: the earlier list goes before the runtime (and the plugin's Host, which would
+    adopt it) starts; a request the Host writes once the runtime runs is kept."""
+    bundle = oso_launcher.Bundle(tmp_path / "root", tmp_path / "data")
+    bundle.prepare_data()
+    stale = project(tmp_path, "stale")
+    request(bundle, stale)  # left by a start that was killed
+    fresh = project(tmp_path, "fresh")
+    seen: dict = {}
+
+    def workbench(*args, **kwargs):
+        seen["stale_at_runtime_start"] = (bundle.data / oso_launcher.VIEWER_REQUESTS).exists()
+        request(bundle, fresh)  # the Host lists the project a window shows
+        proc = FakeProc()
+        proc.code = 0
+        return types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None), "http://127.0.0.1:41000/?t"
+
+    class Recording(oso_launcher.ProjectViewers):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            seen["listed_after_init"] = oso_launcher.read_viewer_requests(bundle.data)
+
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
+                        lambda *a, **k: (None, {"url": "http://127.0.0.1:41001/", "reused": True}))
+    monkeypatch.setattr(oso_launcher, "start_workbench", workbench)
+    monkeypatch.setattr(oso_launcher, "ProjectViewers", Recording)
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200})
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=True)
+    assert oso_launcher.launch(bundle, args) == 0
+    assert seen == {"stale_at_runtime_start": False, "listed_after_init": [fresh]}
+
+
 def test_a_request_left_by_an_earlier_start_is_dropped_and_a_bad_one_ignored(tmp_path, monkeypatch):
     starts = Starts()
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off", starts)
@@ -401,3 +464,43 @@ def test_a_new_project_without_an_endpoint_gets_a_real_kit_viewer_and_loses_it_w
         assert not descriptor.exists()  # and its descriptor retracted
     finally:
         pv.close()
+
+
+@pytest.mark.skipif(not KIT_VENV or sys.platform == "win32",
+                    reason="OSO_TEST_KIT_VENV names no Kit virtual environment (POSIX layout)")
+def test_quitting_during_a_slow_real_kit_start_leaves_no_viewer_and_no_descriptor(tmp_path, monkeypatch):
+    """The real Kit, its readiness seen late (a slow cold start, as on Windows): the app quits with close's short wait
+    after the Kit has published its descriptor but before the launcher read its ready line. Nothing survives."""
+    root = kit_bundle(tmp_path)
+    if root is None:
+        pytest.skip("OSO_TEST_KIT_VENV is not a usable virtual environment")
+    real_wait_for = oso_launcher.Child.wait_for
+
+    def late(self, predicate, timeout):
+        time.sleep(8.0)
+        return real_wait_for(self, predicate, timeout)
+
+    monkeypatch.setattr(oso_launcher.Child, "wait_for", late)
+    bundle = oso_launcher.Bundle(root, tmp_path / "数据")
+    env = dict(os.environ, TMPDIR=str(tmp_path / "tmp"), XDG_CACHE_HOME=str(tmp_path / "xdg"))
+    env.pop("OS_OPTICS_KIT_LIVE_CHANNEL", None)
+    (tmp_path / "tmp").mkdir()
+    a = project(tmp_path, "新 项目 slow")
+    descriptor = a / ".os-optics" / "run" / "viewer.json"
+    pv = oso_launcher.ProjectViewers(bundle, ORIGIN, env, None)
+    proc = None
+    try:
+        request(bundle, a)
+        settle(pv, lambda: pv._spawned is not None and descriptor.exists(), timeout=60)
+        proc = pv._spawned.proc
+        assert proc.poll() is None  # the Kit runs and has published; the launcher has not seen it ready yet
+        pv.close(wait_s=0.5)  # the quit's short wait
+        assert proc.poll() is not None  # stopped by close itself
+        assert not descriptor.exists()
+    finally:
+        pv.close(wait_s=0.5)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        worker = pv._worker
+        if worker is not None:
+            worker.join(30)
