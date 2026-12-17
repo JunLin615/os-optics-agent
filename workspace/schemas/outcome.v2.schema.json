@@ -240,6 +240,16 @@
       ],
       "description": "For BLOCKED: the missing capability."
     },
+    "design": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+      "description": "The design the agent host bound this conversation to when the outcome was written (DSH_OSO_DESIGN_ID): its reviews are those of the design's own team record. Absent: no design binding."
+    },
+    "variant": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+      "description": "The variant (a branch of the design's tree) the outcome was written in (DSH_OSO_DESIGN_VARIANT); only with design."
+    },
     "review": {
       "description": "Independent optical and mission reviews of this design: whether they were required, which were done and what was left unreviewed. Reported apart from the physics status (DELIVERED, INFEASIBLE, BLOCKED), which never depends on it.",
       "type": "object",
@@ -329,6 +339,14 @@
                   },
                   "name": {
                     "type": "string"
+                  },
+                  "design": {
+                    "type": "string",
+                    "description": "the design the agent was bound to, only when the host attested it"
+                  },
+                  "variant": {
+                    "type": "string",
+                    "description": "the variant the agent was bound to, only when the host attested it"
                   }
                 },
                 "description": "Who started the review, as the kit attested it; its root is the conversation the review belongs to (null: unattested, or a kit that does not report it)."
@@ -355,6 +373,14 @@
                   },
                   "name": {
                     "type": "string"
+                  },
+                  "design": {
+                    "type": "string",
+                    "description": "the design the agent was bound to, only when the host attested it"
+                  },
+                  "variant": {
+                    "type": "string",
+                    "description": "the variant the agent was bound to, only when the host attested it"
                   }
                 }
               },
@@ -386,6 +412,11 @@
                   "type": "string"
                 },
                 "description": "The ledger ids of those mandate changes."
+              },
+              "design": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+                "description": "The design the review was started for, as the kit reports it."
               }
             }
           }
@@ -408,7 +439,31 @@
           "type": "string",
           "minLength": 1,
           "description": "The conversation the agent host named when the outcome was written (DSH_OSO_ROOT_SESSION_ID, else DSH_SESSION_ID): only reviews whose starter has it as root count. Absent: no host named one, and every review of the workspace counts."
+        },
+        "design": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+          "description": "The design the outcome was written for (the outcome's design): only reviews whose starter the kit attested with that design count, whichever of its conversations started them. Absent: unbound, the conversation rule applies."
         }
+      }
+    }
+  },
+  "dependentRequired": {
+    "variant": [
+      "design"
+    ]
+  },
+  "if": {
+    "required": [
+      "design"
+    ]
+  },
+  "then": {
+    "properties": {
+      "review": {
+        "required": [
+          "design"
+        ]
       }
     }
   }
