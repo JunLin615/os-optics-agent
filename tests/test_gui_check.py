@@ -360,3 +360,159 @@ def test_activity_chart_follows_the_live_pages_layout():
     assert len(problems(closed, _parts("workspace", "false", 300))) == 1
     # the presentation rule does not pass a workspace page whose drawer was left open
     assert problems(_parts("workspace", "true", 300), None) != []
+
+
+# ------------------------------------------------------------------------------------------- the round's contracts
+
+def test_a_progress_turn_writes_its_update_in_the_same_reply_as_its_tool_call(mock):
+    section = {"role": "system", "content": f"Persona.\n\n{oso_mock_model.PROGRESS_SECTION_START} so they can follow."}
+    brief = {"role": "user", "content": "Go. [oso-gui-progress] [os-optics-mock-tag:prog]"}
+    _, frames = chat_with_tools(mock.port, [section, brief], ["bash", "team_task_list", "team_task_create"])
+    assert text_of(frames) == oso_mock_model.progress_text("prog")
+    assert tool_call_of(frames)[0] == oso_mock_model.TOOL["name"]
+    assert frames[-2]["choices"][0]["finish_reason"] == "tool_calls"
+    # the update comes before the tool call
+    kinds = [("text" if c["delta"].get("content") else "call") for f in frames for c in f["choices"]
+             if c["delta"].get("content") or c["delta"].get("tool_calls")]
+    assert kinds[0] == "text" and "call" in kinds
+    entry = mock.requests(tag="prog")[0]
+    assert entry["progress"] is True and entry["progress_section"] is True
+    assert entry["team_tools"] == ["team_task_create", "team_task_list"]
+    # a scripted shell turn can carry the update too; a plain turn has none, and no team tools when none are offered
+    mock.script_tool("progshell", ("bash",), {"command": "true"})
+    _, frames = chat_with_tools(mock.port, [{"role": "user", "content": "[oso-gui-progress] "
+                                             "[os-optics-mock-tag:progshell]"}], ["bash"])
+    assert text_of(frames) == oso_mock_model.progress_text("progshell") and tool_call_of(frames)[0] == "bash"
+    _, frames = chat_with_tools(mock.port, [{"role": "user", "content": "[os-optics-mock-tag:plain]"}], ["bash"])
+    assert text_of(frames) == ""
+    plain = mock.requests(tag="plain")[0]
+    assert plain["progress"] is False and plain["progress_section"] is False and plain["team_tools"] == []
+
+
+def _scoped(state, session="session-a", own=(), featured=None, met="\u2014"):
+    return {"scope": {"session": session, "lineage": [], "own": list(own), "state": state}, "caseKey": featured,
+            "met": met, "cases": ["project", "agent-live"]}
+
+
+def test_scope_problems_read_the_live_pages_per_conversation_scope():
+    problems = oso_gui_check.scope_problems
+    assert problems(_scoped("waiting"), "session-a", "waiting") == []
+    assert problems(_scoped("own", own=["agent-live"], featured="agent-live", met="3/3"), "session-a", "own",
+                    "agent-live") == []
+    # a new conversation that already shows another conversation's case or count, or is scoped to someone else
+    assert len(problems(_scoped("waiting", featured="agent-live"), "session-a", "waiting")) == 1
+    assert len(problems(_scoped("waiting", met="3/3"), "session-a", "waiting")) == 1
+    assert len(problems(_scoped("waiting", own=["x"]), "session-a", "waiting")) == 1
+    assert len(problems(_scoped("waiting", session="session-b"), "session-a", "waiting")) == 1
+    assert len(problems(_scoped("own", own=["x"], featured="x", met="1/1"), "session-a", "waiting")) == 4
+    # its own case: listed, featured, counted; another conversation's case is never featured as its own
+    assert len(problems(_scoped("own", own=["b"], featured="a", met="3/3"), "session-a", "own", "b",
+                        others=("a",))) == 2
+    assert len(problems(_scoped("own", own=["a"], featured="a", met="\u2014"), "session-a", "own", "a")) == 1
+    assert len(problems(_scoped("reference", own=["a"], featured="a", met="1/2"), "session-a", "own", "a")) == 1
+    # a Kit without scope, or no Live page, never passes
+    assert problems({"caseKey": None, "met": "\u2014"}, "session-a", "waiting")[0].startswith("the Live page has no")
+    assert problems(None, "session-a", "waiting") == ["no Live page state"]
+
+
+def test_case_sessions_reads_live_case_list():
+    doc = {"cases": [{"case_key": "a", "sessions": ["session-1"]}, {"case_key": "b"}, "junk"]}
+    assert oso_gui_check.case_sessions(doc, "a") == ["session-1"]
+    assert oso_gui_check.case_sessions(doc, "b") is None
+    assert oso_gui_check.case_sessions(doc, "c") is None
+    assert oso_gui_check.case_sessions({"error": "exit 2"}, "a") is None
+
+
+DUMP = """# == @deepseek-ai/dsh-base
+- id: session
+  name: '@deepseek-ai/dsh-session-store'
+# == @deepseek-ai/dsh-base, patched by @os-optics/dsh-plugin-os-optics
+- id: subagent
+  name: '@deepseek-ai/dsh-subagent'
+  config:
+    maxDepth: 3
+# == @deepseek-ai/dsh-base
+- id: agent-team
+  name: '@deepseek-ai/dsh-agent-team'
+  config:
+    maxTasks: 256
+# == @deepseek-ai/dsh-base, patched by @deepseek-ai/dsh-web-app, @os-optics/dsh-plugin-os-optics
+- id: agent-loop
+  name: '@deepseek-ai/dsh-agent-loop'
+  config:
+    maxParallelToolCalls: 16
+"""
+TUNING = {("subagent", "maxDepth"): 3, ("agent-loop", "maxParallelToolCalls"): 16}
+PLUGIN = "@os-optics/dsh-plugin-os-optics"
+
+
+def test_policy_problems_want_the_product_defaults_from_the_plugin_bundle_layer():
+    rows = oso_gui_check.dump_rows(DUMP)
+    assert rows["subagent"]["layers"] == "@deepseek-ai/dsh-base, patched by @os-optics/dsh-plugin-os-optics"
+    assert rows["agent-team"]["body"][-1] == "    maxTasks: 256"
+    assert oso_gui_check.policy_problems(DUMP, TUNING, PLUGIN) == []
+    # the runtime's own default (no plugin row), another value, an overlay or the profile on top, a missing row
+    unpatched = DUMP.replace("dsh-base, patched by @os-optics/dsh-plugin-os-optics\n- id: subagent",
+                             "dsh-base\n- id: subagent").replace("    maxDepth: 3\n", "")
+    assert len(oso_gui_check.policy_problems(unpatched, TUNING, PLUGIN)) == 2
+    assert len(oso_gui_check.policy_problems(DUMP.replace("maxDepth: 3", "maxDepth: 1"), TUNING, PLUGIN)) == 1
+    overlaid = DUMP.replace("@deepseek-ai/dsh-web-app, @os-optics/dsh-plugin-os-optics",
+                            "@deepseek-ai/dsh-web-app, @os-optics/dsh-plugin-os-optics, /app/composition/team.patch.yml")
+    assert any("team.patch.yml" in p for p in oso_gui_check.policy_problems(overlaid, TUNING, PLUGIN))
+    windows = DUMP.replace("patched by @os-optics/dsh-plugin-os-optics\n- id: subagent",
+                           "patched by @os-optics/dsh-plugin-os-optics, C:\\data\\cordis.patch.yml\n- id: subagent")
+    assert len(oso_gui_check.policy_problems(windows, TUNING, PLUGIN)) == 1
+    assert oso_gui_check.policy_problems("# == x\n- id: other\n", TUNING, PLUGIN) == [
+        "the composed runtime has no 'subagent' row", "the composed runtime has no 'agent-loop' row"]
+
+
+def test_progress_problems_want_the_update_above_the_final_answer():
+    update, final = "MOCK-PROGRESS [update p]: next.", "[task p]"
+    assert oso_gui_check.progress_problems(f"brief\n{update}\nCompleted\nanswer {final}", update, final) == []
+    assert oso_gui_check.progress_problems(f"brief\nanswer {final}", update, final) == [
+        "the progress update is not shown"]
+    assert oso_gui_check.progress_problems(f"answer {final}\n{update}", update, final) == [
+        "the progress update is not above the final answer"]
+    assert len(oso_gui_check.progress_problems("", update, final)) == 2
+
+
+class _Gone:
+    """A locator of an element the page does not have; clicking anything is a test failure."""
+
+    def __init__(self, clicks: list) -> None:
+        self.clicks = clicks
+        self.first = self
+
+    def count(self) -> int:
+        return 0
+
+    def is_visible(self) -> bool:
+        return False
+
+    def click(self, *a, **k) -> None:
+        self.clicks.append("click")
+
+
+class _ConversationPage:
+    """A page that shows the runtime's own conversation, never the workbench."""
+
+    def __init__(self) -> None:
+        self.clicks: list = []
+
+    def locator(self, selector: str):
+        return _Gone(self.clicks)
+
+    def get_by_role(self, *a, **k):
+        return _Gone(self.clicks)
+
+
+def test_the_workbench_is_expected_strictly_never_reached_through_a_sidebar_entry(monkeypatch):
+    monkeypatch.setattr(oso_gui_check, "TIME_SCALE", 1.0)
+    page = _ConversationPage()
+    w = oso_gui_check.Workbench(page, "http://127.0.0.1:1")
+    with pytest.raises(oso_gui_check.CheckFailed, match="landed on the runtime's own conversation page"):
+        w.expect_workbench(0.3)
+    with pytest.raises(oso_gui_check.CheckFailed, match="landed on the runtime's own conversation page"):
+        w.expect_session("session-x", 0.3, "after a click")
+    assert page.clicks == []
+    assert not hasattr(oso_gui_check.Workbench, "show_workbench")
