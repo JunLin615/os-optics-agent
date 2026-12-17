@@ -48,6 +48,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   `--details` ledgers or base64. Read values with `summary`, `os-optics results ...` or a JSON pointer.
 - Scripts go in `scripts/`, write full tables, runs and plots under `results/`, and print one compact JSON line.
 - Address Project values by ID (`os-optics-kit edit --describe`, `--edits`); never paste a whole Project.
+- A conversation bound to a design works in its working folder, `$DSH_OSO_DESIGN_DIR`: pass it as the shell
+  `workdir`, write files inside it; `scripts/` is linked there, and `results/` and `deliverable/` below are its own.
 
 ## Design with the kit
 - Use `os-optics-kit sweep`, `optimize`, `study`, `sensitivity` and `tolerance` (or `scripts/sweep.py`,
