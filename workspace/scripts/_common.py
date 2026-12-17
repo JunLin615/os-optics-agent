@@ -2,12 +2,18 @@
 commit design-tree nodes when the installed kit has ``os-optics-kit node`` (kit#137).
 
 Every script prints exactly one JSON line on stdout. Full outputs (run directories, study tables, logs) stay under
-``results/``. Nothing here prints a run file.
+``results/`` (a variant's under ``results/variants/<variant>/``). Nothing here prints a run file.
+
+Design binding: an agent host that bound this conversation to a design passes it in the environment (``BINDING_ENV``,
+the names and grammar of the Kit's ``design_scope``). The Kit commands run here inherit it and read and write that
+design's own stores; a variant's results stay under its own folder; a malformed binding is refused, never ignored.
+A finished run is offered to the Live channel through the Kit's ``live.adopt`` module (best effort, never fatal).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,10 +22,20 @@ from pathlib import Path
 from typing import Any, Iterable
 
 WORKSPACE = Path(__file__).resolve().parents[1]
-RESULTS = WORKSPACE / "results"
-PENDING_NODES = RESULTS / "pending-nodes.jsonl"
 MAX_LINE_BYTES = 4000  # context budget: one line well under ~4 KB
 TAIL_BYTES = 600
+
+#: The design binding a host passes (os_optics_kit.design_scope): id, workspace, variant, base node, source.
+DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV = (
+    "DSH_OSO_DESIGN_ID", "DSH_OSO_DESIGN_WORKSPACE", "DSH_OSO_DESIGN_VARIANT", "DSH_OSO_DESIGN_BASE",
+    "DSH_OSO_DESIGN_SOURCE")
+BINDING_ENV = (DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV)
+#: A design id and a variant name (the design tree's branch grammar).
+DESIGN_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+_SOURCE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}(?:@[0-9a-f]{6,64})?")
+#: The Kit module that publishes a finished ordinary run to the Live channel (absent on older kits).
+ADOPT_MODULE = "os_optics_kit.live.adopt"
+ADOPT_TIMEOUT_S = 180
 
 
 class ScriptError(Exception):
@@ -28,6 +44,48 @@ class ScriptError(Exception):
     def __init__(self, code: str, message: str, **details: Any) -> None:
         super().__init__(message)
         self.code, self.message, self.details = code, message, details
+
+
+def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
+    """The design this process is bound to, ``{"design", "workspace"?, "variant"?, "base"?, "source"?}``, or None when
+    no design id is set. A malformed value is refused (``DESIGN_ID_INVALID``): an unreadable binding must never fall
+    back to the workspace-wide records."""
+    env = os.environ if environ is None else environ
+    values = {name: (env.get(name) or "").strip() or None for name in BINDING_ENV}
+    design = values[DESIGN_ENV]
+    if design is None:
+        return None
+    problems = [name for name, pattern in ((DESIGN_ENV, DESIGN_ID), (VARIANT_ENV, DESIGN_ID), (SOURCE_ENV, _SOURCE))
+                if values[name] is not None and not pattern.fullmatch(values[name])]
+    if values[WORKSPACE_ENV] is not None and not Path(values[WORKSPACE_ENV]).is_absolute():
+        problems.append(WORKSPACE_ENV)
+    if problems:
+        raise ScriptError("DESIGN_ID_INVALID", f"the design binding in the environment is malformed: {problems[0]}",
+                          variable=problems[0])
+    found = {"design": design, "workspace": values[WORKSPACE_ENV], "variant": values[VARIANT_ENV],
+             "base": values[BASE_ENV], "source": values[SOURCE_ENV]}
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def _results() -> tuple[Path, ScriptError | None]:
+    """``results/``, or a variant's own ``results/variants/<variant>/``; with the refusal of a malformed binding."""
+    try:
+        bound = binding()
+    except ScriptError as exc:
+        return WORKSPACE / "results", exc
+    variant = (bound or {}).get("variant")
+    return (WORKSPACE / "results" / "variants" / variant if variant else WORKSPACE / "results"), None
+
+
+RESULTS, _BINDING_ERROR = _results()
+PENDING_NODES = RESULTS / "pending-nodes.jsonl"
+
+
+def require_binding() -> dict[str, Any] | None:
+    """``binding()`` as this process read it at start; raises its refusal when it is malformed."""
+    if _BINDING_ERROR is not None:
+        raise _BINDING_ERROR
+    return binding()
 
 
 def _dumps(payload: Any) -> str:
@@ -98,6 +156,7 @@ def engine(*args: Any, **kw: Any) -> tuple[int, Any, str]:
 
 
 def fresh_dir(path: Path, overwrite: bool) -> Path:
+    require_binding()  # nothing is written under a binding that cannot be read
     if path.exists() and any(path.iterdir()):
         if not overwrite:
             raise ScriptError("OUTPUT_EXISTS", f"{rel(path)} exists; pass --overwrite or choose another --name")
@@ -184,13 +243,42 @@ def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
 
 def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
     """One engine run of ``project`` into ``run_dir`` (its stdout goes to RUN.log), then the kit summary."""
-    code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=run_dir.with_suffix(".log"))
+    log = run_dir.with_suffix(".log")
+    code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
     if not (run_dir / "manifest.json").exists():
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
+    if code in (0, 1, 2):  # the calculation completed (targets met, unmet or undetermined): a result to show
+        publish_run(run_dir, project, log=log)
     code, summary, err = run_summary(run_dir)
     if not isinstance(summary, dict):
         raise ScriptError("SUMMARY_FAILED", f"os-optics-kit summary exited {code}", stderr=err)
     return compact_summary(summary)
+
+
+def publish_run(run_dir: Path, project: Path, *, log: Path | None = None) -> dict[str, Any] | None:
+    """Offer a finished run to the Live channel: ``python -m os_optics_kit.live.adopt RUN_DIR --project P``, which
+    publishes it like a ``live run`` attempt for this conversation and design (the Kit decides what is eligible and
+    never publishes a run twice). Best effort and quiet: the Kit's one-line answer is appended to ``log``, and a kit
+    without the module, a failure or a timeout only means nothing was published. Never raises."""
+    answer: dict[str, Any] | None = None
+    try:
+        proc = subprocess.run([sys.executable, "-m", ADOPT_MODULE, str(run_dir), "--project", str(project)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=WORKSPACE,
+                              stdin=subprocess.DEVNULL, timeout=ADOPT_TIMEOUT_S)
+        lines = proc.stdout.strip().splitlines()
+        parsed = json.loads(lines[-1]) if lines else None
+        answer = parsed if isinstance(parsed, dict) else None
+        if answer is None:
+            answer = {"status": "SKIPPED", "reason": f"exit {proc.returncode}: {tail(proc.stderr)[-200:]}"}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        answer = {"status": "SKIPPED", "reason": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    if log is not None:
+        try:
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write("\n--- live publication ---\n" + _dumps(answer) + "\n")
+        except OSError:
+            pass
+    return answer
 
 
 def project_hash(project: Path) -> str | None:
