@@ -1,12 +1,15 @@
-"""The workspace scripts under a design binding (round 8): the binding read from the host's environment (the Kit's
-design_scope names and grammar), a variant's results in its own folder, and every finished run offered to the Live
+"""The workspace scripts under a design binding: the binding read from the host's environment (the Kit's
+design_scope names and grammar), every output of a bound working copy (results, runs, pending node records, the
+deliverable) under its own working folder (``DSH_OSO_DESIGN_DIR``, round 9), and every finished run offered to the Live
 channel through the Kit's ``live.adopt`` module, best effort: a kit without it, a failure or a timeout never fails a
 script."""
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -17,8 +20,9 @@ import designs
 from conftest import REPO, script, write_project
 
 BINDING = ("DSH_OSO_DESIGN_ID", "DSH_OSO_DESIGN_WORKSPACE", "DSH_OSO_DESIGN_VARIANT", "DSH_OSO_DESIGN_BASE",
-           "DSH_OSO_DESIGN_SOURCE")
+           "DSH_OSO_DESIGN_SOURCE", "DSH_OSO_DESIGN_DIR")
 DESIGN = "d-0123456789ab"
+OTHER = "d-ba9876543210"
 
 
 @pytest.fixture(autouse=True)
@@ -57,17 +61,52 @@ def test_binding_follows_the_kits_names_and_grammar(tmp_path, monkeypatch):
         assert refused.value.code == "DESIGN_ID_INVALID"
 
 
-def test_a_variants_results_stay_in_its_own_folder(tmp_path, monkeypatch):
+def _folder(ws: Path, name: str, variant: str | None = None) -> Path:
+    """A working folder as the host lays it out (``designs/<folder>/main`` or ``.../variants/<variant>``)."""
+    folder = ws / "designs" / name / ("variants/" + variant if variant else "main")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def test_the_data_root_is_the_bindings_working_folder(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
-    assert _common(ws, monkeypatch).RESULTS == ws / "results"
+    mod = _common(ws, monkeypatch)
+    assert (mod.DATA_ROOT, mod.RESULTS) == (ws, ws / "results")  # unbound: the workspace, as before
     monkeypatch.setenv("DSH_OSO_DESIGN_ID", DESIGN)
     mod = _common(ws, monkeypatch)
-    assert mod.RESULTS == ws / "results"  # a design without a variant: the workspace's results
-    monkeypatch.setenv("DSH_OSO_DESIGN_VARIANT", "wide-field")
+    assert mod.DATA_ROOT == ws  # a host that predates working folders: the workspace
+    folder = _folder(ws, "expander-0123")
+    monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(ws))
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", str(folder))
     mod = _common(ws, monkeypatch)
-    assert mod.RESULTS == ws / "results" / "variants" / "wide-field"
-    assert mod.PENDING_NODES.parent == mod.RESULTS
-    assert mod.require_binding()["variant"] == "wide-field"
+    assert (mod.DATA_ROOT, mod.RESULTS, mod.PENDING_NODES) == (
+        folder, folder / "results", folder / "results" / "pending-nodes.jsonl")
+    assert mod.require_binding()["dir"] == folder.as_posix()
+    # a variant is just another working folder: no results/variants/<variant> anywhere
+    wide = _folder(ws, "expander-0123", "wide")
+    monkeypatch.setenv("DSH_OSO_DESIGN_VARIANT", "wide")
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", str(wide))
+    mod = _common(ws, monkeypatch)
+    assert mod.RESULTS == wide / "results"
+    assert mod.rel(wide / "results" / "runs" / "p") == "results/runs/p"  # relative to the folder it works in
+    assert mod.rel(ws / "brief.md") == (ws / "brief.md").as_posix()  # outside it: absolute, never ambiguous
+
+
+@pytest.mark.parametrize("where", ["relative", "outside-bound-workspace", "outside-this-workspace"])
+def test_a_working_folder_outside_the_workspace_is_refused_and_writes_nothing(tmp_path, monkeypatch, where):
+    ws = tmp_path / "ws"
+    stray = tmp_path / "elsewhere" / "main"
+    monkeypatch.setenv("DSH_OSO_DESIGN_ID", DESIGN)
+    if where != "outside-this-workspace":
+        monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(ws))
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", "designs/x/main" if where == "relative" else str(stray))
+    mod = _common(ws, monkeypatch)  # importing never fails: the refusal comes as the script's JSON line
+    assert mod.DATA_ROOT == ws
+    for call in (mod.require_binding, lambda: mod.fresh_dir(mod.RESULTS / "runs" / "x", False)):
+        with pytest.raises(mod.ScriptError) as refused:
+            call()
+        assert refused.value.code == "DESIGN_ID_INVALID" and refused.value.details["variable"] == "DSH_OSO_DESIGN_DIR"
+    assert not (ws / "results").exists() and not stray.exists()
 
 
 def test_a_malformed_binding_writes_nothing(tmp_path, monkeypatch):
@@ -143,6 +182,8 @@ def test_a_finished_run_is_offered_to_the_live_channel_with_the_binding(tmp_path
     monkeypatch.setenv("DSH_OSO_DESIGN_ID", DESIGN)
     monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(ws))
     monkeypatch.setenv("DSH_OSO_DESIGN_VARIANT", "v1")
+    folder = _folder(ws, "p-0123", "v1")
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", str(folder))
     monkeypatch.setenv("DSH_OSO_ROOT_SESSION_ID", "conv-a")
     mod = _common(ws, monkeypatch)
     _runnable(mod, monkeypatch)
@@ -154,9 +195,10 @@ def test_a_finished_run_is_offered_to_the_live_channel_with_the_binding(tmp_path
     # the Kit's internal entry point: RUN_DIR --project P, nothing else (it decides eligibility and provenance)
     assert call["argv"] == [str(run_dir), "--project", str(project)]
     assert call["env"]["DSH_OSO_DESIGN_ID"] == DESIGN and call["env"]["DSH_OSO_DESIGN_VARIANT"] == "v1"
+    assert call["env"]["DSH_OSO_DESIGN_DIR"] == str(folder)
     assert call["env"]["DSH_OSO_ROOT_SESSION_ID"] == "conv-a"
     assert Path(call["cwd"]).resolve() == ws.resolve()
-    assert run_dir == ws / "results" / "variants" / "v1" / "runs" / "p"
+    assert run_dir == folder / "results" / "runs" / "p"
     # quiet: the Kit's answer goes to the run's log, never into the script's result
     assert "live" not in json.dumps(result)
     log = run_dir.with_suffix(".log").read_text(encoding="utf-8")
@@ -214,18 +256,18 @@ def test_publication_never_fails_the_script(tmp_path, monkeypatch, mode):
 
 
 def test_evaluate_in_a_variant_with_the_installed_kit(workspace):
-    """End to end with the pinned Engine and Kit: a variant's run lands in its own folder, and a Kit without
+    """End to end with the pinned Engine and Kit: a variant's run lands in its own working folder, and a Kit without
     ``live.adopt`` (or one that skips it) leaves the script's result as before."""
-    write_project(workspace, designs.galilean(), "results/p.json")
-    code, out, text = script(workspace, "evaluate.py", "results/p.json", "--no-commit",
+    folder = _folder(workspace, "p-0123", "v1")
+    write_project(folder, designs.galilean(), "p.json")
+    code, out, text = script(workspace, "evaluate.py", folder / "p.json", "--no-commit",
                              env_extra={"DSH_OSO_DESIGN_ID": DESIGN, "DSH_OSO_DESIGN_VARIANT": "v1",
-                                        "DSH_OSO_DESIGN_WORKSPACE": str(workspace)})
+                                        "DSH_OSO_DESIGN_WORKSPACE": str(workspace), "DSH_OSO_DESIGN_DIR": str(folder)})
     assert code == 0, text
-    assert out["run"] == "results/variants/v1/runs/p" and out["status"] == "PASS"
-    assert (workspace / "results" / "variants" / "v1" / "runs" / "p" / "manifest.json").is_file()
-    assert not (workspace / "results" / "runs").exists()
-    assert "--- live publication ---" in (workspace / "results" / "variants" / "v1" / "runs" / "p.log").read_text(
-        encoding="utf-8")
+    assert out["run"] == "results/runs/p" and out["status"] == "PASS"
+    assert (folder / "results" / "runs" / "p" / "manifest.json").is_file()
+    assert not (workspace / "results" / "runs").exists() and not (workspace / "results" / "variants").exists()
+    assert "--- live publication ---" in (folder / "results" / "runs" / "p.log").read_text(encoding="utf-8")
 
 
 def test_evaluate_refuses_a_malformed_binding(workspace):
@@ -263,3 +305,87 @@ def test_evaluate_refuses_a_binding_to_another_workspace(workspace, tmp_path):
     assert code == 4 and out["error"]["code"] == "DESIGN_WORKSPACE_MISMATCH"
     assert not (workspace / "results" / "runs").exists()
     assert not (other / ".os-optics").exists()
+
+
+# --- independent working folders end to end (round 9: no shared last-writer-wins location) --------------------------
+
+def _env(ws: Path, design: str, folder: Path, variant: str | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in BINDING}
+    env.update({"OS_OPTICS_NODE": "0", "PYTHONIOENCODING": "utf-8", "DSH_OSO_DESIGN_ID": design,
+                "DSH_OSO_DESIGN_WORKSPACE": str(ws), "DSH_OSO_DESIGN_DIR": str(folder)})
+    if variant:
+        env["DSH_OSO_DESIGN_VARIANT"] = variant
+    return env
+
+
+def _start(folder: Path, env: dict, name: str, *args) -> subprocess.Popen:
+    """A workspace script run as a bound agent runs it: in its working folder, through the linked ``scripts/``."""
+    return subprocess.Popen([sys.executable, f"scripts/{name}", *map(str, args)], cwd=folder, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+
+
+def _finish(proc: subprocess.Popen) -> tuple[int, dict]:
+    out, err = proc.communicate(timeout=600)
+    lines = out.splitlines()
+    assert len(lines) == 1, (out[-1500:], err[-1500:])
+    return proc.returncode, json.loads(lines[0])
+
+
+def test_designs_and_variants_of_one_workspace_never_share_an_output(workspace):
+    """Designs A and B and their variants of the same name (``wide``), all running a Project of the same file name
+    (``p.json``) as simultaneous processes, each in its own working folder: their runs, pending node records and
+    default outcomes stay apart, an earlier outcome stays byte-identical when another is written, a fresh process with
+    the same binding reopens its own folder, and the workspace's existing unscoped files are untouched."""
+    unscoped = {workspace / "results" / "runs" / "p" / "manifest.json": "{\"legacy\": true}\n",
+                workspace / "deliverable" / "outcome.json": "{\"legacy\": \"outcome\"}\n",
+                workspace / "deliverable" / "project.json": "{\"legacy\": \"project\"}\n"}
+    for path, text in unscoped.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    copies = {(DESIGN, None): 1.0e-4, (OTHER, None): 2.0e-4, (DESIGN, "wide"): 3.0e-4, (OTHER, "wide"): 4.0e-4}
+    folders, envs = {}, {}
+    for (design, variant), divergence in copies.items():
+        folder = _folder(workspace, f"expander-{design[-4:]}", variant)
+        (folder / "scripts").symlink_to(workspace / "scripts", target_is_directory=True)  # the host's link
+        write_project(folder, designs.galilean(divergence_max=divergence), "p.json")
+        folders[design, variant], envs[design, variant] = folder, _env(workspace, design, folder, variant)
+    # every working copy runs its p.json at once, committing a node (pending: OS_OPTICS_NODE=0)
+    procs = {key: _start(folders[key], envs[key], "evaluate.py", "p.json", "--branch", key[1] or "main")
+             for key in copies}
+    for key, proc in procs.items():
+        code, out = _finish(proc)
+        assert code == 0 and out["run"] == "results/runs/p" and out["status"] == "PASS", (key, out)
+        assert out["node"]["pending"] == "results/pending-nodes.jsonl"
+    hashes = set()
+    for key, folder in folders.items():
+        assert (folder / "results" / "runs" / "p" / "manifest.json").is_file(), key
+        (pending,) = _records(folder / "results" / "pending-nodes.jsonl")  # its own record only
+        assert pending["project"] == "p.json" and pending["branch"] == (key[1] or "main")
+        hashes.add(pending["project_hash"])
+    assert len(hashes) == 4
+    # each writes its outcome with the default --out, one after another; earlier ones stay byte-identical
+    written = {}
+    for key in copies:
+        code, out = _finish(_start(folders[key], envs[key], "outcome.py", "write", "--status", "DELIVERED",
+                                   "--summary", f"{key}", "--project", "p.json", "--run", "results/runs/p"))
+        assert code == 0 and out["out"] == "deliverable/outcome.json", (key, out)
+        written[key] = (folders[key] / "deliverable" / "outcome.json").read_bytes()
+        for earlier, data in written.items():
+            assert (folders[earlier] / "deliverable" / "outcome.json").read_bytes() == data, earlier
+    for (design, variant), data in written.items():
+        doc = json.loads(data)
+        assert doc["design"] == design and doc.get("variant") == variant
+        assert doc["project"]["path"] == "p.json" and doc["runs"][0]["path"] == "results/runs/p"
+        assert doc["review"]["design"] == design
+    # reopen: a fresh process with the same binding finds its own folder (its outcome checks, its run name is taken)
+    key = (OTHER, "wide")
+    code, out = _finish(_start(folders[key], envs[key], "outcome.py", "check"))
+    assert code == 0 and out["status"] == "VALID", out
+    code, out = _finish(_start(folders[key], envs[key], "evaluate.py", "p.json", "--no-commit"))
+    assert code == 4 and out["error"]["code"] == "OUTPUT_EXISTS"
+    # nothing landed in the workspace's own outputs; its unscoped files are as they were
+    assert sorted(p.name for p in (workspace / "results" / "runs").iterdir()) == ["p"]
+    assert not (workspace / "results" / "variants").exists()
+    assert not (workspace / "results" / "pending-nodes.jsonl").exists()
+    for path, text in unscoped.items():
+        assert path.read_text(encoding="utf-8") == text, path

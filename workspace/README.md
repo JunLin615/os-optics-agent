@@ -40,6 +40,11 @@ On any host the agent can also read the skill with `os-optics-kit skills show`.
 Every script prints one JSON line (at most about 4 KB; anything longer goes to `results/<name>.json` with a pointer)
 and exits 0 on success, 1 on a result that misses its targets and 4 when it refuses its input.
 
+A conversation the OS Optics host bound to a design works in that design's working folder (`DSH_OSO_DESIGN_DIR`,
+`designs/<folder>/main` or `designs/<folder>/variants/<variant>`): its shell commands run there (`workdir`) and its files
+are written there; `scripts/` is linked into it, and the scripts keep `results/`, the pending node records and
+`deliverable/` (Project and outcome) under it, with paths relative to it. Unbound, the workspace itself is that folder.
+
 ## Design tree before kit#137
 
 The helpers call `os-optics-kit node commit PROJECT --run RUN [--branch B] [--parent REF]... [-m MSG]

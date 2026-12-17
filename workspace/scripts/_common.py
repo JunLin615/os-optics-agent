@@ -2,12 +2,15 @@
 commit design-tree nodes when the installed kit has ``os-optics-kit node`` (kit#137).
 
 Every script prints exactly one JSON line on stdout. Full outputs (run directories, study tables, logs) stay under
-``results/`` (a variant's under ``results/variants/<variant>/``). Nothing here prints a run file.
+``results/`` of the data root (``DATA_ROOT``). Nothing here prints a run file.
 
 Design binding: an agent host that bound this conversation to a design passes it in the environment (``BINDING_ENV``,
 the names and grammar of the Kit's ``design_scope``). The Kit commands run here inherit it and read and write that
-design's own stores; a variant's results stay under its own folder; a malformed binding is refused, never ignored.
-A finished run is offered to the Live channel through the Kit's ``live.adopt`` module (best effort, never fatal).
+design's own stores. The data root is the binding's working folder (``DSH_OSO_DESIGN_DIR``: absolute and inside the
+workspace, one per design and working copy), else the workspace: ``results/`` (runs, studies, pending node records)
+and ``deliverable/`` live there, and relative paths printed or read by the scripts are relative to it. A malformed
+binding is refused, never ignored. A finished run is offered to the Live channel through the Kit's ``live.adopt``
+module (best effort, never fatal).
 """
 from __future__ import annotations
 
@@ -25,11 +28,12 @@ WORKSPACE = Path(__file__).resolve().parents[1]
 MAX_LINE_BYTES = 4000  # context budget: one line well under ~4 KB
 TAIL_BYTES = 600
 
-#: The design binding a host passes (os_optics_kit.design_scope): id, workspace, variant, base node, source.
-DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV = (
+#: The design binding a host passes (os_optics_kit.design_scope): id, workspace, variant, base node, source and the
+#: working copy's own folder.
+DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV, DIR_ENV = (
     "DSH_OSO_DESIGN_ID", "DSH_OSO_DESIGN_WORKSPACE", "DSH_OSO_DESIGN_VARIANT", "DSH_OSO_DESIGN_BASE",
-    "DSH_OSO_DESIGN_SOURCE")
-BINDING_ENV = (DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV)
+    "DSH_OSO_DESIGN_SOURCE", "DSH_OSO_DESIGN_DIR")
+BINDING_ENV = (DESIGN_ENV, WORKSPACE_ENV, VARIANT_ENV, BASE_ENV, SOURCE_ENV, DIR_ENV)
 #: A design id and a variant name (the design tree's branch grammar).
 DESIGN_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 _SOURCE = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}(?:@[0-9a-f]{6,64})?")
@@ -53,11 +57,25 @@ def _same_folder(a: Path, b: Path) -> bool:
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def _real(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return Path(os.path.abspath(path))
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    """Whether ``child`` is ``parent`` or below it (case-insensitive where the platform is)."""
+    a, b = os.path.normcase(str(child)), os.path.normcase(str(parent))
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
 def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
-    """The design this process is bound to, ``{"design", "workspace"?, "variant"?, "base"?, "source"?}``, or None when
-    no design id is set. A malformed value is refused (``DESIGN_ID_INVALID``): an unreadable binding must never fall
-    back to the workspace-wide records. A binding to a design of another workspace folder than this one is refused
-    (``DESIGN_WORKSPACE_MISMATCH``, as the Kit refuses it)."""
+    """The design this process is bound to, ``{"design", "workspace"?, "variant"?, "base"?, "source"?, "dir"?}``, or
+    None when no design id is set. A malformed value is refused (``DESIGN_ID_INVALID``): an unreadable binding must
+    never fall back to the workspace-wide records; so is a working folder (``dir``) that is not absolute or not inside
+    the workspace (the Kit's ``design_scope`` rule). A binding to a design of another workspace folder than this one is
+    refused (``DESIGN_WORKSPACE_MISMATCH``, as the Kit refuses it)."""
     env = os.environ if environ is None else environ
     values = {name: (env.get(name) or "").strip() or None for name in BINDING_ENV}
     design = values[DESIGN_ENV]
@@ -67,6 +85,10 @@ def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
                 if values[name] is not None and not pattern.fullmatch(values[name])]
     if values[WORKSPACE_ENV] is not None and not Path(values[WORKSPACE_ENV]).is_absolute():
         problems.append(WORKSPACE_ENV)
+    folder = values[DIR_ENV]
+    if folder is not None and not (Path(folder).is_absolute() and (
+            values[WORKSPACE_ENV] is None or _inside(_real(Path(folder)), _real(Path(values[WORKSPACE_ENV]))))):
+        problems.append(DIR_ENV)
     if problems:
         raise ScriptError("DESIGN_ID_INVALID", f"the design binding in the environment is malformed: {problems[0]}",
                           variable=problems[0])
@@ -76,22 +98,29 @@ def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
         raise ScriptError("DESIGN_WORKSPACE_MISMATCH", f"design {design} lives in {values[WORKSPACE_ENV]}, not "
                           f"{WORKSPACE.as_posix()}; run that workspace's scripts", design=design,
                           workspace=values[WORKSPACE_ENV])
+    if folder is not None and not _inside(_real(Path(folder)), WORKSPACE):
+        # without a bound workspace the working folder must still be one of this workspace's (never another folder)
+        raise ScriptError("DESIGN_ID_INVALID", f"the design binding in the environment is malformed: {DIR_ENV} is "
+                          f"not inside {WORKSPACE.as_posix()}", variable=DIR_ENV)
     found = {"design": design, "workspace": values[WORKSPACE_ENV], "variant": values[VARIANT_ENV],
-             "base": values[BASE_ENV], "source": values[SOURCE_ENV]}
+             "base": values[BASE_ENV], "source": values[SOURCE_ENV],
+             "dir": _real(Path(folder)).as_posix() if folder is not None else None}
     return {k: v for k, v in found.items() if v is not None}
 
 
-def _results() -> tuple[Path, ScriptError | None]:
-    """``results/``, or a variant's own ``results/variants/<variant>/``; with the refusal of a malformed binding."""
+def _data_root() -> tuple[Path, ScriptError | None]:
+    """The data root (the binding's working folder, else the workspace); with the refusal of a malformed binding."""
     try:
         bound = binding()
     except ScriptError as exc:
-        return WORKSPACE / "results", exc
-    variant = (bound or {}).get("variant")
-    return (WORKSPACE / "results" / "variants" / variant if variant else WORKSPACE / "results"), None
+        return WORKSPACE, exc
+    return (Path((bound or {})["dir"]) if (bound or {}).get("dir") else WORKSPACE), None
 
 
-RESULTS, _BINDING_ERROR = _results()
+#: Where this process writes its outputs and reads relative paths: a bound working copy's own folder, else the
+#: workspace. ``results/`` (runs, studies, pending node records) and ``deliverable/`` are under it.
+DATA_ROOT, _BINDING_ERROR = _data_root()
+RESULTS = DATA_ROOT / "results"
 PENDING_NODES = RESULTS / "pending-nodes.jsonl"
 
 
@@ -126,9 +155,11 @@ def fail(exc: ScriptError) -> int:
 
 
 def rel(path: Path | str) -> str:
+    """``path`` relative to the data root (the workspace when unbound), else absolute (never relative to a folder the
+    caller does not work in)."""
     path = Path(path).resolve()
     try:
-        return path.relative_to(WORKSPACE).as_posix()
+        return path.relative_to(DATA_ROOT).as_posix()
     except ValueError:
         return path.as_posix()
 

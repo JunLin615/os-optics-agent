@@ -1,5 +1,7 @@
-"""outcome.py under a design binding (round 8): the design's own team record, reviews counted by design (any of its
-conversations), the outcome naming its design and variant, the workspace-wide record left as unscoped history."""
+"""outcome.py under a design binding: the design's own team record, reviews counted by design (any of its
+conversations) and, since round 9, only for the scope they started on (the review's basis: the working copy's branch
+and the delivered run's project version), the outcome in the working copy's own folder naming its design and variant,
+the workspace-wide record left as unscoped history."""
 from __future__ import annotations
 
 import importlib.util
@@ -14,7 +16,7 @@ import pytest
 from conftest import REPO
 
 BINDING = ("DSH_OSO_DESIGN_ID", "DSH_OSO_DESIGN_WORKSPACE", "DSH_OSO_DESIGN_VARIANT", "DSH_OSO_DESIGN_BASE",
-           "DSH_OSO_DESIGN_SOURCE")
+           "DSH_OSO_DESIGN_SOURCE", "DSH_OSO_DESIGN_DIR")
 HOST = ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID", "DSH_OSO_PARENT_SESSION_ID", "DSH_OSO_PRESET",
         "DSH_OSO_AGENT_NAME", "DSH_OSO_CONTEXT", "DSH_OSO_REVIEW_EXPECTED")
 A, B = "d-aaaaaaaaaaaa", "d-bbbbbbbbbbbb"
@@ -69,14 +71,27 @@ def _journal(ws, design=None):
     return path
 
 
-def _row(rid, kind, design, root="lead-1", *, stage="final", independent=True, since=0):
+NO_BASIS = object()
+
+
+def _row(rid, kind, design, root="lead-1", *, stage="final", independent=True, since=0, branch=None, node="n1",
+         project_hash="h", basis=None, mandate=()):
+    """A team status review row; its basis (round 9 Kit): ``branch`` (None: the baseline), ``node``, ``project_hash``
+    ("h": the faked delivered run's), or ``basis`` given whole (None for a record from before review scopes,
+    ``NO_BASIS`` for a Kit that does not report the field)."""
     lead = {"session": root, "root": root, "preset": "os-optics-lead", "context": "root"}
     if design is not None:
         lead["design"] = design
     staff = {"session": f"st-{rid}", "root": root, "preset": "os-optics-staff", "context": "fresh"}
-    return {"id": rid, "kind": kind, "stage": stage, "started_by": lead, "reviewer": staff,
-            "independent": independent, "problems": [], "commits_since_start": since,
-            "mandate_changes_since_start": 0, "mandate_changes": []}
+    row = {"id": rid, "kind": kind, "stage": stage, "started_by": lead, "reviewer": staff,
+           "independent": independent, "problems": [], "commits_since_start": since,
+           "mandate_changes_since_start": len(mandate), "mandate_changes": list(mandate),
+           "basis": basis if basis is not None else {"branch": branch, "node": node, "project_hash": project_hash}}
+    if basis is NO_BASIS:
+        del row["basis"]
+    elif basis is None and node is None and project_hash is None and branch is None:
+        row["basis"] = None
+    return row
 
 
 def _fake_kit(module, monkeypatch, reviews, design="bound"):
@@ -118,7 +133,8 @@ def test_bound_outcome_reads_the_designs_team_and_counts_any_conversation_of_the
     _bind(monkeypatch, ws, A, variant="v1", root="lead-2")  # a continuation: another conversation of design A
     mod = _outcome(ws, monkeypatch)
     _journal(ws, A)
-    calls = _fake_kit(mod, monkeypatch, [_row("R1", "optical", A, "lead-1"), _row("R2", "mission", A, "lead-1")])
+    calls = _fake_kit(mod, monkeypatch, [_row("R1", "optical", A, "lead-1", branch="v1"),
+                                         _row("R2", "mission", A, "lead-1", branch="v1")])
     doc = _write(mod, ws, capsys)
     assert (doc["design"], doc["variant"]) == (A, "v1")
     review = doc["review"]
@@ -261,6 +277,131 @@ def test_a_binding_to_another_workspace_writes_no_outcome(tmp_path, monkeypatch,
     assert not (w2 / "deliverable" / "outcome.json").exists() and calls == []
 
 
+# --- review scope (round 9): a current pass needs the delivered branch and project version ----------------------------
+
+def _review(tmp_path, monkeypatch, capsys, rows, *, variant=None, root="lead-2"):
+    ws = tmp_path / "ws"
+    _bind(monkeypatch, ws, A, variant=variant, root=root)
+    mod = _outcome(ws, monkeypatch)
+    _journal(ws, A)
+    _fake_kit(mod, monkeypatch, rows)
+    doc = _write(mod, ws, capsys)
+    _schema(ws).validate(doc)
+    assert mod.problems_of(doc) == []
+    return doc["review"], mod, ws, doc
+
+
+BASELINE_REVIEWED_TWICE = [_row("R1", "optical", A), _row("R2", "mission", A),
+                           _row("R3", "optical", A, "lead-2"), _row("R4", "mission", A, "lead-2")]
+
+
+def test_a_variant_without_a_commit_never_inherits_the_baselines_reviews(tmp_path, monkeypatch, capsys):
+    """A's baseline reviewed twice; the ``aspheric`` variant (no tree commit of its own, the same project) is not
+    reviewed: the baseline's reviews stay listed and each is named as another scope."""
+    review, *_ = _review(tmp_path, monkeypatch, capsys, BASELINE_REVIEWED_TWICE, variant="aspheric")
+    assert review["status"] == "UNREVIEWED" and len(review["reviews"]) == 4
+    assert review["unreviewed_scope"] == [f"{kind} review {rid} reviewed the baseline, not variant aspheric; "
+                                          "not counted" for kind, rid in (("optical", "R1"), ("optical", "R3"),
+                                                            ("mission", "R2"), ("mission", "R4"))]
+    assert [r["basis"] for r in review["reviews"]] == [{"branch": None, "node": "n1", "project_hash": "h"}] * 4
+
+
+def test_two_distinct_fresh_reviewers_of_the_variant_pass(tmp_path, monkeypatch, capsys):
+    rows = BASELINE_REVIEWED_TWICE + [_row("R5", "optical", A, "lead-2", branch="aspheric", node="n2"),
+                                      _row("R6", "mission", A, "lead-2", branch="aspheric", node="n2")]
+    review, *_ = _review(tmp_path, monkeypatch, capsys, rows, variant="aspheric")
+    assert (review["status"], review["unreviewed_scope"]) == ("REVIEWED", [])
+    assert len(review["reviews"]) == 6  # history stays visible
+    assert {r["reviewer"]["session"] for r in review["reviews"] if r["id"] in ("R5", "R6")} == {"st-R5", "st-R6"}
+
+
+def test_a_deliberate_continuation_of_unchanged_reviewed_work_passes(tmp_path, monkeypatch, capsys):
+    """Another conversation of A (lead-3) on the baseline, same project, no commit since the reviews."""
+    review, *_ = _review(tmp_path, monkeypatch, capsys, BASELINE_REVIEWED_TWICE[:2], root="lead-3")
+    assert (review["status"], review["unreviewed_scope"], review["conversation"]) == ("REVIEWED", [], "lead-3")
+
+
+@pytest.mark.parametrize("change, line", [
+    ({"branch": "other"}, "reviewed variant other, not the baseline"),
+    ({"project_hash": "h0" * 8}, "reviewed another project version (h0h0h0h0h0h0), not the delivered run's (h)"),
+    ({"node": None, "project_hash": None}, "was recorded before review scopes"),
+    ({"basis": NO_BASIS}, "was recorded before review scopes"),
+    ({"basis": None, "node": None, "project_hash": None}, "was recorded before review scopes"),
+])
+def test_another_branch_or_input_is_not_current(tmp_path, monkeypatch, capsys, change, line):
+    rows = [_row("R1", "optical", A, **change), _row("R2", "mission", A)]
+    review, *_ = _review(tmp_path, monkeypatch, capsys, rows)
+    assert review["status"] == "PARTIAL" and len(review["reviews"]) == 2
+    (scope,) = review["unreviewed_scope"]
+    assert scope.startswith("optical review R1 ") and line in scope and scope.endswith("; not counted"), scope
+
+
+def test_commits_or_a_mandate_change_after_a_scoped_review_keep_it_stale(tmp_path, monkeypatch, capsys):
+    rows = [_row("R1", "optical", A, since=1), _row("R2", "mission", A, mandate=["L3"])]
+    review, *_ = _review(tmp_path, monkeypatch, capsys, rows)
+    assert review["status"] == "PARTIAL"
+    assert review["unreviewed_scope"] == [
+        "1 design commit(s) after optical review R1",
+        "the mandate changed after mission review R2 (1 requirement, user change, constraint or criterion: L3)"]
+
+
+def test_unbound_a_review_of_another_project_version_is_not_current(tmp_path, monkeypatch, capsys):
+    """Unbound: round 8 rules, plus a reported project hash other than the delivered run's excludes a review; a
+    record without a basis keeps the round 8 rules."""
+    ws = tmp_path / "ws"
+    monkeypatch.setenv("DSH_OSO_ROOT_SESSION_ID", "lead-1")
+    mod = _outcome(ws, monkeypatch)
+    _journal(ws)
+    _fake_kit(mod, monkeypatch, [_row("R1", "optical", None, project_hash="h1"),
+                                 _row("R2", "mission", None, basis=NO_BASIS)])
+    review = _write(mod, ws, capsys)["review"]
+    assert review["status"] == "PARTIAL"  # the mission review (no basis) counts as in round 8
+    assert review["unreviewed_scope"] == ["optical review R1 reviewed another project version (h1), not the "
+                                          "delivered run's (h); not counted"]
+    _fake_kit(mod, monkeypatch, [_row("R1", "optical", None, branch="other"), _row("R2", "mission", None)])
+    assert _write(mod, ws, capsys)["review"]["status"] == "REVIEWED"  # same project: the branch is the Kit's count
+
+
+def test_check_refuses_reviewed_for_another_scope(tmp_path, monkeypatch, capsys):
+    review, mod, ws, doc = _review(tmp_path, monkeypatch, capsys,
+                                   [_row("R1", "optical", A, branch="aspheric"), _row("R2", "mission", A,
+                                                                                      branch="aspheric")],
+                                   variant="aspheric")
+    assert review["status"] == "REVIEWED"
+    path = ws / "deliverable" / "outcome.json"
+    for broken in ({**doc, "variant": "wide"},  # the same reviews claimed for another variant
+                   {**doc, "runs": [{**doc["runs"][0], "project_hash": "other"}]},  # for another project version
+                   {**doc, "review": {**review, "reviews": [{**r, "basis": None} for r in review["reviews"]]}}):
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        assert mod.main(["check"]) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert any("review of the delivered scope" in p for p in out["problems"]), out
+
+
+def test_a_bound_outcome_is_written_in_the_working_folder(tmp_path, monkeypatch, capsys):
+    """With a working folder (DSH_OSO_DESIGN_DIR) the outcome, its default Project and its runs are the folder's;
+    the workspace's own deliverable/ is untouched."""
+    ws = tmp_path / "ws"
+    folder = ws / "designs" / "expander-aaaa" / "variants" / "wide"
+    (folder / "results" / "runs" / "final").mkdir(parents=True)
+    (folder / "results" / "runs" / "final" / "manifest.json").write_text("{}", encoding="utf-8")
+    (folder / "deliverable").mkdir()
+    (folder / "deliverable" / "project.json").write_text("{}", encoding="utf-8")
+    _bind(monkeypatch, ws, A, variant="wide")
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", str(folder))
+    mod = _outcome(ws, monkeypatch)
+    before = (ws / "deliverable" / "project.json").read_bytes()
+    _fake_kit(mod, monkeypatch, [])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0, capsys.readouterr().out
+    line = json.loads(capsys.readouterr().out)
+    assert line["out"] == "deliverable/outcome.json"
+    doc = json.loads((folder / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+    assert (doc["design"], doc["variant"], doc["project"]["path"]) == (A, "wide", "deliverable/project.json")
+    assert not (ws / "deliverable" / "outcome.json").exists()
+    assert (ws / "deliverable" / "project.json").read_bytes() == before
+    assert mod.main(["check"]) == 0
+
+
 # --- against a Kit with design scope (os_optics_kit.design_scope + per-design team stores) ---------------------------
 
 ACTOR = {"session": "DSH_SESSION_ID", "root": "DSH_OSO_ROOT_SESSION_ID", "parent": "DSH_OSO_PARENT_SESSION_ID",
@@ -277,18 +418,28 @@ def _design_kit() -> bool:
 
 @pytest.mark.skipif(not _design_kit(), reason="the installed Kit has no per-design team (round 8 K1 not installed)")
 def test_real_kit_two_designs_in_one_workspace_keep_their_own_reviews(tmp_path, monkeypatch):
+    """Against the installed Kit: design A's baseline reviewed at its committed node; a continuation of A (another
+    conversation, same branch and project, no commit since) is REVIEWED, A's ``aspheric`` variant without a commit of
+    its own is not, and B in the same workspace has none of A's reviews. Needs a Kit whose ``team status`` rows report
+    each review's basis (round 9); skips with that reason otherwise."""
     ws = tmp_path / "ws"
     mod = _outcome(ws, monkeypatch)
     from os_optics_kit.team import api
+    from os_optics_kit.tree import api as tree
+
+    sys.path.insert(0, str(REPO / "tests" / "fixtures"))
+    import designs
 
     monkeypatch.setenv("OS_OPTICS_USER_SETTINGS", str(tmp_path / "settings.json"))
     n = iter(range(100))
 
-    def act(who, design):
+    def act(who, design, variant=None):
         for variable in (*ACTOR.values(), *BINDING):
             monkeypatch.delenv(variable, raising=False)
         monkeypatch.setenv("DSH_OSO_DESIGN_ID", design)
         monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(ws))
+        if variant:
+            monkeypatch.setenv("DSH_OSO_DESIGN_VARIANT", variant)
         if who is not None:
             monkeypatch.setenv(ACTOR["session"], who[0])
             for field, value in who[1].items():
@@ -314,14 +465,37 @@ def test_real_kit_two_designs_in_one_workspace_keep_their_own_reviews(tmp_path, 
 
     act(lead1, A).init(text="A: a 4x expander, 45 mm long.", workspace=ws)
     act(lead2, B).init(text="B: a 4x expander, 50 mm long.", workspace=ws)
+    project = ws / "a.json"
+    project.write_text(json.dumps(designs.galilean()), encoding="utf-8")
+    from os_optics.local import load_project
+
+    delivered = load_project(project).content_hash()
+    metrics = tmp_path / "metrics.json"
+    metrics.write_text(json.dumps({"project_hash": delivered, "metrics": []}), encoding="utf-8")
+    act(lead1, A)
+    tree.commit(project, workspace=ws, metrics=metrics, message="A")
     review("optical", A, lead1, staff("st-1", "lead-1"))
     review("mission", A, lead1, staff("st-2", "lead-1"))
-    # A, continued by another conversation: its reviews are A's
+    act(lead1, A)
+    rows = (api.status(workspace=ws).get("observations") or {}).get("reviews") or []
+    if not rows or not all("basis" in row for row in rows):
+        pytest.skip("the installed Kit's team status rows carry no review basis (round 9 K1 not installed)")
+    # A, continued by another conversation, unchanged: its reviews are A's
     act(("lead-3", {"root": "lead-3", "preset": "os-optics-lead", "context": "root"}), A)
-    block = mod.review_block(None, mod.require_binding())
+    block = mod.review_block(None, mod.require_binding(), delivered)
     assert (block["status"], block["design"], block["unreviewed_scope"]) == ("REVIEWED", A, [])
+    # A's aspheric variant with no commit of its own: the baseline's reviews stay listed, none counts
+    act(("lead-3", {"root": "lead-3", "preset": "os-optics-lead", "context": "root"}), A, "aspheric")
+    block = mod.review_block(None, mod.require_binding(), delivered)
+    assert block["status"] != "REVIEWED" and len(block["reviews"]) == 2
+    assert all("not variant aspheric" in line for line in block["unreviewed_scope"]), block["unreviewed_scope"]
+    # another project version than the reviewed one (an edited input, rerun): not current
+    act(("lead-3", {"root": "lead-3", "preset": "os-optics-lead", "context": "root"}), A)
+    block = mod.review_block(None, mod.require_binding(), "0" * 64)
+    assert block["status"] != "REVIEWED"
+    assert all("another project version" in line for line in block["unreviewed_scope"])
     # B, in the same workspace: none of A's reviews
     act(lead2, B)
-    block = mod.review_block(None, mod.require_binding())
+    block = mod.review_block(None, mod.require_binding(), delivered)
     assert block["status"] == "UNREVIEWED" and block["design"] == B
     assert block["unreviewed_scope"] == ["no optical review", "no mission review"]
