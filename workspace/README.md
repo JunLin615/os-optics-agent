@@ -32,7 +32,7 @@ On any host the agent can also read the skill with `os-optics-kit skills show`.
 | `scripts/sweep.py` | `os-optics-kit sweep` with a compact result; commits the best sample |
 | `scripts/merit.py` | staged optimization of a custom merit on the kit evaluation adapter |
 | `scripts/post.py` | evidence artifacts of a run: summary, monitor table, layout pictures, MTF |
-| `scripts/outcome.py` | write and check `deliverable/outcome.json` (`schemas/outcome.v1.schema.json`) |
+| `scripts/outcome.py` | write and check `deliverable/outcome.json` (`schemas/outcome.v2.schema.json`; `check` also reads v1): the physics status, and apart from it whether independent reviews were required and done (`review`) |
 | `results/` | runs, sweeps, merit histories, evidence and `pending-nodes.jsonl` |
 | `deliverable/` | `project.json` and `outcome.json` at the end of a session |
 | `.os-optics/` | the design tree, created by `os-optics-kit node` on first use (kit#137) |

@@ -439,6 +439,19 @@ def test_agent_chosen_thresholds_stay_working_choices():
         assert "`assumed_`" in working[0] and "`deliverable/project.json`" in working[0], name
 
 
+def test_reviews_come_from_fresh_staff_and_a_missing_one_is_reported():
+    """os-optics-agent#12 principles 13 and 15 (December 17 run): independent reviews are commissioned from fresh
+    staff, never written by the lead; a missing review is reported as unreviewed scope, apart from the physical
+    results, and the work is never called reviewed. (outcome.py's review block is tested with the script.)"""
+    for name in OUTPUTS:
+        bullets = _bullets(_rendered(name))
+        fresh = [b for b in bullets if "Independent optical and mission reviews" in b]
+        assert len(fresh) == 1 and "fresh staff" in fresh[0] and "never from you" in fresh[0], name
+        missing = [b for b in bullets if "unreviewed scope" in b]
+        assert len(missing) == 1, name
+        assert "apart from the physical results" in missing[0] and "never call the work reviewed" in missing[0], name
+
+
 def test_safety_lines_survive():
     """Explicit requirements, evaluator truth, scientific limits, permission limits and private-skill isolation stay."""
     for name in OUTPUTS:

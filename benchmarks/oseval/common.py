@@ -261,8 +261,9 @@ def outcome_problems(doc: Any, workspace: Path) -> list[str]:
     if missing:
         return missing
     found = []
-    if doc["schema"] != "os-optics-agent.outcome" or doc["schema_version"] != 1:
-        found.append("schema must be os-optics-agent.outcome v1")
+    # v2 adds the review block (independent reviews), which the bench does not score: physics is re-evaluated here
+    if doc["schema"] != "os-optics-agent.outcome" or doc["schema_version"] not in (1, 2):
+        found.append("schema must be os-optics-agent.outcome v1 or v2")
     if doc["status"] not in STATUSES:
         found.append(f"status {doc['status']} is not one of {STATUSES}")
     for name in ("requirements", "evidence", "runs"):
