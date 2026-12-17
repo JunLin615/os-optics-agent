@@ -307,6 +307,32 @@
                 ],
                 "description": "null: the host did not attest who wrote it"
               },
+              "started_by": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "root": {
+                    "type": "string",
+                    "description": "the agent's conversation, only when the host attested it"
+                  },
+                  "preset": {
+                    "type": "string"
+                  },
+                  "context": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "description": "Who started the review, as the kit attested it; its root is the conversation the review belongs to (null: unattested, or a kit that does not report it)."
+              },
               "reviewer": {
                 "type": [
                   "object",
@@ -316,6 +342,10 @@
                 "properties": {
                   "session": {
                     "type": "string"
+                  },
+                  "root": {
+                    "type": "string",
+                    "description": "the agent's conversation, only when the host attested it"
                   },
                   "preset": {
                     "type": "string"
@@ -373,6 +403,11 @@
             "null"
           ],
           "description": "For WAIVED: where the user decided it (a team ledger id, or the user's words)."
+        },
+        "conversation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The conversation the agent host named when the outcome was written (DSH_OSO_ROOT_SESSION_ID, else DSH_SESSION_ID): only reviews whose starter has it as root count. Absent: no host named one, and every review of the workspace counts."
         }
       }
     }

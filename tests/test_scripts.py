@@ -1,8 +1,18 @@
 """The starter helpers against the pinned engine and kit: one JSON line each, results under results/."""
 import json
 
+import pytest
+
 import designs
 from conftest import REPO, script, write_project
+
+
+@pytest.fixture(autouse=True)
+def _no_host_conversation(monkeypatch):
+    """outcome.py judges reviews for the conversation the agent host names in the environment; a test runs with none
+    unless it sets one (the suite may itself run in an agent host's shell)."""
+    for variable in ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID"):
+        monkeypatch.delenv(variable, raising=False)
 
 
 def test_evaluate_runs_and_records_a_pending_node(workspace):
@@ -628,3 +638,142 @@ def test_real_kit_host_run_reviews_count_and_older_records_do_not(tmp_path, monk
     assert block["status"] == "UNREVIEWED"
     assert [r["independent"] for r in block["reviews"]] == [None, None]
     assert all("attestation-incomplete" in line for line in block["unreviewed_scope"]), block["unreviewed_scope"]
+
+
+# --- review block for the conversation that delivers: a shared workspace holds several conversations' reviews -------
+
+LEAD_2 = ("lead-2", {"root": "lead-2", "preset": "os-optics-lead", "context": "root"})
+#: the focus the host gives a review it starts for a conversation whose request another conversation recorded
+OWNER_FOCUS = "Conversation lead-2 asks for an independent assessment of a new 12x system at a different wavelength."
+
+
+def _block_for(mod, team, who):
+    """The review block outcome.py writes in ``who``'s shell, whose host identity names its conversation, after the
+    host saw substantive design work there (DSH_OSO_REVIEW_EXPECTED=1)."""
+    team.act(who)
+    team.mp.setenv("DSH_OSO_REVIEW_EXPECTED", "1")
+    block = mod.review_block(None)
+    assert mod.review_problems(block) == [], block
+    return block
+
+
+def _kit_reports_conversations(block):
+    """Whether the installed kit reports the attested conversation (root) of a review's starter."""
+    return all(r["started_by"] is None or "root" in r["started_by"] for r in block["reviews"])
+
+
+def _finish(team, rid, reviewer):
+    api = team.act(reviewer)
+    api.review_submit(rid, team.file("first"), stage="initial", workspace=team.ws)
+    api.review_history(rid, workspace=team.ws)
+    api.review_submit(rid, team.file("second"), stage="final", workspace=team.ws)
+
+
+def test_real_kit_another_conversations_reviews_never_certify_this_one(tmp_path, monkeypatch, capsys):
+    """Owner's reproduction (December 17, round 3): design A of lead-1 has valid optical and mission reviews by
+    different fresh staff. lead-2, a new root conversation in the same workspace, gets a host-started optical review
+    with its own focus. Its outcome must not borrow A's reviews; once lead-2's own fresh staff review its design, it
+    is reviewed, and lead-1 keeps its own reviews."""
+    mod, team = _team_outcome(tmp_path, monkeypatch, "shared")
+    r1 = team.review("optical", _staff("st-1"))
+    r2 = team.review("mission", _staff("st-2"))
+    block = _block_for(mod, team, KIT_LEAD)
+    rooted = _kit_reports_conversations(block)
+    if rooted:
+        assert (block["status"], block["unreviewed_scope"], block["conversation"]) == ("REVIEWED", [], "lead-1")
+        assert [r["started_by"]["root"] for r in block["reviews"]] == ["lead-1", "lead-1"]
+    else:  # a kit that does not name the starter's conversation: provenance unknown, honestly not reviewed
+        assert block["status"] == "UNREVIEWED"
+        assert all("unknown conversation; not counted" in line for line in block["unreviewed_scope"]), block
+
+    # lead-2, as the host does it: the review starts in lead-2's shell with this conversation's focus
+    started = team.act(LEAD_2).review_start("optical", focus=OWNER_FOCUS, workspace=team.ws)
+    assert (started["id"], started["reused"]) == ("R3", False)
+    block = _block_for(mod, team, LEAD_2)
+    assert block["status"] == "UNREVIEWED", block
+    if not rooted:
+        pytest.skip("the installed os-optics-kit does not report started_by.root; pin a kit that does")
+    assert block["conversation"] == "lead-2"
+    assert block["unreviewed_scope"] == [
+        f"optical review {r1} belongs to another conversation (lead-1); not counted",
+        "optical review R3 not finished (pending)",
+        f"mission review {r2} belongs to another conversation (lead-1); not counted"]
+
+    # positive control: lead-2's own fresh staff finish R3 and a mission review lead-2 opens
+    _finish(team, "R3", _staff("st-3", root="lead-2"))
+    r4 = team.review("mission", _staff("st-4", root="lead-2"), starter=LEAD_2)
+    block = _block_for(mod, team, LEAD_2)
+    assert (block["status"], block["unreviewed_scope"]) == ("REVIEWED", []), block
+    assert [(r["id"], r["started_by"]["root"]) for r in block["reviews"]] == [
+        (r1, "lead-1"), (r2, "lead-1"), ("R3", "lead-2"), (r4, "lead-2")]
+    # lead-1 still has its own reviews; R3 and R4 are lead-2's and change nothing for it
+    block = _block_for(mod, team, KIT_LEAD)
+    assert (block["status"], block["unreviewed_scope"], block["conversation"]) == ("REVIEWED", [], "lead-1")
+
+    # the delivery record lead-2 writes keeps the provenance, and holds to the schema
+    team.act(LEAD_2)
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0
+    line, doc = _written(team.ws, capsys)
+    assert line["review"] == "REVIEWED" and doc["review"]["conversation"] == "lead-2"
+    assert doc["review"]["reviews"][2]["started_by"] == {"session": "lead-2", "root": "lead-2",
+                                                         "preset": "os-optics-lead", "context": "root"}
+    import jsonschema
+
+    schema = json.loads((team.ws / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(doc, schema)
+    # a block that claims REVIEWED for lead-2 with lead-1's reviews alone does not check
+    borrowed = {**doc["review"], "reviews": doc["review"]["reviews"][:2]}
+    assert any("started in conversation lead-2" in p for p in mod.review_problems(borrowed))
+    # with no conversation named (generic kit or CLI use) every review of the workspace counts, as before
+    team.act(None)
+    block = mod.review_block(None)
+    assert (block["status"], "conversation" in block) == ("REVIEWED", False)
+
+
+def test_real_kit_the_same_conversation_keeps_its_reviews(tmp_path, monkeypatch):
+    """Same-root continuation: a restarted root lead keeps its conversation id, and its commander or staff share it;
+    a review a commander of the conversation opened counts. A rewind is its own conversation (the host gives it a
+    new root), so it does not inherit the reviews."""
+    mod, team = _team_outcome(tmp_path, monkeypatch, "same-root")
+    team.review("optical", _staff("st-1"))
+    commander = ("cmd-1", {"root": "lead-1", "parent": "lead-1", "preset": "os-optics-commander", "context": "fresh"})
+    team.review("mission", ("st-2", {**_staff("st-2")[1], "parent": "cmd-1"}), starter=commander)
+    if not _kit_reports_conversations(_block_for(mod, team, KIT_LEAD)):
+        pytest.skip("the installed os-optics-kit does not report started_by.root; pin a kit that does")
+    for who in (KIT_LEAD, commander, ("st-9", {**_staff("st-9")[1]})):
+        block = _block_for(mod, team, who)
+        assert (block["status"], block["unreviewed_scope"], block["conversation"]) == ("REVIEWED", [], "lead-1"), who
+    # a host that names only the calling agent's session: the root lead's own session is its conversation
+    block = _block_for(mod, team, ("lead-1", {}))
+    assert (block["status"], block["conversation"]) == ("REVIEWED", "lead-1")
+    block = _block_for(mod, team, ("lead-1r", {"root": "lead-1r", "preset": "os-optics-lead", "context": "root"}))
+    assert block["status"] == "UNREVIEWED"
+    assert all("belongs to another conversation (lead-1)" in line for line in block["unreviewed_scope"]), block
+
+
+def test_real_kit_reviews_of_unknown_conversation_never_count(tmp_path, monkeypatch):
+    """Uncertain provenance: a review whose start the host attested without the conversation (session only), or did
+    not attest at all, is not this conversation's, even when its reviewers are fresh staff of it; the outcome stays
+    honestly unreviewed or partial. With no conversation named, the old workspace-wide reading is unchanged."""
+    mod, team = _team_outcome(tmp_path, monkeypatch, "unknown")
+    team.review("optical", _staff("st-1"))
+    team.review("mission", _staff("st-2"), starter=("lead-1", {}))
+    block = _block_for(mod, team, KIT_LEAD)
+    assert block["status"] != "REVIEWED"
+    if not _kit_reports_conversations({"reviews": block["reviews"][:1]}):
+        pytest.skip("the installed os-optics-kit does not report started_by.root; pin a kit that does")
+    assert block["status"] == "PARTIAL"
+    assert block["unreviewed_scope"] == ["mission review R2 was started by an unknown conversation; not counted"]
+
+    mod, team = _team_outcome(tmp_path, monkeypatch, "unattested")
+    team.review("optical", _staff("st-1"), starter=None)
+    team.review("mission", _staff("st-2"), starter=None)
+    block = _block_for(mod, team, KIT_LEAD)
+    assert block["status"] == "UNREVIEWED"
+    assert block["unreviewed_scope"] == [f"{kind} review {rid} was started by an unknown conversation; not counted"
+                                         for kind, rid in (("optical", "R1"), ("mission", "R2"))]
+    # no conversation named: the kit's facts decide as before (an unattested start is never independent)
+    team.act(None)
+    block = mod.review_block(None)
+    assert block["status"] == "UNREVIEWED" and "conversation" not in block
+    assert all("unattested" in line for line in block["unreviewed_scope"]), block

@@ -31,6 +31,10 @@ mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed
                 user-change or constraint entry that records the decision)
 A review counts only when the kit reports the evidence for it: a kit that does not report both the design commits
 and the mandate changes since each review started never gives REVIEWED (unreviewed_scope says the record lacks it).
+Under an agent host that names this conversation (DSH_OSO_ROOT_SESSION_ID, else DSH_SESSION_ID; recorded as
+'conversation') a review counts only when the kit reports this conversation as the root of the agent that started it:
+another conversation's review in a shared workspace, or one whose starter's conversation is unknown, is named in
+unreviewed_scope and never counted. Without such a host every review of the workspace counts, as before.
 The review status never changes the physics status above, and nothing else here reads it as a pass.
 Schema: schemas/outcome.v2.schema.json ('check' also reads v1 outcomes, whose review is unknown). Prints one JSON
 line. Exit: 0 written/valid, 1 check found problems, 4 refused.
@@ -60,6 +64,10 @@ REVIEW_KINDS = ("optical", "mission")
 #: optimisation, manufacturing trade-offs); other hosts may set it too
 REVIEW_EXPECTED_ENV = "DSH_OSO_REVIEW_EXPECTED"
 TEAM_JOURNAL = WORKSPACE / ".os-optics" / "team" / "journal.jsonl"
+#: the agent host's names for this conversation, first found wins: the conversation's root session (set for every
+#: agent of it, the root lead included), else the calling agent's own session (a host that names only that)
+CONVERSATION_ENV = ("DSH_OSO_ROOT_SESSION_ID", "DSH_SESSION_ID")
+ACTOR_FIELDS = ("session", "root", "preset", "context", "name")  # what a row keeps of a kit actor
 
 
 def resolve(path: str | Path) -> Path:
@@ -172,16 +180,40 @@ def review_problems(review: Any) -> list[str]:
         found.append("review NOT_REQUIRED, yet it names reasons it is required")
     if status in ("PARTIAL", "UNREVIEWED") and not review["unreviewed_scope"]:
         found.append(f"review {status} must name the unreviewed scope")
+    here = review.get("conversation")
+    if "conversation" in review and not (isinstance(here, str) and here):
+        found.append("review.conversation, when present, is the id of the conversation the outcome was written for")
     if status == "REVIEWED":
         if review["unreviewed_scope"]:
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
             if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
                        and evidenced(r) and r["commits_since_start"] == 0 and r["mandate_changes_since_start"] == 0
-                       for r in reviews):
+                       and applies(r, here) for r in reviews):
                 found.append(f"review REVIEWED needs a final, independent {kind} review with no design commit and "
-                             "no mandate change after it started")
+                             "no mandate change after it started" + (", started in conversation " + here
+                                                                     if isinstance(here, str) else ""))
     return found
+
+
+def conversation() -> str | None:
+    """The conversation this outcome is written for, as the agent host names it (``CONVERSATION_ENV``); None when no
+    host names one (generic kit or CLI use)."""
+    for variable in CONVERSATION_ENV:
+        value = os.environ.get(variable)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:200]  # the kit keeps an attested id the same way (stripped, at most 200 characters)
+    return None
+
+
+def applies(row: dict[str, Any], here: Any) -> bool:
+    """Whether a review row may count for conversation ``here``: any row when no conversation is named, else only a
+    row whose starter the kit attested with that conversation as its root. A starter without an attested root is
+    unknown provenance, never matched by its session: the reviews of every conversation share one workspace."""
+    if not isinstance(here, str):
+        return True
+    starter = row.get("started_by")
+    return isinstance(starter, dict) and starter.get("root") == here
 
 
 def team_status() -> dict[str, Any] | None:
@@ -208,19 +240,25 @@ def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
     observations = (status or {}).get("observations") or {}
     rows = observations.get("reviews")
     if isinstance(rows, list):
-        keep = ("id", "kind", "stage", "independent", "reviewer", "problems", "commits_since_start",
+        keep = ("id", "kind", "stage", "independent", "started_by", "reviewer", "problems", "commits_since_start",
                 "mandate_changes_since_start", "mandate_changes")
         out = [{k: r.get(k) for k in keep} for r in rows if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
         for row in out:
             ids = row["mandate_changes"]
             row["mandate_changes"] = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else None
+            # who started it and who wrote it, as the kit attested them: which conversation a review belongs to is
+            # part of the delivery record, not only of the team record
+            for name in ("started_by", "reviewer"):
+                who = row[name]
+                row[name] = ({k: who[k] for k in ACTOR_FIELDS if isinstance(who.get(k), str)}
+                             if isinstance(who, dict) else None)
         return out
     out = []
     for kind, last in (observations.get("last_review") or {}).items():
         if isinstance(last, dict) and kind in REVIEW_KINDS:
             since = (observations.get("commits_since_review") or {}).get(kind)
             out.append({"id": last.get("id"), "kind": kind, "stage": last.get("stage"), "independent": None,
-                        "reviewer": None, "problems": ["unattested"], "commits_since_start": since,
+                        "started_by": None, "reviewer": None, "problems": ["unattested"], "commits_since_start": since,
                         "mandate_changes_since_start": None, "mandate_changes": None})
     return out
 
@@ -266,8 +304,11 @@ def review_block(waived: str | None) -> dict[str, Any]:
         because.append("the host saw substantive design work in this conversation (routes, criteria, "
                        "optimisation or manufacturing trade-offs)")
     reviews = review_rows(status)
+    here = conversation()
     block: dict[str, Any] = {"status": "NOT_REQUIRED", "required_because": because, "reviews": reviews,
                              "unreviewed_scope": [], "waiver_source": None}
+    if here is not None:  # absent: no host named a conversation, and every review of the workspace may count
+        block["conversation"] = here
     if waived is not None:
         block.update(status="WAIVED", waiver_source=waiver_source(waived, journal))
         return block
@@ -278,7 +319,8 @@ def review_block(waived: str | None) -> dict[str, Any]:
     if journal and status is None:
         scope.append("the team record could not be read (os-optics-kit team status failed)")
     for kind in REVIEW_KINDS:
-        mine = [r for r in reviews if r["kind"] == kind]
+        everyone = [r for r in reviews if r["kind"] == kind]
+        mine = [r for r in everyone if applies(r, here)]
         good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True and evidenced(r)]
         if good:
             fresh = min(good, key=lambda r: (r["commits_since_start"] + r["mandate_changes_since_start"],
@@ -295,7 +337,13 @@ def review_block(waived: str | None) -> dict[str, Any]:
             else:
                 covered += 1
             continue
-        if not mine:
+        # another conversation's review never stands in for this one's (a shared workspace holds both); said only
+        # where this conversation lacks the review, so its own reviews still give REVIEWED
+        for r in (r for r in everyone if not applies(r, here)):
+            root = (r.get("started_by") or {}).get("root")
+            scope.append(f"{kind} review {r['id']} belongs to another conversation ({root}); not counted" if root
+                         else f"{kind} review {r['id']} was started by an unknown conversation; not counted")
+        if not everyone:
             scope.append(f"no {kind} review")
         for r in mine:
             if r.get("stage") != "final":

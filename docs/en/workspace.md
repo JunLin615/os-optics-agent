@@ -166,8 +166,10 @@ the independent reviews. A stopped route records a decision to stop investing, n
   `UNREVIEWED`, `NOT_REQUIRED` or `WAIVED`) and the unreviewed scope. A review counts only when the team record
   shows that a fresh staff helper of this conversation, with no other work in the record, wrote it, and only for the
   goal it reviewed: after a design change or a change to your requirements, earlier reviews no longer cover the
-  work. A missing review never changes `DELIVERED`, `INFEASIBLE` or `BLOCKED`, and the agent never calls unreviewed
-  work reviewed.
+  work. Several conversations can share a workspace: a review counts only for the conversation that started it (a
+  restart keeps the conversation), and the outcome names other conversations' reviews, and those whose conversation
+  the record does not show, as not counted. A missing review never changes `DELIVERED`, `INFEASIBLE` or `BLOCKED`,
+  and the agent never calls unreviewed work reviewed.
 - The record and the briefs come from `os-optics-kit team`, so another agent tool that opens the same workspace can
   continue the team's work.
 
