@@ -204,32 +204,59 @@ def test_a_scripted_turn_calls_the_first_offered_tool_and_logs_its_result(mock):
     assert all("tool_result" not in r and "scripted_tool" not in r for r in mock.requests(tag="plain"))
 
 
-def test_a_scripted_turn_denied_by_the_design_scope_runs_once_more_in_the_named_folder(mock):
-    """The runtime binds the conversation on its first design write and denies the call, naming the working folder:
-    the scripted turn calls the same tool again there, once; the next result is the logged one."""
-    args = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k",
-            "workdir": "/w"}
+def test_a_scripted_turn_calls_its_tool_once_and_the_run_folder_comes_from_the_binding(mock, tmp_path):
+    """A first design write: the scripted turn calls its tool once, with no workdir (the runtime binds the
+    conversation and runs the call in the design's working folder); whatever comes back, a denial included, is the
+    turn's result and nothing is called again. The check finds the run folder in the runtime's binding of the
+    conversation, never in a tool result."""
+    args = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k"}
     mock.script_tool("scoped", ("bash",), args)
     brief = {"role": "user", "content": "Go. [os-optics-mock-tag:scoped]"}
-    folder = "/w/designs/second-design-a1b2c3/main"
-    denial = (f"This conversation had no design yet ... Its working folder is {folder}: the workdir /w is outside "
-              f"it. Run every shell command with workdir {json.dumps(folder)} (or a folder below it) and ...")
     _, frames = chat_with_tools(mock.port, [brief], ["bash"])
-    assert tool_call_of(frames) == ("bash", args)
-    _, frames = chat_with_tools(mock.port, [brief, {"role": "assistant", "content": None},
-                                            {"role": "tool", "content": denial}], ["bash"])
-    assert tool_call_of(frames) == ("bash", {**args, "workdir": folder})
-    ran = [brief, {"role": "assistant", "content": None}, {"role": "tool", "content": denial},
-           {"role": "assistant", "content": None}]
+    assert tool_call_of(frames) == ("bash", args) and "workdir" not in tool_call_of(frames)[1]
+    ran = [brief, {"role": "assistant", "content": None}]
     _, frames = chat_with_tools(mock.port, ran + [{"role": "tool", "content": "done"}], ["bash"])
     assert text_of(frames).endswith("[task scoped]")
-    first, retry, final = mock.requests(tag="scoped")
-    assert retry["scope_folder"] == folder and retry["classification"] == "tool-call"
-    assert final["tool_result"] == "done" and "scope_folder" not in final
-    # a second denial is not retried again: the turn ends with it as the logged result
+    call, final = mock.requests(tag="scoped")
+    assert (call["classification"], final["classification"], final["tool_result"]) == ("tool-call", "final", "done")
+    # a result that reads like the earlier scope denial is answered, not retried
+    denial = ('Its working folder is /w/designs/d/main. Run every shell command with workdir "/w/designs/d/main" '
+              "(or a folder below it)")
     _, frames = chat_with_tools(mock.port, ran + [{"role": "tool", "content": denial}], ["bash"])
-    assert text_of(frames).endswith("[task scoped]")
+    assert text_of(frames).endswith("[task scoped]") and not any(
+        c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    assert len(mock.requests(tag="scoped", classification="tool-call")) == 1
     assert mock.requests(tag="scoped")[-1]["tool_result"] == denial
+    assert not any(k.startswith("scope_") for r in mock.requests(tag="scoped") for k in r)
+
+    # the run folder: the binding the runtime recorded for the conversation (<data>/oso/designs/bindings.json)
+    data, ws = tmp_path / "data", tmp_path / "gui workspace"
+    folder = ws / "designs" / "second-design" / "main"
+    folder.mkdir(parents=True)
+    (ws / "designs" / "second-design" / "variants" / "wide").mkdir(parents=True)
+    record = ws / ".os-optics" / "designs" / "d-a1b2c3d4e5f6" / "design.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"schema": "os-optics.design", "v": 1, "id": "d-a1b2c3d4e5f6",
+                                  "workdir": "designs/second-design"}), encoding="utf-8")
+    bindings = data.joinpath(*oso_gui_check.BINDINGS_FILE)
+    bindings.parent.mkdir(parents=True)
+
+    def bound(**sessions):
+        bindings.write_text(json.dumps({"schema": "os-optics.design-bindings", "v": 1, "sessions": {
+            sid: {"workspace": str(ws), "design": "d-a1b2c3d4e5f6", "origin": "auto",
+                  "bound_at": "2026-12-17T00:00:00Z", **b} for sid, b in sessions.items()}}), encoding="utf-8")
+
+    assert oso_gui_check.bound_working_folder(data, "s-a", ws) is None  # no bindings file: unbound
+    bound(**{"s-a": {"dir": str(folder)}})
+    assert oso_gui_check.bound_working_folder(data, "s-a", ws) == folder
+    assert oso_gui_check.bound_working_folder(data, "s-b", ws) is None  # another conversation: not bound
+    bound(**{"s-a": {}, "s-v": {"variant": "wide"}})  # a binding written before working folders: the registration's
+    assert oso_gui_check.bound_working_folder(data, "s-a", ws) == folder
+    assert oso_gui_check.bound_working_folder(data, "s-v", ws) == folder.parent / "variants" / "wide"
+    bound(**{"s-a": {"dir": str(tmp_path / "elsewhere")}, "s-m": {"dir": str(ws / "designs" / "missing" / "main")}})
+    (tmp_path / "elsewhere").mkdir()
+    assert oso_gui_check.bound_working_folder(data, "s-a", ws) is None  # outside the workspace
+    assert oso_gui_check.bound_working_folder(data, "s-m", ws) is None  # no such folder
 
 
 def test_a_scripted_turn_with_none_of_its_tools_offered_says_so(mock):

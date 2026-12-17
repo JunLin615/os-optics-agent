@@ -1540,6 +1540,43 @@ LIVE_STATE_JS = """() => { const L = window.__live; if (!L || !L.live) return nu
             connected: !!L.live.connected} }"""
 
 
+#: The OS Optics runtime's design bindings, relative to the data folder (OS_OPTICS_DATA_DIR): which design and working
+#: copy each Session is bound to (the plugin's BINDINGS_FILE, the store every shell call's DSH_OSO_DESIGN_* come from).
+BINDINGS_FILE = ("oso", "designs", "bindings.json")
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def bound_working_folder(data: Path, session: str | None, workspace: Path) -> Path | None:
+    """The working folder of the design ``session`` is bound to, as the runtime recorded the binding: its ``dir``
+    (DSH_OSO_DESIGN_DIR of the Session's shell calls), else the folder of the design's registration
+    (``<workspace>/.os-optics/designs/<id>/design.json`` ``workdir``, then ``main`` or ``variants/<variant>``). None
+    when the Session has no binding, or its folder is not an existing folder inside ``workspace``."""
+    try:
+        doc = json.loads(data.joinpath(*BINDINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessions = doc.get("sessions") if isinstance(doc, dict) else None
+    binding = sessions.get(session) if isinstance(sessions, dict) and session else None
+    if not isinstance(binding, dict) or not isinstance(binding.get("design"), str):
+        return None
+    folder = Path(binding["dir"]) if isinstance(binding.get("dir"), str) and binding["dir"] else None
+    if folder is None:
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            record = json.loads((workspace / ".os-optics" / "designs" / binding["design"] / "design.json")
+                                .read_text(encoding="utf-8"))
+            variant = binding.get("variant")
+            folder = workspace.joinpath(*str(record["workdir"]).split("/"),
+                                        *(("variants", variant) if isinstance(variant, str) and variant else ("main",)))
+    return folder if folder is not None and folder.is_dir() and _inside(folder, workspace) else None
+
+
 def tool_output_documents(text: str) -> dict:
     """The first ``{"live": ...}``, ``{"warning": ...}`` and ``{"error": ...}`` documents ``os-optics-kit live run``
     prints on stderr, found in a shell tool's result (a shell may prefix a line): {"live", "warning", "error"}."""
@@ -2253,22 +2290,23 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         if copied.returncode != 0 or not source.is_file():
             raise CheckFailed(f"cases copy {case_name}: exit {copied.returncode}: {copied.stderr[-600:]}")
         shutil.copy2(source, app.workspace / "deliverable" / f"{key}.json")
-        # the Project by its absolute path (a user input the agent reads), the outputs relative to the call's folder:
-        # a conversation the runtime binds to a design on this write is told its working folder and runs there
+        # the Project by its absolute path (a user input the agent reads), the outputs relative and no workdir: the
+        # runtime binds the conversation to a design at this first design write and runs the call, once, in the
+        # design's working folder (the effective folder of a call without a workdir)
         project = json.dumps((app.workspace / "deliverable" / f"{key}.json").as_posix())
         command = (f"os-optics project run {project} --progress json --out-dir results/runs/{key}"
                    if ordinary else f"os-optics-kit live run {project} --out-dir results/{key} "
                    f"--case {key} --agent {seat}")
         mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command,
-                                                  "workdir": str(app.workspace), "timeoutMs": 600_000})
+                                                  "timeoutMs": 600_000})
         s.observe(f"{key}_command", command)
         return tag
 
-    def agent_run_dir(tag: str, rel: Path) -> Path:
-        """Where a scripted call of ``tag`` wrote ``rel``: the working folder the runtime named when it bound the
-        conversation to a design (the mock ran the call again there), else the workspace."""
-        folders = [r.get("scope_folder") for r in mock.requests(tag=tag) if r.get("scope_folder")]
-        return (Path(folders[-1]) if folders else app.workspace) / rel
+    def agent_run_dir(session: str, rel: Path) -> Path | None:
+        """Where the scripted call of conversation ``session`` wrote ``rel``: the working folder of the design the
+        runtime bound it to at that first design write (its binding, bound_working_folder); None when it is unbound."""
+        folder = bound_working_folder(app.data, session, app.workspace)
+        return None if folder is None else folder / rel
 
     def agent_turn(s, tag: str, brief: str) -> dict:
         """Submit the brief of a scripted Live-run turn and wait for its answer: the Kit's documents of the agent's
@@ -2318,8 +2356,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         _pause(1)
         second = page.screenshot()
         docs = agent_turn(s, tag, "Run the second design.")
-        run_dir = agent_run_dir(tag, Path("results") / "runs" / AGENT_LIVE_KEY)
-        ran = (run_dir / "manifest.json").is_file()
+        rel = Path("results") / "runs" / AGENT_LIVE_KEY
+        run_dir = agent_run_dir(a, rel)
+        calls = mock.requests(classification="tool-call", tag=tag)
+        s.observe("agent_run", {"run_dir": None if run_dir is None else str(run_dir), "tool_calls": len(calls)})
+        s.check(len(calls) == 1, f"the scripted turn made {len(calls)} tool calls, not one")
+        s.check(run_dir is not None, "the agent's first design write left the conversation without a design "
+                "binding (no working folder recorded for it)")
+        s.check(not (app.workspace / rel).exists(), f"the agent's run wrote into the workspace root ({rel})")
+        ran = run_dir is not None and (run_dir / "manifest.json").is_file()
         s.check(ran, f"the agent's ordinary project run left no run directory ({run_dir})")
         s.check(docs["live"] is None, "the agent's tool call published through live run, not the ordinary path")
 
