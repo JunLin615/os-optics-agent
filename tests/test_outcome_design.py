@@ -219,6 +219,11 @@ def test_check_judges_a_bound_review_block_by_its_design(tmp_path, monkeypatch, 
         ({**doc, "review": {**doc["review"], "reviews": [_row("R1", "optical", B), _row("R2", "mission", A)]}},
          "started for design " + A),
         ({**doc, "design": B}, "review.design differs"),
+        # a design-bound outcome whose review block names no design, its reviews started for another design of the
+        # same conversation: never judged by the conversation rule
+        ({**doc, "review": {**{k: v for k, v in doc["review"].items() if k != "design"},
+                            "reviews": [_row("R1", "optical", B), _row("R2", "mission", B)]}},
+         "names its design (review.design)"),
         ({**doc, "design": "Not An Id"}, "names the design"),
         ({k: v for k, v in doc.items() if k != "design"} | {"variant": "v1", "review": {
             k: v for k, v in doc["review"].items() if k != "design"}}, "a variant outcome names its design"),
@@ -230,6 +235,7 @@ def test_check_judges_a_bound_review_block_by_its_design(tmp_path, monkeypatch, 
         assert any(needle in p for p in out["problems"]), (needle, out)
     # the schema agrees on the shapes it can see
     assert not validator.is_valid({**doc, "design": "Not An Id"})
+    assert not validator.is_valid({**doc, "review": {k: v for k, v in doc["review"].items() if k != "design"}})
     assert not validator.is_valid({k: v for k, v in doc.items() if k != "design"} | {"variant": "v1", "review": {
         k: v for k, v in doc["review"].items() if k != "design"}})
 
@@ -242,6 +248,17 @@ def test_a_malformed_binding_is_refused(tmp_path, monkeypatch, capsys):
     assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "DESIGN_ID_INVALID"
     assert not (ws / "deliverable" / "outcome.json").exists()
+
+
+def test_a_binding_to_another_workspace_writes_no_outcome(tmp_path, monkeypatch, capsys):
+    w1, w2 = tmp_path / "w1", tmp_path / "w2"
+    _journal(w1, A)  # design A's team record lives in W1
+    _bind(monkeypatch, w1, A)
+    mod = _outcome(w2, monkeypatch)
+    calls = _fake_kit(mod, monkeypatch, [])
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 4
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "DESIGN_WORKSPACE_MISMATCH"
+    assert not (w2 / "deliverable" / "outcome.json").exists() and calls == []
 
 
 # --- against a Kit with design scope (os_optics_kit.design_scope + per-design team stores) ---------------------------

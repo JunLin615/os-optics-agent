@@ -452,5 +452,19 @@
     "variant": [
       "design"
     ]
+  },
+  "if": {
+    "required": [
+      "design"
+    ]
+  },
+  "then": {
+    "properties": {
+      "review": {
+        "required": [
+          "design"
+        ]
+      }
+    }
   }
 }

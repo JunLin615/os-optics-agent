@@ -44,7 +44,7 @@ def test_binding_follows_the_kits_names_and_grammar(tmp_path, monkeypatch):
     mod = _common(tmp_path / "ws", monkeypatch)
     assert mod.binding({}) is None
     assert mod.binding({"DSH_OSO_DESIGN_ID": "  ", "DSH_OSO_DESIGN_VARIANT": "v1"}) is None  # no id: unbound
-    ws = str(tmp_path.resolve())
+    ws = str((tmp_path / "ws").resolve())
     assert mod.binding({"DSH_OSO_DESIGN_ID": DESIGN, "DSH_OSO_DESIGN_WORKSPACE": ws, "DSH_OSO_DESIGN_VARIANT": "v2",
                         "DSH_OSO_DESIGN_BASE": "abc123", "DSH_OSO_DESIGN_SOURCE": "d-ffffffffffff@0a1b2c3d"}) == {
         "design": DESIGN, "workspace": ws, "variant": "v2", "base": "abc123", "source": "d-ffffffffffff@0a1b2c3d"}
@@ -233,3 +233,33 @@ def test_evaluate_refuses_a_malformed_binding(workspace):
     code, out, _ = script(workspace, "evaluate.py", "results/p.json", env_extra={"DSH_OSO_DESIGN_ID": "Bad Id"})
     assert code == 4 and out["error"]["code"] == "DESIGN_ID_INVALID"
     assert not (workspace / "results" / "runs").exists()
+
+
+def test_a_binding_to_another_workspace_is_refused_and_writes_nothing(tmp_path, monkeypatch):
+    """Design A lives in W1; W2's scripts run under that binding. As the Kit's DESIGN_WORKSPACE_MISMATCH: no results,
+    no pending or committed node and no outcome in W2, and nothing written into W1's design."""
+    w1, w2 = tmp_path / "w1", tmp_path / "w2"
+    (w1 / ".os-optics" / "designs" / DESIGN / "team").mkdir(parents=True)
+    monkeypatch.setenv("DSH_OSO_DESIGN_ID", DESIGN)
+    monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(w1))
+    mod = _common(w2, monkeypatch)  # importing never fails: the refusal comes as the script's JSON line
+    for call in (mod.require_binding, lambda: mod.fresh_dir(mod.RESULTS / "runs" / "x", False)):
+        with pytest.raises(mod.ScriptError) as refused:
+            call()
+        assert refused.value.code == "DESIGN_WORKSPACE_MISMATCH"
+        assert refused.value.details["workspace"] == str(w1)
+    assert not (w2 / "results").exists()
+    # the same folder spelled another way is the binding's own workspace
+    monkeypatch.setenv("DSH_OSO_DESIGN_WORKSPACE", str(w2 / "scripts" / ".."))
+    assert _common(w2, monkeypatch).require_binding()["design"] == DESIGN
+
+
+def test_evaluate_refuses_a_binding_to_another_workspace(workspace, tmp_path):
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    write_project(workspace, designs.galilean(), "results/p.json")
+    code, out, _ = script(workspace, "evaluate.py", "results/p.json",
+                          env_extra={"DSH_OSO_DESIGN_ID": DESIGN, "DSH_OSO_DESIGN_WORKSPACE": str(other)})
+    assert code == 4 and out["error"]["code"] == "DESIGN_WORKSPACE_MISMATCH"
+    assert not (workspace / "results" / "runs").exists()
+    assert not (other / ".os-optics").exists()

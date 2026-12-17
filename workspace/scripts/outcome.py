@@ -107,9 +107,13 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
             found.append(f"{name}, when present, names the design (or variant) the outcome was written for")
     if "variant" in doc and "design" not in doc:
         found.append("a variant outcome names its design")
-    design = (doc.get("review") or {}).get("design") if isinstance(doc.get("review"), dict) else None
-    if design is not None and design != doc.get("design"):
-        found.append("review.design differs from the outcome's design")
+    review = doc.get("review") if isinstance(doc.get("review"), dict) else {}
+    if version == SCHEMA_VERSION and ("design" in doc or "design" in review) \
+            and review.get("design") != doc.get("design"):
+        # A design-bound outcome is judged by its design's reviews: a missing review.design would fall back to the
+        # conversation rule and let another design's reviews of the same conversation count.
+        found.append("review.design differs from the outcome's design" if "design" in review else
+                     "a design-bound outcome's review block names its design (review.design)")
     status = doc["status"]
     if status not in STATUSES:
         found.append(f"status must be one of {STATUSES}")

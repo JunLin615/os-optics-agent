@@ -46,10 +46,18 @@ class ScriptError(Exception):
         self.code, self.message, self.details = code, message, details
 
 
+def _same_folder(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
     """The design this process is bound to, ``{"design", "workspace"?, "variant"?, "base"?, "source"?}``, or None when
     no design id is set. A malformed value is refused (``DESIGN_ID_INVALID``): an unreadable binding must never fall
-    back to the workspace-wide records."""
+    back to the workspace-wide records. A binding to a design of another workspace folder than this one is refused
+    (``DESIGN_WORKSPACE_MISMATCH``, as the Kit refuses it)."""
     env = os.environ if environ is None else environ
     values = {name: (env.get(name) or "").strip() or None for name in BINDING_ENV}
     design = values[DESIGN_ENV]
@@ -62,6 +70,12 @@ def binding(environ: dict[str, str] | None = None) -> dict[str, Any] | None:
     if problems:
         raise ScriptError("DESIGN_ID_INVALID", f"the design binding in the environment is malformed: {problems[0]}",
                           variable=problems[0])
+    if values[WORKSPACE_ENV] is not None and not _same_folder(Path(values[WORKSPACE_ENV]), WORKSPACE):
+        # The Kit's design_scope.bound_workspace refusal: these scripts write this workspace's results and node
+        # commits, never into a design that lives in another workspace (nor that design's reviews into this one).
+        raise ScriptError("DESIGN_WORKSPACE_MISMATCH", f"design {design} lives in {values[WORKSPACE_ENV]}, not "
+                          f"{WORKSPACE.as_posix()}; run that workspace's scripts", design=design,
+                          workspace=values[WORKSPACE_ENV])
     found = {"design": design, "workspace": values[WORKSPACE_ENV], "variant": values[VARIANT_ENV],
              "base": values[BASE_ENV], "source": values[SOURCE_ENV]}
     return {k: v for k, v in found.items() if v is not None}
@@ -82,7 +96,8 @@ PENDING_NODES = RESULTS / "pending-nodes.jsonl"
 
 
 def require_binding() -> dict[str, Any] | None:
-    """``binding()`` as this process read it at start; raises its refusal when it is malformed."""
+    """``binding()`` as this process read it at start; raises its refusal when it is malformed or names another
+    workspace."""
     if _BINDING_ERROR is not None:
         raise _BINDING_ERROR
     return binding()
