@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 import designs
-from conftest import TRACES, copy_workspace, deliver, script, verify, write_project
+from conftest import REPO, TRACES, copy_workspace, deliver, script, verify, write_project
 
 CLEAN = str(TRACES / "claude-clean.jsonl")
 
@@ -189,7 +189,8 @@ def test_catalog_lenses_resolve(tmp_path):
     from os_optics.local import load_public_catalog
 
     try:
-        load_public_catalog(catalog_version="2026-10-28.1")
+        load_public_catalog(catalog_version=json.loads((REPO / "versions.lock.json").read_text(encoding="utf-8"))
+                            ["catalog"]["release"])
     except Exception as exc:  # noqa: BLE001
         pytest.skip(f"catalog not available here: {exc}")
     from importlib.resources import files

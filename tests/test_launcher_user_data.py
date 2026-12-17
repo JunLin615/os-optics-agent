@@ -443,26 +443,40 @@ def test_an_old_skill_digest_from_the_sources_lock_is_recognised(tmp_path, new_b
     assert not (new_bundle / "data" / "agents" / "skills" / "optical-design").exists()
 
 
-def test_a_failed_import_leaves_a_report_and_no_half_written_file_and_can_be_run_again(new_bundle, old_bundle,
-                                                                                      monkeypatch):
+def test_a_failed_import_takes_back_what_it_placed_and_can_be_run_again(new_bundle, old_bundle, monkeypatch):
+    """C3: an import that stops part-way (a file in use) leaves this data folder as it was: what it had already put
+    in place is removed again and what it replaced is back. Its report says so, and the same import then runs."""
+    data = new_bundle / "data"
+    started = oso_launcher.Bundle(new_bundle)
+    started.prepare_data()
+    started.default_workspace()  # a folder that was started once
+    write_tree(data, {"dsh/.env": "# defaults\n"})  # this version's default, which the import replaces
+    def state() -> tuple[dict, set]:
+        files = {rel: digest for rel, digest in listing(data).items() if not rel.startswith("oso/i/")}
+        folders = {Path(d).relative_to(data).as_posix() for d, _, _ in os.walk(data)}
+        return files, {d for d in folders if d != "oso/i" and not d.startswith("oso/i/")}
+
+    before = state()
     real_replace = os.replace
+    placed = []
 
     def failing_replace(src, dst):
         if Path(dst).name == "session-1.jsonl":
             raise OSError("file in use")
+        if Path(src).is_relative_to(data / "oso" / "i") and "/s/" in Path(src).as_posix():
+            placed.append(dst)
         return real_replace(src, dst)
 
     monkeypatch.setattr(oso_launcher.os, "replace", failing_replace)
     with pytest.raises(LaunchError) as caught:
         run_import(new_bundle, old_bundle)
     assert caught.value.code == "IMPORT_FAILED"
-    data = new_bundle / "data"
+    assert placed  # it had put files in place before it stopped
     [report_file] = (data / "oso" / "i").glob("*/report.json")
     doc = json.loads(read(report_file))
     assert doc["status"] == "failed" and "file in use" in doc["error"]
-    assert not (data / "dsh/sessions/项目 一/session-1.jsonl").exists()
-    for rel in doc["copied"]:  # what was moved into place is complete
-        assert read(data / rel) == read(old_bundle / "data" / rel)
+    assert doc["undone"]["kept_changed"] == [] and doc["undone"]["removed"]
+    assert state() == before  # this folder is exactly as it was, files and folders
     monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
     report = run_import(new_bundle, old_bundle)
     assert read(data / "dsh/sessions/项目 一/session-1.jsonl") == "{}\n"
@@ -594,6 +608,47 @@ def test_import_after_the_first_start_takes_the_design_tree_whole(new_bundle, ol
     assert listing(Path(report["replaced_folder"]) / "workspace" / ".os-optics") == created  # the fresh store, kept
     assert "workspace/.os-optics/nodes/n1.json" in report["copied"]
     assert not (Path(report["conflicts_folder"]) / "workspace" / ".os-optics").exists()
+
+
+def test_an_import_keeps_this_folders_live_channel_beside_the_imported_tree(new_bundle, old_bundle, tmp_path,
+                                                                          monkeypatch):
+    """A store holding only VERSION and an agent-run Live channel is fresh, so the import takes the older design tree
+    whole; the Live channel is this workspace's Live history (part of neither tree) and stays in the workspace."""
+    bundle = first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    write_tree(store, {"live/designs/demo/case.json": "{\"case\": \"demo\"}", "live/designs/demo/attempts/1.json": "{}",
+                       "run/viewer.json": "{}"})
+    live = listing(store / "live")
+    report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(old_bundle))
+    assert report["tree"] == "imported" and "workspace/.os-optics/nodes/n1.json" in report["copied"]
+    assert listing(store / "live") == live and report["tree_runtime_kept"] == ["live"]
+    aside = Path(report["replaced_folder"]) / "workspace" / ".os-optics"
+    assert not (aside / "live").exists() and (aside / "run" / "viewer.json").is_file()  # run/ is rewritten at start
+    assert sorted(rel for rel in listing(store) if not rel.startswith("live/")) == ["VERSION", "nodes/n1.json"]
+
+
+def test_a_live_channel_that_cannot_be_put_back_is_named_with_where_it_is(new_bundle, old_bundle, tmp_path,
+                                                                          monkeypatch, capsys):
+    first_start(new_bundle, tmp_path, monkeypatch)
+    store = new_bundle / "data" / "workspace" / ".os-optics"
+    write_tree(store, {"live/designs/demo/case.json": "{}"})
+    rename = os.rename
+
+    def refuse_live(src, dst, *args, **kwargs):
+        if Path(src).name == "live":
+            raise PermissionError("in use")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(oso_launcher.os, "rename", refuse_live)
+    monkeypatch.setenv("OSO_ROOT", str(new_bundle))
+    monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    assert oso_launcher.main(["--import-data", str(old_bundle)]) == 0
+    out = capsys.readouterr().out
+    doc = json.loads(read(sorted((new_bundle / "data" / "oso" / "i").glob("*/report.json"))[-1]))
+    assert doc["tree"] == "imported" and doc["tree_runtime_kept"] == []
+    aside = Path(doc["tree_runtime_aside"][0]["path"])
+    assert set(listing(aside)) == {"designs/demo/case.json"} and not (store / "live").exists()
+    assert "Live history could not be put back" in out and str(aside) in out
 
 
 def test_a_used_design_tree_keeps_and_the_incoming_tree_goes_whole_to_conflicts(new_bundle, old_bundle, tmp_path,
@@ -809,13 +864,23 @@ def test_a_running_headless_profile_defers_the_refresh(tmp_path, old_bundle, new
     assert not oso_launcher.data_in_use(data)
 
 
-def test_a_long_data_folder_is_refused_on_windows_like_a_long_root(tmp_path):
+@pytest.mark.parametrize("depth", [173, 140, 100])
+def test_a_long_data_folder_is_refused_on_windows_like_a_long_root(depth):
+    """The separate data folder's limit follows the deepest seeded data file the bundle measured: that file, backed
+    up or staged during an import, still fits within MAX_PATH."""
     root = Path("C:/OSO/OSO-0.1.0-win-x64")
-    assert oso_launcher.windows_data_problem(root / "data", root, False) is None
-    assert oso_launcher.windows_data_problem(Path("C:/OSO-data"), root, False) is None
-    long_data = Path("C:/Users/someone/Documents/a rather long folder name/OS Optics data folder")
-    assert "LongPathsEnabled" in oso_launcher.windows_data_problem(long_data, root, False)
-    assert oso_launcher.windows_data_problem(long_data, root, True) is None
+    limit = oso_launcher.windows_data_limit(depth)
+    assert limit + 1 + oso_launcher.DATA_PATH_EXTRA + depth == oso_launcher.WINDOWS_MAX_PATH
+    assert oso_launcher.windows_data_problem(root / "data", root, False, depth) is None
+    fits = Path("C:/" + "d" * (limit - len("C:/")))
+    assert oso_launcher.windows_data_problem(fits, root, False, depth) is None
+    too_long = Path(str(fits) + "x")
+    problem = oso_launcher.windows_data_problem(too_long, root, False, depth)
+    assert problem.code == "WINDOWS_DATA_PATH_TOO_LONG" and problem.values == {"length": limit + 1, "limit": limit}
+    assert oso_launcher.windows_data_problem(too_long, root, True, depth) is None  # only long-path-aware programs
+    # unmeasured: the bundle's own deepest path (less data/) bounds it; nothing measured: the old 50 characters
+    assert oso_launcher.windows_data_limit(None, depth + len("data/")) == limit
+    assert oso_launcher.windows_data_limit(None) == 50
     assert oso_launcher.error_texts("WINDOWS_DATA_PATH_TOO_LONG") == ("WINDOWS_DATA_PATH_TOO_LONG.what",
                                                                       "WINDOWS_DATA_PATH_TOO_LONG.hint")
 
@@ -992,11 +1057,29 @@ def test_a_store_without_design_nodes_is_fresh_even_after_the_viewer_wrote_to_it
     assert oso_launcher.tree_store_state(store, None) == "used"
 
 
+def test_a_live_channel_in_the_store_is_runtime_not_design_tree_work(tmp_path):
+    """The Kit publishes agent-run Live runs to the workspace's .os-optics/live: that channel neither makes a store
+    'used' (an import would set the older design tree aside) nor travels with an imported store."""
+    store = tmp_path / "ws" / ".os-optics"
+    write_tree(store, {"VERSION": "1\n", "live/cases/demo/attempts/1/state.json": "{}", "live/run-dirs/x.lock": ""})
+    assert oso_launcher.tree_store_state(store, None) == "fresh"
+    assert [rel for rel, _ in oso_launcher.store_listing(store)] == ["VERSION"]
+    dest = tmp_path / "copy" / ".os-optics"
+    oso_launcher.copy_store(store, dest)
+    assert not (dest / "live").exists() and (dest / "VERSION").is_file()
+    write_tree(store, {"events/1.json": "{}"})
+    assert oso_launcher.tree_store_state(store, None) == "used"  # work beside the channel still counts
+
+
 def test_backups_and_staged_copies_stay_within_windows_max_path():
-    bundle_path = oso_launcher.WINDOWS_ROOT_MAX + 1 + oso_bundle.WINDOWS_MAX_RELATIVE  # the build's deepest path
-    deepest_under_data = oso_bundle.WINDOWS_MAX_RELATIVE - len("data/")
-    worst = oso_launcher.WINDOWS_DATA_MAX + 1 + oso_launcher.DATA_PATH_EXTRA + deepest_under_data
-    assert worst <= bundle_path < 260
+    """Whatever the measured depth, a data folder within its limit keeps every backed-up or staged seeded file within
+    MAX_PATH, and the bundle's own deepest file fits below a root within its limit."""
+    for depth in (oso_bundle.WINDOWS_MAX_RELATIVE, 178, 120):
+        root_limit = oso_launcher.windows_root_limit(depth)
+        assert root_limit + 1 + depth == oso_launcher.WINDOWS_MAX_PATH < 260
+        data_depth = depth - len("data/")
+        worst = oso_launcher.windows_data_limit(data_depth) + 1 + oso_launcher.DATA_PATH_EXTRA + data_depth
+        assert worst == oso_launcher.WINDOWS_MAX_PATH
     assert oso_launcher.DATA_PATH_EXTRA >= max(len(oso_launcher.STAGED_SUFFIX), len("oso/i/999/s/"))
 
 
@@ -1046,3 +1129,19 @@ def test_a_file_that_appears_during_the_import_is_kept(new_bundle, old_bundle, m
     report = run_import(new_bundle, old_bundle)
     assert (data / "dsh" / ".credentials.yaml").read_text(encoding="utf-8") == "entered meanwhile"
     assert any(item["path"] == "dsh/.credentials.yaml" for item in report["not_moved"])
+
+
+def test_the_starter_workspace_gets_its_empty_folders(tmp_path):
+    """The bundle ships no placeholder files (a desktop packager drops .gitkeep), so the launcher creates the starter
+    workspace's empty folders when it copies the starter workspace. STARTER_FOLDERS are exactly the repository
+    workspace's folders that hold nothing but such placeholders."""
+    repo_workspace = Path(__file__).resolve().parents[1] / "workspace"
+    placeholders_only = sorted(p.parent.relative_to(repo_workspace).as_posix() for p in repo_workspace.rglob(".gitkeep")
+                               if all(c.name == ".gitkeep" for c in p.parent.iterdir()))
+    assert sorted(oso_launcher.STARTER_FOLDERS) == placeholders_only
+    root = make_bundle(tmp_path / "OS Optics", "0.1.0", plugin="new")
+    for folder in oso_launcher.STARTER_FOLDERS:
+        assert not (root / "workspace" / folder).exists()
+    workspace = oso_launcher.Bundle(root).default_workspace()
+    for folder in oso_launcher.STARTER_FOLDERS:
+        assert (workspace / folder).is_dir() and not any((workspace / folder).iterdir())

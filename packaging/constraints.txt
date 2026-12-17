@@ -1,7 +1,7 @@
 # Python runtime pins of the OS Optics distribution (versions.lock.json "wheels.constraints_sha256").
 # Every target installs these exact versions from binary wheels only (pip download --only-binary=:all:).
-# os-optics-kit is pinned separately: versions.lock.json "wheels.os-optics-kit" (the PyPI release).
-os-optics==0.17.0
+# os-optics and os-optics-kit are pinned separately: versions.lock.json "wheels.<name>" (the PyPI release), or
+# "builds.<name>" when the lock builds it from a git commit (its local version and wheel SHA-256).
 os-optics-lens==0.3.0
 annotated-types==0.8.0
 cadquery-ocp-novtk==8.0.1.1.0

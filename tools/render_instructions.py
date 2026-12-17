@@ -5,6 +5,9 @@
 
 The source is Markdown. A block between ``<!-- host: a,b -->`` and ``<!-- /host -->`` is kept only in the outputs
 whose host list names one of its hosts; every other line is shared. Prints one JSON line.
+
+Limits (``templates/hosts.json``, each with its ``*_basis``): ``max_bytes`` is the host's measured instruction limit;
+``max_lines`` is a looser review budget that keeps the file short, not a host limit.
 """
 from __future__ import annotations
 
@@ -55,10 +58,11 @@ def limits(text: str, config: dict) -> list[str]:
     problems = []
     lines = text.count("\n")
     size = len(text.encode("utf-8"))
-    if lines > config["max_lines"]:
-        problems.append(f"{lines} lines > {config['max_lines']}")
     if size > config["max_bytes"]:
-        problems.append(f"{size} bytes > {config['max_bytes']}")
+        problems.append(f"{size} bytes > {config['max_bytes']} (the host's instruction limit)")
+    if lines > config["max_lines"]:
+        problems.append(f"{lines} lines > {config['max_lines']} (the review budget: move detail into the skill pages "
+                        "or raise max_lines in templates/hosts.json with its reason)")
     if "\r" in text:
         problems.append("CR line endings")
     return problems

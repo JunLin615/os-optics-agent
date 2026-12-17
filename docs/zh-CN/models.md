@@ -48,16 +48,23 @@ SGLang 需 `--tool-call-parser ...`，解析器要与模型系列匹配。部分
 
 - 在 **Settings -> Models** 中保存的自定义接口里的私有地址（`10.x`、`172.16-31.x`、`192.168.x`、链路本地地址）和
   非公网主机名（`gpu-node`、`*.local`、`*.lan`、`*.internal`）；
-- `data/oso/lan-model-hosts.txt` 中列出的每个主机（每行一个，`#` 开始注释）；
-- 环境变量 `OSO_LAN_MODEL_HOSTS=host1,host2` 中的主机。
+- `data/oso/lan-model-hosts.txt` 中列出的每个主机（每行一个，`#` 开始注释）；桌面应用使用其数据文件夹中的
+  `oso/lan-model-hosts.txt`；
+- 环境变量 `OSO_LAN_MODEL_HOSTS=host1,host2` 中的主机（仅限便携包）。
 
 公网主机名不会被自动加入，因为代理可能是访问它的唯一途径：如需绕过代理，请写入 `lan-model-hosts.txt`。Windows 上该列表
 不支持通配符（`*`、`?`）。修改列表后请重启 OS Optics。
 
+桌面应用不读取环境变量 `OSO_LAN_MODEL_HOSTS` 和 `OSO_LAN_ONLY`（它启动时不继承任何 `OSO_*` 变量）；这两个变量仅用于便携包。
+在桌面应用中，请把主机写入 `oso/lan-model-hosts.txt`，并用空文件 `oso/lan-only` 开启仅局域网模式，两者都位于桌面应用的
+数据文件夹：`%LOCALAPPDATA%\OS Optics`（Windows）、`~/Library/Application Support/OS Optics`（macOS）或
+`$XDG_DATA_HOME/os-optics`（Linux；默认 `~/.local/share/os-optics`）。
+
 ## 仅局域网部署
 
 对于不得访问互联网的电脑，用 `--lan-only` 启动（`launch.sh --lan-only`、`launch.cmd --lan-only`），或创建一个空文件
-`data/oso/lan-only`，或设置 `OSO_LAN_ONLY=1`。此时：
+`data/oso/lan-only`，或设置 `OSO_LAN_ONLY=1`（仅限便携包）。在桌面应用中，请在其数据文件夹（见上文）中创建空文件
+`oso/lan-only` 并重启应用。此时：
 
 - 智能体不会获得网页搜索和网页抓取工具；
 - DeepSeek 云端线路不会注册；请在 **Custom model API** 中添加本机或局域网模型（在首次启动前或刚启动后完成，因为首次启动的

@@ -6,14 +6,16 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 
 ## Download
 
-OS Optics 1.0.0, the current release. Click a file name to start the download ([`SHA256SUMS`](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/SHA256SUMS) covers all four archives):
+<!-- oso-release:downloads begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+OS Optics 1.0.0. Click a file name to start the download ([`SHA256SUMS`](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/SHA256SUMS) covers every file of the release):
 
-| Platform | Download | Checksum |
-| --- | --- | --- |
-| Windows x64 | [OSO-1.0.0-win-x64.zip](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip.sha256) |
-| Linux x86_64 | [OSO-1.0.0-linux-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz.sha256) |
-| macOS, Apple silicon | [OSO-1.0.0-darwin-arm64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz.sha256) |
-| macOS, Intel | [OSO-1.0.0-darwin-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz.sha256) |
+| Platform | Minimum | Download | Checksum |
+| --- | --- | --- | --- |
+| Windows x64 | Windows 10 or newer | [OSO-1.0.0-win-x64.zip](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-win-x64.zip.sha256) |
+| Linux x86_64 | glibc 2.28 or newer | [OSO-1.0.0-linux-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-linux-x64.tar.gz.sha256) |
+| macOS, Apple silicon | macOS 13.5 or newer | [OSO-1.0.0-darwin-arm64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-arm64.tar.gz.sha256) |
+| macOS, Intel | macOS 13.5 or newer | [OSO-1.0.0-darwin-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.0.0/OSO-1.0.0-darwin-x64.tar.gz.sha256) |
+<!-- oso-release:downloads end -->
 
 Newer versions appear on the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) page; its downloadable files are listed under **Assets** at the bottom of that page.
 
@@ -21,9 +23,9 @@ Newer versions appear on the [latest release](https://github.com/JunLin615/os-op
 
 Download the archive for your platform (above), check it against its `.sha256` file, extract it to a folder you own
 and start `launch.cmd` (Windows),
-`launch.sh` (Linux) or `launch.command` (macOS). Windows: keep the folder path at most 60 characters (for example
-`C:\OSO\`) unless long paths are enabled. Linux needs glibc 2.28 or newer. macOS needs 13.5 or newer; the first
-start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
+`launch.sh` (Linux) or `launch.command` (macOS). Windows: extract into a short folder such as `C:\OSO\`. Each
+version measures its deepest file, and the launcher names the longest folder path that version accepts. Turning on Windows long paths does not help Windows' own Extract All. The minimum system of each platform is in the table above. On macOS the
+first start clears the download quarantine (see Gatekeeper in the guide). The workbench and the Viewer need IPv4 loopback
 (`127.0.0.1`). Details, proxies and LAN models, upgrades and the folder layout: [docs/install.md](docs/install.md).
 
 ## Documentation
@@ -41,7 +43,8 @@ start clears the download quarantine (see Gatekeeper in the guide). The workbenc
 | Full installation guide | [install](docs/install.md) | [完整安装说明](docs/zh-CN/install.md) |
 
 The v1.0 user-experience work is tracked in [docs/v1-ux-checklist.md](docs/v1-ux-checklist.md).
-The workbench header's **Design mode** (Autonomous by default, or User-Directed; [workspace layout](docs/en/workspace.md#design-mode)) decides whether the agent adopts the design team on its own.
+The workbench header's **Design mode** (Autonomous by default, or User-Directed; [workspace layout](docs/en/workspace.md#design-mode)), saved once in the data folder's `oso/settings.json`, decides whether the agent adopts the design team on its own:
+new Autonomous sessions start on the OS Optics lead preset with agent teamwork on, which you can turn off per session.
 Long designs can run as a design team (lead, staff, commanders, secretaries; [workspace layout](docs/en/workspace.md#long-designs-the-design-team)), following the
 [issue 12](https://github.com/JunLin615/os-optics-agent/issues/12) constitution; implementation notes proposing
 changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/issue-12-constitution-proposals.md).
@@ -52,6 +55,34 @@ changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/i
 - [Workspace starter](https://github.com/JunLin615/os-optics-agent/issues/2) and [workflow evaluations](https://github.com/JunLin615/os-optics-agent/issues/3)
 - [v1 roadmap](https://github.com/JunLin615/os-optics-agent/issues/4) and [parallel Harness development brief](https://github.com/JunLin615/os-optics-harness/blob/main/docs/v1-development-brief.md)
 
+Versions and releases have one source, `versions.lock.json`; `python tools/oso_bundle.py check-lock` names every
+place that disagrees with it.
+
+- **Move a pin** (runtime, Node.js, Python, engine, kit, lens, catalog) in every file that states it (app manifest and
+  lockfile, constraints and requirements, identity overlay), then `python tools/oso_bundle.py notices --write` (the
+  versions and package lists of `THIRD_PARTY_NOTICES.md`; a new Python package also needs its PyPI licence filled in)
+  and `python tools/oso_bundle.py lock-refresh --repo-files --write` (add `--wheels` after a Python package change).
+- **Change what a release ships:** edit `release.portable` or `release.desktop` (platforms whose status is
+  `available`). `python tools/oso_bundle.py plan` prints the CI matrices it gives with
+  `.github/distribution-hosts.json` (the runners; edit that file, not the lock), and `python tools/oso_bundle.py docs
+  --write` rewrites the download and platform tables of this README and the guides.
+- A tag `v<product.version>` builds, smoke-tests and drafts exactly that selection; the draft fails when an artifact
+  is missing. `product.version` is the candidate; the download table above comes from `product.published`, the last
+  published release, and check-lock requires the candidate to be newer. The release commit runs
+  `python tools/oso_bundle.py lock-refresh --mark-released --write` (a re-pin never marks its skill released).
+- **Engine and Kit from git** (`builds` in the lock): `python tools/oso_bundle.py sources --engine-repo ... --kit-repo
+  ...` builds the pinned commits into wheels with fixed versions (`<version>+git.<commit>`) and SHA-256s; a wheel built
+  another way is refused. Deleting `builds.<name>` and running `lock-refresh --wheels`, `notices --write` and
+  `docs --write` returns to the published wheel ([docs/install.md](docs/install.md#engine-and-kit-built-from-git)).
+- **Desktop candidates:** a dev dispatch with `desktop_candidates` builds unsigned Windows or macOS apps as workflow
+  artifacts, never released.
+- **Desktop apps** (`release.desktop`; Linux desktop is not a release target): each is built on its own OS by
+  os-optics-harness `desktop/scripts/build.mjs` (at the lock's `harness.commit`) from a fresh extract of the
+  smoke-tested portable archive, unsigned and never with `--interim-payload`. `python tools/oso_bundle.py
+  desktop-record` and the draft refuse an app whose `desktop-build-info.json` is interim, is from another payload
+  version, target or lock, has unverified payload files, or (Windows) does not fit the profile-name path budget; the
+  Windows limit goes into the job summary, `release-manifest.json` and the notes.
+
 ## Layout
 
 | Path | What it holds |
@@ -59,7 +90,8 @@ changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/i
 | `workspace/` | the starter workspace an agent works in: `AGENTS.md`, `CLAUDE.md`, helper scripts, outcome schema |
 | `templates/`, `tools/` | the one source of the workspace instructions and the renderer with its drift check; `tools/score_run.py`, `audit_trace.py` and `check_contamination.py` |
 | `benchmarks/` | workflow evaluation cases (briefs and `task.json`), the deterministic scorers, the trace auditor and the bench record writer; see [`benchmarks/README.md`](benchmarks/README.md) |
-| `versions.lock.json` | every pinned input: the engine, kit, lens, catalog, runtime, Node.js, Python and harness versions and hashes (C9) |
+| `versions.lock.json` | every pinned input: the engine, kit, lens, catalog, runtime, Node.js, Python and harness versions and hashes (C9); the platforms the build knows (status, minimum system) and the release selection |
+| `.github/distribution-hosts.json` | the CI runners of each platform's build, smoke test, packaged-GUI check and desktop build |
 | `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `tools/oso_gui_check.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build, its offline smoke test and its packaged-GUI check ([docs/install.md](docs/install.md)) |
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 

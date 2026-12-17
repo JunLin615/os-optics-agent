@@ -9,14 +9,18 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
 不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
 压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。
 
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | 压缩包 | 平台 | 最低要求 |
 | --- | --- | --- |
-| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或 11 |
-| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04 或更新版本） |
-| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 |
-| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 或更新版本 |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04）或更新版本 |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 或更新版本 |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 或更新版本 |
 
-暂不提供 Linux aarch64（麒麟、统信 UOS）版本。每个压缩包旁边都有一个 `.sha256` 文件；解压前请先校验
+暂不提供：Linux aarch64（麒麟、统信 UOS）。
+<!-- oso-release:platforms end -->
+
+每个压缩包旁边都有一个 `.sha256` 文件；解压前请先校验
 （`sha256sum -c`、`shasum -a 256 -c`，或 PowerShell 中的 `Get-FileHash`）。
 
 <a id="requirements-on-every-platform"></a>
@@ -35,9 +39,11 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
 <a id="windows"></a>
 ## Windows
 
-1. 把 `.zip` 解压到较短的路径，例如 `C:\OSO\`。文件夹路径**最多 60 个字符**（运行时的文件在其下还要占用约 200 个字符，
-   而 Windows 把路径长度限制为 260），除非已开启长路径支持（`LongPathsEnabled`，由管理员设置）。路径过长时启动器会以
-   `WINDOWS_PATH_TOO_LONG` 拒绝启动。请使用 Windows 自带的解压工具或 7-Zip；有些工具遇到长路径会悄无声息地停止。
+1. 把 `.zip` 解压到较短的文件夹，例如 `C:\OSO\`（在“全部解压缩”对话框中，把建议的 `...\Downloads\OSO-<version>-win-x64`
+   换成它）。Windows 自带的工具对整条路径的长度限制为 260 个字符，而每个版本都会测量其文件的最大深度（`build-info.json`
+   中的 `max_relative_path`）。文件夹过长时会以 `WINDOWS_PATH_TOO_LONG` 拒绝启动，并给出你的文件夹长度和该版本的
+   上限。开启长路径支持（`LongPathsEnabled`）对“全部解压缩”无效；若已开启而解压漏掉了文件，启动会以
+   `WINDOWS_EXTRACT_INCOMPLETE` 停止。7-Zip 可以解压到较长的文件夹。
 2. 双击 `launch.cmd`。控制台窗口显示进度；工作台会在浏览器中打开。
 3. SmartScreen 可能会对来自互联网的 `launch.cmd` 发出警告：选择 **更多信息 -> 仍要运行**；或者在解压之前先解除压缩包的
    锁定（右键单击 `.zip` -> **属性** -> **解除锁定**）。
@@ -50,7 +56,7 @@ tar -xzf OSO-<version>-linux-x64.tar.gz
 ./OSO-<version>-linux-x64/launch.sh
 ```
 
-`launch.sh` 会先检查 glibc 版本，低于 2.28 时停止（不支持 CentOS 7 一类的系统）。无图形界面的服务器：加上 `--no-browser`，
+`launch.sh` 会先检查 glibc 版本，低于上表中的最低要求时停止（不支持 CentOS 7 一类的系统）。无图形界面的服务器：加上 `--no-browser`，
 然后通过 SSH 隧道打开输出的地址（`ssh -L <port>:127.0.0.1:<port> host`）；完整的登录链接在 `data/oso/run/launcher.json` 中。
 
 <a id="macos-and-gatekeeper"></a>
@@ -77,10 +83,16 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 
 - `127.0.0.1` 和 `localhost`（3D 查看器和工作台绝不能经过代理），以及
 - 局域网模型主机：在 **设置 -> 模型** 中保存的自定义端点里的私有地址和非公开名称（`gpu-node`、`*.local`、`*.lan`、
-  `*.internal`），`data/oso/lan-model-hosts.txt` 中每行一个的主机，以及 `OSO_LAN_MODEL_HOSTS=host1,host2`。
+  `*.internal`），`data/oso/lan-model-hosts.txt` 中每行一个的主机，以及 `OSO_LAN_MODEL_HOSTS=host1,host2`
+  （仅限便携包）。
 
 公开域名从不会被自动添加，因为代理可能是访问它的唯一途径：如果它必须绕过代理，请把它写进 `lan-model-hosts.txt`。
 修改该列表后请重新启动 OS Optics。
+
+只有便携包读取 `OSO_LAN_MODEL_HOSTS` 和 `OSO_LAN_ONLY`；桌面应用启动时不继承任何 `OSO_*` 变量。在桌面应用中，请把主机写入
+`oso/lan-model-hosts.txt`，并创建空文件 `oso/lan-only` 开启仅局域网模式，两者都位于桌面应用的数据文件夹：
+`%LOCALAPPDATA%\OS Optics`（Windows）、`~/Library/Application Support/OS Optics`（macOS）或
+`$XDG_DATA_HOME/os-optics`（Linux；默认 `~/.local/share/os-optics`）。
 
 <a id="folders"></a>
 ## 文件夹
@@ -101,14 +113,15 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
 随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。
 
-每个 OS Optics 进程都在 `data/` 下获得私有的状态文件夹：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
-`DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，排在项目技能和你自己的技能之后查找）、
-`HOME=data/home`、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、
-`XDG_STATE_HOME=data/xdg/...`，在 Windows 上还有 `USERPROFILE=data/home`、`APPDATA=data/appdata` 和
-`LOCALAPPDATA=data/localappdata`，因此运行时的插件管理器（pnpm）绝不会写入另一份 DeepSeek Harness 安装的文件夹。运行时用
-Node 的 `os.homedir()` 查找主文件夹，它在 Linux 和 macOS 上读取 `HOME`，在 Windows 上读取 `USERPROFILE`；npm 和 pnpm 把
-它们的全局配置、前缀、存储和缓存保存在 `APPDATA`/`LOCALAPPDATA`（Windows）或 XDG 文件夹下。Windows 自身的已知文件夹
-（known folder）查询不读取这些变量，因此 Windows 外壳和其他程序不受影响。
+每个 OS Optics 进程都保留你自己的主文件夹（`HOME`，Windows 上为 `USERPROFILE`），因此“选择工作区”、`~` 和智能体终端都能
+访问你的文件。OS Optics 自身的状态逐项指定在 `data/` 中：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
+`DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，在项目技能和你自己的技能之后查找）、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、
+`XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`、npm 的用户配置
+（`data/xdg/config/npmrc`）、`CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...`（为空，工作台的“导入 MCP 服务器”因此
+不会读取 Claude Code 或 Codex 的设置），以及 Windows 上的 `APPDATA=data/appdata`、`LOCALAPPDATA=data/localappdata`。因此
+运行时的插件管理器（pnpm）从不写入独立安装的 DeepSeek Harness 的文件夹，也从不读取 `~/.dsh`/`~/.agents`。有两项与
+OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及 macOS 上办公文档预览的字体缓存。数据文件夹位于
+OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`）。1.0 及更早版本以 `data/home` 作为主文件夹。
 
 另一份 DSH 安装也可能通过环境变量进行配置。因此启动器会丢弃所有继承来的 `DSH_*`、`npm_config_*` / `NPM_CONFIG_*` 和
 `PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_BUNDLED_SKILL_DIR` 和遥测相关的值。其他变量（例如调用方的代理
@@ -154,7 +167,9 @@ launch.sh --import-data OLD_FOLDER
 `--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
 两者后退出；发布用的冒烟测试会使用它。
 
-启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定。机器可读的输出（`--check`、
+启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定（便携包）。在桌面应用中，提示信息
+改为跟随应用的语言：应用启动启动器时不继承任何 `OSO_*` 变量，并把在其“设置”中选择的语言作为 `OSO_LANG` 传给启动器，因此启动
+错误以及导入和撤销导入的结果从更改后的下一次启动起使用该语言；在登录环境中设置的 `OSO_LANG` 不会改变它们。机器可读的输出（`--check`、
 `--print-env`、`OSO_READY`、`data/oso/run/launcher.json`）和退出码在两种语言下相同。出错后，普通双击启动的 `launch.cmd`
 （不带参数）会等待按键，让窗口保持可读；带任何参数的启动（`--headless`、`--check`、`--exit-after-ready`……）从不等待，
 以免阻塞脚本，设置 `OSO_NO_PAUSE=1` 也会关闭等待。各错误代码的含义见：[故障排除](troubleshooting.md)。
@@ -168,14 +183,72 @@ launch.sh --import-data OLD_FOLDER
 
 参见 `tools/oso_bundle.py`（每项输入都固定在 `versions.lock.json` 中；任何不一致都会使构建拒绝执行）和 `tools/oso_smoke.py`；
 `.github/workflows/distribution.yml` 在各目标平台上原生构建并对其进行冒烟测试。
-随后其中的 `gui` 作业对 Linux x64 和 Windows x64 发行包运行 `tools/oso_gui_check.py`：它在全新的工作区上用脚本化的
+
+<!-- oso-release:gui-hosts begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+`gui` 作业对以下平台的发行包运行 `tools/oso_gui_check.py`：Windows x64；Linux x86_64；macOS，Apple 芯片（即 `.github/distribution-hosts.json` 中有 `gui` 主机的已选平台）。
+<!-- oso-release:gui-hosts end -->
+
+该检查在全新的工作区上用脚本化的
 模拟模型启动打包好的应用，在 Chromium 中操作工作台和内嵌的 3D 查看器，并上传截图和测试记录（`gui-check.json`、
-`gui-check.md`）。如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
+`gui-check.md`）。其中包括：未配置模型的首次运行（“开始”视图自动打开，并在中英文下随浅色/深色切换）；工作台界面中没有 DeepSeek Harness 品牌，
+“设置 -> 通用设置”中没有 DeepSeek 会话日志上传和聊天导入（禁用的文字和鱼形标志从发行包内的运行时读取，重新固定版本后会重新读取）；
+以及由智能体自己的 shell 工具启动的实时运行，已打开的查看器无需重启即须显示它（检查本身不设置实时通道）。
+如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
 `gui_bundles_from_run=<run id>` 触发该工作流；重新固定版本后，普通的触发会重新构建发行包并对其运行这项检查。
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]
-python tools/oso_bundle.py lock-refresh --wheels --kit-wheel <os-optics-kit wheel> --write   # 修改约束之后
-python tools/oso_bundle.py build --target linux-x64 [--dev] [--catalog-file FILE | --no-catalog]
+python tools/oso_bundle.py sources --out sources --engine-repo <os-optics 克隆> --kit-repo <os-optics-kit 克隆>
+python tools/oso_bundle.py lock-refresh --wheels --engine-wheel sources/<引擎 wheel> --kit-wheel sources/<Kit wheel> --write
+python tools/oso_bundle.py build --target linux-x64 [--dev] --sources sources [--catalog-file FILE | --no-catalog]
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```
+
+### 从 git 构建的引擎和 Kit
+
+`versions.lock.json` 中 `builds` 下的包（`os-optics`、`os-optics-kit`）不使用 PyPI 上发布的 wheel，而是安装由固定提交构建的
+wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.17.0+git.9509256`），其 SHA-256 固定在
+`builds.<name>.sha256` 中。二者都不在 `packaging/constraints.txt` 中固定；wheel 自身的依赖必须解析到固定的版本。
+
+- **生成这些 wheel 的受支持方式**是 `sources` 命令：在 `.github/workflows/distribution.yml` 的 Linux `sources` 作业中运行，
+  或在本地用 `--engine-repo` 和 `--kit-repo`（包含固定提交的克隆）运行。它用 `git archive` 导出该提交，并覆盖
+  `core.autocrlf`、`core.eol` 和属性设置；按字节写入版本文件中的本地版本；并在不隔离构建环境的情况下，用
+  `packaging/build-constraints.txt` 中固定的构建后端构建。同一提交在任何机器上都得到同一个 wheel。
+- **用其他方式构建的 wheel**（例如在 Windows 检出中用 `pip wheel` 构建，Git 可能把行尾改为 CRLF）字节不同，因而
+  SHA-256 也不同：构建、`lock-refresh` 和冒烟测试都会拒绝它。请使用 `sources` 生成的 wheel，或重新运行 `sources`；
+  不要把哈希重新固定到在其之外构建的 wheel。
+- **检查：**构建会拒绝 SHA-256、名称或版本与锁定文件不符的 wheel；发行包以 `--require-hashes` 安装每个 Python 包；
+  冒烟测试把已安装的引擎、Kit 和 Lens 版本以及 `bin/os-optics`、`bin/os-optics-kit` 的 `--version` 与锁定文件逐字比较，
+  并把已安装的引擎查看器资源与随附的引擎 wheel 比较（`engine-assets`）。`build-info.json` 记录资源摘要。
+- **改回发布的 wheel：**删除 `builds.<name>`（做法见 `builds.note`），然后运行
+  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write`（每个仍从 git 构建的包
+  给出一个 wheel）、`python tools/oso_bundle.py notices --write` 和 `python tools/oso_bundle.py docs --write`：
+  `wheels.<name>` 的 PyPI 哈希行恢复，check-lock 通过，构建按固定哈希安装发布的 wheel。生成的限制说明随之改为经典页面的
+  3D 场景保持其自身背景：它们依据 `builds.os-optics.viewer_theme`，只有能为场景设置主题的引擎的 git 构建才声明该项。
+- **与发布的引擎有何不同**见 `builds.os-optics.note`。对固定的构建在全部 Kit 案例上实测：结果和指标相同（两者下
+  `os-optics-kit cases verify --all` 均一致）；运行记录的差别在于引擎版本和构建标识，以及调制器元件上 git 构建给出的
+  模型保真度。换一个提交需要重新比较。
+- **CI：**ci 工作流测试同一提交的发行包所随附的包。设置了 `builds.<name>` 时，其 `sources` 作业与分发工作流完全相同地
+  构建固定的 wheel（`tools/oso_bundle.py sources`），测试作业用 `packaging/constraints.txt` 安装它们，然后运行
+  `oso_bundle.check_tested_packages`：除非被测的引擎和 Kit 正是发行包随附的（git 构建的本地版本和锁定文件中的 wheel），
+  它会在任何测试运行之前使作业失败。没有 git 构建时，`sources` 作业被跳过，测试作业安装发布的 wheel。锁定文件有 git 构建
+  而 `sources` 作业失败或被跳过时，测试作业会失败，绝不会在其他包上通过。
+- **固定的提交必须已推送：**每次构建都从锁定文件指定的仓库获取 `builds.<name>.commit`（以及 `harness.commit`）。只存在于
+  本地克隆中的提交无法从那里获取，因此在它被推送、或锁定文件重新固定到已推送的提交之前，CI 的 `sources` 作业和测试作业
+  都会失败（消息会说明该提交必须推送）。本地构建可以使用包含该提交的克隆（`--engine-repo`、`--kit-repo`、
+  `--harness-repo`）。其他获取失败（网络、代理、访问权限）会附上 git 自身的消息报告，并不表示固定的提交有误。
+
+### 版本、技能历史与桌面候选版
+
+- `product.version` 是正在构建的候选版本；`product.published` 是最近一次已发布的版本（其标签、文件、校验和与最低系统要求）。
+  README 的下载表由 `product.published` 生成，因此候选版本不会链接到尚不存在的文件；check-lock 要求候选版本高于已发布版本。
+  某个版本发布后，把 `product.published` 设为该版本并运行 `docs --write`。
+- `skill.released_history_sha256` 只列出已发布版本的技能摘要；`skill.unreleased_history_sha256` 列出已安装的工作区可能
+  仍带有的早期候选摘要。重新固定版本不会把其技能标记为已发布：请在发布提交上运行
+  `python tools/oso_bundle.py lock-refresh --mark-released --write`。标签构建（`check-lock --version v<version>`）、发布级的
+  检查或构建（`check-lock --strict`、不带 `--dev` 的构建）和草稿发布会拒绝未标记为已发布的技能；开发构建不受此限。
+- **未签名的桌面候选版**（Windows 或 macOS）：以开发运行（关闭 `release_grade`）触发工作流，并设置 `desktop_candidates`
+  （例如 `win-x64,darwin-arm64`；可选项为有桌面条目和桌面主机、且未被 `release.desktop` 选中的平台）。它们由相同的
+  harness 打包步骤（包括其工具链预检）从开发版便携压缩包（`OSO-<version>-dev-<target>...`）构建，作为工作流产物
+  `candidate-desktop-<target>` 上传，从不加入草稿或发布；发布选择保持不变。`desktop-record --candidate` 会拒绝
+  发布级的载荷。

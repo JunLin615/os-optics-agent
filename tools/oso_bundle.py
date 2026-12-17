@@ -1,25 +1,59 @@
 """Build the standalone OS Optics distribution OSO-<version>-<target> (os-optics-agent#1, B2).
 
     python tools/oso_bundle.py check-lock [--target T] [--strict] [--version V]
-    python tools/oso_bundle.py sources --out DIR [--kit-repo URL|PATH] [--harness-repo URL|PATH] [--dev]
-    python tools/oso_bundle.py build --target T [--sources DIR] [--out DIR] [--version V] [--dev]
+    python tools/oso_bundle.py sources --out DIR [--engine-repo URL|PATH] [--kit-repo URL|PATH]
+                                       [--harness-repo URL|PATH] [--dev]
+    python tools/oso_bundle.py build --target T [--sources DIR] [--out DIR] [--dev]
+                                     [--engine-repo URL|PATH] [--kit-repo URL|PATH] [--harness-repo URL|PATH]
                                      [--catalog-file FILE | --no-catalog]
     python tools/oso_bundle.py lock-refresh --build-info FILE [--write]
-    python tools/oso_bundle.py lock-refresh --wheels --kit-wheel WHEEL [--write]
+    python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel WHEEL] [--kit-wheel WHEEL] [--write]
+    python tools/oso_bundle.py lock-refresh --mark-released --write
     python tools/oso_bundle.py notes [--build-info FILE]...
+    python tools/oso_bundle.py plan [--hosts FILE] [--lock FILE] [--desktop-candidates T,T] [--github-output FILE]
+    python tools/oso_bundle.py release --dist DIR --tag vX.Y.Z [--notes FILE] [--assets-list FILE] [--lock FILE]
+    python tools/oso_bundle.py desktop-record --target T --build-out DIR --dest DIR [--candidate] [--summary FILE]
+                                              [--lock FILE]
+    python tools/oso_bundle.py unpack --archive FILE --dest DIR
+    python tools/oso_bundle.py docs (--check | --write)
 
 Every input is pinned in versions.lock.json (contract C9). The build stops before it writes anything when the lock
 disagrees with the repository (the app lockfile, the Python constraints, the requirements, the identity overlay, a
 --version) and aborts, without producing an archive, when a fetched or built input differs from its pinned SHA-256:
 the Node and Python archives, every PyPI wheel (per-target SHA-256 in the file wheels.hashes names, installed with
-pip --require-hashes from PyPI only), the git-built os-optics-kit wheel and workbench plugin, the harness
-composition, the installed skill and the catalog release. ``--dev`` allows pins that are still null (their computed values are
+pip --require-hashes from PyPI only), the git-built wheels (``builds.os-optics``, ``builds.os-optics-kit``: a pinned
+commit, its local version and the wheel's SHA-256), the workbench plugin, the harness composition, the installed skill
+and the catalog release. ``--dev`` allows pins that are still null (their computed values are
 recorded in build-info.json for ``lock-refresh``) and names the result OSO-<version>-dev-<target>; a release build
-(the default, used on tags) refuses any null pin.
+(the default, used on tags) refuses any null pin and a skill that skill.released_history_sha256 does not list (the
+release commit marks it: ``lock-refresh --mark-released``).
+
+A package of GIT_BUILDABLE is either the published wheel (``wheels.<name>``, hashed per target in wheels.hashes like
+every PyPI wheel) or, when ``builds.<name>`` exists, built from that commit with the local version
+``<wheels.<name>>+git.<commit>``. Switching back to the published wheel is: delete ``builds.<name>``, then
+``lock-refresh --wheels --write`` (its PyPI row returns to wheels.hashes) and ``notices --write``.
+
+What a release ships is one decision in the lock: ``platforms`` (what this code can build: status, machine-readable
+minimum system, archive kind, launchers, wheel tags), ``release`` (the platforms each artifact kind ships: portable
+archives, desktop apps). ``plan`` joins the selection with the CI hosts (.github/distribution-hosts.json) into the
+distribution workflow's matrices; ``release`` refuses a draft whose artifacts are not exactly the selection, and writes
+SHA256SUMS, the release manifest and the notes; ``docs`` writes the download table of the README from the last
+published release (``product.published``; never from the candidate ``product.version``) and the platform tables of the
+guides from the lock; ``notices`` writes the versions and package lists of THIRD_PARTY_NOTICES.md from the lock, the
+constraints and the app lockfile. ``plan --desktop-candidates`` adds unsigned desktop candidate builds of platforms
+outside release.desktop to a dev run, named like a dev build and never part of a release.
 
 Build each target on its own platform (natively): node_modules and site-packages hold per-platform binaries and are
-never copied between platforms. Only the platform-independent sources (the kit wheel, the plugin tarball and the
-harness composition) may be prepared once with ``sources`` and shared.
+never copied between platforms. Only the platform-independent sources (the git-built wheels, the plugin tarball and the
+harness composition) may be prepared once with ``sources`` and shared: that is also the supported way to get the
+pinned wheel bytes (CI's Linux ``sources`` job, or ``sources``/``build`` with ``--engine-repo``/``--kit-repo`` on any
+host: a git archive with fixed line-ending settings, version files rewritten with LF, the pinned build backend).
+The ci workflow's test job runs the repository's tests on those same wheels when the lock has a git build: its own
+``sources`` job builds them, the test job installs them with the bundle's runtime constraints, and
+``check_tested_packages`` fails the job unless the engine and kit under test (and the lens, when installed) are the
+bundle's (with no git build, the published wheels by version). Every build fetches a pinned commit from the
+repository the lock names, so a commit that is not pushed there blocks CI (and every host without a clone that has it)
+until it is pushed.
 
 Standard library only; runs on Python 3.11+.
 """
@@ -50,13 +84,34 @@ LOCK_FILE = REPO / "versions.lock.json"
 PACKAGING = REPO / "packaging"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
-TARGETS = {
-    "win-x64": {"os": "win32", "machines": ("amd64", "x86_64"), "archive": "zip", "launchers": ("launch.cmd",)},
-    "linux-x64": {"os": "linux", "machines": ("x86_64",), "archive": "tar.gz", "launchers": ("launch.sh",)},
-    "darwin-arm64": {"os": "darwin", "machines": ("arm64",), "archive": "tar.gz", "launchers": ("launch.command",)},
-    "darwin-x64": {"os": "darwin", "machines": ("x86_64",), "archive": "tar.gz", "launchers": ("launch.command",)},
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?")
+HOSTS_FILE = REPO / ".github" / "distribution-hosts.json"
+NOTICES = "THIRD_PARTY_NOTICES.md"
+#: The operating systems a platform may name (as sys.platform does), the environment markers its wheels are chosen
+#: for, and the one kind of minimum-system floor each has (Windows version, glibc version, macOS version).
+OS_MARKERS = {
+    "win32": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt"},
+    "linux": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix"},
+    "darwin": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"},
 }
-DEFERRED_TARGETS = {"linux-arm64": "Linux aarch64 / Kylin / UOS is deferred after v1 (E1, os-optics-harness#3)"}
+FLOOR_KEYS = {"win32": "windows", "linux": "glibc", "darwin": "macos"}
+ARCHIVE_KINDS = ("zip", "tar.gz")
+#: The artifact kinds a release selects platforms for (versions.lock.json "release").
+RELEASE_KINDS = ("portable", "desktop")
+PLATFORM_STATUSES = ("available", "deferred", "unavailable")
+#: A launcher a bundle ships and the file of packaging/launcher it is made from.
+LAUNCHER_SOURCES = {"launch.cmd": "launch.cmd", "launch.sh": "launch.sh", "launch.command": "launch.sh"}
+#: The files of packaging/launcher that ship, unchanged, in app/launcher/: the launcher itself and the import helper it
+#: runs with the bundled Node.js for --import-data and the in-app import (oso_launcher.py IMPORT_HELPER, resolved
+#: beside the launcher). Without the helper every import falls back to entry-level settings ("helper-missing").
+LAUNCHER_FILES = ("oso_launcher.py", "oso_import_helper.cjs")
+#: npm packages of the app lockfile the launcher's import helper loads from app/node_modules/<name> (oso_launcher.py
+#: import_tools: the `yaml` package the runtime itself parses its settings with). The app does not depend on them
+#: directly, so check-lock requires the lockfile to install each at that path as a runtime (non-dev) package, and the
+#: build and the layout check require the installed package.
+LAUNCHER_NPM_PACKAGES = ("yaml",)
+#: The languages of the user documents (README, docs/en, docs/zh-CN) that show platform names.
+DOC_LANGUAGES = ("en", "zh-CN")
 #: Windows MAX_PATH is 260; with a bundle root of at most 60 characters a relative path may use the rest.
 WINDOWS_MAX_RELATIVE = 260 - 60 - 2
 #: Distributions whose data paths are too deep for that budget under site-packages (os-optics-lens's corpus records
@@ -65,7 +120,30 @@ WINDOWS_MAX_RELATIVE = 260 - 60 - 2
 SHORT_LIB_DISTRIBUTIONS = {"os-optics-lens": ("os_optics_lens",)}
 SHORT_LIB = "runtime/pylib"
 SHORT_LIB_PTH = "oso-pylib.pth"
+#: Folders of the installed app (relative to app/) that the bundle does not ship, because their paths alone exceed the
+#: Windows path budget of the desktop app's payload (os-optics-harness desktop: 258 - 60 - 36 = 162 characters below
+#: the bundle root). Measured limit, observed on @deepseek-ai/dsh 0.3.0-rc.2 and 0.2.2-rc.5: the Chrome DevTools issue
+#: descriptions (Markdown, shown only in the DevTools Issues panel) of the experimental inspector, an optional bundle
+#: that no OS Optics profile enables and the plugin manager offers switched off; its package stays (the optional
+#: bundle and the slot inspector depend on it). Deepest path with them 178 characters; without them 149 on linux-x64
+#: and an estimated 143 on win-x64 (observed on 0.3.0-rc.2).
+#: Revisit at every runtime bump: check_paths records the deepest remaining path as max_relative_path.
+PRUNED_APP_PATHS = (
+    "node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/models/issues_manager/descriptions",
+)
 TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
+#: The packages a lock may build from a pinned git commit (versions.lock.json "builds.<name>") instead of installing the
+#: published wheel (wheels.<name>), each with the option of sources/build that names another clone of its repository.
+#: Neither is pinned in the constraints file: wheels.<name> (published) or builds.<name> (git) pins it.
+GIT_BUILDABLE = {"os-optics": "--engine-repo", "os-optics-kit": "--kit-repo"}
+#: The lock-refresh --wheels option that names the built wheel of each (its Requires-Dist joins the closure).
+GIT_WHEEL_OPTIONS = {"os-optics": "--engine-wheel", "os-optics-kit": "--kit-wheel"}
+#: File names a packager drops whatever its filter says. Measured limit, observed on builder-util 26.16.0 (the
+#: electron-builder copy the os-optics-harness desktop build uses for the payload; out/fs.js walk): a bundle file of
+#: one of these names is missing from the installed desktop app, which then fails its own SHA256SUMS check
+#: (`launch --check`: DAMAGED). The starter workspace ships without them (its empty folders are created by the
+#: launcher) and check_paths refuses any that remain. Revisit when the desktop packager changes.
+PACKAGER_DROPPED_NAMES = (".gitkeep", ".DS_Store")
 PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/{python}\" \"$0\" \"$@\"\n' '''\n"
 
 
@@ -73,7 +151,9 @@ PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/
 LAYOUT_COMMON = (
     "runtime/node", "runtime/python", SHORT_LIB, "app/package.json", "app/package-lock.json", "app/node_modules",
     "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
-    "app/launcher/oso_launcher.py", "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
+    *(f"app/launcher/{name}" for name in LAUNCHER_FILES),
+    *(f"app/node_modules/{name}/package.json" for name in LAUNCHER_NPM_PACKAGES),
+    "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
     "data/dsh/profiles/web/package.json", "app/skills/optical-design/SKILL.md", "data/agents/skills",
     "data/opensci/catalog", "data/mpl", "data/oso/lan-model-hosts.txt", "wheels", "workspace", "SHA256SUMS",
     "versions.lock.json", "build-info.json", "LICENSE", "THIRD_PARTY_NOTICES.md",
@@ -84,10 +164,11 @@ OFFICIAL_SKILLS = "app/skills"
 USER_SKILLS = "data/agents/skills"
 
 
-def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
+def layout_problems(stage: Path, target: str, plugin_version: str, lock: dict | None = None) -> list[str]:
     """Paths of the issue's layout that a bundle lacks (an empty list for a complete bundle)."""
-    windows = TARGETS[target]["os"] == "win32"
-    wanted = list(LAYOUT_COMMON) + list(TARGETS[target]["launchers"])
+    specs = target_specs(lock) if lock is not None else TARGETS
+    windows = specs[target]["os"] == "win32"
+    wanted = list(LAYOUT_COMMON) + list(specs[target]["launchers"])
     wanted += [f"bin/{name}{'.cmd' if windows else ''}" for name in TOOLS]
     wanted += [f"plugins/dsh-plugin-os-optics-{plugin_version}.tgz"]
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
@@ -97,9 +178,9 @@ def layout_problems(stage: Path, target: str, plugin_version: str) -> list[str]:
     if user_skills.is_dir() and any(user_skills.iterdir()):
         problems.append(f"{USER_SKILLS} must ship empty: it holds the user's skills (official skills go in "
                         f"{OFFICIAL_SKILLS})")
-    others = sorted(set(TARGETS) - {target})
-    for name in ("launch.cmd", "launch.sh", "launch.command"):
-        if name not in TARGETS[target]["launchers"] and (stage / name).exists():
+    others = sorted(set(specs) - {target})
+    for name in LAUNCHER_SOURCES:
+        if name not in specs[target]["launchers"] and (stage / name).exists():
             problems.append(f"{name} does not belong in a {target} bundle (other targets: {', '.join(others)})")
     return problems
 
@@ -160,29 +241,286 @@ def canonical_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def git_builds(lock: dict) -> dict[str, dict]:
+    """{name: builds.<name>} of the packages the lock builds from git (GIT_BUILDABLE order)."""
+    builds = lock.get("builds") or {}
+    return {name: builds[name] for name in GIT_BUILDABLE if isinstance(builds.get(name), dict)}
+
+
+def tool_versions(lock: dict) -> dict[str, str]:
+    """The exact version of os-optics, os-optics-kit and os-optics-lens a bundle of the lock installs: a git build's
+    local version (builds.<name>.version), else the published wheel's (wheels.<name>)."""
+    built = git_builds(lock)
+    return {name: str(built[name]["version"] if name in built else lock["wheels"][name]) for name in TOOLS}
+
+
+def tested_package_problems(lock: dict, installed: dict[str, str | None], wheels: Path | None = None) -> list[str]:
+    """Why a Python environment does not test what a bundle of the lock ships (CI's test job, .github/workflows/
+    ci.yml): ``installed`` ({name: installed version or None}) must hold the engine and the kit (GIT_BUILDABLE, what
+    workspace/requirements.txt installs) at the bundle's exact version (tool_versions: a git build's local version,
+    else the published wheel's), and any other of TOOLS that is installed at its version. For a git build
+    (builds.<name>) the wheel must also be the one the sources job built from the pinned commit: ``wheels`` holds it
+    under the lock's file name, with the lock's SHA-256 when that is pinned. With no git build this is the
+    published-wheel path (nothing to build; PyPI's wheels by version)."""
+    problems = []
+    built = git_builds(lock)
+    for name, version in tool_versions(lock).items():
+        have = installed.get(name)
+        if have != version and (have is not None or name in GIT_BUILDABLE):
+            source = (f"the git build of {name} at {str(built[name]['commit'])[:12]} (builds.{name})" if name in built
+                      else f"the published {name} (wheels.{name})")
+            problems.append(f"{name} {have or 'is not installed'}"
+                            f"{' is installed' if have else ''}; the bundle ships {version}: {source}")
+    for name, entry in built.items():
+        wheel = (wheels / entry["wheel"]) if wheels is not None else None
+        if wheel is None or not wheel.is_file():
+            problems.append(f"the wheel {entry['wheel']} of builds.{name} is missing"
+                            f"{f' from {wheels}' if wheels is not None else ''} (the sources job builds it)")
+        elif entry.get("sha256") and sha256_file(wheel) != entry["sha256"]:
+            problems.append(f"{wheel.name} is not the wheel the lock pins (builds.{name}.sha256)")
+    return problems
+
+
+def installed_versions(names) -> dict[str, str | None]:
+    """{name: version of the distribution installed in this Python, or None}."""
+    import importlib.metadata  # noqa: PLC0415
+    found = {}
+    for name in names:
+        try:
+            found[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            found[name] = None
+    return found
+
+
+def check_tested_packages(wheels: str | Path | None = None, lock: dict | None = None) -> int:
+    """CI's test job (.github/workflows/ci.yml): exit status 1, with the reasons, unless this Python holds the engine
+    and kit a bundle of the lock ships, and os-optics-lens, when installed, at the bundle's version
+    (tested_package_problems)."""
+    lock = lock or load_lock()
+    folder = Path(wheels) if wheels is not None and Path(wheels).is_dir() else None
+    installed = installed_versions(TOOLS)
+    problems = tested_package_problems(lock, installed, folder)
+    for problem in problems:
+        print(f"tested packages: {problem}")
+    if not problems:
+        built = git_builds(lock)
+        for name, version in tool_versions(lock).items():
+            print(f"tested packages: {name} {version} "
+                  f"({'git build ' + str(built[name]['commit'])[:12] if name in built else 'published'})"
+                  if installed[name] else f"tested packages: {name} not installed (the bundle ships {version})")
+    return 1 if problems else 0
+
+
+def engine_viewer_theme(lock: dict) -> bool:
+    """Whether the engine a bundle of the lock installs themes its own 3D scene (Light/Dark on the classic page):
+    builds.os-optics.viewer_theme, which the git build of a commit that has it declares (the published os-optics
+    0.17.0 wheel has not; switching back to it drops builds.os-optics and with it this). The generated limitations say
+    what the classic page's scene does from this; the packaged-GUI check's engine-classic step proves it on a bundle."""
+    return (git_builds(lock).get("os-optics") or {}).get("viewer_theme") is True
+
+
+def git_local_version(base: str, commit: str) -> str:
+    """The local version of a git build: <published version>+git.<7-digit commit>."""
+    return f"{base}+git.{commit[:7]}"
+
+
+# ------------------------------------------------------------------------------------------------- platforms, release
+
+def platform_table(lock: dict) -> dict[str, dict]:
+    table = lock.get("platforms")
+    return table if isinstance(table, dict) else {}
+
+
+def kind_status(spec: dict | None, kind: str) -> tuple[str, str]:
+    """(status, reason) of one artifact kind of a platform: the platform's own for portable archives, its
+    ``desktop`` entry's for the desktop app (unavailable when it has none)."""
+    if not isinstance(spec, dict):
+        return "unavailable", "not in platforms"
+    entry = spec if kind == "portable" else spec.get(kind)
+    if not isinstance(entry, dict):
+        return "unavailable", f"no {kind} entry"
+    status = entry.get("status")
+    if kind != "portable" and spec.get("status") != "available":
+        return str(spec.get("status")), str(spec.get("reason", ""))
+    return str(status), str(entry.get("reason", ""))
+
+
+def selection(lock: dict, kind: str) -> list[str]:
+    """The platforms the release ships ``kind`` for (versions.lock.json release.<kind>)."""
+    chosen = (lock.get("release") or {}).get(kind)
+    return [t for t in chosen if isinstance(t, str)] if isinstance(chosen, list) else []
+
+
+def target_specs(lock: dict) -> dict[str, dict]:
+    """The platforms this code can build (status available): os, machines, archive kind and launchers."""
+    out = {}
+    for name, spec in platform_table(lock).items():
+        if isinstance(spec, dict) and spec.get("status") == "available":
+            out[name] = {"os": spec.get("os"), "machines": tuple(spec.get("machines") or ()),
+                         "archive": spec.get("archive"), "launchers": tuple(spec.get("launchers") or ())}
+    return out
+
+
+def deferred_targets(lock: dict) -> dict[str, str]:
+    """The platforms the lock knows but cannot build yet, with the reason."""
+    return {name: f"{spec.get('status')}: {spec.get('reason', '')}" for name, spec in platform_table(lock).items()
+            if isinstance(spec, dict) and spec.get("status") != "available"}
+
+
+def wheel_targets(lock: dict) -> dict[str, dict]:
+    """The wheel platform tags each buildable platform accepts (from its minimum system: manylinux_2_<glibc>,
+    macOS <floor>, or the named Windows tags) and the environment its dependency markers are evaluated in."""
+    out = {}
+    for name, spec in platform_table(lock).items():
+        if not isinstance(spec, dict) or spec.get("status") != "available" or spec.get("os") not in OS_MARKERS:
+            continue
+        wheel, floor = spec.get("wheel") or {}, spec.get("floor") or {}
+        entry: dict = {"markers": {**OS_MARKERS[spec["os"]], "platform_machine": wheel.get("platform_machine")}}
+        if spec["os"] == "win32":
+            entry["platforms"] = tuple(wheel.get("platforms") or ())
+        else:
+            key = FLOOR_KEYS[spec["os"]]
+            entry[key] = tuple(int(x) for x in (list(floor.get(key) or []) + [0, 0])[:2])
+            entry["arch"] = wheel.get("arch")
+        out[name] = entry
+    return out
+
+
+def archive_base(lock: dict, version: str, target: str, dev: bool = False) -> str:
+    """OSO-<version>[-dev]-<target>: the bundle folder and the archive's name without its extension."""
+    return lock["product"]["archive_name"].format(version=f"{version}-dev" if dev else version, target=target)
+
+
+def release_artifacts(lock: dict, version: str | None = None) -> list[dict]:
+    """Every artifact a release of the lock's selection consists of: kind, target and file name (in selection
+    order, portable archives first)."""
+    version = version or lock["product"]["version"]
+    out = []
+    for target in selection(lock, "portable"):
+        spec = platform_table(lock).get(target) or {}
+        out.append({"kind": "portable", "target": target,
+                    "file": f"{archive_base(lock, version, target)}.{spec.get('archive')}"})
+    for target in selection(lock, "desktop"):
+        spec = platform_table(lock).get(target) or {}
+        out.append({"kind": "desktop", "target": target,
+                    "file": str((spec.get("desktop") or {}).get("artifact", "")).format(version=version, target=target)})
+    return out
+
+
+def platform_problems(lock: dict, repo: Path = REPO) -> list[str]:
+    """Disagreements inside versions.lock.json "platforms": every buildable platform says what a build needs."""
+    table = lock.get("platforms")
+    if not isinstance(table, dict) or not table:
+        return ["platforms: the table of the platforms this code knows is required"]
+    problems = []
+    for name, spec in table.items():
+        where = f"platforms.{name}"
+        if not isinstance(spec, dict):
+            problems.append(f"{where} must be an object")
+            continue
+        status = spec.get("status")
+        if status not in PLATFORM_STATUSES:
+            problems.append(f"{where}.status {status!r} is not one of {', '.join(PLATFORM_STATUSES)}")
+        label = spec.get("label") or {}
+        if not all(isinstance(label.get(lang), str) and label.get(lang) for lang in DOC_LANGUAGES):
+            problems.append(f"{where}.label needs a text for each of {', '.join(DOC_LANGUAGES)}")
+        if status != "available":
+            if not spec.get("reason"):
+                problems.append(f"{where}: a {status} platform needs a reason")
+            continue
+        os_name = spec.get("os")
+        if os_name not in OS_MARKERS:
+            problems.append(f"{where}.os {os_name!r} is not one of {', '.join(OS_MARKERS)}")
+            continue
+        if not spec.get("machines"):
+            problems.append(f"{where}.machines (the platform.machine() names of its hosts) is required")
+        key, floor = FLOOR_KEYS[os_name], spec.get("floor")
+        if not (isinstance(floor, dict) and set(floor) == {key} and isinstance(floor[key], list) and floor[key]
+                and all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in floor[key])):
+            problems.append(f"{where}.floor must be {{\"{key}\": [major, minor]}} (the oldest supported system)")
+        if spec.get("archive") not in ARCHIVE_KINDS:
+            problems.append(f"{where}.archive {spec.get('archive')!r} is not one of {', '.join(ARCHIVE_KINDS)}")
+        launchers = spec.get("launchers")
+        if not isinstance(launchers, list) or not launchers:
+            problems.append(f"{where}.launchers names no launcher")
+        else:
+            for launcher in launchers:
+                source = LAUNCHER_SOURCES.get(launcher)
+                if source is None:
+                    problems.append(f"{where}.launchers: {launcher} is not one of {', '.join(LAUNCHER_SOURCES)}")
+                elif not (repo / "packaging" / "launcher" / source).is_file():
+                    problems.append(f"{where}.launchers: packaging/launcher/{source} is missing")
+        wheel = spec.get("wheel") or {}
+        if not wheel.get("platform_machine"):
+            problems.append(f"{where}.wheel.platform_machine (its environment marker) is required")
+        if os_name == "win32" and not wheel.get("platforms"):
+            problems.append(f"{where}.wheel.platforms (the wheel platform tags) is required")
+        if os_name != "win32" and not wheel.get("arch"):
+            problems.append(f"{where}.wheel.arch (the wheel tags' architecture) is required")
+        desktop = spec.get("desktop")
+        if desktop is not None:
+            if not isinstance(desktop, dict) or desktop.get("status") not in PLATFORM_STATUSES:
+                problems.append(f"{where}.desktop.status is not one of {', '.join(PLATFORM_STATUSES)}")
+            else:
+                if desktop["status"] != "available" and not desktop.get("reason"):
+                    problems.append(f"{where}.desktop: a {desktop['status']} desktop app needs a reason")
+                artifact = str(desktop.get("artifact", ""))
+                if "{version}" not in artifact or "{target}" not in artifact or "/" in artifact:
+                    problems.append(f"{where}.desktop.artifact must be a file name with {{version}} and {{target}}")
+    name = str((lock.get("product") or {}).get("archive_name", ""))
+    if "{version}" not in name or "{target}" not in name or "/" in name or "\\" in name:
+        problems.append("product.archive_name must be a folder name with {version} and {target}")
+    return problems
+
+
+def release_problems(lock: dict) -> list[str]:
+    """The release selection is a choice among the platforms that can be built, with a payload for every app."""
+    release = lock.get("release")
+    if not isinstance(release, dict):
+        return ["release: the release selection (release.portable, release.desktop) is required"]
+    problems = [f"release.{key} is not an artifact kind ({', '.join(RELEASE_KINDS)})"
+                for key in sorted(set(release) - set(RELEASE_KINDS) - {"note"})]
+    table = platform_table(lock)
+    for kind in RELEASE_KINDS:
+        chosen = release.get(kind)
+        if not isinstance(chosen, list) or not all(isinstance(t, str) for t in chosen):
+            problems.append(f"release.{kind} must be a list of platform names")
+            continue
+        if len(set(chosen)) != len(chosen):
+            problems.append(f"release.{kind} names a platform twice")
+        for target in chosen:
+            if target not in table:
+                problems.append(f"release.{kind} selects {target}, which platforms does not list")
+                continue
+            status, reason = kind_status(table[target], kind)
+            if status != "available":
+                problems.append(f"release.{kind} selects {target}, whose {kind} build is {status}: {reason}")
+    if not selection(lock, "portable"):
+        problems.append("release.portable selects no platform: a release ships at least one portable archive")
+    for target in selection(lock, "desktop"):
+        if target not in selection(lock, "portable"):
+            problems.append(f"release.desktop selects {target} without its portable archive (release.portable): the "
+                            "desktop app carries that archive's bundle, which only the portable smoke test checks")
+    return problems
+
+
+#: The committed lock and what it derives, for callers that have no lock of their own (the layout check, tests).
+LOCK = load_lock() if LOCK_FILE.is_file() else {}
+TARGETS = target_specs(LOCK)
+DEFERRED_TARGETS = deferred_targets(LOCK)
+WHEEL_TARGETS = wheel_targets(LOCK)
+
+
 # ------------------------------------------------------------------------------------------------- wheel hashes
 
 #: Where every Python wheel of the distribution comes from; the build names it explicitly (never PIP_INDEX_URL).
 PYPI_INDEX = "https://pypi.org/simple"
 PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
 WHEEL_HASHES_SCHEMA = "os-optics-agent.wheel-hashes"
-#: The wheel platform tags each target accepts (its oldest supported OS: manylinux_2_28, macOS 13, Windows x64) and
-#: the environment its dependency markers are evaluated in. A build host may accept newer wheels (a macos-14 runner
-#: accepts macosx_14_0, for example); the pinned hashes make pip take the file pinned here.
-WHEEL_TARGETS = {
-    "win-x64": {"platforms": ("win_amd64",),
-                "markers": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt",
-                            "platform_machine": "AMD64"}},
-    "linux-x64": {"glibc": (2, 28), "arch": "x86_64",
-                  "markers": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix",
-                              "platform_machine": "x86_64"}},
-    "darwin-arm64": {"macos": (13, 0), "arch": "arm64",
-                     "markers": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
-                                 "platform_machine": "arm64"}},
-    "darwin-x64": {"macos": (13, 0), "arch": "x86_64",
-                   "markers": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
-                               "platform_machine": "x86_64"}},
-}
+#: The wheel platform tags of each buildable platform (wheel_targets): derived from its minimum system in the lock. A
+#: build host may accept newer wheels (a macos-15 runner accepts macosx_15_0, for example); the pinned hashes make pip
+#: take the file pinned here.
 _LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
 
 
@@ -190,16 +528,25 @@ def wheel_file_prefix(name: str, version: str) -> str:
     return f"{re.sub(r'[-_.]+', '_', name).lower()}-{version}-"
 
 
-def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dict[str, str], *, kit_built: bool,
-                        targets: list[str], all_targets: bool) -> list[str]:
-    """Disagreements between the wheel hash file and the Python pins (constraints and build constraints)."""
+def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dict[str, str], *, built=(),
+                        targets: list[str], all_targets: bool, python_version: str | None = None,
+                        sections: tuple[str, ...] = ("runtime", "build")) -> list[str]:
+    """Disagreements between the wheel hash file and the Python pins (constraints and build constraints), and, with
+    ``python_version``, the bundled Python the wheels were chosen for. ``built``: the packages the lock builds from git
+    (builds.<name>), which no runtime table may hash; every other package of TOOLS must be hashed on every target."""
+    built = set(built)
     problems: list[str] = []
     if doc.get("schema") != WHEEL_HASHES_SCHEMA or doc.get("schema_version") != 1:
         return [f"wheels.hashes: schema {WHEEL_HASHES_SCHEMA} version 1 expected"]
     if doc.get("index") != PYPI_INDEX:
         problems.append(f"wheels.hashes: index must be {PYPI_INDEX}")
+    if python_version is not None and doc.get("python") != python_version:
+        problems.append(f"wheels.hashes: the wheels were chosen for Python {doc.get('python')}, the lock pins "
+                        f"python.version {python_version} (run lock-refresh --wheels)")
     used: set[str] = set()
     for section, pins in (("runtime", runtime_pins), ("build", build_pins)):
+        if section not in sections:
+            continue
         for target in targets:
             table = (doc.get(section) or {}).get(target) or {}
             where = f"wheels.hashes {section}.{target}"
@@ -208,6 +555,8 @@ def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dic
                     problems.append(f"{where}: no wheel hashes (run lock-refresh --wheels)")
                 continue
             for name, entry in table.items():
+                if section == "runtime" and name in built:
+                    continue  # reported below: a git build is pinned by builds.<name>, never here
                 if name != canonical_name(name):
                     problems.append(f"{where}: {name} is not a normalised name")
                 if name not in pins:
@@ -222,13 +571,12 @@ def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dic
             if section == "build" and set(table) != set(pins):
                 problems.append(f"{where}: must hash exactly the build constraints {sorted(pins)}")
             if section == "runtime":
-                used |= set(table)
-                required = {"os-optics", "os-optics-lens"} | (set() if kit_built else {"os-optics-kit"})
-                for name in sorted(required - set(table)):
+                used |= set(table) - built
+                for name in sorted(set(TOOLS) - built - set(table)):
                     problems.append(f"{where}: {name} is missing")
-                if kit_built and "os-optics-kit" in table:
-                    problems.append(f"{where}: os-optics-kit is built from git (builds.os-optics-kit), not hashed here")
-    if all_targets and used and used != set(runtime_pins):
+                for name in sorted(built & set(table)):
+                    problems.append(f"{where}: {name} is built from git (builds.{name}), not hashed here")
+    if all_targets and used and set(runtime_pins) - used:
         problems.append(f"wheels.hashes: constraints pin packages no target installs: {sorted(set(runtime_pins) - used)}")
     return problems
 
@@ -242,9 +590,9 @@ def _packaging_modules():
     return markers, requirements, tags, utils
 
 
-def target_wheel_tags(target: str, python_version: str, tags_mod) -> list:
+def target_wheel_tags(target: str, python_version: str, tags_mod, lock: dict | None = None) -> list:
     """The wheel tags ``target`` accepts, most preferred first (pip's order for that interpreter and platforms)."""
-    spec = WHEEL_TARGETS[target]
+    spec = (wheel_targets(lock) if lock is not None else WHEEL_TARGETS)[target]
     if "glibc" in spec:
         platforms = []
         for minor in range(spec["glibc"][1], 4, -1):
@@ -262,12 +610,12 @@ def target_wheel_tags(target: str, python_version: str, tags_mod) -> list:
         list(tags_mod.compatible_tags((major, minor), interpreter, platforms))
 
 
-def marker_environment(target: str, python_version: str) -> dict:
+def marker_environment(target: str, python_version: str, lock: dict | None = None) -> dict:
     short = ".".join(python_version.split(".")[:2])
     return {"implementation_name": "cpython", "implementation_version": python_version,
             "platform_python_implementation": "CPython", "python_version": short,
             "python_full_version": python_version, "platform_release": "", "platform_version": "",
-            **WHEEL_TARGETS[target]["markers"]}
+            **(wheel_targets(lock) if lock is not None else WHEEL_TARGETS)[target]["markers"]}
 
 
 def select_wheel(files: list[dict], priority: list, utils_mod) -> dict | None:
@@ -290,24 +638,46 @@ def pypi_release(name: str, version: str) -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
-def wheel_requires(path: Path) -> list[str]:
-    """Requires-Dist of a local wheel."""
+def wheel_metadata(path: Path):
+    """The METADATA of a local wheel (an email.message.Message: Name, Version, Requires-Dist)."""
     from email.parser import Parser  # noqa: PLC0415
     with zipfile.ZipFile(path) as zf:
         meta = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1)
-        return Parser().parsestr(zf.read(meta).decode("utf-8")).get_all("Requires-Dist") or []
+        return Parser().parsestr(zf.read(meta).decode("utf-8"))
 
 
-def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, kit_wheel: Path | None = None,
+def wheel_requires(path: Path) -> list[str]:
+    """Requires-Dist of a local wheel."""
+    return wheel_metadata(path).get_all("Requires-Dist") or []
+
+
+def runtime_pin_table(lock: dict, repo: Path = REPO) -> dict[str, str]:
+    """The packages the wheel hash file pins per target: the constraints, and the published wheel (wheels.<name>) of
+    every GIT_BUILDABLE package the lock does not build from git."""
+    wheels, built = lock["wheels"], git_builds(lock)
+    return read_pins(repo / wheels["constraints"]) | {name: wheels[name] for name in GIT_BUILDABLE if name not in built}
+
+
+def build_pin_table(lock: dict, repo: Path = REPO) -> dict[str, str]:
+    """The build backend of the git builds (their build_constraints file; check_lock requires one for all)."""
+    pins: dict[str, str] = {}
+    for entry in git_builds(lock).values():
+        pins |= read_pins(repo / entry["build_constraints"])
+    return pins
+
+
+def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[str, Path] | None = None,
                          release=pypi_release) -> dict:
     """The wheel hash file: for every target, the exact PyPI wheel (file and SHA-256) of every package the target
     installs, from the dependency closure of os-optics, os-optics-lens and os-optics-kit[extras] at the pinned
-    versions (markers evaluated for the target), and of the build backend."""
+    versions (markers evaluated for the target), and of the build backend. A package built from git (builds.<name>) is
+    not hashed here; its requirements come from its built wheel (``built_wheels``, which must be the pinned one)."""
     _markers, requirements_mod, tags_mod, utils_mod = _packaging_modules()
     wheels, python_version = lock["wheels"], lock["python"]["version"]
-    kit = lock.get("builds", {}).get("os-optics-kit")
-    runtime_pins = read_pins(repo / wheels["constraints"]) | ({} if kit else {"os-optics-kit": wheels["os-optics-kit"]})
-    build_pins = read_pins(repo / kit["build_constraints"]) if kit else {}
+    built = git_builds(lock)
+    runtime_pins = runtime_pin_table(lock, repo)
+    build_pins = build_pin_table(lock, repo)
+    closure_pins = runtime_pins | {name: str(entry["version"]) for name, entry in built.items()}
     releases: dict[tuple, dict] = {}
 
     def described(name: str, version: str) -> dict:
@@ -319,28 +689,36 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, kit_wheel: Path | Non
             releases[(name, version)] = doc
         return releases[(name, version)]
 
-    kit_requires: list[str] = []
-    if kit:
-        if kit_wheel is None:
-            raise BuildError("os-optics-kit is built from git: pass --kit-wheel (the wheel of builds.os-optics-kit)")
-        if kit.get("sha256") and sha256_file(kit_wheel) != kit["sha256"]:
-            raise BuildError(f"{kit_wheel} is not the pinned os-optics-kit wheel (builds.os-optics-kit.sha256)")
-        kit_requires = wheel_requires(kit_wheel)
+    built_requires: dict[str, list[str]] = {}
+    for name, entry in built.items():
+        path = (built_wheels or {}).get(name)
+        if path is None:
+            raise BuildError(f"{name} is built from git: pass {GIT_WHEEL_OPTIONS[name]} (the wheel of builds.{name}, "
+                             "from `sources`)")
+        if entry.get("sha256") and sha256_file(path) != entry["sha256"]:
+            raise BuildError(f"{path} is not the pinned {name} wheel (builds.{name}.sha256)")
+        meta = wheel_metadata(path)
+        if canonical_name(str(meta.get("Name"))) != name or meta.get("Version") != entry.get("version"):
+            raise BuildError(f"{path} is {meta.get('Name')} {meta.get('Version')}, not {name} {entry.get('version')} "
+                             f"(builds.{name}.version)")
+        built_requires[name] = meta.get_all("Requires-Dist") or []
 
     def requires(name: str) -> list[str]:
-        if kit and name == "os-optics-kit":
-            return kit_requires
+        if name in built_requires:
+            return built_requires[name]
         return described(name, runtime_pins[name])["info"].get("requires_dist") or []
 
     doc = {"schema": WHEEL_HASHES_SCHEMA, "schema_version": 1,
            "note": "SHA-256 of every PyPI wheel of the distribution, per target. Generated by `python "
-                   "tools/oso_bundle.py lock-refresh --wheels --kit-wheel <wheel> --write` from PyPI's JSON API and "
-                   "pinned by versions.lock.json wheels.hashes_sha256; the build downloads and installs with pip "
-                   "--require-hashes from these entries only.",
+                   "tools/oso_bundle.py lock-refresh --wheels [--engine-wheel <wheel>] [--kit-wheel <wheel>] --write` "
+                   "(the wheel of each git build of versions.lock.json builds) from PyPI's JSON API and pinned by "
+                   "versions.lock.json wheels.hashes_sha256; the build downloads and installs with pip "
+                   "--require-hashes from these entries only. A package built from git is pinned by its "
+                   "builds.<name>.sha256 instead and is not listed here.",
            "index": PYPI_INDEX, "python": python_version, "runtime": {}, "build": {}}
-    for target in TARGETS:
-        env = marker_environment(target, python_version)
-        priority = target_wheel_tags(target, python_version, tags_mod)
+    for target in target_specs(lock):
+        env = marker_environment(target, python_version, lock)
+        priority = target_wheel_tags(target, python_version, tags_mod, lock)
         wanted: dict[str, set] = {}
         queue = [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
                  ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
@@ -355,15 +733,15 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, kit_wheel: Path | Non
                                                       for extra in sorted(wanted[name]) or [""]):
                     continue
                 dep = canonical_name(req.name)
-                if dep not in runtime_pins:
+                if dep not in closure_pins:
                     raise BuildError(f"{dep} (needed by {name} on {target}) is not pinned in {wheels['constraints']}")
-                if not req.specifier.contains(runtime_pins[dep], prereleases=True):
-                    raise BuildError(f"{name} needs {text}; {wheels['constraints']} pins {dep}=={runtime_pins[dep]}")
+                if not req.specifier.contains(closure_pins[dep], prereleases=True):
+                    raise BuildError(f"{name} needs {text}; the lock installs {dep} {closure_pins[dep]}")
                 queue.append((dep, frozenset(req.extras)))
         for section, names, pins in (("runtime", sorted(wanted), runtime_pins), ("build", sorted(build_pins), build_pins)):
             table = {}
             for name in names:
-                if section == "runtime" and kit and name == "os-optics-kit":
+                if section == "runtime" and name in built:
                     continue
                 choice = select_wheel(described(name, pins[name])["urls"], priority, utils_mod)
                 if choice is None:
@@ -377,6 +755,21 @@ def hashed_requirements(entries: dict[str, dict], extra: list[str] = ()) -> str:
     """A pip requirements file in --require-hashes form: name==version --hash=sha256:<digest>, one per entry."""
     lines = [f"{name}=={entry['version']} --hash=sha256:{entry['sha256']}" for name, entry in sorted(entries.items())]
     return "".join(f"{line}\n" for line in [*lines, *extra])
+
+
+def launcher_npm_problems(lockfile: dict, where: str) -> list[str]:
+    """The LAUNCHER_NPM_PACKAGES the app lockfile does not install at node_modules/<name> as a runtime package
+    (``npm ci --omit=dev`` would leave it out, or a nested copy would not be where the launcher looks)."""
+    problems = []
+    for name in LAUNCHER_NPM_PACKAGES:
+        entry = lockfile.get("packages", {}).get(f"node_modules/{name}")
+        if not isinstance(entry, dict) or not entry.get("version"):
+            problems.append(f"{where} does not install {name} at node_modules/{name}, where the launcher's import "
+                            f"helper loads it")
+        elif entry.get("dev") or entry.get("devOptional") or entry.get("optional"):
+            problems.append(f"{where} installs {name} only as a dev or optional package; the launcher's import "
+                            f"helper needs it in the app")
+    return problems
 
 
 def install_script_allowlist(manifest: dict, lockfile: dict) -> tuple[list[str], list[str]]:
@@ -417,9 +810,96 @@ def install_script_allowlist(manifest: dict, lockfile: dict) -> tuple[list[str],
     return rebuild, problems
 
 
+def skill_problems(lock: dict, *, tag: str | None = None, release: bool = False) -> list[str]:
+    """The official skill digests: ``history_sha256`` is the skill this lock builds (a candidate until it is released);
+    ``released_history_sha256`` lists the skills of published releases only; ``unreleased_history_sha256`` lists
+    digests of pre-release and dev builds kept only so that the launcher recognises an unchanged legacy copy. A tag
+    (``tag``: check-lock --version, the draft release) or a release-grade check (``release``: check-lock --strict, a
+    build without --dev) ships its own skill as a release's, so it must be a released one."""
+    skill = lock.get("skill", {})
+    problems = []
+    if skill.get("name") != "optical-design":
+        problems.append("skill.name must be optical-design")
+    lists = {}
+    for key, required in (("released_history_sha256", True), ("unreleased_history_sha256", False)):
+        value = skill.get(key, None if required else [])
+        if not isinstance(value, list) or not all(isinstance(d, str) and HEX64.fullmatch(d) for d in value):
+            problems.append(f"skill.{key} must be a list of SHA-256 digests")
+            continue
+        if len(set(value)) != len(value):
+            problems.append(f"skill.{key} names a digest twice")
+        lists[key] = set(value)
+    both = lists.get("released_history_sha256", set()) & lists.get("unreleased_history_sha256", set())
+    if both:
+        problems.append(f"skill: {sorted(both)} cannot be both released and unreleased")
+    history = skill.get("history_sha256")
+    if (tag is not None or release) and "released_history_sha256" in lists \
+            and history not in lists["released_history_sha256"]:
+        problems.append(f"the release {tag or '(release-grade)'} ships the skill {history}, which "
+                        "skill.released_history_sha256 does not "
+                        "list: mark it released in the release commit (python tools/oso_bundle.py lock-refresh "
+                        "--mark-released --write)")
+    return problems
+
+
+def published_problems(lock: dict, tag: str | None = None) -> list[str]:
+    """``product.published``: the last published release (its version, tag and files), which the README links. The
+    candidate ``product.version`` is newer; equal only when checking that release's own tag (``tag``)."""
+    product = lock.get("product") or {}
+    published = product.get("published")
+    if not isinstance(published, dict):
+        return ["product.published (the last published release: version, tag, artifacts) is required: the README's "
+                "downloads link its files, never the candidate's"]
+    problems = []
+    version, candidate = str(published.get("version", "")), str(product.get("version", ""))
+    if not VERSION_RE.fullmatch(version):
+        return [f"product.published.version {published.get('version')!r} is not a version"]
+    if published.get("tag") != f"v{version}":
+        problems.append(f"product.published.tag {published.get('tag')!r} is not v{version}")
+    with contextlib.suppress(ValueError):
+        if candidate == version:
+            if tag is None or tag.lstrip("v") != version:
+                problems.append(f"product.version {candidate} is the published release (product.published): a candidate "
+                                "is newer than the last published release (equal only when checking its own tag)")
+        elif _version_key(candidate) < _version_key(version):
+            problems.append(f"product.version {candidate} is older than the published release {version}")
+    artifacts = published.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        return problems + ["product.published.artifacts must list the files of that release"]
+    table, seen = platform_table(lock), set()
+    for index, item in enumerate(artifacts):
+        where = f"product.published.artifacts[{index}]"
+        if not isinstance(item, dict):
+            problems.append(f"{where} must be an object")
+            continue
+        kind, target, file = item.get("kind"), item.get("target"), str(item.get("file", ""))
+        if kind not in RELEASE_KINDS:
+            problems.append(f"{where}.kind {kind!r} is not one of {', '.join(RELEASE_KINDS)}")
+        if target not in table:
+            problems.append(f"{where}.target {target!r} is not a platform of the lock")
+            continue
+        if (kind, target) in seen:
+            problems.append(f"{where}: {kind} {target} is listed twice")
+        seen.add((kind, target))
+        spec = table[target]
+        expected = f"{archive_base(lock, version, target)}.{spec.get('archive')}" if kind == "portable" else \
+            str((spec.get("desktop") or {}).get("artifact", "")).format(version=version, target=target)
+        if file != expected:
+            problems.append(f"{where}.file {file!r} is not the {kind} file name of {target} {version} ({expected})")
+        if not HEX64.fullmatch(str(item.get("sha256", ""))):
+            problems.append(f"{where}.sha256 (from the release's SHA256SUMS) is required")
+        key, floor = FLOOR_KEYS.get(str(table[target].get("os")), ""), item.get("floor")
+        if not (isinstance(floor, dict) and set(floor) == {key} and isinstance(floor[key], list) and floor[key]
+                and all(isinstance(x, int) and not isinstance(x, bool) for x in floor[key])):
+            problems.append(f"{where}.floor must be {{\"{key}\": [major, minor]}} (the minimum system of that release)")
+    return problems
+
+
 def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, strict: bool = True,
-               version: str | None = None) -> list[str]:
-    """Every disagreement between versions.lock.json and the repository (and, when ``strict``, every null pin)."""
+               version: str | None = None, runtime_wheels: bool = True) -> list[str]:
+    """Every disagreement between versions.lock.json and the repository (and, when ``strict``, every null pin).
+    ``runtime_wheels=False`` (the ``sources`` command, which installs no runtime wheel) leaves out the per-target
+    runtime wheel table: a new git build's wheel is built by ``sources`` before lock-refresh --wheels can use it."""
     problems: list[str] = []
 
     def need(value, where: str, pattern: re.Pattern | None = HEX64) -> None:
@@ -439,20 +919,24 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         elif digest != sha256_file(path):
             problems.append(f"{where}: {rel} has SHA-256 {sha256_file(path)}, the lock pins {digest}")
 
-    if lock.get("schema") != "os-optics-agent.versions-lock" or lock.get("schema_version") != 2:
-        problems.append("versions.lock.json: schema os-optics-agent.versions-lock version 2 expected")
+    if lock.get("schema") != "os-optics-agent.versions-lock" or lock.get("schema_version") != 3:
+        problems.append("versions.lock.json: schema os-optics-agent.versions-lock version 3 expected")
     product = lock.get("product", {})
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", str(product.get("version", ""))):
+    if not VERSION_RE.fullmatch(str(product.get("version", ""))):
         problems.append(f"product.version {product.get('version')!r} is not a version")
     if version is not None and version.lstrip("v") != product.get("version"):
         problems.append(f"the requested version {version} differs from product.version {product.get('version')}")
-    if sorted(product.get("targets", [])) != sorted(TARGETS):
-        problems.append(f"product.targets must be {sorted(TARGETS)}")
-    targets = [target] if target else list(TARGETS)
-    for name in targets:
-        if name not in TARGETS:
-            problems.append(f"unknown target {name}" + (f": {DEFERRED_TARGETS[name]}" if name in DEFERRED_TARGETS else ""))
-    targets = [t for t in targets if t in TARGETS]
+    # what the code can build, and what the release ships of it
+    problems += platform_problems(lock, repo)
+    problems += published_problems(lock, version)
+    problems += release_problems(lock)
+    buildable = target_specs(lock)
+    if target is not None and target not in buildable:
+        known = platform_table(lock).get(target)
+        problems.append(f"unknown target {target}" if known is None else
+                        f"target {target} cannot be built: {known.get('status')} ({known.get('reason', '')})")
+    targets = ([target] if target in buildable else []) if target is not None else \
+        [t for t in selection(lock, "portable") if t in buildable]
 
     # DSH: the app manifest and lockfile are the ones pinned, and both name the pinned runtime
     dsh = lock.get("dsh", {})
@@ -469,12 +953,18 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         if lockfile.get("packages", {}).get("", {}).get("dependencies") != manifest.get("dependencies"):
             problems.append(f"{dsh['lockfile']} was not generated from {dsh['manifest']} (dependencies differ)")
         problems += [f"{dsh['manifest']}: {p}" for p in install_script_allowlist(manifest, lockfile)[1]]
+        problems += launcher_npm_problems(lockfile, dsh["lockfile"])
 
+    # the private runtimes: any version, as long as every selected platform has its archive pinned by SHA-256
     node, python = lock.get("node", {}), lock.get("python", {})
-    if not re.fullmatch(r"24\.\d+\.\d+", str(node.get("version", ""))):
-        problems.append(f"node.version {node.get('version')!r} is not a Node 24 release")
-    if not re.fullmatch(r"3\.12\.\d+", str(python.get("version", ""))) or not python.get("pbs_release"):
-        problems.append("python.version (3.12.x) and python.pbs_release are required")
+    if not VERSION_RE.fullmatch(str(node.get("version", ""))):
+        problems.append(f"node.version {node.get('version')!r} is not a version")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", str(python.get("version", ""))) or not python.get("pbs_release"):
+        problems.append("python.version (a CPython release) and python.pbs_release are required")
+    for where, table in (("node.archives", node.get("archives")), ("node.sha256", node.get("sha256")),
+                         ("python.triples", python.get("triples")), ("python.sha256", python.get("sha256"))):
+        for name in sorted(set(table or {}) - set(platform_table(lock))):
+            problems.append(f"{where}.{name} pins a platform that platforms does not list")
     for name in targets:
         need(node.get("sha256", {}).get(name), f"node.sha256.{name}")
         need(python.get("sha256", {}).get(name), f"python.sha256.{name}")
@@ -485,43 +975,66 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
 
     # Python packages: the lock, the constraints file and the starter's requirements agree
     wheels = lock.get("wheels", {})
+    built = git_builds(lock)
     same_file(wheels.get("constraints"), wheels.get("constraints_sha256"), "wheels.constraints_sha256")
     with contextlib.suppress(OSError, KeyError):
         constraints = read_pins(repo / wheels["constraints"])
-        for name in ("os-optics", "os-optics-lens"):
+        for name in sorted(set(TOOLS) - set(GIT_BUILDABLE)):
             if constraints.get(name) != wheels.get(name):
                 problems.append(f"{wheels['constraints']} pins {name}=={constraints.get(name)}, the lock {wheels.get(name)}")
-        if "os-optics-kit" in constraints:
-            problems.append(f"{wheels['constraints']} must not pin os-optics-kit (builds.os-optics-kit does)")
+        for name in GIT_BUILDABLE:
+            if name in constraints:
+                problems.append(f"{wheels['constraints']} must not pin {name} (wheels.{name}, or builds.{name} when it "
+                                "is built from git, does)")
     requirements = repo / "workspace" / "requirements.txt"
     if requirements.is_file():
         for name, pinned in read_pins(requirements).items():
             if wheels.get(name) != pinned:
                 problems.append(f"workspace/requirements.txt pins {name}=={pinned}, the lock {wheels.get(name)}")
     engine = re.fullmatch(r"os-optics>=(\d+)\.(\d+),<(\d+)\.(\d+)", str(lock.get("engine_range", "")))
-    pinned_engine = tuple(int(x) for x in str(wheels.get("os-optics", "0.0")).split(".")[:2])
-    if not engine or not (tuple(map(int, engine.group(1, 2))) <= pinned_engine < tuple(map(int, engine.group(3, 4)))):
-        problems.append(f"os-optics {wheels.get('os-optics')} is outside engine_range {lock.get('engine_range')!r}")
-    kit = lock.get("builds", {}).get("os-optics-kit")
-    if kit is not None:
-        if kit.get("source") != "git" or not HEX40.fullmatch(str(kit.get("commit", ""))):
-            problems.append("builds.os-optics-kit needs source git and a 40-digit commit")
-        if not str(kit.get("version", "")).startswith(f"{wheels.get('os-optics-kit')}+"):
-            problems.append(f"builds.os-optics-kit.version {kit.get('version')!r} is not a local build of "
-                            f"os-optics-kit {wheels.get('os-optics-kit')}")
-        need(kit.get("sha256"), "builds.os-optics-kit.sha256")
-        same_file(kit.get("build_constraints"), kit.get("build_constraints_sha256"), "builds.os-optics-kit.build_constraints")
+    for where, value in (("wheels.os-optics", wheels.get("os-optics")),
+                         *((("builds.os-optics.version", built["os-optics"].get("version")),) if "os-optics" in built
+                           else ())):
+        parts = re.match(r"(\d+)\.(\d+)", str(value or ""))
+        pinned_engine = tuple(int(x) for x in parts.groups()) if parts else (-1, -1)
+        if not engine or not (tuple(map(int, engine.group(1, 2))) <= pinned_engine < tuple(map(int, engine.group(3, 4)))):
+            problems.append(f"os-optics {value} ({where}) is outside engine_range {lock.get('engine_range')!r}")
+    for name in sorted(set(lock.get("builds") or {}) - set(GIT_BUILDABLE) - {"note"}):
+        problems.append(f"builds.{name}: only {', '.join(GIT_BUILDABLE)} can be built from git")
+    build_files = set()
+    for name, entry in built.items():
+        commit = str(entry.get("commit", ""))
+        if entry.get("source") != "git" or not HEX40.fullmatch(commit):
+            problems.append(f"builds.{name} needs source git and a 40-digit commit")
+        local = git_local_version(str(wheels.get(name)), commit)
+        if entry.get("version") != local:
+            problems.append(f"builds.{name}.version {entry.get('version')!r} is not the local build of {name} "
+                            f"{wheels.get(name)} at that commit ({local})")
+        wheel = str(entry.get("wheel", ""))
+        if not (wheel.endswith(".whl") and wheel.startswith(wheel_file_prefix(name, str(entry.get("version"))))):
+            problems.append(f"builds.{name}.wheel {wheel!r} is not a wheel of {name} {entry.get('version')}")
+        if not entry.get("version_file") or Path(str(entry["version_file"])).is_absolute():
+            problems.append(f"builds.{name}.version_file (the file of the commit whose __version__ the build sets) is "
+                            "required")
+        need(entry.get("sha256"), f"builds.{name}.sha256")
+        if "viewer_theme" in entry and (name != "os-optics" or not isinstance(entry["viewer_theme"], bool)):
+            problems.append(f"builds.{name}.viewer_theme: only builds.os-optics declares it, true or false")
+        same_file(entry.get("build_constraints"), entry.get("build_constraints_sha256"),
+                  f"builds.{name}.build_constraints")
+        build_files.add(entry.get("build_constraints"))
+    if len(build_files) > 1:
+        problems.append(f"builds: every git build uses one build environment; they name {sorted(map(str, build_files))}")
 
     # Python wheels: every file is pinned by SHA-256 per target (installed with pip --require-hashes)
     same_file(wheels.get("hashes"), wheels.get("hashes_sha256"), "wheels.hashes_sha256")
     with contextlib.suppress(OSError, KeyError, ValueError, TypeError):
-        runtime_pins = read_pins(repo / wheels["constraints"])
-        if kit is None:
-            runtime_pins["os-optics-kit"] = wheels.get("os-optics-kit")
-        build_pins = read_pins(repo / kit["build_constraints"]) if kit else {}
+        runtime_pins = runtime_pin_table(lock, repo)
+        build_pins = build_pin_table(lock, repo)
         hashes_doc = json.loads((repo / wheels["hashes"]).read_text(encoding="utf-8"))
-        problems += wheel_hash_problems(hashes_doc, runtime_pins, build_pins, kit_built=kit is not None,
-                                        targets=targets, all_targets=target is None)
+        problems += wheel_hash_problems(hashes_doc, runtime_pins, build_pins, built=set(built),
+                                        targets=targets, all_targets=target is None,
+                                        python_version=python.get("version"),
+                                        sections=("runtime", "build") if runtime_wheels else ("build",))
 
     catalog = lock.get("catalog", {})
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.[1-9]\d*", str(catalog.get("release", ""))):
@@ -539,16 +1052,9 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         if name.startswith("linux") and name != "linux-x64":
             need(harness.get("runtime_overlay", {}).get(name), f"harness.runtime_overlay.{name}")
 
+    problems += skill_problems(lock, tag=version, release=strict)
     skill = lock.get("skill", {})
-    if skill.get("name") != "optical-design":
-        problems.append("skill.name must be optical-design")
     need(skill.get("history_sha256"), "skill.history_sha256")
-    # every official skill digest OS Optics ever released: the launcher recognises an unchanged legacy copy by it
-    released = skill.get("released_history_sha256")
-    if not isinstance(released, list) or not all(isinstance(d, str) and HEX64.fullmatch(d) for d in released):
-        problems.append("skill.released_history_sha256 must be a list of SHA-256 digests")
-    elif skill.get("history_sha256") is not None and skill["history_sha256"] not in released:
-        problems.append("skill.released_history_sha256 must list skill.history_sha256")
 
     identity = lock.get("identity", {})
     same_file(identity.get("overlay"), identity.get("overlay_sha256"), "identity.overlay_sha256")
@@ -557,9 +1063,133 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         overlay = json.loads((repo / identity["overlay"]).read_text(encoding="utf-8"))
         if overlay.get("dsh_version") != dsh.get("version"):
             problems.append(f"{identity['overlay']} is for dsh {overlay.get('dsh_version')}, the lock pins {dsh.get('version')}")
-    for rel in ("packaging/launcher/oso_launcher.py", "packaging/launcher/launch.sh", "packaging/launcher/launch.cmd"):
-        if not (repo / rel).is_file():
-            problems.append(f"{rel} is missing")
+    problems += [f"packaging/launcher/{name} is missing" for name in LAUNCHER_FILES
+                 if not (repo / "packaging" / "launcher" / name).is_file()]
+    problems += notices_problems(lock, repo)
+    return problems
+
+
+#: Blocks of THIRD_PARTY_NOTICES.md written from the lock and the lockfiles (``notices --write``; check-lock and every
+#: build compare them): the component and runtime versions, the Python packages of the constraints and the npm
+#: packages (name@version, grouped by the licence each declares) of the app lockfile. The licences of the Python
+#: packages are hand data (as declared on PyPI) kept from the file; only their rows and versions are generated.
+NOTICES_BLOCKS = ("components", "runtimes", "python-packages", "npm-runtime", "npm-packages")
+NOTICES_BEGIN = "<!-- oso-notices:{name} begin: generated by `python tools/oso_bundle.py notices --write` -->"
+NOTICES_END = "<!-- oso-notices:{name} end -->"
+#: The licence cell of a Python package the notices did not list before: check-lock refuses it until it is filled in.
+LICENCE_TODO = "(fill in: the licence declared on PyPI)"
+
+
+def _notices_python_licences(text: str) -> dict[str, str]:
+    """{canonical name: licence} of the Python package table the notices list now (hand data)."""
+    rows = re.findall(r"(?m)^\| ([A-Za-z0-9][A-Za-z0-9._-]*) \| [^|]+ \| (.+?) \|$", text)
+    return {canonical_name(name): licence for name, licence in rows if name != "Package"}
+
+
+def npm_shipped(lock: dict, repo: Path = REPO) -> dict[tuple[str, str], str]:
+    """{(name, version): licence} of every npm package the app lockfile installs (not its dev packages)."""
+    lockfile = json.loads((repo / lock["dsh"]["lockfile"]).read_text(encoding="utf-8"))
+    shipped = {}
+    for key, entry in lockfile.get("packages", {}).items():
+        if key and not entry.get("dev"):
+            licence = entry.get("license")
+            shipped[(key.rsplit("node_modules/", 1)[-1], str(entry.get("version")))] = \
+                licence if isinstance(licence, str) and licence else None
+    return shipped
+
+
+def notices_block(lock: dict, name: str, text: str, repo: Path = REPO) -> tuple[str, list[str]]:
+    """The generated text of one block of THIRD_PARTY_NOTICES.md (``text``: the current file, for the hand-kept
+    Python licences) and the problems that need a person (a licence nobody filled in)."""
+    wheels, python, node, dsh = (lock[k] for k in ("wheels", "python", "node", "dsh"))
+    if name == "components":
+        versions = tool_versions(lock)
+        return (f"- os-optics {versions['os-optics']}, os-optics-kit {versions['os-optics-kit']}, os-optics-lens "
+                f"{versions['os-optics-lens']}: <https://github.com/JunLin615/os-optics>, "
+                "<https://github.com/JunLin615/os-optics-kit>, <https://github.com/JunLin615/os-optics-lens>. "
+                "os-optics-lens carries the attributions of its optical prescription sources in its `licenses/` "
+                "files."), []
+    if name == "runtimes":
+        return (f"- CPython {python['version']} (Python Software Foundation License 2.0), from python-build-standalone "
+                f"{python['pbs_release']} (<https://github.com/astral-sh/python-build-standalone>, which also ships "
+                "OpenSSL, SQLite, libffi, zlib, bzip2, xz and Tcl/Tk under their own licenses).\n"
+                f"- Node.js {node['version']} (MIT, with the bundled libraries listed in its `LICENSE`): "
+                "<https://nodejs.org/>."), []
+    if name == "python-packages":
+        pins = {n: v for n, v in read_pins(repo / wheels["constraints"]).items() if n not in TOOLS}
+        begin, end = NOTICES_BEGIN.format(name=name), NOTICES_END.format(name=name)
+        licences = _notices_python_licences(text.split(begin, 1)[1].split(end, 1)[0] if begin in text else text)
+        lines = ["| Package | Version | License (as declared on PyPI) |", "| --- | --- | --- |"]
+        problems = []
+        for package in sorted(pins):
+            licence = licences.get(package, LICENCE_TODO)
+            if licence == LICENCE_TODO:
+                problems.append(f"{NOTICES}: fill in the PyPI licence of {package} {pins[package]}")
+            lines.append(f"| {package} | {pins[package]} | {licence} |")
+        return "\n".join(lines), problems
+    shipped = npm_shipped(lock, repo)
+    if name == "npm-runtime":
+        licence = shipped.get((dsh["npm"], dsh["version"])) or "licence not declared"
+        return (f"## npm packages ({len(shipped)})\n\n"
+                f"The workbench runtime is the DeepSeek Harness (`{dsh['npm']}` {dsh['version']}, {licence}, "
+                "<https://github.com/deepseek-ai/deepseek-harness>) with its dependencies, installed from "
+                f"`{dsh['lockfile']}`."), []
+    if name == "npm-packages":
+        groups: dict[str, list[tuple[str, str]]] = {}
+        problems = []
+        for package, licence in shipped.items():
+            if licence is None:
+                problems.append(f"{NOTICES}: {dsh['lockfile']} declares no licence for {'@'.join(package)}")
+            groups.setdefault(licence or "Not declared", []).append(package)
+        sections = [f"### {licence} ({len(entries)})\n\n" + ", ".join("@".join(p) for p in sorted(entries))
+                    for licence, entries in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))]
+        return "\n\n".join(sections), problems
+    raise KeyError(name)
+
+
+def render_notices(lock: dict, repo: Path = REPO) -> tuple[str | None, list[str]]:
+    """THIRD_PARTY_NOTICES.md with its generated blocks rewritten from the lock and the lockfiles, and the problems
+    (a missing file or marker, a licence to fill in)."""
+    path = repo / NOTICES
+    if not path.is_file():
+        return None, [f"{NOTICES} is missing (it ships in every archive)"]
+    text = path.read_text(encoding="utf-8")
+    problems = []
+    for name in NOTICES_BLOCKS:
+        begin, end = NOTICES_BEGIN.format(name=name), NOTICES_END.format(name=name)
+        if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+            problems.append(f"{NOTICES}: needs one block '{begin}' ... '{end}'")
+            continue
+        try:
+            block, needs = notices_block(lock, name, text, repo)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            problems.append(f"{NOTICES}: cannot generate the {name} block ({type(exc).__name__}: {exc})")
+            continue
+        problems += needs
+        head, rest = text.split(begin, 1)
+        text = f"{head}{begin}\n{block}\n{end}{rest.split(end, 1)[1]}"
+    return text, problems
+
+
+def notices_problems(lock: dict, repo: Path = REPO) -> list[str]:
+    """THIRD_PARTY_NOTICES.md ships in every archive: its generated blocks must be what the lock, the constraints and
+    the app lockfile give (each differing block is named, with its first differing line)."""
+    rendered, problems = render_notices(lock, repo)
+    if rendered is None:
+        return problems
+    current = (repo / NOTICES).read_text(encoding="utf-8")
+    for name in NOTICES_BLOCKS:
+        begin, end = NOTICES_BEGIN.format(name=name), NOTICES_END.format(name=name)
+        if begin not in current or end not in current:
+            continue
+        have = current.split(begin, 1)[1].split(end, 1)[0].strip("\n").splitlines()
+        want = rendered.split(begin, 1)[1].split(end, 1)[0].strip("\n").splitlines()
+        if have != want:
+            first = next((i for i, (a, b) in enumerate(zip(have, want)) if a != b), min(len(have), len(want)))
+            problems.append(f"{NOTICES}: the {name} block differs from the lock (run python tools/oso_bundle.py "
+                            f"notices --write); line {first + 1} should be "
+                            f"{(want[first] if first < len(want) else '<nothing>')[:300]!r}, "
+                            f"is {(have[first] if first < len(have) else '<nothing>')[:300]!r}")
     return problems
 
 
@@ -571,14 +1201,15 @@ def unpinned(lock: dict, target: str) -> list[str]:
 
 # ------------------------------------------------------------------------------------------------- host and fetch
 
-def host_target() -> str | None:
+def host_target(lock: dict | None = None) -> str | None:
+    """The platform of this machine (by sys.platform and platform.machine(), from the lock's platforms, including
+    the ones that cannot be built yet, so that a build there names the reason)."""
     machine = platform.machine().lower()
-    if sys.platform == "win32":
-        return "win-x64" if machine in ("amd64", "x86_64") else None
-    if sys.platform == "darwin":
-        return "darwin-arm64" if machine == "arm64" else "darwin-x64" if machine == "x86_64" else None
-    if sys.platform.startswith("linux"):
-        return {"x86_64": "linux-x64", "aarch64": "linux-arm64"}.get(machine)
+    os_name = "linux" if sys.platform.startswith("linux") else sys.platform
+    for name, spec in platform_table(lock if lock is not None else LOCK).items():
+        if isinstance(spec, dict) and spec.get("os") == os_name and \
+                machine in [str(m).lower() for m in spec.get("machines") or ()]:
+            return name
     return None
 
 
@@ -646,19 +1277,63 @@ def extract_single_root(archive: Path, dest: Path) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+#: git settings of every export: no line-ending conversion and no user or system attributes file, so that the files of
+#: a commit are the same bytes on every host (a Windows checkout with core.autocrlf=true, or a global gitattributes,
+#: would otherwise change the wheel's bytes and so its pinned SHA-256). The repositories' own .gitattributes still
+#: apply (os-optics, os-optics-kit: eol=lf).
+GIT_EXPORT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=")
+
+
+# what git says when the repository answers but does not have the commit (a pin that was never pushed there)
+MISSING_COMMIT_MARKERS = ("not our ref", "couldn't find remote ref", "unadvertised object", "no such remote ref")
+
+
+def unfetchable_commit(repo_url: str, commit: str, git_stderr: str = "") -> str:
+    """Why a pinned commit could not be fetched, and what to do. Only when git reports that the repository does not
+    have the commit (MISSING_COMMIT_MARKERS) is it an unpushed pin: a commit that exists only in a local clone blocks
+    every build that fetches it from the lock's repository, CI's included. Any other failure (network, DNS, proxy,
+    access, rate limit, a wrong URL) is reported with git's own words and is no reason to re-pin."""
+    lines = dict.fromkeys(line.strip() for line in git_stderr.splitlines() if line.strip())  # both attempts, once
+    said = " ".join(list(lines)[-3:])
+    if any(marker in git_stderr.lower() for marker in MISSING_COMMIT_MARKERS):
+        return (f"commit {commit} is not in {repo_url} (git: {said}): a pinned commit (builds.<name>.commit, "
+                "harness.commit) must be pushed to the repository the lock names before CI, or any host without a "
+                "clone that has it, can build it. Push the commit (or re-pin the lock to a pushed one); on a host "
+                "with such a clone, --engine-repo/--kit-repo/--harness-repo may name it.")
+    return (f"commit {commit} could not be fetched from {repo_url}: git failed for another reason than a missing "
+            f"commit (git: {said or 'no message'}). Check the network, proxy, access and the repository URL, then "
+            "retry; this alone does not mean the pin is wrong.")
+
+
+def git_mirror(repo_url: str, cache: Path) -> Path:
+    """The cache folder of a repository's mirror, named by the last part of its URL or path; a backslash ends a part
+    too (a Windows path), so the folder does not repeat the whole local path (Windows MAX_PATH)."""
+    name = re.split(r"[\\/]", repo_url.rstrip("/\\"))[-1]
+    return cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")
+
+
 def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
-    """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``, LF line endings."""
-    mirror = cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", repo_url.rstrip("/").rsplit("/", 1)[-1]).strip("-")
+    """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``: a git archive (no
+    checkout) with GIT_EXPORT_CONFIG, so the bytes do not depend on the host's git settings."""
+    mirror = git_mirror(repo_url, cache)
     if not (mirror / "HEAD").is_file():
         mirror.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q", "--bare", mirror])
     have = subprocess.run(["git", "-C", str(mirror), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
     if have.returncode != 0:
-        fetched = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", "--depth", "1", repo_url, commit])
-        if fetched.returncode != 0:
-            run(["git", "-C", mirror, "fetch", "-q", repo_url, commit])
+        said = ""
+        for depth in (["--depth", "1"], []):  # a shallow fetch first; some servers only serve the full history
+            fetched = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", *depth, repo_url, commit],
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if fetched.stderr:
+                sys.stderr.write(fetched.stderr)  # git's own words stay in the log
+            said += fetched.stderr or ""
+            if fetched.returncode == 0:
+                break
+        else:
+            raise BuildError(unfetchable_commit(repo_url, commit, said))
     dest.mkdir(parents=True, exist_ok=True)
-    data = subprocess.run(["git", "-C", str(mirror), "-c", "core.autocrlf=false", "archive", "--format=tar", commit],
+    data = subprocess.run(["git", *GIT_EXPORT_CONFIG, "-C", str(mirror), "archive", "--format=tar", commit],
                           capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         tf.extractall(dest, filter="data")
@@ -671,7 +1346,7 @@ class Runtimes:
 
     def __init__(self, lock: dict, target: str, base: Path, cache: Path) -> None:
         self.lock, self.target, self.base, self.cache = lock, target, base, cache
-        self.windows = TARGETS[target]["os"] == "win32"
+        self.windows = target_specs(lock)[target]["os"] == "win32"
 
     def install(self) -> None:
         node = self.lock["node"]
@@ -732,30 +1407,40 @@ def clean_env() -> dict:
 
 # ------------------------------------------------------------------------------------------------- sources
 
-def build_sources(lock: dict, out: Path, cache: Path, *, kit_repo: str | None, harness_repo: str | None,
-                  dev: bool) -> dict:
-    """The platform-independent inputs: the os-optics-kit wheel and the workbench plugin built from their pinned
-    commits, and the harness composition. Verified against the lock (null pins only with ``dev``)."""
+SOURCES_SCHEMA = "os-optics-agent.bundle-sources"
+
+
+def build_sources(lock: dict, out: Path, cache: Path, *, repos: dict[str, str | None] | None = None,
+                  harness_repo: str | None, dev: bool) -> dict:
+    """The platform-independent inputs: the git-built wheels (builds.<name>) and the workbench plugin built from their
+    pinned commits, and the harness composition. Verified against the lock (null pins only with ``dev``). ``repos``:
+    {package: another clone of its repository (a URL or a local path, only read)}."""
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="oso-sources-", dir=cache))
-    record: dict = {"schema": "os-optics-agent.bundle-sources", "schema_version": 1}
+    record: dict = {"schema": SOURCES_SCHEMA, "schema_version": 2}
     try:
-        host = host_target()
-        if host not in TARGETS:
+        host = host_target(lock)
+        if host not in target_specs(lock):
             raise BuildError(f"this host ({sys.platform} {platform.machine()}) cannot build the sources")
         runtimes = Runtimes(lock, host, work / "runtime", cache)
         runtimes.install()
 
-        kit = lock.get("builds", {}).get("os-optics-kit")
         (out / "wheels").mkdir(exist_ok=True)
-        if kit is None:  # a published os-optics-kit: nothing to build, pip takes it from PyPI
-            record["kit"] = None
-        else:
-            record["kit"] = build_kit_wheel(lock, kit, runtimes, work, out / "wheels", cache, kit_repo, dev)
+        # a published package (no builds.<name>): nothing to build, pip takes it from PyPI by its pinned hash
+        record["builds"] = {}
+        built = git_builds(lock)
+        if built:
+            vpy = build_backend(lock, runtimes, work)
+            for name, entry in built.items():
+                record["builds"][name] = build_git_wheel(lock, name, entry, vpy, work, out / "wheels", cache,
+                                                         (repos or {}).get(name), dev)
 
         harness = lock["harness"]
         hsrc = work / "harness"
         git_export(harness_repo or harness["repo"], harness["commit"], hsrc, cache)
+        problems = harness_pin_problems(lock, hsrc)
+        if problems:  # before the plugin build: a harness commit written for another runtime never ships
+            raise BuildError(f"os-optics-harness @ {harness['commit'][:12]} disagrees with the lock: " + "; ".join(problems))
         plugin_dir = hsrc / harness["plugin"]["package_dir"]
         runtimes.npm(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], plugin_dir)
         runtimes.npm(["run", "build"], plugin_dir)
@@ -773,39 +1458,153 @@ def build_sources(lock: dict, out: Path, cache: Path, *, kit_repo: str | None, h
         if (out / "composition").exists():
             shutil.rmtree(out / "composition")
         shutil.copytree(hsrc / harness["templates"], out / "composition")
-        (out / "sources.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        (out / "sources.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8", newline="\n")
         return record
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def build_kit_wheel(lock: dict, kit: dict, runtimes: "Runtimes", work: Path, dest: Path, cache: Path,
-                    kit_repo: str | None, dev: bool) -> dict:
-    """Build the os-optics-kit wheel from its pinned commit, with a local version naming the commit."""
-    src = work / "kit"
-    git_export(kit_repo or kit["repo"], kit["commit"], src, cache)
-    version_file = src / kit["version_file"]
-    text = version_file.read_text(encoding="utf-8")
-    base = lock["wheels"]["os-optics-kit"]
-    if f'__version__ = "{base}"' not in text:
-        raise BuildError(f"{kit['version_file']} at {kit['commit'][:12]} is not version {base}")
-    version_file.write_text(text.replace(f'__version__ = "{base}"', f'__version__ = "{kit["version"]}"'),
-                            encoding="utf-8")
+def _version_key(text: str) -> tuple:
+    """A semantic version for comparison: (major, minor, patch, prerelease); a release sorts after its prereleases."""
+    match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+\S*)?", text.strip())
+    if not match:
+        raise ValueError(f"not a version: {text!r}")
+    pre = match.group(4)
+    pre_key = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")) if pre else ((2, 0, ""),)
+    return tuple(int(match.group(i) or 0) for i in (1, 2, 3)) + (pre_key,)
+
+
+def satisfies(version: str, spec: str) -> bool:
+    """Whether ``version`` satisfies an npm range of the forms the runtime and plugin use: exact versions, ``>=``,
+    ``>``, ``<=``, ``<``, ``=``, ``^`` and ``~``, joined by spaces (and) and ``||`` (or); ``*`` and an empty range
+    match everything. Prereleases compare by their release (enough for the floors and exact pins checked here)."""
+    v = _version_key(version)
+    for alternative in spec.split("||"):
+        ok = True
+        for part in alternative.split():
+            op, text = re.match(r"(>=|<=|>|<|=|\^|~)?(.*)", part).groups()
+            if text in ("", "*", "x"):
+                continue
+            ref = _version_key(text)
+            if op == "^":
+                upper = (ref[0] + 1, 0, 0) if ref[0] else (0, ref[1] + 1, 0) if ref[1] else (0, 0, ref[2] + 1)
+                ok &= ref <= v and v[:3] < upper
+            elif op == "~":
+                ok &= ref <= v and v[:3] < (ref[0], ref[1] + 1, 0)
+            else:
+                ok &= {">=": v >= ref, ">": v > ref, "<=": v <= ref, "<": v < ref}.get(op, v == ref)
+        if ok:
+            return True
+    return False
+
+
+def harness_pin_problems(lock: dict, hsrc: Path, repo: Path = REPO) -> list[str]:
+    """The harness at the pinned commit was written for the runtime and Node.js the lock ships: its dsh/package.json
+    pin, the workbench plugin's engines (dsh, node) and version, launcher-environment.json's runtime, and its
+    dsh/package-lock.json installs the runtime tree the app lockfile ships (runtime_tree_problems)."""
+    dsh, node = lock["dsh"], lock["node"]["version"]
+    plugin_meta = lock["harness"]["plugin"]
+    problems = []
+    with contextlib.suppress(OSError, ValueError):
+        pinned = json.loads((hsrc / "dsh" / "package.json").read_text(encoding="utf-8")).get("dependencies", {})
+        if pinned.get(dsh["npm"]) != dsh["version"]:
+            problems.append(f"dsh/package.json pins {dsh['npm']} {pinned.get(dsh['npm'])}, the lock {dsh['version']}")
+    plugin_path = hsrc / plugin_meta["package_dir"] / "package.json"
+    with contextlib.suppress(OSError, ValueError):
+        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+        engines = plugin.get("engines", {})
+        if plugin.get("version") != plugin_meta["version"]:
+            problems.append(f"the workbench plugin is version {plugin.get('version')}, the lock names "
+                            f"{plugin_meta['version']}")
+        if engines.get("dsh") and not satisfies(dsh["version"], engines["dsh"]):
+            problems.append(f"the workbench plugin needs dsh {engines['dsh']}, the lock pins {dsh['version']}")
+        if engines.get("node") and not satisfies(node, engines["node"]):
+            problems.append(f"the workbench plugin needs Node.js {engines['node']}, the lock pins {node}")
+    contract = hsrc / lock["harness"]["templates"] / "launcher-environment.json"
+    with contextlib.suppress(OSError, ValueError):
+        runtime = json.loads(contract.read_text(encoding="utf-8")).get("runtime")
+        if runtime is not None and runtime != f"{dsh['npm']}@{dsh['version']}":
+            problems.append(f"launcher-environment.json was written for {runtime}, the lock ships "
+                            f"{dsh['npm']}@{dsh['version']}")
+    with contextlib.suppress(OSError, ValueError):
+        harness_lock = json.loads((hsrc / "dsh" / "package-lock.json").read_text(encoding="utf-8"))
+        app_lock = json.loads((repo / dsh["lockfile"]).read_text(encoding="utf-8"))
+        problems += runtime_tree_problems(harness_lock, app_lock, dsh["npm"], dsh["lockfile"])
+    return problems
+
+
+def runtime_tree_problems(harness_lock: dict, app_lock: dict, npm: str, app_name: str) -> list[str]:
+    """The shipped app lockfile installs the runtime tree the harness tests: every package of the runtime's scope
+    (``@deepseek-ai/...`` for ``@deepseek-ai/dsh``) at the same install path, version and integrity in both lockfiles,
+    and every other package both install (outside the harness's dev-only ones) at the same version and integrity.
+    Packages only one side installs (the app's pnpm, the harness's test tools) are not compared."""
+    scope = npm.split("/", 1)[0] + "/" if npm.startswith("@") else npm
+
+    def packages(doc: dict) -> dict[str, dict]:
+        return {k: v for k, v in (doc.get("packages") or {}).items() if k and not v.get("dev")}
+
+    def in_scope(key: str) -> bool:
+        return key.rsplit("node_modules/", 1)[-1].startswith(scope)
+
+    harness, app = packages(harness_lock), packages(app_lock)
+    problems = []
+    for key in sorted(set(harness) | set(app)):
+        h, a = harness.get(key), app.get(key)
+        if h is None or a is None:
+            if in_scope(key) and a is None:
+                problems.append(f"{app_name} lacks {key} {h.get('version')}, which the harness's "
+                                "dsh/package-lock.json installs")
+            elif in_scope(key):
+                problems.append(f"{app_name} installs {key} {a.get('version')}, which the harness's "
+                                "dsh/package-lock.json does not")
+            continue
+        if (h.get("version"), h.get("integrity")) != (a.get("version"), a.get("integrity")):
+            problems.append(f"{app_name} resolves {key} to {a.get('version')} ({str(a.get('integrity'))[:20]}...), the "
+                            f"harness's dsh/package-lock.json to {h.get('version')} ({str(h.get('integrity'))[:20]}...)")
+    return problems
+
+
+def build_backend(lock: dict, runtimes: "Runtimes", work: Path) -> Path:
+    """A private venv of the bundled Python with the pinned build backend (wheels.hashes build.<host>, installed
+    with --require-hashes from PyPI); returns its Python. Every git build uses it with --no-build-isolation."""
     venv = work / "build-venv"
     run([runtimes.python, "-I", "-m", "venv", venv])
     vpy = venv / ("Scripts/python.exe" if runtimes.windows else "bin/python")
-    env = clean_env()
     hashed = work / "build-requirements.txt"
-    hashed.write_text(hashed_requirements(wheel_hash_table(lock, "build", runtimes.target)), encoding="utf-8")
+    hashed.write_text(hashed_requirements(wheel_hash_table(lock, "build", runtimes.target)), encoding="utf-8",
+                      newline="\n")
     run([vpy, "-m", "pip", "install", "-q", "--only-binary=:all:", "--require-hashes", "--index-url", PYPI_INDEX,
-         "-r", hashed], env=env)
-    wheel_dir = work / "kit-wheel"
-    run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=env)
-    wheel = next(wheel_dir.glob("*.whl"))
-    if wheel.name != kit["wheel"]:
-        raise BuildError(f"the kit build produced {wheel.name}, the lock names {kit['wheel']}")
-    record = {"commit": kit["commit"], "wheel": wheel.name, "sha256": sha256_file(wheel)}
-    verify("builds.os-optics-kit.sha256", kit.get("sha256"), record["sha256"], dev)
+         "-r", hashed], env=clean_env())
+    return vpy
+
+
+def set_local_version(version_file: Path, base: str, local: str, where: str) -> None:
+    """Rewrite ``__version__ = "<base>"`` (exactly one such line) to the local version, as bytes: every other byte of
+    the file, line endings included, stays what the commit holds (a text-mode write would turn LF into CRLF on Windows
+    and so change the wheel's SHA-256)."""
+    data = version_file.read_bytes()
+    old, new = f'__version__ = "{base}"'.encode(), f'__version__ = "{local}"'.encode()
+    if data.count(old) != 1:
+        raise BuildError(f"{where} is not version {base} (it must have exactly one line {old.decode()})")
+    version_file.write_bytes(data.replace(old, new))
+
+
+def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, dest: Path, cache: Path,
+                    repo: str | None, dev: bool) -> dict:
+    """Build the wheel of ``name`` from its pinned commit (builds.<name>), with the local version naming the commit;
+    verified against builds.<name>.sha256 (a null pin only with ``dev``)."""
+    src = work / f"src-{name}"
+    git_export(repo or entry["repo"], entry["commit"], src, cache)
+    set_local_version(src / entry["version_file"], lock["wheels"][name], entry["version"],
+                      f"{entry['version_file']} at {entry['commit'][:12]}")
+    wheel_dir = work / f"wheel-{name}"
+    run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=clean_env())
+    built = sorted(wheel_dir.glob("*.whl"))
+    if [w.name for w in built] != [entry["wheel"]]:
+        raise BuildError(f"the {name} build produced {[w.name for w in built]}, the lock names {entry['wheel']}")
+    wheel = built[0]
+    record = {"commit": entry["commit"], "version": entry["version"], "wheel": wheel.name, "sha256": sha256_file(wheel)}
+    verify(f"builds.{name}.sha256", entry.get("sha256"), record["sha256"], dev)
     shutil.copy2(wheel, dest / wheel.name)
     return record
 
@@ -840,18 +1639,57 @@ def verify(name: str, pinned: str | None, actual: str, dev: bool) -> None:
         raise BuildError(f"{name}: computed {actual}, the lock pins {pinned}")
 
 
+def sources_builds(record: dict) -> dict[str, dict]:
+    """{package: {commit, version, wheel, sha256}} of a sources record (schema 2: "builds"; schema 1: "kit")."""
+    if isinstance(record.get("builds"), dict):
+        return record["builds"]
+    return {"os-optics-kit": record["kit"]} if isinstance(record.get("kit"), dict) else {}
+
+
 def load_sources(path: Path, lock: dict, dev: bool) -> dict:
     record = json.loads((path / "sources.json").read_text(encoding="utf-8"))
-    kit, harness = lock.get("builds", {}).get("os-optics-kit"), lock["harness"]
-    if (kit or {}).get("commit") != (record["kit"] or {}).get("commit") or record["harness"]["commit"] != harness["commit"]:
+    built, harness = git_builds(lock), lock["harness"]
+    have = sources_builds(record)
+    if record.get("schema") != SOURCES_SCHEMA or record.get("schema_version") != 2:
+        raise BuildError(f"{path} is not a sources folder of this tool ({SOURCES_SCHEMA} version 2): run sources again")
+    if {n: e["commit"] for n, e in built.items()} != {n: (e or {}).get("commit") for n, e in have.items()} \
+            or record["harness"]["commit"] != harness["commit"]:
         raise BuildError(f"{path} was prepared from other commits than the lock names")
-    if kit is not None:
-        verify("builds.os-optics-kit.sha256", kit.get("sha256"),
-               sha256_file(path / "wheels" / record["kit"]["wheel"]), dev)
+    for name, entry in built.items():
+        if have[name].get("wheel") != entry["wheel"]:
+            raise BuildError(f"{path} holds {have[name].get('wheel')}, the lock names {entry['wheel']}")
+        verify(f"builds.{name}.sha256", entry.get("sha256"), sha256_file(path / "wheels" / entry["wheel"]), dev)
     verify("harness.plugin_sha256", harness.get("plugin_sha256"),
            sha256_file(path / "plugins" / record["harness"]["plugin_tarball"]), dev)
     verify("harness.templates_sha256", harness.get("templates_sha256"), tree_digest(path / "composition"), dev)
     return record
+
+
+#: The engine's Viewer assets inside the os-optics wheel and an installed site-packages (the embedded classic page's
+#: engine frame loads them; os-optics-kit serves them from the installed package).
+ENGINE_ASSETS = "os_optics/viewer/assets/"
+
+
+def wheel_asset_listing(wheel: Path, prefix: str = ENGINE_ASSETS) -> dict[str, str]:
+    """{path below ``prefix``: sha256} of a wheel's files under ``prefix``."""
+    with zipfile.ZipFile(wheel) as zf:
+        return {info.filename[len(prefix):]: hashlib.sha256(zf.read(info)).hexdigest() for info in zf.infolist()
+                if info.filename.startswith(prefix) and not info.is_dir()}
+
+
+def engine_asset_problems(wheel: Path, site_packages: Path, prefix: str = ENGINE_ASSETS) -> list[str]:
+    """How the installed files under ``prefix`` differ from the wheel's (missing, extra or other bytes); also a
+    wheel without any such file."""
+    want = wheel_asset_listing(wheel, prefix)
+    if not want:
+        return [f"{wheel.name} has no {prefix}"]
+    folder = site_packages / prefix
+    have = {p.relative_to(folder).as_posix(): sha256_file(p) for p in folder.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts} if folder.is_dir() else {}
+    problems = [f"missing {prefix}{r}" for r in sorted(set(want) - set(have))]
+    problems += [f"not in {wheel.name}: {prefix}{r}" for r in sorted(set(have) - set(want))]
+    problems += [f"{prefix}{r} differs from {wheel.name}" for r in sorted(set(want) & set(have)) if want[r] != have[r]]
+    return problems
 
 
 # ------------------------------------------------------------------------------------------------- the bundle
@@ -906,6 +1744,19 @@ LAN_HOSTS = """# LAN model hosts that must bypass an HTTP(S) proxy, one per line
 """
 
 
+def prune_app_paths(app: Path, paths: tuple[str, ...] = PRUNED_APP_PATHS) -> list[str]:
+    """Remove PRUNED_APP_PATHS from the installed app; returns the ones that were there (recorded in build-info.json
+    as computed.pruned_app_paths). A path the runtime no longer installs is skipped: check_paths still measures what
+    remains."""
+    pruned = []
+    for rel in paths:
+        path = app / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            pruned.append(rel)
+    return pruned
+
+
 def crlf(text: str) -> bytes:
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
@@ -935,9 +1786,9 @@ class BundleBuilder:
     def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str) -> None:
         self.lock, self.target, self.out, self.cache, self.dev = lock, target, out, cache, dev
         self.version = version
-        self.spec = TARGETS[target]
+        self.spec = target_specs(lock)[target]
         self.windows = self.spec["os"] == "win32"
-        self.name = f"OSO-{version}{'-dev' if dev else ''}-{target}"
+        self.name = archive_base(lock, version, target, dev)
         self.stage = out / self.name
         self.runtimes = Runtimes(lock, target, self.stage / "runtime", cache)
         self.computed: dict = {}
@@ -946,15 +1797,14 @@ class BundleBuilder:
     # -- steps
 
     def build(self, sources: Path | None, *, catalog_file: Path | None, no_catalog: bool,
-              kit_repo: str | None, harness_repo: str | None) -> Path:
+              repos: dict[str, str | None] | None = None, harness_repo: str | None = None) -> Path:
         try:
             if self.stage.exists():
                 shutil.rmtree(self.stage)
             self.stage.mkdir(parents=True)
             if sources is None:
                 sources = self.work / "sources"
-                build_sources(self.lock, sources, self.cache, kit_repo=kit_repo, harness_repo=harness_repo,
-                              dev=self.dev)
+                build_sources(self.lock, sources, self.cache, repos=repos, harness_repo=harness_repo, dev=self.dev)
             self.sources = load_sources(sources, self.lock, self.dev)
             self.sources_dir = sources
             self.runtimes.install()
@@ -972,7 +1822,7 @@ class BundleBuilder:
                 self.macos_signing()
             self.check_paths()
             self.write_records()
-            problems = layout_problems(self.stage, self.target, self.lock["harness"]["plugin"]["version"])
+            problems = layout_problems(self.stage, self.target, self.lock["harness"]["plugin"]["version"], self.lock)
             if problems:
                 raise BuildError("the bundle does not have the distribution layout: " + "; ".join(problems))
             return self.archive()
@@ -985,10 +1835,12 @@ class BundleBuilder:
     def python_packages(self) -> None:
         wheels = self.stage / "wheels"
         wheels.mkdir()
-        kit = self.lock.get("builds", {}).get("os-optics-kit") or {"version": self.lock["wheels"]["os-optics-kit"]}
+        versions = tool_versions(self.lock)
         extras = ",".join(self.lock["wheels"].get("kit_extras", []))
-        reqs = [f"os-optics=={self.lock['wheels']['os-optics']}", f"os-optics-lens=={self.lock['wheels']['os-optics-lens']}",
-                f"os-optics-kit[{extras}]=={kit['version']}" if extras else f"os-optics-kit=={kit['version']}"]
+        reqs = {"os-optics": f"os-optics=={versions['os-optics']}",
+                "os-optics-lens": f"os-optics-lens=={versions['os-optics-lens']}",
+                "os-optics-kit": f"os-optics-kit[{extras}]=={versions['os-optics-kit']}" if extras
+                else f"os-optics-kit=={versions['os-optics-kit']}"}
         constraints = REPO / self.lock["wheels"]["constraints"]
         find = self.sources_dir / "wheels"
         # every wheel is pinned by SHA-256 for this target: pip takes exactly those files (--require-hashes) from
@@ -996,11 +1848,12 @@ class BundleBuilder:
         table = wheel_hash_table(self.lock, "runtime", self.target)
         expected = {entry["file"]: entry["sha256"] for entry in table.values()}
         extra_lines = []
-        if "os-optics-kit" not in table:  # built from git: its wheel's SHA-256 was verified against the lock
-            kit_wheel = find / self.sources["kit"]["wheel"]
-            kit_sha = sha256_file(kit_wheel)
-            extra_lines.append(f"{reqs[2]} --hash=sha256:{kit_sha}")
-            expected[kit_wheel.name] = kit_sha
+        built = git_builds(self.lock)
+        for name, entry in built.items():  # built from git: its wheel's SHA-256 was verified against the lock
+            wheel = find / entry["wheel"]
+            digest = sha256_file(wheel)
+            extra_lines.append(f"{reqs[name]} --hash=sha256:{digest}")
+            expected[wheel.name] = digest
         hashed = self.work / "requirements-hashed.txt"
         text = hashed_requirements(table, extra_lines)
         if extras and "os-optics-kit" in table:
@@ -1014,17 +1867,32 @@ class BundleBuilder:
         out = self.py(["-c", "import json,importlib.metadata as m;print(json.dumps({d.metadata['Name'].lower()"
                              ".replace('_','-'):d.version for d in m.distributions()}))"], capture=True)
         installed = json.loads(out.stdout.strip().splitlines()[-1])
-        wanted = read_pins(constraints) | {"os-optics-kit": kit["version"]}
+        wanted = read_pins(constraints) | versions
         wrong = {n: (installed.get(n), v) for n, v in wanted.items() if n in installed and installed[n] != v}
-        missing = [n for n in sorted(set(table) | {"os-optics-kit"}) if n not in installed]
+        missing = [n for n in sorted(set(table) | set(versions)) if n not in installed]
         unconstrained = sorted(set(installed) - set(wanted) - {"pip", "setuptools", "wheel"})
         if wrong or missing or unconstrained:
             raise BuildError(f"installed Python packages differ from the pins: {wrong}; missing {missing}; "
                              f"not in {self.lock['wheels']['constraints']}: {unconstrained}")
         self.computed["python_packages"] = dict(sorted(installed.items()))
         self.computed["wheels"] = {p.name: sha256_file(p) for p in sorted(wheels.iterdir())}
+        self.computed["engine_viewer_assets"] = self.engine_viewer_assets(wheels, versions["os-optics"])
         self.relocatable_scripts()
         self.short_lib()
+
+    def engine_viewer_assets(self, wheels: Path, version: str) -> dict:
+        """The engine's Viewer assets as installed are the ones of the os-optics wheel the bundle ships (whichever
+        that is: the published one or a git build): same files, same bytes. Returns their count and tree digest."""
+        wheel = next((p for p in wheels.iterdir() if p.name.lower().startswith(wheel_file_prefix("os-optics", version))
+                      and p.name.endswith(".whl")), None)
+        if wheel is None:
+            raise BuildError(f"no os-optics {version} wheel in {wheels}")
+        problems = engine_asset_problems(wheel, self.site_packages())
+        if problems:
+            raise BuildError("the installed os-optics Viewer assets are not the wheel's: " + "; ".join(problems[:5]))
+        listing = wheel_asset_listing(wheel)
+        return {"wheel": wheel.name, "files": len(listing),
+                "sha256": hashlib.sha256("".join(f"{d}  {r}\n" for r, d in sorted(listing.items())).encode()).hexdigest()}
 
     def site_packages(self) -> Path:
         python_dir = self.stage / "runtime" / "python"
@@ -1160,6 +2028,17 @@ class BundleBuilder:
         if out != dsh["version"]:
             raise BuildError(f"dsh --version is {out!r}, the lock pins {dsh['version']}")
         self.computed["node_version"] = run([self.runtimes.node, "-v"], capture=True).stdout.strip()
+        runtime_manifest = bin_js.parents[1] / "package.json"
+        engines = json.loads(runtime_manifest.read_text(encoding="utf-8")).get("engines", {}) \
+            if runtime_manifest.is_file() else {}
+        if engines.get("node") and not satisfies(self.lock["node"]["version"], engines["node"]):
+            raise BuildError(f"{dsh['npm']} {dsh['version']} needs Node.js {engines['node']}; the lock pins "
+                             f"{self.lock['node']['version']}")
+        self.computed["pruned_app_paths"] = prune_app_paths(app)
+        absent = [name for name in LAUNCHER_NPM_PACKAGES if not (app / "node_modules" / name / "package.json").is_file()]
+        if absent:
+            raise BuildError(f"the app install has no node_modules/{', node_modules/'.join(absent)}, which the "
+                             f"launcher's import helper loads")
         self.identity_overlay(app)
 
     def identity_overlay(self, app: Path) -> None:
@@ -1239,7 +2118,8 @@ class BundleBuilder:
         shutil.copy2(REPO / self.lock["identity"]["patch"], composition / "os-optics-identity.patch.yml")
         launcher = self.stage / "app" / "launcher"
         launcher.mkdir(parents=True)
-        shutil.copy2(PACKAGING / "launcher" / "oso_launcher.py", launcher / "oso_launcher.py")
+        for name in LAUNCHER_FILES:
+            shutil.copy2(PACKAGING / "launcher" / name, launcher / name)
         for name in self.spec["launchers"]:
             if name == "launch.cmd":
                 (self.stage / name).write_bytes(crlf((PACKAGING / "launcher" / "launch.cmd").read_text("utf-8")))
@@ -1250,7 +2130,7 @@ class BundleBuilder:
 
     def workspace_and_data(self) -> None:
         shutil.copytree(REPO / "workspace", self.stage / "workspace",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "runs"))
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "runs", *PACKAGER_DROPPED_NAMES))
         data = self.stage / "data"
         (data / "dsh").mkdir(parents=True, exist_ok=True)
         (data / "dsh" / ".env").write_text(DOTENV, encoding="utf-8")
@@ -1288,6 +2168,11 @@ class BundleBuilder:
         rels = [p.relative_to(self.stage).as_posix() for p in self.stage.rglob("*")]
         deepest = max(rels, key=len, default="")
         self.computed["max_relative_path"] = len(deepest)
+        dropped = sorted(r for r in rels if r.rsplit("/", 1)[-1] in PACKAGER_DROPPED_NAMES)
+        if dropped:
+            raise BuildError(f"{len(dropped)} bundle files have a name the desktop packager drops "
+                             f"({', '.join(PACKAGER_DROPPED_NAMES)}), so the desktop app would fail its own "
+                             f"SHA256SUMS check: {'; '.join(dropped[:5])}")
         over = sorted((r for r in rels if len(r) > WINDOWS_MAX_RELATIVE), key=len, reverse=True)
         if self.windows and over:
             raise BuildError(f"{len(over)} paths inside the bundle are longer than {WINDOWS_MAX_RELATIVE} characters, "
@@ -1535,11 +2420,14 @@ def write_zip(root: Path, path: Path, epoch: int) -> None:
 # ------------------------------------------------------------------------------------------------- lock refresh
 
 def lock_refresh(lock: dict, info: dict) -> dict[str, tuple]:
-    """Lock fields a dev build computed: {dotted name: (pinned, computed)}."""
+    """Lock fields a dev build computed: {dotted name: (pinned, computed)}. A git build's wheel counts only when the
+    build used the lock's commit for it."""
     computed, sources = info["computed"], info["sources"]
+    have = sources_builds(sources)
     pairs = {
-        "builds.os-optics-kit.sha256": ((lock.get("builds", {}).get("os-optics-kit") or {}).get("sha256"),
-                                        (sources.get("kit") or {}).get("sha256")),
+        **{f"builds.{name}.sha256": (entry.get("sha256"), (have.get(name) or {}).get("sha256")
+                                     if (have.get(name) or {}).get("commit") == entry.get("commit") else None)
+           for name, entry in git_builds(lock).items()},
         "harness.plugin_sha256": (lock["harness"].get("plugin_sha256"), sources["harness"]["plugin_sha256"]),
         "harness.templates_sha256": (lock["harness"].get("templates_sha256"), sources["harness"]["templates_sha256"]),
         "skill.history_sha256": (lock["skill"].get("history_sha256"), computed.get("skill_history_sha256")),
@@ -1550,8 +2438,13 @@ def lock_refresh(lock: dict, info: dict) -> dict[str, tuple]:
 
 REPO_FILE_PINS = (("dsh.manifest", "dsh.manifest_sha256"), ("dsh.lockfile", "dsh.lockfile_sha256"),
                   ("wheels.constraints", "wheels.constraints_sha256"), ("wheels.hashes", "wheels.hashes_sha256"),
-                  ("builds.os-optics-kit.build_constraints", "builds.os-optics-kit.build_constraints_sha256"),
                   ("identity.overlay", "identity.overlay_sha256"), ("identity.patch", "identity.patch_sha256"))
+
+
+def repo_file_pins(lock: dict) -> tuple[tuple[str, str], ...]:
+    """REPO_FILE_PINS and the build constraints file of every git build (builds.<name>.build_constraints)."""
+    return REPO_FILE_PINS + tuple((f"builds.{name}.build_constraints", f"builds.{name}.build_constraints_sha256")
+                                  for name in git_builds(lock))
 
 
 def get_dotted(doc: dict, dotted: str):
@@ -1565,17 +2458,17 @@ def get_dotted(doc: dict, dotted: str):
 def repo_file_refresh(lock: dict, repo: Path = REPO) -> dict[str, tuple]:
     """The SHA-256 pins of files in this repository: {dotted name: (pinned, actual)}."""
     out = {}
-    for file_key, sha_key in REPO_FILE_PINS:
+    for file_key, sha_key in repo_file_pins(lock):
         rel = get_dotted(lock, file_key)
         if rel and (repo / rel).is_file():
             out[sha_key] = (get_dotted(lock, sha_key), sha256_file(repo / rel))
     return out
 
 
-def refresh_wheel_hashes(lock: dict, kit_wheel: Path | None, *, write: bool, repo: Path = REPO,
+def refresh_wheel_hashes(lock: dict, built_wheels: dict[str, Path] | None, *, write: bool, repo: Path = REPO,
                          release=pypi_release) -> dict:
     """Regenerate the wheel hash file (and, with ``write``, its pin wheels.hashes_sha256 in the lock)."""
-    doc = compute_wheel_hashes(lock, repo, kit_wheel=kit_wheel, release=release)
+    doc = compute_wheel_hashes(lock, repo, built_wheels=built_wheels, release=release)
     path = repo / lock["wheels"]["hashes"]
     old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     for section in ("runtime", "build"):
@@ -1591,10 +2484,27 @@ def refresh_wheel_hashes(lock: dict, kit_wheel: Path | None, *, write: bool, rep
 
 
 def add_released_skill(lock: dict, digest: str) -> None:
-    """Add an official skill digest to skill.released_history_sha256 (kept in release order, never shortened)."""
+    """Mark an official skill digest as released: add it to skill.released_history_sha256 (kept in release order,
+    never shortened) and take it out of skill.unreleased_history_sha256. Only a release commit does this
+    (lock-refresh --mark-released); a repin never does."""
     released = lock["skill"].setdefault("released_history_sha256", [])
     if digest not in released:
         released.append(digest)
+    unreleased = lock["skill"].get("unreleased_history_sha256")
+    if isinstance(unreleased, list) and digest in unreleased:
+        unreleased.remove(digest)
+
+
+def retire_skill_candidate(lock: dict, digest: str | None) -> None:
+    """A repin replaces skill.history_sha256: the candidate it built (shipped in dev and candidate bundles, never
+    released) stays recognised by the launcher as an unchanged legacy copy, so it joins
+    skill.unreleased_history_sha256 unless a release already lists it (each digest once)."""
+    skill = lock["skill"]
+    if not digest or digest in skill.get("released_history_sha256", []):
+        return
+    unreleased = skill.setdefault("unreleased_history_sha256", [])
+    if digest not in unreleased:
+        unreleased.append(digest)
 
 
 def set_dotted(doc: dict, dotted: str, value) -> None:
@@ -1604,14 +2514,61 @@ def set_dotted(doc: dict, dotted: str, value) -> None:
     doc[keys[-1]] = value
 
 
-def release_notes(lock: dict, infos: list[dict]) -> str:
-    kit, harness = lock.get("builds", {}).get("os-optics-kit"), lock["harness"]
-    kit_row = (f"{kit['version']} (built from {kit['repo'].removesuffix('.git')} @ {kit['commit'][:12]})" if kit
-               else lock["wheels"]["os-optics-kit"])
+def components(lock: dict) -> dict[str, str]:
+    """The version of every component a release ships (release manifest, notes): a git build's local version."""
+    versions = tool_versions(lock)
+    return {"os-optics": versions["os-optics"], "os-optics-kit": versions["os-optics-kit"],
+            "os-optics-lens": versions["os-optics-lens"], "catalog": lock["catalog"]["release"],
+            "os-optics-harness": lock["harness"]["commit"], "dsh": lock["dsh"]["version"],
+            "python": lock["python"]["version"], "node": lock["node"]["version"]}
+
+
+#: How a minimum system reads in each document language ({v}: the version; {examples}: the floor's examples).
+FLOOR_TEXT = {
+    "en": {"windows": "Windows {v} or newer", "glibc": "glibc {v} or newer", "macos": "macOS {v} or newer",
+           "glibc_examples": "glibc {v} ({examples}) or newer", "sep": ", ", "list": "; "},
+    "zh-CN": {"windows": "Windows {v} 或更新版本", "glibc": "glibc {v} 或更新版本", "macos": "macOS {v} 或更新版本",
+              "glibc_examples": "glibc {v}（{examples}）或更新版本", "sep": "、", "list": "；"},
+}
+
+
+def floor_text(spec: dict, lang: str = "en", examples: bool = True) -> str:
+    """The minimum system of a platform in words, from its machine-readable floor."""
+    words = FLOOR_TEXT[lang]
+    floor = spec.get("floor") or {}
+    key = FLOOR_KEYS.get(str(spec.get("os")), next(iter(floor), ""))
+    v = ".".join(str(x) for x in floor.get(key, []))
+    if key == "glibc" and examples and spec.get("floor_examples"):
+        return words["glibc_examples"].format(v=v, examples=words["sep"].join(spec["floor_examples"]))
+    return words.get(key, "{v}").format(v=v)
+
+
+def platform_label(lock: dict, target: str, lang: str = "en", kind: str = "portable") -> str:
+    label = ((platform_table(lock).get(target) or {}).get("label") or {}).get(lang, target)
+    if kind == "desktop":
+        return f"{label}, desktop app" if lang == "en" else f"{label}，桌面应用"
+    return label
+
+
+def not_shipped(lock: dict) -> list[str]:
+    """The platforms the lock knows that this release ships no portable archive for."""
+    return [t for t in platform_table(lock) if t not in selection(lock, "portable")]
+
+
+def component_row(lock: dict, name: str) -> str:
+    """The version of a Python component for the notes: a git build names its repository and commit."""
+    entry = git_builds(lock).get(name)
+    if entry is None:
+        return lock["wheels"][name]
+    return f"{entry['version']} (built from {entry['repo'].removesuffix('.git')} @ {entry['commit'][:12]})"
+
+
+def release_notes(lock: dict, infos: list[dict], desktop_infos: list[dict] = ()) -> str:
+    harness = lock["harness"]
     rows = [
         ("OS Optics", lock["product"]["version"]),
-        ("os-optics (engine)", lock["wheels"]["os-optics"]),
-        ("os-optics-kit", kit_row),
+        ("os-optics (engine)", component_row(lock, "os-optics")),
+        ("os-optics-kit", component_row(lock, "os-optics-kit")),
         ("os-optics-lens", lock["wheels"]["os-optics-lens"]),
         ("Catalog release", lock["catalog"]["release"]),
         ("Design tree schema", str(lock["tree_schema_version"])),
@@ -1629,9 +2586,534 @@ def release_notes(lock: dict, infos: list[dict]) -> str:
             pkgs = ", ".join(f"{k} {v}" for k, v in info["computed"].get("python_packages", {}).items()
                              if k in ("numpy", "scipy", "matplotlib", "shapely", "cadquery-ocp-novtk", "pydantic"))
             text += f"| {info['target']} | {info['name']} | {pkgs} |\n"
-    text += ("\nMinimum platforms: Windows 10/11 x64; Linux x86_64 with glibc 2.28; macOS 13.5 (Apple silicon or "
-             "Intel). IPv4 loopback (127.0.0.1) is required. Linux aarch64 (Kylin, UOS) is deferred.\n")
-    return text
+    if desktop_infos:
+        text += ("\n## Desktop apps\n\n| Target | App | Signed | Built on | Windows profile folder names |\n"
+                 "| --- | --- | --- | --- | --- |\n")
+        for info in desktop_infos:
+            facts = desktop_evidence(info)
+            paths = facts["windows_paths"]
+            limit = (f"up to {paths['max_profile_name']} characters ({paths['required_profile_name']} required)"
+                     if paths else "")
+            text += (f"| {facts['payload']['target']} | {facts['artifact']} | {'no' if facts['unsigned'] else 'yes'} | "
+                     f"{(facts['upstream'] or {}).get('tag')}, Electron {facts['electron']} | {limit} |\n")
+    table = platform_table(lock)
+    text += "\n## Platforms\n\n| Platform | Minimum | Files |\n| --- | --- | --- |\n"
+    files: dict[str, list[str]] = {}
+    for artifact in release_artifacts(lock):
+        files.setdefault(artifact["target"], []).append(f"`{artifact['file']}`")
+    for target in selection(lock, "portable"):
+        text += f"| {platform_label(lock, target)} | {floor_text(table[target])} | {', '.join(files[target])} |\n"
+    text += "\nIPv4 loopback (127.0.0.1) is required on every platform."
+    if not selection(lock, "desktop"):
+        text += " This release has no desktop app: OS Optics runs as a web workbench in your browser."
+    missing = not_shipped(lock)
+    if missing:
+        text += " Not available yet: " + "; ".join(platform_label(lock, t) for t in missing) + "."
+    return text + "\n"
+
+
+# ------------------------------------------------------------------------------------------------- generated docs
+
+#: Blocks of the user documents written from the lock (``docs --write``; ``docs --check`` in CI): between the lines
+#: "<!-- oso-release:<name> begin ... -->" and "<!-- oso-release:<name> end -->".
+DOC_FILES = {"README.md": ("en", ("downloads",)),
+             "docs/install.md": ("en", ("platforms", "gui-hosts")),
+             "docs/zh-CN/install.md": ("zh-CN", ("platforms", "gui-hosts")),
+             "docs/en/quick-start.md": ("en", ("platforms",)), "docs/zh-CN/quick-start.md": ("zh-CN", ("platforms",)),
+             "docs/en/limitations.md": ("en", ("limitations", "appearance")),
+             "docs/zh-CN/limitations.md": ("zh-CN", ("limitations", "appearance"))}
+DOC_BEGIN = "<!-- oso-release:{name} begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->"
+DOC_END = "<!-- oso-release:{name} end -->"
+
+
+def gui_targets(lock: dict, hosts: dict) -> list[str]:
+    """The selected portable platforms whose CI host runs the packaged-GUI check (plan's ``gui`` matrix)."""
+    host_table = hosts.get("platforms") or {}
+    return [t for t in selection(lock, "portable") if (host_table.get(t) or {}).get("gui")]
+
+
+def doc_block(lock: dict, name: str, lang: str, hosts: dict | None = None) -> str:
+    table, version = platform_table(lock), lock["product"]["version"]
+    words = FLOOR_TEXT[lang]
+    if name == "gui-hosts":  # the install guide: where the distribution workflow's gui job runs (the CI hosts)
+        if hosts is None:
+            raise KeyError("gui-hosts needs .github/distribution-hosts.json")
+        labels = [platform_label(lock, t, lang) for t in gui_targets(lock, hosts)]
+        if lang == "en":
+            return ("The `gui` job runs `tools/oso_gui_check.py` on the bundles for: "
+                    + ("; ".join(labels) or "no platform") + " (the selected platforms with a `gui` host in "
+                    "`.github/distribution-hosts.json`).")
+        return ("`gui` 作业对以下平台的发行包运行 `tools/oso_gui_check.py`：" + ("；".join(labels) or "无")
+                + "（即 `.github/distribution-hosts.json` 中有 `gui` 主机的已选平台）。")
+    if name == "downloads":  # the README: direct links to every file of the last published release, never the
+        # candidate's (product.version): its files exist only once it is published and product.published names it
+        published = lock["product"]["published"]
+        base = f"{lock['product']['repository']}/releases/download/{published['tag']}"
+        lines = [f"{lock['product']['name']} {published['version']}. Click a file name to start the download "
+                 f"([`SHA256SUMS`]({base}/SHA256SUMS) covers every file of the release):", "",
+                 "| Platform | Minimum | Download | Checksum |", "| --- | --- | --- | --- |"]
+        for artifact in published["artifacts"]:
+            label = platform_label(lock, artifact["target"], lang, artifact["kind"])
+            file = artifact["file"]
+            floor = {"os": table[artifact["target"]].get("os"), "floor": artifact["floor"]}
+            lines.append(f"| {label} | {floor_text(floor, lang, examples=False)} | "
+                         f"[{file}]({base}/{file}) | [.sha256]({base}/{file}.sha256) |")
+        return "\n".join(lines)
+    if name == "platforms":  # install guide and Quick Start: every archive with its minimum system
+        head = ("| Archive | Platform | Minimum |" if lang == "en" else "| 压缩包 | 平台 | 最低要求 |")
+        lines = [head, "| --- | --- | --- |"]
+        for artifact in release_artifacts(lock, "<version>"):
+            lines.append(f"| `{artifact['file']}` | {platform_label(lock, artifact['target'], lang, artifact['kind'])} | "
+                         f"{floor_text(table[artifact['target']], lang)} |")
+        missing = [platform_label(lock, t, lang) for t in not_shipped(lock)]
+        if missing:
+            lines += ["", ("Not available yet: " + "; ".join(missing) + ".") if lang == "en"
+                      else ("暂不提供：" + "；".join(missing) + "。")]
+        return "\n".join(lines)
+    if name == "appearance":  # the limitations: whether the classic page's 3D scene follows the theme (engine_viewer_theme)
+        if lang == "en":
+            return ("- The 3D viewer page inside the workbench follows the workbench's language (English or Simplified "
+                    "Chinese) and its Light or Dark appearance, the Live page's 3D stage "
+                    + ("and the classic page's 3D scene included." if engine_viewer_theme(lock) else
+                       "included; on the classic page, the panels follow but the 3D scene keeps its own backdrop "
+                       "(the engine this version installs does not theme it).")
+                    + " Saved and exported figures keep their document look whatever the theme.")
+        return ("- 工作台内的 3D 查看器页面跟随工作台的语言（英文或简体中文）和浅色/深色外观，"
+                + ("Live 页面的 3D 舞台和经典页面的 3D 场景也随之切换。" if engine_viewer_theme(lock) else
+                   "Live 页面的 3D 舞台也随之切换；经典页面的面板随之切换，但 3D 场景保持其自身背景（此版本安装的引擎不为其设置主题）。")
+                + "保存和导出的图形始终保持其文档外观，不随主题变化。")
+    if name == "limitations":
+        shipped = words["list"].join(f"{platform_label(lock, t, lang)}"
+                                     f"{' (' if lang == 'en' else '（'}{floor_text(table[t], lang, examples=False)}"
+                                     f"{')' if lang == 'en' else '）'}" for t in selection(lock, "portable"))
+        missing = [platform_label(lock, t, lang) for t in not_shipped(lock)]
+        desktop = [platform_label(lock, t, lang) for t in selection(lock, "desktop")]
+        if lang == "en":
+            lines = [f"- Portable archives for: {shipped}." + (f" Not available yet: {'; '.join(missing)}."
+                                                              if missing else "")]
+            lines.append("- OS Optics runs as a web workbench in your browser; there is no separate desktop window."
+                         if not desktop else
+                         f"- The desktop app is available for: {'; '.join(desktop)}. With a portable archive, OS "
+                         "Optics runs as a web workbench in your browser.")
+        else:
+            lines = [f"- 提供便携版压缩包的平台：{shipped}。" + (f"暂不提供：{'；'.join(missing)}。" if missing else "")]
+            lines.append("- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。" if not desktop else
+                         f"- 桌面应用适用于：{'；'.join(desktop)}。使用便携版压缩包时，OS Optics 以网页工作台的形式在浏览器中运行。")
+        return "\n".join(lines)
+    raise KeyError(name)
+
+
+def render_docs(lock: dict, repo: Path = REPO) -> tuple[dict[str, str], list[str]]:
+    """{relative path: new text} of every document with generated blocks, and the problems (a missing marker)."""
+    out, problems = {}, []
+    hosts_file = repo / HOSTS_FILE.relative_to(REPO)
+    hosts = load_hosts(hosts_file) if hosts_file.is_file() else None
+    for rel, (lang, names) in DOC_FILES.items():
+        path = repo / rel
+        if not path.is_file():
+            problems.append(f"{rel} is missing")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for name in names:
+            begin, end = DOC_BEGIN.format(name=name), DOC_END.format(name=name)
+            if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+                problems.append(f"{rel}: needs one block '{begin}' ... '{end}'")
+                continue
+            head, rest = text.split(begin, 1)
+            tail = rest.split(end, 1)[1]
+            try:
+                block = doc_block(lock, name, lang, hosts)
+            except (KeyError, TypeError, ValueError) as exc:
+                problems.append(f"{rel}: cannot generate the {name} block ({type(exc).__name__}: {exc}; see check-lock)")
+                continue
+            text = f"{head}{begin}\n{block}\n{end}{tail}"
+        out[rel] = text
+    return out, problems
+
+
+def docs_problems(lock: dict, repo: Path = REPO) -> list[str]:
+    rendered, problems = render_docs(lock, repo)
+    for rel, text in rendered.items():
+        if (repo / rel).read_text(encoding="utf-8") != text:
+            problems.append(f"{rel}: the generated block differs from versions.lock.json "
+                            "(run python tools/oso_bundle.py docs --write)")
+    return problems
+
+
+# ------------------------------------------------------------------------------------------------- plan
+
+HOSTS_SCHEMA = "os-optics-agent.distribution-hosts"
+
+
+def load_hosts(path: Path = HOSTS_FILE) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _host_entry(entry: dict) -> dict:
+    """A matrix entry: the host's keys without its notes."""
+    return {k: v for k, v in entry.items() if k != "note"}
+
+
+#: The workflow input value that asks for no desktop candidate.
+NO_CANDIDATES = "none"
+
+
+def desktop_candidate_targets(lock: dict, hosts: dict) -> list[str]:
+    """The platforms a dev run may build an unsigned desktop candidate of: the portable archive is selected (it is the
+    app's payload and is smoke-tested first), the platform has a desktop entry (its artifact name) and a desktop host
+    in .github/distribution-hosts.json, and release.desktop does not select it (that one is built as a release app
+    already). Derived from the lock and the hosts; their desktop status is not consulted and never changed."""
+    host_table = hosts.get("platforms") or {}
+    out = []
+    for target in selection(lock, "portable"):
+        spec = platform_table(lock).get(target) or {}
+        host = (host_table.get(target) or {}).get("desktop")
+        if spec.get("status") == "available" and isinstance(spec.get("desktop"), dict) \
+                and isinstance(host, dict) and host.get("runner") and target not in selection(lock, "desktop"):
+            out.append(target)
+    return out
+
+
+def parse_desktop_candidates(text: str | None, lock: dict, hosts: dict, *, dev: bool) -> list[str]:
+    """The desktop candidates a dispatch asks for: ``none`` (or nothing), or platform names joined by commas, each one
+    of desktop_candidate_targets, at most once. Candidates are dev builds only (``dev``): their names then say -dev and
+    can never be a release's."""
+    raw = (text or "").strip()
+    if raw in ("", NO_CANDIDATES):
+        return []
+    allowed = desktop_candidate_targets(lock, hosts)
+    names = [n.strip() for n in raw.split(",")]
+    problems = []
+    if not dev:
+        problems.append("desktop candidates are built only in a dev run (not on a tag, not with release_grade): a "
+                        "release-grade payload would give the app a release name")
+    for name in names:
+        if name not in allowed:
+            problems.append(f"{name!r} is not a desktop candidate platform (allowed: {', '.join(allowed) or 'none'}; "
+                            "comma-separated)")
+    if len(set(names)) != len(names):
+        problems.append("a desktop candidate platform is named twice")
+    if problems:
+        raise BuildError("desktop candidates: " + "; ".join(problems))
+    return names
+
+
+def candidate_artifact(lock: dict, target: str, version: str | None = None) -> str:
+    """The file name of a desktop app built from a dev payload (an unsigned desktop candidate, or the app of a
+    release.desktop platform in a dev run): the platform's desktop artifact name for the dev version (<version>-dev,
+    the dev portable archive's), which no release artifact can have. os-optics-harness desktop/scripts/lib/targets.mjs
+    names every app whose payload is not release grade so."""
+    version = version or lock["product"]["version"]
+    spec = (platform_table(lock).get(target) or {}).get("desktop") or {}
+    return str(spec.get("artifact", "")).format(version=f"{version}-dev", target=target)
+
+
+def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = (), dev: bool = False) -> dict:
+    """The distribution workflow's matrices: the release selection joined with the CI hosts, and the desktop
+    ``candidates`` (parse_desktop_candidates) as unsigned dev desktop builds marked ``candidate``. In a ``dev`` run
+    (dev payloads) every desktop app, a release.desktop one too, has the dev name (candidate_artifact): the desktop
+    build names an app from a payload that is not release grade so. Raises BuildError when the selection is not
+    buildable or a selected platform has no host for a check it needs."""
+    problems = platform_problems(lock, repo) + release_problems(lock)
+    if hosts.get("schema") != HOSTS_SCHEMA or hosts.get("schema_version") != 1:
+        problems.append(f"distribution hosts: schema {HOSTS_SCHEMA} version 1 expected")
+    tools = hosts.get("tools") or {}
+    if not re.fullmatch(r"3\.\d+", str(tools.get("python", ""))):
+        problems.append("distribution hosts: tools.python (the Python that runs tools/, e.g. 3.12) is required")
+    host_table = hosts.get("platforms") or {}
+    for name in sorted(set(host_table) - set(platform_table(lock))):
+        problems.append(f"distribution hosts: {name} is not a platform of versions.lock.json")
+    py = str(tools.get("python", "")).replace(".", "")
+    container_python = f"/opt/python/cp{py}-cp{py}/bin"
+    out: dict = {"build": [], "smoke": [], "gui": [], "desktop": []}
+
+    def entry(target: str, host: dict, **extra) -> dict:
+        item = {"target": target, **_host_entry(host), **extra}
+        if item.get("container"):
+            item["container_python"] = container_python
+        return item
+
+    for target in selection(lock, "portable"):
+        host = host_table.get(target) or {}
+        if not isinstance(host.get("build"), dict) or not host["build"].get("runner"):
+            problems.append(f"distribution hosts: {target} is selected (release.portable) and has no build runner")
+            continue
+        if not host.get("smoke"):
+            problems.append(f"distribution hosts: {target} is selected (release.portable) and has no smoke runner")
+            continue
+        out["build"].append(entry(target, host["build"]))
+        for smoke in host["smoke"]:
+            out["smoke"].append(entry(target, smoke, name=smoke.get("name") or target))
+        if host.get("gui"):
+            out["gui"].append(entry(target, host["gui"]))
+    for target in selection(lock, "desktop"):
+        host = (host_table.get(target) or {}).get("desktop")
+        if not isinstance(host, dict) or not host.get("runner"):
+            problems.append(f"distribution hosts: {target} is selected (release.desktop) and has no desktop runner")
+            continue
+        artifact = candidate_artifact(lock, target) if dev else \
+            next(a["file"] for a in release_artifacts(lock) if a["kind"] == "desktop" and a["target"] == target)
+        out["desktop"].append(entry(target, host, artifact=artifact))
+    allowed = desktop_candidate_targets(lock, hosts)
+    for target in candidates:
+        if target not in allowed:
+            problems.append(f"desktop candidate {target} is not one of {', '.join(allowed) or 'none'}")
+            continue
+        out["desktop"].append(entry(target, host_table[target]["desktop"], artifact=candidate_artifact(lock, target),
+                                    candidate=True))
+    if problems:
+        raise BuildError("the release cannot be planned:\n  " + "\n  ".join(problems))
+    harness = lock["harness"]["repo"].removesuffix(".git").rstrip("/").split("/")
+    out.update({"version": lock["product"]["version"], "tool_python": tools["python"],
+                "ci_python": [".".join(lock["python"]["version"].split(".")[:2])],
+                "playwright": tools.get("playwright", ""), "pillow": tools.get("pillow", ""),
+                "harness_repository": "/".join(harness[-2:]), "harness_commit": lock["harness"]["commit"],
+                # the packages CI builds from their pinned commits (its sources job) for its test job to install
+                "git_builds": list(git_builds(lock)),
+                "assets": [a["file"] for a in release_artifacts(lock)]})
+    return out
+
+
+def github_output(values: dict) -> str:
+    """``key=value`` lines for $GITHUB_OUTPUT (lists and objects as compact JSON, for fromJSON)."""
+    return "".join(f"{k}={json.dumps(v, separators=(',', ':')) if not isinstance(v, str) else v}\n"
+                   for k, v in values.items())
+
+
+# ------------------------------------------------------------------------------------------------- the draft release
+
+def read_sha256_file(path: Path) -> tuple[str, str]:
+    """(digest, file name) of a '<sha256>  <name>' file."""
+    digest, _, name = path.read_text(encoding="utf-8").strip().partition("  ")
+    return digest, name.lstrip("*")
+
+
+def release_assets(lock: dict, dist: Path, tag: str, lock_file: Path = LOCK_FILE) -> list[Path]:
+    """Check that ``dist`` holds exactly the artifacts of the release selection (each with its .sha256 and build
+    record, built from ``lock_file``), then write versions.lock.json, release-manifest.json and SHA256SUMS (over
+    every other asset) into it. Returns the assets to upload. Raises BuildError on any omission or stray file."""
+    version = lock["product"]["version"]
+    if tag.lstrip("v") != version:
+        raise BuildError(f"tag {tag} is not product.version {version}")
+    skill = [p for p in skill_problems(lock, tag=tag) if "ships the skill" in p]
+    if skill:
+        raise BuildError(skill[0])
+    expected = release_artifacts(lock)
+    lock_sha = sha256_file(lock_file)
+    problems: list[str] = []
+    allowed: set[str] = set()
+    desktop_infos: dict[str, dict] = {}
+    for artifact in expected:
+        file = artifact["file"]
+        record = (f"{archive_base(lock, version, artifact['target'])}.build-info.json"
+                  if artifact["kind"] == "portable" else f"{file}.desktop-build-info.json")
+        allowed |= {file, f"{file}.sha256", record}
+        path, sha_path, record_path = dist / file, dist / f"{file}.sha256", dist / record
+        if not path.is_file():
+            problems.append(f"missing {artifact['kind']} {artifact['target']}: {file} (release.{artifact['kind']} "
+                            "selects it; a release never omits a selected artifact)")
+            continue
+        actual = sha256_file(path)
+        if not sha_path.is_file() or read_sha256_file(sha_path) != (actual, file):
+            problems.append(f"{file}.sha256 is missing or does not match {file} ({actual})")
+        if not record_path.is_file():
+            problems.append(f"{file}: its build record {record} is missing")
+            continue
+        info = json.loads(record_path.read_text(encoding="utf-8"))
+        if artifact["kind"] == "portable":
+            if info.get("lock_sha256") != lock_sha or info.get("target") != artifact["target"] \
+                    or not info.get("release_grade"):
+                problems.append(f"{file} is not a release build of {artifact['target']} from this versions.lock.json")
+        else:
+            problems += [f"{file}: {problem}" for problem in
+                         desktop_info_problems(lock, artifact["target"], info, lock_sha256=lock_sha, release=True)]
+            if info.get("sha256") != actual:
+                problems.append(f"{file}: its desktop build record names another SHA-256 ({info.get('sha256')})")
+            desktop_infos[file] = info
+    stray = sorted(p.name for p in dist.iterdir() if p.name not in allowed and p.name not in RELEASE_WRITTEN)
+    if stray:
+        problems.append(f"files the release selection does not name: {stray}")
+    if problems:
+        raise BuildError("the draft release is not the release selection:\n  " + "\n  ".join(problems))
+    shutil.copy2(lock_file, dist / "versions.lock.json")
+    repository = lock["product"]["repository"]
+    base = f"{repository}/releases/download/{tag}"
+    manifest = {
+        "schema": "os-optics.release-manifest", "schema_version": 1, "product": lock["product"]["name"],
+        "release_name": f"{lock['product']['name']} {version}", "version": version, "tag": tag,
+        "release_url": f"{repository}/releases/tag/{tag}",
+        "platforms": list(dict.fromkeys(a["target"] for a in expected)),
+        "selection": {kind: selection(lock, kind) for kind in RELEASE_KINDS},
+        "artifacts": [{"kind": a["kind"], "target": a["target"],
+                       "platform": f"{platform_label(lock, a['target'])}: {floor_text(platform_table(lock)[a['target']])}",
+                       "floor": platform_table(lock)[a["target"]]["floor"],
+                       "filename": a["file"], "url": f"{base}/{a['file']}",
+                       "size_bytes": (dist / a["file"]).stat().st_size, "sha256": sha256_file(dist / a["file"]),
+                       "sha256_url": f"{base}/{a['file']}.sha256",
+                       **({"desktop_build": desktop_evidence(desktop_infos[a["file"]])}
+                          if a["kind"] == "desktop" else {})}
+                      for a in expected],
+        "not_available": {t: deferred_targets(lock).get(t, "not selected") for t in not_shipped(lock)},
+        "checksums": {"SHA256SUMS": f"{base}/SHA256SUMS", "versions.lock.json": f"{base}/versions.lock.json"},
+        "components": components(lock),
+    }
+    (dist / "release-manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    assets = [dist / a["file"] for a in expected] + [dist / f"{a['file']}.sha256" for a in expected] + \
+        [dist / "versions.lock.json", dist / "release-manifest.json"]
+    (dist / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.name}\n" for p in sorted(assets, key=lambda p: p.name)),
+                                     encoding="utf-8", newline="\n")
+    return assets + [dist / "SHA256SUMS"]
+
+
+def release_build_infos(lock: dict, dist: Path) -> tuple[list[dict], list[dict]]:
+    """The build records of a checked draft folder, in selection order: the portable bundles' build-info.json and the
+    desktop apps' desktop-build-info.json."""
+    version = lock["product"]["version"]
+    portable, desktop = [], []
+    for artifact in release_artifacts(lock):
+        if artifact["kind"] == "portable":
+            path = dist / f"{archive_base(lock, version, artifact['target'])}.build-info.json"
+            portable.append(json.loads(path.read_text(encoding="utf-8")))
+        else:
+            path = dist / f"{artifact['file']}.desktop-build-info.json"
+            desktop.append(json.loads(path.read_text(encoding="utf-8")))
+    return portable, desktop
+
+
+#: Files ``release`` writes into the draft folder itself (a rerun finds them there).
+RELEASE_WRITTEN = ("versions.lock.json", "release-manifest.json", "SHA256SUMS")
+#: The record os-optics-harness desktop/scripts/build.mjs writes beside the desktop app it built.
+DESKTOP_INFO_SCHEMA = "os-optics-harness.desktop-build-info"
+
+
+def desktop_info_problems(lock: dict, target: str, info: dict, *, lock_sha256: str | None = None,
+                          release: bool = False, candidate: bool = False) -> list[str]:
+    """What a desktop build record (os-optics-harness desktop/scripts/build.mjs, desktop-build-info.json) must say for
+    ``target`` of this lock: the expected app, built from a fresh, verified, non-interim portable bundle of the same
+    version and target (and, with ``lock_sha256``, of this lock; with ``release``, a release-grade one), and on
+    Windows an installed layout that fits the profile-name budget (windows_paths.fits). An app of a release.desktop
+    platform has the release name when its payload is release grade and the dev name (candidate_artifact) when it is
+    not (a dev run; such an app is never a release artifact: ``release`` requires a release-grade payload). A
+    ``candidate`` (plan --desktop-candidates) is a platform outside release.desktop, built from a dev (not
+    release-grade) payload and named candidate_artifact: never a release artifact."""
+    version = lock["product"]["version"]
+    payload = info.get("payload") if isinstance(info.get("payload"), dict) else {}
+    if candidate:
+        if release:
+            return ["a desktop candidate is never a release artifact"]
+        if target in selection(lock, "desktop"):
+            return [f"{target} is in release.desktop: its app is a release build, not a candidate"]
+        if not isinstance((platform_table(lock).get(target) or {}).get("desktop"), dict):
+            return [f"{target} has no desktop entry in platforms"]
+        expected = candidate_artifact(lock, target)
+    else:
+        expected = next((a["file"] for a in release_artifacts(lock) if a["kind"] == "desktop" and a["target"] == target),
+                        None)
+        if expected is not None and not release and payload.get("release_grade") is not True:
+            expected = candidate_artifact(lock, target)
+    if expected is None:
+        return [f"{target} is not in release.desktop"]
+    if info.get("schema") != DESKTOP_INFO_SCHEMA or info.get("artifact") != expected:
+        return [f"the desktop build made {info.get('artifact')!r} ({info.get('schema')}), the lock expects {expected}"]
+    problems = []
+    if (info.get("version"), info.get("target")) != (version, target):
+        problems.append(f"the record is for {info.get('version')!r} {info.get('target')!r}, not {version} {target}")
+    if info.get("interim_payload") is not False or payload.get("interim") is not False:
+        problems.append("built from an interim payload (interim_payload is not false): an interim app is never a "
+                        "release artifact; build from a fresh extract of the portable archive without "
+                        "--interim-payload")
+    if (payload.get("version"), payload.get("target")) != (version, target):
+        problems.append(f"its payload is {payload.get('version')!r} {payload.get('target')!r}, not the portable "
+                        f"bundle of {version} {target}")
+    if payload.get("sums_verified") is not True:
+        problems.append("its payload was not checked against its SHA256SUMS (payload.sums_verified is not true)")
+    if lock_sha256 is not None and payload.get("lock_sha256") != lock_sha256:
+        problems.append("its payload was built from another versions.lock.json (payload.lock_sha256)")
+    if release and payload.get("release_grade") is not True:
+        problems.append("its payload is not a release build (payload.release_grade is not true)")
+    if candidate and payload.get("release_grade") is not False:
+        problems.append("a desktop candidate is built from a dev payload (payload.release_grade is not false)")
+    if (platform_table(lock).get(target) or {}).get("os") == "win32":
+        paths = info.get("windows_paths") if isinstance(info.get("windows_paths"), dict) else {}
+        limit, required = paths.get("max_profile_name"), paths.get("required_profile_name")
+        if paths.get("fits") is not True or not isinstance(limit, int) or not isinstance(required, int) \
+                or limit < required:
+            problems.append(f"the installed Windows app does not fit its path budget (windows_paths.fits is not true: "
+                            f"profile folder names up to {limit!r} characters, {required!r} required)")
+    return problems
+
+
+def desktop_evidence(info: dict) -> dict:
+    """The facts of a desktop build the release records (manifest, notes, job summary)."""
+    payload = info.get("payload") or {}
+    paths = info.get("windows_paths")
+    return {"artifact": info.get("artifact"), "sha256": info.get("sha256"), "unsigned": info.get("unsigned"),
+            "upstream": info.get("upstream"), "electron": info.get("electron"), "app_id": info.get("app_id"),
+            "payload": {k: payload.get(k) for k in ("name", "version", "target", "lock_sha256", "sums_verified",
+                                                    "files", "interim")},
+            "windows_paths": None if not isinstance(paths, dict) else
+            {k: paths.get(k) for k in ("max_profile_name", "required_profile_name", "binding", "fits",
+                                       "payload_deepest", "app_deepest")}}
+
+
+def desktop_summary(info: dict) -> str:
+    """Markdown lines of one desktop build for a job summary."""
+    facts = desktop_evidence(info)
+    paths = facts["windows_paths"]
+    upstream = facts["upstream"] or {}
+    rows = [("Artifact", f"`{facts['artifact']}`"), ("SHA-256", f"`{facts['sha256']}`"),
+            ("Signed", "no (unsigned)" if facts["unsigned"] else "yes"),
+            ("Upstream", f"{upstream.get('tag')} @ {str(upstream.get('commit'))[:12]}"),
+            ("Payload", f"{facts['payload']['name']} ({facts['payload']['files']} files verified against SHA256SUMS)")]
+    if paths:
+        rows.append(("Windows profile folder names", f"up to {paths['max_profile_name']} characters "
+                     f"({paths['required_profile_name']} required; binding part: {paths['binding']})"))
+    return f"### Desktop {facts['payload']['target']}\n\n| | |\n| --- | --- |\n" + \
+        "".join(f"| {a} | {b} |\n" for a, b in rows)
+
+
+def desktop_record(lock: dict, target: str, build_out: Path, dest: Path, lock_file: Path = LOCK_FILE, *,
+                   candidate: bool = False) -> Path:
+    """Check the desktop build's record (os-optics-harness desktop/scripts/build.mjs --out) against the lock and copy
+    the app, its .sha256 and the record (as <artifact>.desktop-build-info.json) into ``dest``. ``candidate``: an
+    unsigned desktop candidate of a platform outside release.desktop (desktop_info_problems)."""
+    if not candidate and target not in selection(lock, "desktop"):
+        raise BuildError(f"{target} is not in release.desktop")
+    info_path = build_out / "desktop-build-info.json"
+    if not info_path.is_file():
+        raise BuildError(f"{info_path} is missing: the desktop build wrote no record")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    problems = desktop_info_problems(lock, target, info, lock_sha256=sha256_file(lock_file), candidate=candidate)
+    if problems:
+        raise BuildError(f"the desktop {'candidate' if candidate else 'build'} of {target} is not "
+                         f"{'a valid candidate' if candidate else 'releasable'}:\n  " + "\n  ".join(problems))
+    expected = info["artifact"]
+    path = build_out / expected
+    if not path.is_file() or sha256_file(path) != info.get("sha256"):
+        raise BuildError(f"{expected} is missing or differs from the SHA-256 its record names")
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, dest / expected)
+    (dest / f"{expected}.sha256").write_text(f"{info['sha256']}  {expected}\n", encoding="utf-8", newline="\n")
+    shutil.copy2(info_path, dest / f"{expected}.desktop-build-info.json")
+    return dest / expected
+
+
+def unpack(archive: Path, dest: Path) -> Path:
+    """Extract a distribution archive (zip or tar.gz, one top folder) into ``dest``; returns the bundle folder."""
+    dest.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                if not (dest / info.filename).resolve().is_relative_to(dest.resolve()):
+                    raise BuildError(f"{archive.name}: unsafe member {info.filename}")
+            zf.extractall(dest)
+    else:
+        with tarfile.open(archive) as tf:
+            tf.extractall(dest, filter="data")
+    tops = [p for p in dest.iterdir() if p.is_dir()]
+    if len(tops) != 1:
+        raise BuildError(f"{archive.name}: expected one top folder, found {[p.name for p in tops]}")
+    return tops[0]
 
 
 # ------------------------------------------------------------------------------------------------- CLI
@@ -1643,10 +3125,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--target")
     p.add_argument("--strict", action="store_true", help="also refuse null pins (release builds)")
     p.add_argument("--version")
-    p = sub.add_parser("sources", help="build the platform-independent inputs (kit wheel, plugin, composition)")
+    p = sub.add_parser("sources", help="build the platform-independent inputs (git-built wheels, plugin, composition)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--cache", type=Path, default=REPO / "build" / "cache")
-    p.add_argument("--kit-repo")
+    p.add_argument("--engine-repo", help="another clone of os-optics (URL or local path) holding builds.os-optics.commit")
+    p.add_argument("--kit-repo", help="another clone of os-optics-kit holding builds.os-optics-kit.commit")
     p.add_argument("--harness-repo")
     p.add_argument("--dev", action="store_true")
     p = sub.add_parser("build", help="build the bundle of one target on that target")
@@ -1654,7 +3137,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=REPO / "dist")
     p.add_argument("--cache", type=Path, default=REPO / "build" / "cache")
     p.add_argument("--sources", type=Path)
-    p.add_argument("--kit-repo")
+    p.add_argument("--engine-repo", help="another clone of os-optics (URL or local path) holding builds.os-optics.commit")
+    p.add_argument("--kit-repo", help="another clone of os-optics-kit holding builds.os-optics-kit.commit")
     p.add_argument("--harness-repo")
     p.add_argument("--dev", action="store_true")
     group = p.add_mutually_exclusive_group()
@@ -1666,14 +3150,107 @@ def main(argv: list[str] | None = None) -> int:
                    help="re-pin the app manifest and lockfile, the constraints and the identity overlay after editing them")
     p.add_argument("--wheels", action="store_true",
                    help="regenerate the per-target wheel hashes (wheels.hashes) from PyPI's JSON API")
+    p.add_argument("--engine-wheel", type=Path, help="with --wheels: the os-optics wheel of builds.os-optics")
     p.add_argument("--kit-wheel", type=Path, help="with --wheels: the os-optics-kit wheel of builds.os-optics-kit")
+    p.add_argument("--mark-released", action="store_true",
+                   help="the release commit only: add skill.history_sha256 to skill.released_history_sha256")
     p.add_argument("--write", action="store_true")
     p.add_argument("--force", action="store_true", help="also replace pins that are set")
     p = sub.add_parser("notes", help="release notes: the version of every component")
     p.add_argument("--build-info", type=Path, action="append", default=[])
+    p = sub.add_parser("plan", help="the distribution workflow's matrices: the release selection x the CI hosts")
+    p.add_argument("--hosts", type=Path, default=HOSTS_FILE)
+    p.add_argument("--lock", type=Path, help="another versions.lock.json (a rehearsal of a selection)")
+    p.add_argument("--github-output", type=Path, help="append key=value lines (JSON) to this file ($GITHUB_OUTPUT)")
+    p.add_argument("--desktop-candidates", default=NO_CANDIDATES,
+                   help="unsigned desktop candidates of platforms outside release.desktop, comma-separated (none)")
+    p.add_argument("--dev", action="store_true", help="the run builds dev bundles (desktop candidates need it)")
+    p = sub.add_parser("release", help="check a draft folder against the release selection; write SHA256SUMS, "
+                                       "release-manifest.json and the notes")
+    p.add_argument("--dist", type=Path, required=True)
+    p.add_argument("--tag", required=True)
+    p.add_argument("--notes", type=Path, help="write the release notes here")
+    p.add_argument("--assets-list", type=Path, help="write the assets to upload here, one path per line")
+    p.add_argument("--lock", type=Path, help="another versions.lock.json (a rehearsal of a selection)")
+    p = sub.add_parser("desktop-record", help="check a desktop build (os-optics-harness) against the lock")
+    p.add_argument("--target", required=True)
+    p.add_argument("--build-out", type=Path, required=True)
+    p.add_argument("--dest", type=Path, required=True)
+    p.add_argument("--candidate", action="store_true",
+                   help="an unsigned desktop candidate (plan --desktop-candidates), never a release artifact")
+    p.add_argument("--summary", type=Path, help="append the build's facts as Markdown ($GITHUB_STEP_SUMMARY)")
+    p.add_argument("--lock", type=Path, help="another versions.lock.json (a rehearsal of a selection)")
+    p = sub.add_parser("unpack", help="extract a distribution archive; prints the bundle folder")
+    p.add_argument("--archive", type=Path, required=True)
+    p.add_argument("--dest", type=Path, required=True)
+    p = sub.add_parser("docs", help="the download and platform tables of the README and the guides, from the lock")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--check", action="store_true")
+    group.add_argument("--write", action="store_true")
+    p = sub.add_parser("notices", help="the versions and package lists of THIRD_PARTY_NOTICES.md, from the lock, "
+                                       "the constraints and the app lockfile")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--check", action="store_true")
+    group.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
-    lock = load_lock()
+    lock = load_lock(args.lock) if getattr(args, "lock", None) else load_lock()
     try:
+        if args.command == "plan":
+            hosts = load_hosts(args.hosts)
+            planned = plan(lock, hosts, candidates=parse_desktop_candidates(args.desktop_candidates, lock, hosts,
+                                                                            dev=args.dev), dev=args.dev)
+            if args.github_output:
+                with open(args.github_output, "a", encoding="utf-8") as handle:
+                    handle.write(github_output(planned))
+            print(json.dumps(planned, indent=1))
+            return 0
+        if args.command == "release":
+            assets = release_assets(lock, args.dist, args.tag, args.lock or LOCK_FILE)
+            if args.notes:
+                args.notes.write_text(release_notes(lock, *release_build_infos(lock, args.dist)), encoding="utf-8")
+            if args.assets_list:
+                args.assets_list.write_text("".join(f"{p.as_posix()}\n" for p in assets), encoding="utf-8")
+            for path in assets:
+                print(path.as_posix())
+            return 0
+        if args.command == "desktop-record":
+            app = desktop_record(lock, args.target, args.build_out, args.dest, args.lock or LOCK_FILE,
+                                 candidate=args.candidate)
+            if args.summary:
+                info = json.loads((args.dest / f"{app.name}.desktop-build-info.json").read_text(encoding="utf-8"))
+                with open(args.summary, "a", encoding="utf-8") as handle:
+                    handle.write(desktop_summary(info))
+            print(app.as_posix())
+            return 0
+        if args.command == "unpack":
+            print(unpack(args.archive, args.dest).as_posix())
+            return 0
+        if args.command == "docs":
+            if args.write:
+                rendered, problems = render_docs(lock)
+                for rel, text in rendered.items():
+                    if (REPO / rel).read_text(encoding="utf-8") != text:
+                        (REPO / rel).write_text(text, encoding="utf-8", newline="\n")
+                        print(f"wrote {rel}")
+            else:
+                problems = docs_problems(lock)
+            for problem in problems:
+                print(f"docs: {problem}")
+            print("generated documents: OK" if not problems else f"generated documents: {len(problems)} problem(s)")
+            return 1 if problems else 0
+        if args.command == "notices":
+            problems = []
+            if args.write:
+                rendered, problems = render_notices(lock)
+                if rendered is not None and (REPO / NOTICES).read_text(encoding="utf-8") != rendered:
+                    (REPO / NOTICES).write_text(rendered, encoding="utf-8", newline="\n")
+                    print(f"wrote {NOTICES}")
+            else:
+                problems = notices_problems(lock)
+            for problem in problems:
+                print(f"notices: {problem}")
+            print(f"{NOTICES}: OK" if not problems else f"{NOTICES}: {len(problems)} problem(s)")
+            return 1 if problems else 0
         if args.command == "check-lock":
             problems = check_lock(lock, target=args.target, strict=args.strict, version=args.version)
             for problem in problems:
@@ -1687,7 +3264,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "lock-refresh":
             changes = {}
             if args.wheels:
-                refresh_wheel_hashes(lock, args.kit_wheel, write=args.write)
+                built_wheels = {name: path for name, path in (("os-optics", args.engine_wheel),
+                                                              ("os-optics-kit", args.kit_wheel)) if path is not None}
+                refresh_wheel_hashes(lock, built_wheels, write=args.write)
             if args.build_info:
                 changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
             if args.repo_files:
@@ -1697,40 +3276,55 @@ def main(argv: list[str] | None = None) -> int:
                 state = "same" if pinned == computed else "UNPINNED" if pinned is None else "DIFFERS"
                 print(f"{name}: {state} (lock {pinned}, build {computed})")
                 if args.write and pinned != computed and (pinned is None or args.force):
+                    # a new official skill is a candidate: only the release commit marks it released (--mark-released);
+                    # the candidate it replaces stays recognised (unreleased_history_sha256)
+                    if name == "skill.history_sha256":
+                        retire_skill_candidate(lock, pinned)
                     set_dotted(lock, name, computed)
-                    if name == "skill.history_sha256":  # a new official skill is a released one from now on
-                        add_released_skill(lock, computed)
+            if args.mark_released:
+                digest = lock["skill"].get("history_sha256")
+                if not digest:
+                    raise BuildError("skill.history_sha256 is not pinned: nothing to mark released")
+                listed = digest in lock["skill"].get("released_history_sha256", [])
+                print(f"skill.released_history_sha256: {'already lists' if listed else 'adds'} {digest}")
+                if args.write:
+                    add_released_skill(lock, digest)
             if args.write:
-                LOCK_FILE.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                # LF on every host (a Windows text-mode write would turn the whole lock into CRLF)
+                LOCK_FILE.write_text(json.dumps(lock, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                                     newline="\n")
             return 0
         if args.command in ("sources", "build"):
-            target = getattr(args, "target", None) or host_target()
+            target = getattr(args, "target", None) or host_target(lock)
             strict = not args.dev
-            problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict)
+            problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict,
+                                  runtime_wheels=args.command == "build")
             if problems:
                 for problem in problems:
                     print(f"lock: {problem}", file=sys.stderr)
                 raise BuildError("versions.lock.json does not match; nothing was built")
             args.cache.mkdir(parents=True, exist_ok=True)
+            repos = {"os-optics": args.engine_repo, "os-optics-kit": args.kit_repo}
             if args.command == "sources":
-                record = build_sources(lock, args.out, args.cache.resolve(), kit_repo=args.kit_repo,
+                record = build_sources(lock, args.out, args.cache.resolve(), repos=repos,
                                        harness_repo=args.harness_repo, dev=args.dev)
                 print(json.dumps(record, indent=1))
                 return 0
-            if target != host_target():
-                raise BuildError(f"build {target} natively: this host is {host_target()} (node_modules and "
+            if target != host_target(lock):
+                raise BuildError(f"build {target} natively: this host is {host_target(lock)} (node_modules and "
                                  "site-packages are per-platform and are never copied between platforms)")
-            if TARGETS[target]["os"] == "linux":
+            if target_specs(lock)[target]["os"] == "linux":
+                floor = wheel_targets(lock)[target]["glibc"]
                 libc = glibc_version()
-                if libc is None or libc < (2, 28):
-                    raise BuildError(f"Linux builds need glibc 2.28 or newer (found {libc})")
-                if libc > (2, 28):
-                    log(f"note: glibc {libc[0]}.{libc[1]} host; release builds run in manylinux_2_28")
+                if libc is None or libc < floor:
+                    raise BuildError(f"{target} builds need glibc {floor[0]}.{floor[1]} or newer (found {libc})")
+                if libc > floor:
+                    log(f"note: glibc {libc[0]}.{libc[1]} host; release builds run in manylinux_{floor[0]}_{floor[1]}")
             args.out.mkdir(parents=True, exist_ok=True)
             builder = BundleBuilder(lock, target, args.out.resolve(), args.cache.resolve(), dev=args.dev,
                                     version=lock["product"]["version"])
             builder.build(args.sources.resolve() if args.sources else None, catalog_file=args.catalog_file,
-                          no_catalog=args.no_catalog, kit_repo=args.kit_repo, harness_repo=args.harness_repo)
+                          no_catalog=args.no_catalog, repos=repos, harness_repo=args.harness_repo)
             return 0
     except BuildError as exc:
         print(f"oso_bundle: {exc}", file=sys.stderr)

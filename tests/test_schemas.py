@@ -24,7 +24,8 @@ def test_schema_is_valid(path):
 
 
 def test_found_the_schemas():
-    assert {p.name for p in SCHEMAS} >= {"outcome.v1.schema.json", "task.schema.json", "verify-result.schema.json"}
+    assert {p.name for p in SCHEMAS} >= {"outcome.v1.schema.json", "outcome.v2.schema.json", "task.schema.json",
+                                         "verify-result.schema.json"}
 
 
 def test_task_json():
@@ -36,7 +37,12 @@ def test_task_json():
 
 
 def test_outcome_document(delivered):
-    validator("outcome.v1.schema.json").validate(load(delivered / "deliverable" / "outcome.json"))
+    doc = load(delivered / "deliverable" / "outcome.json")
+    validator("outcome.v2.schema.json").validate(doc)
+    # the delivered reference explored two branches with no team and no review: delivered, and plainly unreviewed
+    assert doc["status"] == "DELIVERED" and doc["review"]["status"] == "UNREVIEWED"
+    # an outcome written before v2 still validates against v1
+    validator("outcome.v1.schema.json").validate({k: v for k, v in doc.items() if k != "review"} | {"schema_version": 1})
 
 
 def test_verify_result(delivered, tmp_path):
