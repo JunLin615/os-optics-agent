@@ -270,12 +270,15 @@ def scope_gap(row: dict[str, Any], design: Any, variant: Any, run_hash: Any) -> 
         if isinstance(stated, str) and isinstance(run_hash, str) and stated != run_hash:
             return f"{name} reviewed another project version ({stated[:12]}), not the delivered run's ({run_hash[:12]})"
         return None
-    if basis is None or not isinstance(basis.get("node"), str):
+    if basis is None:
         return f"{name} was recorded before review scopes (no basis: which branch and project version it reviewed)"
     branch = basis.get("branch") if isinstance(basis.get("branch"), str) else None
+    copy = ('variant ' + variant) if isinstance(variant, str) else 'the baseline'
     if branch != (variant if isinstance(variant, str) else None):
-        return (f"{name} reviewed {('variant ' + branch) if branch else 'the baseline'}, not "
-                f"{('variant ' + variant) if isinstance(variant, str) else 'the baseline'}")
+        return f"{name} reviewed {('variant ' + branch) if branch else 'the baseline'}, not {copy}"
+    if not isinstance(basis.get("node"), str):
+        return (f"{name} started before {copy} had a committed version (commit it, then a new review can cover "
+                "it)")
     if not isinstance(run_hash, str):
         return f"{name}: no run of the delivered Project to compare the reviewed project version with"
     if stated != run_hash:

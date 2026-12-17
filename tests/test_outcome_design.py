@@ -324,6 +324,8 @@ def test_a_deliberate_continuation_of_unchanged_reviewed_work_passes(tmp_path, m
 @pytest.mark.parametrize("change, line", [
     ({"branch": "other"}, "reviewed variant other, not the baseline"),
     ({"project_hash": "h0" * 8}, "reviewed another project version (h0h0h0h0h0h0), not the delivered run's (h)"),
+    ({"basis": {"branch": None, "node": None, "project_hash": None}},
+     "started before the baseline had a committed version (commit it, then"),
     ({"node": None, "project_hash": None}, "was recorded before review scopes"),
     ({"basis": NO_BASIS}, "was recorded before review scopes"),
     ({"basis": None, "node": None, "project_hash": None}, "was recorded before review scopes"),
