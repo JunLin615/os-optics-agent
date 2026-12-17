@@ -124,7 +124,7 @@ POLICY_DRIVER = r"""
 const [plugin, settingsPath] = process.argv.slice(2)
 const m = await import(plugin + '/src/policy.ts')
 const file = typeof m.readSettings === 'function' ? await m.readSettings(settingsPath) : undefined
-const resolved = await m.resolveMode({ env: {}, file, path: settingsPath })
+const resolved = await m.resolveMode({ env: undefined, file, path: settingsPath })  // no OS_OPTICS_DESIGN_MODE
 process.stdout.write(JSON.stringify({ mode: typeof resolved === 'string' ? resolved : resolved.mode }))
 """
 
