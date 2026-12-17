@@ -41,12 +41,14 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
   progress      the model request carries the progress-updates section; a scripted reply with an update and a tool
                 call, then the final answer: the update stays above the final answer once the turn has folded, in
                 Command Center, Engineering View and Chat Only
-  agent-live    the scripted model's tool call runs ``os-optics-kit live run`` through the agent's own shell tool
-                (``bash``/``pwsh``, in the agent's sandbox, with the launcher's environment: the check sets no Live
-                channel for it) on a second Project in the delivered folder; the already-open Viewer, not reloaded,
-                learns of a new run of the agent's case and its 3D stage draws that run's bench (the Live page's and
-                the renderer's state; before/after pixels are recorded only: the stage animates); the run is recorded
-                for that conversation (``live case list`` sessions) and the Live page's scope is "own" with that case
+  agent-live    the ordinary path: the scripted model's tool call runs ``os-optics project run --progress json
+                --out-dir ...`` (no ``live run``, no case named, no publication by the check) through the agent's own
+                shell tool (``bash``/``pwsh``, in the agent's sandbox, with the launcher's environment: the check sets
+                no Live channel for it) on a second Project in the delivered folder; the host publishes the finished
+                run by itself, and the already-open Viewer, not reloaded, learns of a new run of a case this
+                conversation published and its 3D stage draws that run's bench (the Live page's and the renderer's
+                state; before/after pixels are recorded only: the stage animates); the run is recorded for that
+                conversation (``live case list`` sessions) and the Live page's scope is "own" with that case
   attribution   a second conversation B in the same workspace: its Live page waits (A's case never featured); B's
                 agent publishes another case, which B features with its own "targets met"; back in A, A's case and
                 A's count return in the same Viewer document (no reload); back in B, B's case
@@ -177,6 +179,8 @@ RUNTIME_SCOPE = ("app", "node_modules", "@deepseek-ai")
 #: so the stage shows a design other than the one already on it) and its Live case.
 AGENT_SHELL_TOOLS = ("bash", "pwsh")
 AGENT_LIVE_CASE = "ideal-lens-focus"
+#: The Project's name in the delivered folder and its run folder. The Live case of its ordinary run is the one the
+#: host's publication gives it (the Kit's own key for the Project), read from the Live page (published_cases).
 AGENT_LIVE_KEY = "agent-live"
 #: The attribution step: a second conversation (Session B) of the first workspace publishes its own Live case, a
 #: catalog-free design other than the first conversation's.
@@ -1303,6 +1307,21 @@ def agent_runs(before: dict, after: dict, case_key: str) -> list[str]:
     return sorted(of_case(after) - of_case(before))
 
 
+def published_cases(before: dict, after: dict, session: str | None = None) -> list[str]:
+    """The cases of the attempts the Live page learnt of between two LIVE_STATE_JS states, in the page's order: those
+    conversation ``session`` published when the page records who published them (``sessions``), else every new one.
+    An ordinary ``os-optics project run`` names no case, so the case its publication gets is read here."""
+    def cases_of(st: dict) -> dict:
+        atts = st.get("atts") or {}
+        return atts if isinstance(atts, dict) else {k: str(k).split("/", 1)[0] for k in atts}
+    old, new = cases_of(before), cases_of(after)
+    fresh = [k for k in new if k not in old and new[k]]
+    who = after.get("sessions") if isinstance(after.get("sessions"), dict) else {}
+    if session is not None and any(who.get(k) for k in fresh):
+        fresh = [k for k in fresh if who.get(k) == session]
+    return list(dict.fromkeys(new[k] for k in fresh))
+
+
 def stage_changed(before: dict, after: dict, case_key: str, frames_later: int | None = None) -> list[str]:
     """Why the Viewer's stage did not move to the run of case ``case_key`` between two Live page states (LIVE_STATE_JS).
     The verdict is the page's own state, not pixels (the Live stage animates and its camera moves, so two shots differ
@@ -2222,19 +2241,22 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "shown above the final answer once the turn has folded", requires=("workbench",), body=_step_progress)
 
     # ---------------------------------------------------------------------------------------- agent-driven Live
-    def script_live_run(s, case_name: str, key: str, seat: str) -> str:
+    def script_live_run(s, case_name: str, key: str, seat: str, *, ordinary: bool = False) -> str:
         """Kit case ``case_name`` as a Project in the delivered folder (deliverable/<key>.json) and the scripted
         model's next turn of the returned tag: one tool call of the agent's own shell tool that runs it as Live case
-        ``key`` (``os-optics-kit live run``, in the agent's sandbox, with the launcher's environment)."""
+        ``key`` (``os-optics-kit live run``, in the agent's sandbox, with the launcher's environment), or with
+        ``ordinary`` the way the workspace guidance runs a Project: ``os-optics project run --progress json
+        --out-dir results/runs/<key>``, no Live case named, nothing published by the agent."""
         tag = key.replace("-", "")
         copied = app.kit("cases", "copy", case_name, "--dest", app.scratch / f"case-{key}")
         source = app.scratch / f"case-{key}" / case_name / "project.json"
         if copied.returncode != 0 or not source.is_file():
             raise CheckFailed(f"cases copy {case_name}: exit {copied.returncode}: {copied.stderr[-600:]}")
         shutil.copy2(source, app.workspace / "deliverable" / f"{key}.json")
-        command = (f"os-optics-kit live run deliverable/{key}.json --out-dir results/{key} --case {key} "
-                   f"--agent {seat}")
-        mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design live", "command": command,
+        command = (f"os-optics project run deliverable/{key}.json --progress json --out-dir results/runs/{key}"
+                   if ordinary else f"os-optics-kit live run deliverable/{key}.json --out-dir results/{key} "
+                   f"--case {key} --agent {seat}")
+        mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command,
                                                   "workdir": str(app.workspace), "timeoutMs": 600_000})
         s.observe(f"{key}_command", command)
         return tag
@@ -2269,11 +2291,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         if wb.session_id() != state.get("session_a"):
             wb.open_session(state["session_a"], state.get("workspace_a"))
         wb.wait_ready()
+        a = state["session_a"]
         s.observe("live_channel_set_by", {"check": app.base_env().get("OS_OPTICS_KIT_LIVE_CHANNEL"),
                                           "launcher_env": app.tool_env().get("OS_OPTICS_KIT_LIVE_CHANNEL")})
         s.check("OS_OPTICS_KIT_LIVE_CHANNEL" not in app.base_env(), "the check sets a Live channel for the app")
-        # a second Project in the delivered Project's folder, for the agent to run (a design other than the one on stage)
-        tag = script_live_run(s, AGENT_LIVE_CASE, AGENT_LIVE_KEY, "gui-agent")
+        # a second Project in the delivered Project's folder (a design other than the one on stage), run the ordinary
+        # way: no live run, no case named, no publication by the agent or by this check
+        tag = script_live_run(s, AGENT_LIVE_CASE, AGENT_LIVE_KEY, "gui-agent", ordinary=True)
         frame = wb.viewer_frame()
         frame.evaluate("() => { window.__osGuiMark = 'kept' }")
         frame_key = (wb.probe() or {}).get("frameKey")
@@ -2284,21 +2308,26 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         first = (record.out / s.shot("agent-live-before")).read_bytes()
         _pause(1)
         second = page.screenshot()
-        docs = agent_turn(s, tag, "Run the second design live.")
-        live_doc, refusal = docs["live"], docs["error"] or docs["warning"]
-        s.check(live_doc is not None, "the agent's live run published nothing for the Viewer"
-                + (f": {refusal.get('code')}: {str(refusal.get('message'))[:300]}" if refusal else ""))
-        warning = docs["warning"] or {}
-        s.check(not str(warning.get("code", "")).startswith("LIVE_CHANNEL"),
-                f"the agent's live run could not use its Live channel: {warning.get('code')}")
+        docs = agent_turn(s, tag, "Run the second design.")
+        run_dir = app.workspace / "results" / "runs" / AGENT_LIVE_KEY
+        ran = (run_dir / "manifest.json").is_file()
+        s.check(ran, f"the agent's ordinary project run left no run directory ({run_dir})")
+        s.check(docs["live"] is None, "the agent's tool call published through live run, not the ordinary path")
 
         def arrived():
             st = frame.evaluate(LIVE_STATE_JS) or {}
-            return st if not stage_changed(before, st, AGENT_LIVE_KEY) else None
+            keys = published_cases(before, st, a)
+            return st if len(keys) == 1 and not stage_changed(before, st, keys[0]) else None
         after = None
         with contextlib.suppress(CheckFailed):
-            after = wait_until(arrived, "the Viewer's stage to draw the agent's run", 60 if live_doc else 10)
+            after = wait_until(arrived, "the Viewer's stage to draw the agent's run, published by the host",
+                               90 if ran else 10)
         after = after or frame.evaluate(LIVE_STATE_JS) or {}
+        keys = published_cases(before, after, a)
+        s.check(len(keys) == 1, f"the host published {len(keys)} new case(s) of this conversation for one ordinary "
+                f"run, not one: {keys}")
+        key = keys[0] if keys else AGENT_LIVE_KEY
+        state["agent_live_key"] = key
         _pause(1)  # the new bench drawn
         latest = (record.out / s.shot("agent-live-after")).read_bytes()
         frames_later = ((frame.evaluate(LIVE_STATE_JS) or {}).get("stage") or {}).get("frames")
@@ -2306,41 +2335,41 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         # (dist-r2: 22.1 against a 2.5 one-second noise) and a correct run can differ less (5.3)
         noise, change = pixels.measure([first, second], [box], VIEWPORT["width"])[0], \
             pixels.measure([first, latest], [box], VIEWPORT["width"])[0]
-        keys = ("caseKey", "attemptKey", "owner", "snapshot", "stage", "cases")
-        s.observe("viewer_stage", {"before": {k: before.get(k) for k in keys}, "after": {k: after.get(k) for k in keys},
-                                   "new_runs": agent_runs(before, after, AGENT_LIVE_KEY), "frames_later": frames_later,
+        shown = ("caseKey", "attemptKey", "owner", "snapshot", "stage", "cases")
+        s.observe("viewer_stage", {"case": key, "before": {k: before.get(k) for k in shown},
+                                   "after": {k: after.get(k) for k in shown},
+                                   "new_runs": agent_runs(before, after, key), "frames_later": frames_later,
                                    "pixels (observation)": {"noise_1s": noise, "change": change}})
-        for problem in stage_changed(before, after, AGENT_LIVE_KEY, frames_later):
+        for problem in stage_changed(before, after, key, frames_later):
             s.check(False, f"the open Viewer did not show the agent's run: {problem}")
         s.check(wb.viewer_frame().evaluate("() => window.__osGuiMark ?? null") == "kept"
                 and (wb.probe() or {}).get("frameKey") == frame_key, "the Viewer was reloaded or its frame recreated")
         # attribution (C2): the run is recorded for this conversation, and the Live page counts it as its own
-        a = state["session_a"]
-        own, problems = scoped(wb, a, "own", AGENT_LIVE_KEY, what="the agent's case as this conversation's own")
-        sessions = case_sessions(case_list(), AGENT_LIVE_KEY)
+        own, problems = scoped(wb, a, "own", key, what="the agent's case as this conversation's own")
+        sessions = case_sessions(case_list(), key)
         state["a_met"] = own.get("met")
-        s.observe("attribution", {"conversation": a, "case_list_sessions": sessions,
-                                  "tool_result_session": (live_doc or {}).get("session"), "scope": own.get("scope"),
-                                  "met": own.get("met"), "attempt_sessions": own.get("sessions")})
+        s.observe("attribution", {"conversation": a, "case": key, "case_list_sessions": sessions,
+                                  "scope": own.get("scope"), "met": own.get("met"),
+                                  "attempt_sessions": own.get("sessions"), "view": wb.view()})
         s.check(a in (sessions or []), f"the agent's run is not recorded for its conversation {a} "
                 f"(live case list: sessions {sessions!r})")
-        if (live_doc or {}).get("session") is not None:
-            s.check(live_doc["session"] == a, f"the agent's run names conversation {live_doc['session']!r}, not {a}")
         for problem in problems:
             s.check(False, f"the agent's case is not shown as this conversation's own: {problem}")
-    record.run("agent-live", "The agent's own shell tool runs a Live run; the open Viewer shows it as this design's",
-               "the scripted model's tool call runs os-optics-kit live run through the agent's shell tool (its "
-               "sandbox, the launcher's environment, no Live channel set by the check) on a second Project in the "
-               "delivered folder: the run publishes to the Live channel, and the open Viewer (not reloaded) learns "
-               "of a new run of its case, features it, and its 3D stage draws that bench (the renderer's model, in "
-               "its scene, curtain lifted, frames drawn); stage pixels before/after are recorded, not judged; the "
-               "run is recorded for that conversation (live case list sessions) and the Live page's scope is 'own' "
-               "with that case", requires=("workbench", "project"), body=_step_agent_live)
+    record.run("agent-live", "An ordinary project run by the agent reaches the open Viewer as this design's",
+               "the scripted model's tool call runs os-optics project run --progress json --out-dir (no live run, no "
+               "case named, no publication by the check) through the agent's own shell tool (its sandbox, the "
+               "launcher's environment, no Live channel set by the check) on a second Project in the delivered "
+               "folder: the host publishes the finished run, and the open Viewer (not reloaded) learns of a new run "
+               "of one case this conversation published, features it, and its 3D stage draws that bench (the "
+               "renderer's model, in its scene, curtain lifted, frames drawn); stage pixels before/after are "
+               "recorded, not judged; the run is recorded for that conversation (live case list sessions) and the "
+               "Live page's scope is 'own' with that case", requires=("workbench", "project"), body=_step_agent_live)
 
     # ---------------------------------------------------------------------------------------- attribution A -> B -> A
     def _step_attribution(s):
         s.page = page
         a = state["session_a"]
+        a_key = state.get("agent_live_key") or AGENT_LIVE_KEY  # A's case, as agent-live read it from the Live page
         ws_a = wb.register_workspace(app.workspace)
         if wb.session_id() != a:
             wb.open_session(a, ws_a["id"])
@@ -2364,7 +2393,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                            "a new Session B in the first workspace", 20)
             wb.wait_ready()
             s.observe("conversations", {"a": a, "b": b})
-            st, problems = scoped(wb, b, "waiting", others=(AGENT_LIVE_KEY,), what="B waiting for its first "
+            st, problems = scoped(wb, b, "waiting", others=(a_key,), what="B waiting for its first "
                                   "visualization")
             tabs = wb.viewer_frame().evaluate("() => (document.getElementById('tabs-track') || {}).innerText || ''")
             s.observe("b_waiting", {k: st.get(k) for k in ("scope", "caseKey", "met", "cases")} | {"tabs": tabs[:400]})
@@ -2376,24 +2405,24 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             tag = script_live_run(s, ATTRIBUTION_CASE, ATTRIBUTION_KEY, "gui-agent-b")
             docs = agent_turn(s, tag, "Run this conversation's design live.")
             s.check(docs["live"] is not None, f"B's live run published nothing: {docs['error'] or docs['warning']}")
-            st_b, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(AGENT_LIVE_KEY,),
+            st_b, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(a_key,),
                                     extra=lambda x: stage_changed(st, x, ATTRIBUTION_KEY), what="B's own case",
                                     timeout=60)
             b_met = st_b.get("met")
             listing = case_list()
             s.observe("b_published", {k: st_b.get(k) for k in ("scope", "caseKey", "met", "cases")}
-                      | {"sessions": {k: case_sessions(listing, k) for k in (AGENT_LIVE_KEY, ATTRIBUTION_KEY)}})
+                      | {"sessions": {k: case_sessions(listing, k) for k in (a_key, ATTRIBUTION_KEY)}})
             s.shot("attribution-b-own")
             for problem in problems:
                 s.check(False, f"B after it published: {problem}")
             s.check(b in (case_sessions(listing, ATTRIBUTION_KEY) or []) and
                     a not in (case_sessions(listing, ATTRIBUTION_KEY) or []),
                     f"B's case is not recorded for B alone: {case_sessions(listing, ATTRIBUTION_KEY)!r}")
-            s.check(b not in (case_sessions(listing, AGENT_LIVE_KEY) or []),
-                    f"A's case is recorded for B too: {case_sessions(listing, AGENT_LIVE_KEY)!r}")
+            s.check(b not in (case_sessions(listing, a_key) or []),
+                    f"A's case is recorded for B too: {case_sessions(listing, a_key)!r}")
             # back to A: its own case and count, in the same Viewer document
             wb.open_session(a, ws_a["id"])
-            st_a, problems = scoped(wb, a, "own", AGENT_LIVE_KEY, others=(ATTRIBUTION_KEY,), extra=a_count,
+            st_a, problems = scoped(wb, a, "own", a_key, others=(ATTRIBUTION_KEY,), extra=a_count,
                                     what="A's own case again")
             s.observe("a_again", {k: st_a.get(k) for k in ("scope", "caseKey", "met")})
             s.shot("attribution-a-again")
@@ -2404,7 +2433,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             wb.open_session(b, ws_a["id"])
             def b_count(x: dict) -> list[str]:
                 return [] if x.get("met") == b_met else [f"'targets met' shows {x.get('met')!r}, B showed {b_met!r}"]
-            st_b2, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(AGENT_LIVE_KEY,), extra=b_count,
+            st_b2, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(a_key,), extra=b_count,
                                      what="B's own case again")
             s.observe("b_again", {k: st_b2.get(k) for k in ("scope", "caseKey", "met")})
             for problem in problems:
@@ -2649,7 +2678,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 f"the second workspace shows the first workspace's Viewer: {vs_b}")
         # never a result of the first workspace: no Viewer of its own (no-endpoint), or a Live page of its own that
         # features none of the first workspace's cases
-        cases_a = tuple(c for c in (state.get("case"), AGENT_LIVE_KEY, ATTRIBUTION_KEY) if c)
+        cases_a = tuple(c for c in (state.get("case"), state.get("agent_live_key") or AGENT_LIVE_KEY, ATTRIBUTION_KEY)
+                        if c)
         if vs_b.get("state") == "connected":
             st_b = wb.live_state() or {}
             s.observe("second_session_live", {k: st_b.get(k) for k in ("scope", "caseKey", "met", "cases")})
