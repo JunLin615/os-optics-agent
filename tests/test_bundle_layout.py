@@ -114,9 +114,9 @@ def test_the_bin_wrappers_are_relocatable():
 
 
 def test_the_engines_wrapper_hands_its_command_line_to_the_kits_live_feed_where_asked():
-    """Inside OS Optics (OS_OPTICS_KIT_LIVE_AUTO, the launcher's) and with a bundled Kit that has the module, ``os-optics``
-    runs ``os_optics_kit.live.auto``, so an ordinary ``project run`` feeds the Live view while it runs. Elsewhere, and
-    with an older Kit, it runs the Engine as before."""
+    """Inside OS Optics (OS_OPTICS_KIT_LIVE_AUTO, the launcher's) and with a bundled Kit that has the module,
+    ``os-optics`` runs ``os_optics_kit.live.auto``, so an ordinary ``project run`` feeds the Live view while it runs.
+    Elsewhere, and with an older Kit, it runs the Engine as before."""
     windows = oso_bundle.wrapper_text("os-optics", "os_optics", windows=True).splitlines()
     assert windows[-4:] == [
         'set "OSO_BIN_MODULE=os_optics"',
