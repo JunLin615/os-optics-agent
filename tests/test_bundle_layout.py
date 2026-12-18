@@ -113,6 +113,41 @@ def test_the_bin_wrappers_are_relocatable():
     assert "/home" not in posix and "C:\\" not in windows
 
 
+def test_the_engines_wrapper_hands_its_command_line_to_the_kits_live_feed_where_asked():
+    """Inside OS Optics (OS_OPTICS_KIT_LIVE_AUTO, the launcher's) and with a bundled Kit that has the module,
+    ``os-optics`` runs ``os_optics_kit.live.auto``, so an ordinary ``project run`` feeds the Live view while it runs.
+    Elsewhere, and with an older Kit, it runs the Engine as before."""
+    windows = oso_bundle.wrapper_text("os-optics", "os_optics", windows=True).splitlines()
+    assert windows[-4:] == [
+        'set "OSO_BIN_MODULE=os_optics"',
+        'if defined OS_OPTICS_KIT_LIVE_AUTO if exist "%OSO_BIN_ROOT%\\runtime\\python\\Lib\\site-packages'
+        '\\os_optics_kit\\live\\auto.py" set "OSO_BIN_MODULE=os_optics_kit.live.auto"',
+        '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m %OSO_BIN_MODULE% %*',
+        "exit /b %ERRORLEVEL%"]
+    posix = oso_bundle.wrapper_text("os-optics", "os_optics", windows=False)
+    assert posix.endswith(
+        'module=os_optics\n'
+        'if [ -n "${OS_OPTICS_KIT_LIVE_AUTO:-}" ]; then\n'
+        '  for feed in "$root"/runtime/python/lib/python3*/site-packages/os_optics_kit/live/auto.py; do\n'
+        '    if [ -f "$feed" ]; then module=os_optics_kit.live.auto; fi\n'
+        '  done\n'
+        'fi\n'
+        'exec "$root/runtime/python/bin/python3" -s -P -m "$module" "$@"\n')
+    launcher = load_launcher(REPO / "packaging" / "launcher" / "oso_launcher.py", "oso_launcher_live_feed")
+    assert oso_bundle.LIVE_FEED_ENV == launcher.LIVE_FEED_ENV == "OS_OPTICS_KIT_LIVE_AUTO"
+
+
+def test_the_other_tools_wrappers_are_their_templates():
+    """The Harness plugin reads the Kit's wrapper to start the Kit itself: its last command stays as it was."""
+    for name, module in oso_bundle.TOOLS.items():
+        if module == "os_optics":
+            continue
+        assert oso_bundle.wrapper_text(name, module, windows=True) == \
+            oso_bundle.WINDOWS_WRAPPER.format(name=name, module=module)
+        assert oso_bundle.wrapper_text(name, module, windows=False) == \
+            oso_bundle.POSIX_WRAPPER.format(name=name, module=module)
+
+
 def test_the_bin_wrappers_use_the_data_folders_kit_settings():
     # `bin/os-optics-kit mode set ...` from a terminal changes the same file as the workbench header and the launcher.
     posix = oso_bundle.POSIX_WRAPPER.format(name="os-optics-kit", module="os_optics_kit")
