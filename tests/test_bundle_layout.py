@@ -113,6 +113,11 @@ def test_the_bin_wrappers_are_relocatable():
     assert "/home" not in posix and "C:\\" not in windows
 
 
+def test_the_windows_bin_wrappers_run_one_blas_thread_unless_the_caller_chose_a_count():
+    windows = oso_bundle.WINDOWS_WRAPPER.format(name="os-optics", module="os_optics")
+    assert 'if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"' in windows.splitlines()
+
+
 def test_the_bin_wrappers_use_the_data_folders_kit_settings():
     # `bin/os-optics-kit mode set ...` from a terminal changes the same file as the workbench header and the launcher.
     posix = oso_bundle.POSIX_WRAPPER.format(name="os-optics-kit", module="os_optics_kit")
