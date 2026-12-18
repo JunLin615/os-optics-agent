@@ -86,6 +86,13 @@ def test_windows_children_get_one_case_insensitive_entry():
     assert env["TEMP"] == env["TMP"] == str(DATA / "tmp")
 
 
+def test_ordinary_runs_feed_the_live_view_unless_the_caller_turned_it_off():
+    """bin/os-optics hands "project run ... --out-dir D" to the Kit's live feed where this variable is set."""
+    assert env_for({"PATH": "/usr/bin"})["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"Path": r"C:\Windows"}, os_name="win32")["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"PATH": "/usr/bin", "OS_OPTICS_KIT_LIVE_AUTO": "0"})["OS_OPTICS_KIT_LIVE_AUTO"] == "0"
+
+
 # ------------------------------------------------------------------------------------------------- the rest
 
 def test_private_runtime_paths_and_settings():
