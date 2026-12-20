@@ -1736,6 +1736,43 @@ set "PYTHONNOUSERSITE=1"
 "%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*
 exit /b %ERRORLEVEL%
 """
+#: The Engine's wrapper inside OS Optics: where the launcher's environment asks for it (OS_OPTICS_KIT_LIVE_AUTO) and
+#: the bundled Kit has the module, the Kit runs the Engine's command line (os_optics_kit.live.auto), so that an
+#: ordinary "os-optics project run P.json --out-dir D" feeds the Live view while it runs. Every other command, and
+#: every command outside the launcher, is the Engine's own. The other tools' wrappers stay as their templates.
+LIVE_FEED_MODULE = "os_optics_kit.live.auto"
+LIVE_FEED_ENV = "OS_OPTICS_KIT_LIVE_AUTO"
+POSIX_LIVE_FEED = """module={module}
+if [ -n "${{{env}:-}}" ]; then
+  for feed in "$root"/runtime/python/lib/python3*/site-packages/os_optics_kit/live/auto.py; do
+    if [ -f "$feed" ]; then module={feed}; fi
+  done
+fi
+exec "$root/runtime/python/bin/python3" -s -P -m "$module" "$@"
+"""
+WINDOWS_LIVE_FEED = """set "OSO_BIN_MODULE={module}"
+if defined {env} if exist "%OSO_BIN_ROOT%\\runtime\\python\\Lib\\site-packages\\os_optics_kit\\live\\auto.py" set "OSO_BIN_MODULE={feed}"
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m %OSO_BIN_MODULE% %*
+"""
+
+
+def wrapper_text(name: str, module: str, *, windows: bool) -> str:
+    """The text of ``bin/<name>`` (``bin\\<name>.cmd`` on Windows): the template, and for the Engine its last
+    command replaced by the one that may hand the command line to the Kit's live feed (LIVE_FEED_MODULE)."""
+    text = (WINDOWS_WRAPPER if windows else POSIX_WRAPPER).format(name=name, module=module)
+    if module != "os_optics":
+        return text
+    if windows:
+        plain = f'"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*\n'
+        feed = WINDOWS_LIVE_FEED
+    else:
+        plain = f'exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"\n'
+        feed = POSIX_LIVE_FEED
+    if text.count(plain) != 1:
+        raise ValueError(f"the wrapper template of {name} no longer ends in the command the live feed replaces")
+    return text.replace(plain, feed.format(module=module, feed=LIVE_FEED_MODULE, env=LIVE_FEED_ENV))
+
+
 DOTENV = """# OS Optics runtime environment file ($DSH_HOME/.env of the private runtime).
 # Prefer Settings -> Models in the OS Optics workbench to add a provider, an API key or a LAN endpoint.
 # Provider API keys for the headless profile may be set here, one NAME=value per line.
@@ -1954,10 +1991,10 @@ class BundleBuilder:
         bin_dir.mkdir()
         for name, module in TOOLS.items():
             if self.windows:
-                (bin_dir / f"{name}.cmd").write_bytes(crlf(WINDOWS_WRAPPER.format(name=name, module=module)))
+                (bin_dir / f"{name}.cmd").write_bytes(crlf(wrapper_text(name, module, windows=True)))
             else:
                 path = bin_dir / name
-                path.write_text(POSIX_WRAPPER.format(name=name, module=module), encoding="utf-8", newline="\n")
+                path.write_text(wrapper_text(name, module, windows=False), encoding="utf-8", newline="\n")
                 path.chmod(0o755)
 
     def tool_env(self) -> dict:

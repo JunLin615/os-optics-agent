@@ -93,6 +93,11 @@ def test_windows_tools_run_one_blas_thread_unless_the_caller_chose_a_count():
     chosen = env_for({"Path": r"C:\Windows", "OpenBLAS_Num_Threads": "4"}, os_name="win32")
     assert {k: v for k, v in chosen.items() if k.upper() == "OPENBLAS_NUM_THREADS"} == {"OpenBLAS_Num_Threads": "4"}
     assert "OPENBLAS_NUM_THREADS" not in env_for({"PATH": "/usr/bin"})  # POSIX reserves lazily: unchanged
+def test_ordinary_runs_feed_the_live_view_unless_the_caller_turned_it_off():
+    """bin/os-optics hands "project run ... --out-dir D" to the Kit's live feed where this variable is set."""
+    assert env_for({"PATH": "/usr/bin"})["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"Path": r"C:\Windows"}, os_name="win32")["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"PATH": "/usr/bin", "OS_OPTICS_KIT_LIVE_AUTO": "0"})["OS_OPTICS_KIT_LIVE_AUTO"] == "0"
 
 
 # ------------------------------------------------------------------------------------------------- the rest
