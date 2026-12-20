@@ -38,6 +38,9 @@ def fake_bundle(root, target):
                 else ["runtime/node/bin/node", "runtime/python/bin/python3"]):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(b"x")
+    custom = root / oso_bundle.stdlib_rel(windows, LOCK["python"]["version"]) / oso_bundle.SITECUSTOMIZE
+    custom.parent.mkdir(parents=True, exist_ok=True)
+    custom.write_text("x", encoding="utf-8")
     return root
 
 
