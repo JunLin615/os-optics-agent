@@ -1,3 +1,13 @@
+# The repository's tests run on the Python packages a bundle of this commit ships. When versions.lock.json builds
+# os-optics or os-optics-kit from a pinned git commit (builds.<name>), the bundle ships that wheel and not the PyPI
+# release of the same version: the sources job builds it exactly as the distribution workflow does
+# (tools/oso_bundle.py sources: the pinned commit fetched from builds.<name>.repo, the pinned build backend, the wheel's
+# SHA-256 checked against the lock) and the test job installs it with the bundle's runtime constraints, then refuses
+# to run the tests unless the engine and kit it tests (and os-optics-lens, when installed) are the bundle's
+# (oso_bundle.check_tested_packages). With no git build (the published-wheel path) the sources job is skipped and the
+# test job installs the published wheels.
+# A pinned commit (builds.<name>.commit, harness.commit) that is not pushed to the repository the lock names cannot be
+# fetched: the sources job fails, and with it the test job, until the commit is pushed or the lock is re-pinned.
 name: ci
 
 on:
@@ -9,8 +19,57 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    # The Python of the tests is the bundled Python's (python.version of versions.lock.json): the starter scripts and
+    # the verifier run on it in the distribution.
+    name: Python of the bundle
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.plan.outputs.ci_python }}
+      tool_python: ${{ steps.plan.outputs.tool_python }}
+      git_builds: ${{ steps.plan.outputs.git_builds }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        shell: bash
+        run: python3 tools/oso_bundle.py plan --github-output "$GITHUB_OUTPUT" > /dev/null
+
+  sources:
+    # Only when the lock builds a package from git: the wheels a bundle of this commit ships, for the test job.
+    name: Git-built engine and kit (the bundle's wheels)
+    needs: plan
+    if: ${{ needs.plan.outputs.git_builds != '[]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: ${{ needs.plan.outputs.tool_python }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0 (tag v4)
+        with:
+          path: build/cache/downloads
+          key: oso-downloads-sources-${{ hashFiles('versions.lock.json') }}
+      - name: Build from the pinned commits
+        # --dev as check-lock here: a pin that is still null is computed and reported; every set pin is checked
+        run: python tools/oso_bundle.py sources --out build/sources --dev
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        with:
+          name: ci-git-wheels
+          path: build/sources/wheels
+          if-no-files-found: error
+          retention-days: 3
+
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    needs: [plan, sources]
+    # also when the sources job is skipped (no git build); a failed sources job fails this job's first step instead
+    # of skipping it (a skipped job would pass as a required check)
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -19,22 +78,51 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.12"]
+        python: ${{ fromJSON(needs.plan.outputs.python) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
         with:
           persist-credentials: false
+      - name: The sources job built the bundle's wheels
+        if: needs.plan.outputs.git_builds != '[]' && needs.sources.result != 'success'
+        env:
+          GIT_BUILDS: ${{ needs.plan.outputs.git_builds }}
+          SOURCES: ${{ needs.sources.result }}
+        run: |
+          echo "versions.lock.json builds $GIT_BUILDS from pinned git commits and the sources job did not build them" \
+            "($SOURCES; see its log): the tests would run on other packages than the bundle ships. A pinned commit" \
+            "that is not pushed to the repository the lock names cannot be fetched until it is pushed." >&2
+          exit 1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: workspace/requirements.txt
-      - name: Install the pinned engine and kit
+          cache-dependency-path: |
+            workspace/requirements.txt
+            packaging/constraints.txt
+      - name: The git-built wheels of the sources job
+        if: needs.plan.outputs.git_builds != '[]'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          name: ci-git-wheels
+          path: build/ci-wheels
+      - name: Install the engine and kit the bundle ships
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r workspace/requirements.txt pytest jsonschema
-      - name: versions.lock.json agrees with the repository (distribution pins, issue #1)
+          # a git build's wheel satisfies its name==<published version> line of the requirements (a local version);
+          # the bundle's runtime constraints pin the rest (os-optics-lens and the shared dependencies)
+          wheels=()
+          if [ -d build/ci-wheels ]; then wheels=(build/ci-wheels/*.whl); fi
+          python -m pip install -c packaging/constraints.txt -r workspace/requirements.txt "${wheels[@]}" \
+            pytest jsonschema
+      - name: The engine and kit under test are the bundle's
+        run: >-
+          python -c 'import sys; sys.path.insert(0, "tools"); import oso_bundle;
+          sys.exit(oso_bundle.check_tested_packages("build/ci-wheels"))'
+      - name: "versions.lock.json agrees with the repository (distribution pins, issue #1)"
         run: python tools/oso_bundle.py check-lock
+      - name: The README download table and the guides' platform tables are the lock's
+        run: python tools/oso_bundle.py docs --check
       - name: Instructions are generated from one source and within limits
         run: python tools/render_instructions.py --check
       - name: Engine and kit

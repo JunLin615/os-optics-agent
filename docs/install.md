@@ -9,14 +9,18 @@ Node.js and Python, the bundled runtime, the optical engine, the design tools an
 the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
 downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
 
+<!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | Archive | Platform | Minimum |
 | --- | --- | --- |
-| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or 11 |
-| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04 or newer) |
-| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 |
-| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 |
+| `OSO-<version>-win-x64.zip` | Windows x64 | Windows 10 or newer |
+| `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04) or newer |
+| `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 or newer |
+| `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 or newer |
 
-Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Linux aarch64 (Kylin, UOS) is not available yet. Every archive has a `.sha256` file beside it; check it before
+Not available yet: Linux aarch64 (Kylin, UOS).
+<!-- oso-release:platforms end -->
+
+Download them from the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest). On the release page, the files are listed under **Assets** at the bottom; click a file name to download it. Every archive has a `.sha256` file beside it; check it before
 extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell).
 
 ## Requirements on every platform
@@ -35,10 +39,12 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
 
 ## Windows
 
-1. Extract the `.zip` to a short path such as `C:\OSO\`. The folder path must stay **at most 60 characters**
-   (the runtime's files reach about 200 characters below it and Windows limits paths to 260), unless long paths
-   are enabled (`LongPathsEnabled`, set by an administrator). The launcher refuses a longer path with
-   `WINDOWS_PATH_TOO_LONG`. Use Windows' own extractor or 7-Zip; some tools stop at long paths silently.
+1. Extract the `.zip` into a short folder such as `C:\OSO\` (in Extract All's dialog, replace the proposed
+   `...\Downloads\OSO-<version>-win-x64` with it). Windows' own tools stop at 260 characters for a whole path, and
+   each version measures how deep its files go (`max_relative_path` in `build-info.json`). A longer folder is
+   refused with `WINDOWS_PATH_TOO_LONG`, which names your folder's length and the limit of that version.
+   Long paths (`LongPathsEnabled`) do not help Extract All. If they are on and the extraction left files out, the
+   start stops with `WINDOWS_EXTRACT_INCOMPLETE`. 7-Zip can extract into a longer folder.
 2. Double-click `launch.cmd`. A console window shows the progress; the workbench opens in your browser.
 3. SmartScreen may warn about `launch.cmd` from the internet: choose **More info -> Run anyway**, or unblock the
    archive first (right-click the `.zip` -> **Properties** -> **Unblock**) before extracting.
@@ -50,7 +56,7 @@ tar -xzf OSO-<version>-linux-x64.tar.gz
 ./OSO-<version>-linux-x64/launch.sh
 ```
 
-`launch.sh` checks the glibc version first and stops on anything older than 2.28 (CentOS 7 class systems are not
+`launch.sh` checks the glibc version first and stops on anything older than the minimum above (CentOS 7 class systems are not
 supported). Headless servers: add `--no-browser` and open the printed address through an SSH tunnel
 (`ssh -L <port>:127.0.0.1:<port> host`); the full sign-in link is in `data/oso/run/launcher.json`.
 
@@ -79,10 +85,16 @@ settings. For its own processes it adds, after the entries you already have in `
 - `127.0.0.1` and `localhost` (the Viewer and the workbench must never go through a proxy), and
 - the LAN model hosts: private addresses and non-public names (`gpu-node`, `*.local`, `*.lan`, `*.internal`) of
   custom endpoints saved in **Settings -> Models**, one host per line in `data/oso/lan-model-hosts.txt`, and
-  `OSO_LAN_MODEL_HOSTS=host1,host2`.
+  `OSO_LAN_MODEL_HOSTS=host1,host2` (portable bundle only).
 
 A public name is never added automatically, since the proxy may be its only route: list it in
 `lan-model-hosts.txt` if it must bypass the proxy. Restart OS Optics after changing the list.
+
+`OSO_LAN_MODEL_HOSTS` and `OSO_LAN_ONLY` are read by the portable bundle only; the desktop app starts without any
+inherited `OSO_*` variable. In the desktop app, list the hosts in `oso/lan-model-hosts.txt` and create an empty file
+`oso/lan-only` for LAN-only mode, both in the desktop app's data folder: `%LOCALAPPDATA%\OS Optics` (Windows),
+`~/Library/Application Support/OS Optics` (macOS) or `$XDG_DATA_HOME/os-optics` (Linux; by default
+`~/.local/share/os-optics`).
 
 ## Folders
 
@@ -102,15 +114,18 @@ A public name is never added automatically, since the proxy may be its only rout
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
 file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
 
-Every OS Optics process gets private state folders under `data/`: `DSH_HOME=data/dsh`,
-`DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills, searched after the
-project's and your own), `HOME=data/home`, `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`, `XDG_DATA_HOME`,
-`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME=data/xdg/...` and, on Windows, `USERPROFILE=data/home`,
-`APPDATA=data/appdata` and `LOCALAPPDATA=data/localappdata`, so the runtime's plugin manager (pnpm) never writes
-into a separate DeepSeek Harness installation's folders. The runtime finds its home folder with Node's
-`os.homedir()`, which reads `HOME` on Linux and macOS and `USERPROFILE` on Windows; npm and pnpm keep their global
-configuration, prefix, store and cache under `APPDATA`/`LOCALAPPDATA` (Windows) or the XDG folders. Windows' own
-known-folder lookups do not read these variables, so the Windows shell and other programs are unaffected.
+Every OS Optics process keeps your own home folder (`HOME`, on Windows `USERPROFILE`), so **Choose workspace**, `~`
+and the agent's terminal reach your files. OS Optics' own state is named folder by folder in `data/`:
+`DSH_HOME=data/dsh`, `DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills,
+searched after the project's and your own), `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`,
+`XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`, npm's user configuration
+(`data/xdg/config/npmrc`), `CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...` (empty, so the workbench's "import
+MCP servers" never reads Claude Code's or Codex's settings) and, on Windows, `APPDATA=data/appdata` and
+`LOCALAPPDATA=data/localappdata`. The runtime's plugin manager (pnpm) therefore never writes into a separate
+DeepSeek Harness installation's folders, and `~/.dsh`/`~/.agents` are never read. Two things are shared with
+programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`) and, on macOS, the font cache of the
+office document preview. With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in
+it (`pyc`). Versions up to 1.0 used `data/home` as the home folder.
 
 A separate DSH installation may also be configured through the environment. The launcher therefore drops every
 inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own
@@ -163,7 +178,10 @@ launch.sh --import-data OLD_FOLDER
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
 The launcher's messages follow the system language, English or Simplified Chinese; `OSO_LANG=en` or `OSO_LANG=zh-CN`
-chooses. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
+chooses (portable bundle). In the desktop app they follow the app's language instead: the app starts the launcher
+without any inherited `OSO_*` variable and passes the language chosen in its Settings as `OSO_LANG`, so the start-up
+errors and the results of an import and its undo are in that language from the next start after a change, and an
+`OSO_LANG` set in the login environment does not change them. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
 codes are the same in both. After an error, a plain double-click start of `launch.cmd` (no arguments) waits for a key so
 the window stays readable; a start with any argument (`--headless`, `--check`, `--exit-after-ready`, ...) never waits,
 so scripts are not blocked, and `OSO_NO_PAUSE=1` turns the wait off as well. What each error code means: [Troubleshooting](en/troubleshooting.md).
@@ -176,15 +194,86 @@ with an install script that has no `allowScripts` entry, true or false.
 
 See `tools/oso_bundle.py` (every input is pinned in `versions.lock.json`; the build refuses any mismatch) and
 `tools/oso_smoke.py`; `.github/workflows/distribution.yml` builds each target natively and smoke-tests it.
-Its `gui` job then runs `tools/oso_gui_check.py` on the Linux x64 and Windows x64 bundles: it launches the
+
+<!-- oso-release:gui-hosts begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+The `gui` job runs `tools/oso_gui_check.py` on the bundles for: Windows x64; Linux x86_64; macOS, Apple silicon (the selected platforms with a `gui` host in `.github/distribution-hosts.json`).
+<!-- oso-release:gui-hosts end -->
+
+The check launches the
 packaged app on a fresh workspace with a scripted mock model, drives the workbench and the embedded Viewer in
-Chromium, and uploads screenshots and a test record (`gui-check.json`, `gui-check.md`). To rerun only that check
+Chromium, and uploads screenshots and a test record (`gui-check.json`, `gui-check.md`). Among its steps: the first
+run with no model (the Start view opens by itself and follows Light/Dark in English and Chinese); no DeepSeek Harness
+brand in the workbench chrome, and no DeepSeek session-log upload or chat import in Settings -> General (the forbidden strings and the fish logo are read from the
+bundled runtime, so a re-pin re-reads them); and a Live run started by the agent's own shell tool, which the open
+Viewer must show without a restart (the check sets no Live channel of its own). To rerun only that check
 on bundles an earlier run built (a change to the check only), dispatch the workflow with
 `gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]
-python tools/oso_bundle.py lock-refresh --wheels --kit-wheel <os-optics-kit wheel> --write   # after editing constraints
-python tools/oso_bundle.py build --target linux-x64 [--dev] [--catalog-file FILE | --no-catalog]
+python tools/oso_bundle.py sources --out sources --engine-repo <os-optics clone> --kit-repo <os-optics-kit clone>
+python tools/oso_bundle.py lock-refresh --wheels --engine-wheel sources/<engine wheel> --kit-wheel sources/<kit wheel> --write
+python tools/oso_bundle.py build --target linux-x64 [--dev] --sources sources [--catalog-file FILE | --no-catalog]
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```
+
+### Engine and Kit built from git
+
+A package under `builds` in `versions.lock.json` (`os-optics`, `os-optics-kit`) is installed from a wheel built from
+the pinned commit instead of the published PyPI wheel: its version is the published one with the local part
+`+git.<commit>` (for example `0.17.0+git.9509256`), and its SHA-256 is pinned in `builds.<name>.sha256`. Neither is
+pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve to the pinned versions.
+
+- **The supported way to make these wheels** is the `sources` command: on the Linux `sources` job of
+  `.github/workflows/distribution.yml`, or locally with `--engine-repo` and `--kit-repo` (clones that contain the
+  pinned commits). It exports the commit with `git archive` with `core.autocrlf`, `core.eol` and attributes overridden,
+  writes the local version into the version file byte for byte, and builds with the pinned backend from
+  `packaging/build-constraints.txt` without build isolation. The same commit gives the same wheel on any machine.
+- **A wheel built another way** (for example `pip wheel` in a Windows checkout, where Git may turn line endings into
+  CRLF) has other bytes and so another SHA-256: the build, `lock-refresh` and the smoke test refuse it. Use the wheel
+  that `sources` made, or rerun `sources`; never re-pin a hash to a wheel built outside it.
+- **Checks:** the build refuses a wheel whose SHA-256, name or version differs from the lock; the bundle installs
+  every Python package with `--require-hashes`; the smoke test compares the installed versions of the engine, Kit and
+  Lens and the `--version` of `bin/os-optics` and `bin/os-optics-kit` exactly with the lock, and compares the installed
+  engine Viewer assets with the shipped engine wheel (`engine-assets`). `build-info.json` records the asset digest.
+- **Back to the published wheel:** delete `builds.<name>` (`builds.note` says how), then run
+  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (one wheel for each
+  remaining git build), `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write`:
+  the PyPI rows of `wheels.<name>` come back, check-lock passes, and the build installs the published wheel by its
+  pinned hashes. The generated limitations then say that the classic page's 3D scene keeps its own backdrop: they
+  follow `builds.os-optics.viewer_theme`, which only a git build of an engine that themes its scene declares.
+- **What differs from the published engine** is what `builds.os-optics.note` names. Measured for the pinned build on
+  every Kit case: the results and targets are the same (`os-optics-kit cases verify --all` matches under both); the
+  run records differ in the engine version and build id and, for a modulator element, in the model fidelity the git
+  build states. A different commit needs its own comparison.
+- **CI:** the ci workflow tests the packages a bundle of the same commit ships. With `builds.<name>` set, its `sources`
+  job builds the pinned wheels exactly as the distribution workflow does (`tools/oso_bundle.py sources`), and the test
+  job installs them with `packaging/constraints.txt`, then runs `oso_bundle.check_tested_packages`, which fails the job
+  before any test runs unless the engine and Kit under test are the bundle's (the git build's local version and the
+  lock's wheel). With no git build, the `sources` job is skipped and the test job installs the published wheels. A
+  test job whose `sources` job failed or was skipped while the lock has a git build fails; it never passes on other
+  packages.
+- **A pinned commit must be pushed:** every build fetches `builds.<name>.commit` (and `harness.commit`) from the
+  repository the lock names. A commit that exists only in a local clone cannot be fetched there, so CI's `sources` and
+  test jobs fail (the message says the commit must be pushed) until it is pushed or the lock is re-pinned to a pushed
+  commit. A local build can use a clone that has it (`--engine-repo`, `--kit-repo`, `--harness-repo`). Any other fetch
+  failure (network, proxy, access) is reported with git's own message and does not mean the pin is wrong.
+
+### Versions, skill history and desktop candidates
+
+- `product.version` is the candidate being built; `product.published` is the last published release (its tag, files,
+  checksums and minimum systems). The README's download table is written from `product.published`, so a candidate never
+  links to files that do not exist; check-lock requires the candidate to be newer than the published release. After a
+  release is published, set `product.published` to it and run `docs --write`.
+- `skill.released_history_sha256` lists only the skill digests of published releases;
+  `skill.unreleased_history_sha256` lists earlier candidate digests that installed workspaces may still carry. A
+  re-pin never marks its skill released: on the release commit, run
+  `python tools/oso_bundle.py lock-refresh --mark-released --write`. A tag build (`check-lock --version v<version>`), a
+  release-grade check or build (`check-lock --strict`, a build without `--dev`) and the draft release refuse a skill
+  that is not marked released; dev builds do not.
+- **Unsigned desktop candidates** of Windows or macOS: dispatch the workflow (a dev run: `release_grade` off) with
+  `desktop_candidates` (for example `win-x64,darwin-arm64`; the choices are the platforms with a desktop entry and a desktop host that
+  `release.desktop` does not select). They are built by the same harness packaging step, with its toolchain
+  preflight, from the dev portable archive (`OSO-<version>-dev-<target>...`), uploaded as `candidate-desktop-<target>`
+  workflow artifacts and never added to a draft or release; the release selection does not change.
+  `desktop-record --candidate` refuses a release-grade payload.

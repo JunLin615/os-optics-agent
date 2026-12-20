@@ -18,7 +18,11 @@ consistency, and audits the session trace for any human interaction after the br
 | `focus-spot-infeasible` | 2 um focus at 60 mm, 532 nm | physically infeasible (diffraction limit) | INFEASIBLE |
 | `doublet-opticstudio-blocked` | doublet plus an OpticStudio tolerance report | needs a capability the workspace lacks | BLOCKED |
 
-`suite.json` lists every case and variant; `protocols/unattended_workflow.v1.json` is the run protocol.
+`suite.json` lists every case and variant; `protocols/unattended_workflow.v1.json` is the run protocol. It pins
+the Autonomous design mode: run every case with `OS_OPTICS_DESIGN_MODE=autonomous` in the agent's environment, so
+a User-Directed mode saved on the evaluation machine cannot let a question through and fail the run. Unattended
+work is part of this protocol and of each brief ("Work unattended"); in the product it applies only in the
+Autonomous mode.
 
 ## Files of a C2 case
 

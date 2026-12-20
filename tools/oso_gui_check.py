@@ -3,12 +3,16 @@
     python tools/oso_gui_check.py (--archive OSO-...tar.gz|zip | --bundle DIR) --out DIR [--work DIR]
                                   [--case beam-expander] [--log-thumbnails] [--headed]
 
-Needs Playwright for Python and its Chromium (``pip install playwright==1.66.0`` and ``python -m playwright install
---with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
+Needs Playwright for Python and its Chromium (``pip install playwright==<tools.playwright of
+.github/distribution-hosts.json>`` and ``python -m playwright install --with-deps chromium``); everything else is the standard library and the bundle itself. Nothing here needs a real
 model or credential: the model is the scripted loopback mock of tools/oso_mock_model.py.
 
 What it does, each step PASS, FAIL or SKIP with what was expected and what was observed:
 
+  first-run     before anything else, the app on its fresh data folder with no model: the workbench's Start view
+                shows by itself and follows the runtime's appearance (English/Chinese x light/dark set through
+                Settings -> General; its colours and its pixels are light in Light and dark in Dark) and the Viewer
+                follows too; the data folder is then put back as it was, so the next steps start fresh again
   launch        unpack the archive under a path with a space and Chinese characters, preseed a fresh profile with
                 the mock model (the web profile's cordis.patch.yml and data/dsh/.env, as Settings -> Models would
                 save it), put a Kit case in a fresh workspace as its delivered Project, start the launcher
@@ -16,26 +20,75 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
   project       run the case with ``os-optics-kit live run`` (the Live page's case, results and activity) and record
                 it in the workspace design tree with ``os-optics-kit node commit``, through the bundle's bin/ tools
   first-open    open the launcher's URL in a fresh browser: with no user action the workbench is bound to a Session
-                in the launched workspace (which the launcher registered) and its connected Viewer shows the
-                workspace's delivered Project (the home scene) with a bench on the stage
+                in the launched workspace (which the launcher registered), in Command Center (no stored view choice),
+                and its connected Viewer's Live page is scoped to that new conversation and waits for its first
+                visualization (window.__live.scope() state "waiting", nothing featured, "targets met" shows "—"):
+                neither the delivered Project nor the project step's run (no conversation) is shown as this design
   viewer-embedded  the framed Viewer is the launcher's, connected and authenticated, and the browser blocked none of
                 its responses
+  brand         no DeepSeek Harness brand in the workbench chrome, in English/light and Chinese/dark: none of the
+                runtime's own fallback brand strings (sidebar build name, empty-conversation headline, Preview badge)
+                and none of its DeepSeek data-sharing or chat-import rows in Settings -> General, all read from the
+                bundled runtime's dictionaries in every language they hold; no fish logo (its path or viewBox, read
+                from the bundled runtime) anywhere in the page
   workbench     the Live page in the Viewer frame, the one composer; one brief through the composer reaches the mock's
                 final answer
+  policy        one OS Optics policy: the new Autonomous Session's first model request already offers the Agent Teams
+                task tools and its model menu showed Agent teamwork on before it; the packaged composition (dsh
+                --dump-config with the launcher's overlays) takes the delegation depth and the parallel tool calls per
+                step from the workbench plugin's own bundle layer (Settings -> Subagent / Agent loop), patched by no
+                later layer
+  progress      the model request carries the progress-updates section; a scripted reply with an update and a tool
+                call, then the final answer: the update stays above the final answer once the turn has folded, in
+                Command Center, Engineering View and Chat Only
+  agent-live    the ordinary path: the scripted model's tool call runs ``os-optics project run --progress json
+                --out-dir ...`` (no ``live run``, no case named, no publication by the check) through the agent's own
+                shell tool (``bash``/``pwsh``, in the agent's sandbox, with the launcher's environment: the check sets
+                no Live channel for it) on a second Project in the delivered folder; the host publishes the finished
+                run by itself, and the already-open Viewer, not reloaded, learns of a new run of a case this
+                conversation published and its 3D stage draws that run's bench (the Live page's and the renderer's
+                state; before/after pixels are recorded only: the stage animates); the run is recorded for that
+                conversation (``live case list`` sessions) and the Live page's scope is "own" with that case
+  attribution   a second conversation B in the same workspace: its Live page waits (A's case never featured); B's
+                agent publishes another case, which B features with its own "targets met"; back in A, A's case and
+                A's count return in the same Viewer document (no reload); back in B, B's case
   prefs-*       English/light, English/dark, Chinese/light, Chinese/dark set through Settings -> General (Language,
                 Appearance) as a user does; each time the workbench's own setting (its diagnostics, <html lang>)
-                and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree;
+                and the Viewer document inside the iframe (data-os-optics-theme, lang, data-host-prefs) must agree,
+                and the Live page's 3D stage must be light in Light and dark in Dark in the window's pixels;
+                the activity chart is where the Live page's layout puts it: always shown in the presentation layout;
+                in the embedded workspace layout (diagnostics on demand) the diagnostics drawer is collapsed as the
+                page comes and opening it with its control (#diagbtn) shows the chart (the check closes it again);
                 a screenshot shows the design tree, the status text, a chart and the conversation
+  engine-classic  the engine's classic page inside the workbench Viewer, opened as a user does from the Live page
+                (key A: the Live page's Inspect overlay, or with an older Kit the Viewer frame itself): the classic
+                page's engine frame is the bundled engine theming its own 3D scene (data-scene-theme "engine",
+                <html data-os-optics-theme-applied> = the workbench's Appearance) and its pixels are light in Light and
+                dark in Dark, at once, after switching the Appearance twice in place, back on the Live page (Escape;
+                the Live stage's pixels too) and after reopening it
   running       a held run (the mock answers only when released): language and theme switched while it runs; the run
                 keeps running and is not restarted, the composer draft survives, the Viewer keeps its document, its
                 selected design-tree node and its camera mode
   sessions      a second workspace and Session: its brief's answer only, never the first one's, and never the first
-                workspace's Viewer; back to the first Session: its own answer, its Viewer and its selected node
+                workspace's Viewer or result (no Viewer, or a Live page scoped to its own conversation with none of the
+                first workspace's cases); back to the first Session: its own answer, its Viewer and its selected node
+  navigation    the workbench is the runtime's Conversation seat, so it shows by itself (the check never clicks an OS
+                Optics entry) within a few seconds of: a click on the active Session's row, New session and New
+                session again (the blank Session reused), New session in another workspace whose stored view is Chat
+                Only (Chat Only, no Viewer frame), a Session row after the Plugins page (which stays until then) and a
+                reload; each time with one composer and the workspace's own view, and within one workspace the same
+                Viewer frame and document
   error         the mock drops one connection: the conversation shows a readable failure and the composer offers
                 Continue; Continue completes the run
   scale         browser deviceScaleFactor 1.5 and 2 screenshots (browser scaling only, not OS display scaling)
   restart       the launcher is stopped and started again on the same data folder; a fresh browser profile (English,
-                light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows
+                light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows;
+                reconnected, the Live stage and the engine's classic page are dark in pixels too
+
+The steps of the per-conversation Live scope (first-open, agent-live, attribution, sessions), workbench navigation and
+policy rest on the OS Optics contracts of the bundled Harness and Kit (Live ``scope()``, the workbench as the
+Conversation seat, the policy's bundle defaults and Team mode, the progress-updates section): a bundle without them
+fails those steps by name, never passes them.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names)
 and the screenshots. No secret is written: the launcher's sign-in link is never logged or stored, the mock's key is a
@@ -62,6 +115,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oso_mock_model  # noqa: E402
@@ -81,19 +135,70 @@ DEFAULT_TIMEOUT_S = 30.0
 #: needs about twice as long). A wait still ends as soon as its condition holds.
 TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 
-#: The runtime's own labels of the controls the check uses, per active language (DSH 0.2.2-rc.5 dictionaries:
+#: The runtime's own labels of the controls the check uses, per active language (observed on DSH 0.2.2-rc.5 and, under
+#: the same dictionary keys, on 0.3.0-rc.2; re-read them from the pinned runtime's dictionaries when versions.lock.json
+#: "dsh" moves:
 #: dsh-client-ui-settings-general, dsh-client-ui-theme, dsh-client-locale, dsh-client-ui-conversation,
 #: dsh-client-ui-chat, dsh-client-ui-workspace).
 LABELS = {
     "en": {"settings": "Settings", "general": "General", "light": "Light", "dark": "Dark", "language": "Language",
            "continue": "Continue generating", "turn_error": "This turn failed", "stop": "Stop generating",
-           "new_session": "New session in {name}"},
+           "new_session": "New session in {name}", "plugins": "Plugins", "team_on": "On"},
     "zh": {"settings": "设置", "general": "通用设置", "light": "浅色", "dark": "深色", "language": "语言",
            "continue": "继续生成", "turn_error": "本轮运行失败", "stop": "停止生成",
-           "new_session": "在“{name}”中新建会话"},
+           "new_session": "在“{name}”中新建会话", "plugins": "插件", "team_on": "开启"},
 }
+#: The ``plugins`` row (dsh-client-ui-plugin-manager ``panel``) and the model menu's Agent teamwork state
+#: (dsh-client-ui-agent-team ``mode.on``) were read from @deepseek-ai/dsh 0.3.0-rc.2's dictionaries too.
 LANGUAGE_OPTION = {"en": "English", "zh": "中文"}
 VIEWER_LOCALE = {"en": "en", "zh": "zh-CN"}
+LOOKS = (("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark"))
+
+#: What the OS Optics chrome must never show of the runtime's own brand and DeepSeek services, as (where, runtime
+#: package, dictionary key); the strings themselves are read from the bundled runtime's dictionaries, in every language
+#: they hold, so a re-pin re-reads them (keys observed on @deepseek-ai/dsh 0.3.0-rc.2). "page": nowhere in the
+#: workbench page (the Viewer frame is the Kit's); "badge": no element whose own text is it; "settings": not in
+#: Settings -> General. The runtime draws the first three when no plugin fills its brand slots (sidebar.brand.name,
+#: conversation.content's headline); the last four are rows the identity overlay leaves out.
+BRAND_KEYS = (
+    ("page", "dsh-client-locale", "brand.localBuild"),
+    ("page", "dsh-client-ui-conversation", "hero.headline"),
+    ("badge", "dsh-client-ui-conversation", "hero.preview"),
+    ("settings", "dsh-client-ui-settings-session-log", "title"),
+    ("settings", "dsh-client-ui-settings-session-log", "description"),
+    ("settings", "dsh-deepseek-chat-import", "settings.title"),
+    ("settings", "dsh-deepseek-chat-import", "settings.description"),
+)
+#: The runtime's fish logo (the fallback of sidebar.brand.mark and conversation.hero.brand.mark): its package and the
+#: names of its viewBox and path constants (observed on @deepseek-ai/dsh 0.3.0-rc.2), read from the bundled runtime.
+FISH_SOURCE = ("dsh-client-ui-primitives", "FISH_LOGO_VIEWBOX", "FISH_LOGO_PATH")
+RUNTIME_SCOPE = ("app", "node_modules", "@deepseek-ai")
+
+#: The agent-driven Live run (agent-live): the shell tools the scripted model asks for, first offered first (the
+#: runtime offers ``bash`` on POSIX and ``pwsh`` on Windows), the second Project it runs (a catalog-free Kit case,
+#: so the stage shows a design other than the one already on it) and its Live case.
+AGENT_SHELL_TOOLS = ("bash", "pwsh")
+AGENT_LIVE_CASE = "ideal-lens-focus"
+#: The Project's name in the delivered folder and its run folder. The Live case of its ordinary run is the one the
+#: host's publication gives it (the Kit's own key for the Project), read from the Live page (published_cases).
+AGENT_LIVE_KEY = "agent-live"
+#: The attribution step: a second conversation (Session B) of the first workspace publishes its own Live case, a
+#: catalog-free design other than the first conversation's.
+ATTRIBUTION_CASE = FALLBACK_CASE
+ATTRIBUTION_KEY = "attribution-b"
+
+#: Workbench navigation (the workbench is the runtime's Conversation seat): after a navigation the check lets the
+#: runtime settle this long (the old follower re-selected the workbench up to 2 s later), then the workbench must show
+#: within NAV_WITHIN_S, with no click on any OS Optics entry.
+NAV_SETTLE_S = 2.5
+NAV_WITHIN_S = 5.0
+
+#: The product defaults the workbench plugin's own bundle patch (os-optics-harness packages/dsh-plugin-os-optics
+#: cordis.patch.yml, generated from src/policy.ts TUNING: deployment tuning, not constitution) gives the runtime's
+#: Settings rows: (row id, config key) -> value. Re-read them from src/policy.ts when versions.lock.json "harness"
+#: moves the tuning. The values come from the bundle layer, below the profile, so Settings can change and reset them.
+POLICY_PLUGIN = "@os-optics/dsh-plugin-os-optics"
+POLICY_TUNING = {("subagent", "maxDepth"): 3, ("agent-loop", "maxParallelToolCalls"): 16}
 
 
 class CheckFailed(Exception):
@@ -341,7 +446,6 @@ class App:
         self.launcher = root / ("launch.cmd" if WINDOWS else "launch.command" if sys.platform == "darwin"
                                 else "launch.sh")
         self.workspace = scratch / "gui workspace"
-        self.channel = scratch / "live-channel"
         self.lock_file = self.data / "oso" / "run" / "launcher.json"
         self.proc: subprocess.Popen | None = None
         self.output: list[str] = []
@@ -358,7 +462,9 @@ class App:
         env["HOME"] = str(home)
         if not WINDOWS:
             env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        env.update({"OSO_LANG": "en", "OSO_NO_PAUSE": "1", "OS_OPTICS_KIT_LIVE_CHANNEL": str(self.channel)})
+        # No OS_OPTICS_KIT_LIVE_CHANNEL: the Viewer, the agent and this check's own runs use the Live channel the Kit
+        # chooses for the delivered Project's folder, as they do for a user.
+        env.update({"OSO_LANG": "en", "OSO_NO_PAUSE": "1"})
         return env
 
     def run(self, argv: list, env: dict | None = None, timeout: float = 600) -> subprocess.CompletedProcess:
@@ -383,6 +489,32 @@ class App:
         tool = self.root / "bin" / ("os-optics-kit.cmd" if WINDOWS else "os-optics-kit")
         return self.run([tool, *args], env=self.tool_env(), timeout=timeout)
 
+    def dump_config(self) -> str:
+        """``dsh --profile web --dump-config`` with the launcher's own overlays (its overlay_files, read from the
+        bundle's launcher) and environment: the composition the packaged workbench runs, printed without booting."""
+        python = self.root / "runtime" / "python" / ("python.exe" if WINDOWS else "bin/python3")
+        code = ("import importlib.util, json, pathlib, sys\n"
+                "root = pathlib.Path(sys.argv[1])\n"
+                "spec = importlib.util.spec_from_file_location('oso_launcher_gui', "
+                "root / 'app' / 'launcher' / 'oso_launcher.py')\n"
+                "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
+                "bundle = launcher.Bundle(root)\n"
+                "patches = launcher.overlay_files(root / 'app' / 'composition', bundle.contract, profile='web', "
+                "lan_only=False)\n"
+                "print(json.dumps({'node': str(bundle.node), 'dsh': str(bundle.dsh), "
+                "'patches': [str(p) for p in patches]}))\n")
+        out = self.run([python, "-I", "-c", code, self.root], env=self.tool_env(), timeout=120)
+        plan = oso_smoke._last_json(out.stdout)
+        if out.returncode != 0 or not isinstance(plan, dict):
+            raise CheckFailed(f"the bundle's launcher named no overlays: exit {out.returncode}: {out.stderr[-1500:]}")
+        argv = [plan["node"], plan["dsh"], "--profile", "web",
+                *[arg for patch in plan["patches"] for arg in ("--patch", patch)], "--dump-config"]
+        dump = subprocess.run(argv, env=self.tool_env(), cwd=str(self.workspace), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
+        if dump.returncode != 0 or "- id:" not in dump.stdout:
+            raise CheckFailed(f"dsh --dump-config exit {dump.returncode}: {dump.stderr[-1500:]}")
+        return dump.stdout
+
     def preseed_model(self, base_url: str) -> dict:
         """The mock as a configured model provider of the web profile (the file Settings -> Models writes), its key in
         data/dsh/.env. Returns what was there before (logged; a fresh bundle has no provider)."""
@@ -405,12 +537,13 @@ class App:
                           + f"{MOCK_KEY_ENV}={MOCK_KEY}\n", encoding="utf-8")
         return {"profile_patch_before": before.strip() or "(empty)", "dotenv_lines_before": len(previous.splitlines())}
 
-    def start(self) -> dict:
+    def start(self, workspace: Path | None = None) -> dict:
+        workspace = workspace or self.workspace
         with contextlib.suppress(FileNotFoundError):
             self.lock_file.unlink()  # left only by a crashed earlier start
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0
         self.output = []
-        argv = [str(self.launcher), "--workspace", str(self.workspace), "--no-browser"]
+        argv = [str(self.launcher), "--workspace", str(workspace), "--no-browser"]
         self.proc = subprocess.Popen(oso_smoke.Smoke.command(argv), env=self.base_env(), cwd=str(self.scratch),
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, encoding="utf-8", errors="replace", creationflags=flags,
@@ -423,7 +556,7 @@ class App:
                 raise CheckFailed(f"the launcher exited {proc.returncode}: {redact(''.join(self.output)[-3000:])}")
             with contextlib.suppress(OSError, ValueError):
                 doc = json.loads(self.lock_file.read_text(encoding="utf-8"))
-                if Path(doc.get("workspace", "")).resolve() == self.workspace.resolve():
+                if Path(doc.get("workspace", "")).resolve() == workspace.resolve():
                     return doc
             return None
         return wait_until(ready, "data/oso/run/launcher.json for the workspace", timeout=240, interval=0.5)
@@ -531,9 +664,9 @@ class Workbench:
         for line in text.splitlines():
             key, _, value = line.partition(": ")
             if key in ("Host locale", "Viewer locale", "Theme", "Viewer state", "Viewer page", "Run status",
-                       "Authenticated", "Kit version", "Presentation", "Workspace", "Refusal", "Refusal detail",
-                       "Viewer origin", "Viewer instance", "Verified instance", "Viewer started", "Pool",
-                       "Last endpoint read"):
+                       "Authenticated", "Kit version", "Presentation", "View", "Workspace", "Refusal",
+                       "Refusal detail", "Viewer origin", "Viewer instance", "Verified instance", "Viewer started",
+                       "Pool", "Last endpoint read"):
                 out[key] = value
         return out
 
@@ -557,6 +690,20 @@ class Workbench:
             return frames[0] if frames and frames[0].url.startswith("http") else None
         return wait_until(find, "the Viewer document inside the workbench iframe")
 
+    def classic_document(self, timeout: float = 30):
+        """The engine's classic (audit) page the Live page opened: its Inspect overlay frame (a same-origin child of
+        the Live page), or the Viewer document itself when the Kit's key A left the Live page for it (a Kit without
+        the overlay). Returns (frame, how)."""
+        def find():
+            viewer = self.viewer_frame()
+            for child in viewer.child_frames:
+                if urlsplit(child.url).path == "/audit":
+                    return child, "inspect-overlay"
+            if urlsplit(viewer.url).path == "/audit":
+                return viewer, "viewer-frame"
+            return None
+        return wait_until(find, "the engine's classic page inside the workbench Viewer", timeout)
+
     def viewer_prefs(self) -> dict:
         return self.viewer_frame().evaluate("""() => ({theme: document.documentElement.getAttribute('data-os-optics-theme'),
             lang: document.documentElement.getAttribute('lang'),
@@ -575,27 +722,41 @@ class Workbench:
 
     # ---- acting
 
-    def show_workbench(self) -> None:
-        """The OS Optics view, through its entry in the sidebar when the page shows another view (a reload can land
-        on the runtime's plain Session page)."""
-        page = self.page
-        bench = page.locator("[data-os-optics-workbench]").first
+    def workbench_shown(self) -> bool:
+        loc = self.page.locator("[data-os-optics-workbench]")
+        return bool(loc.count()) and loc.first.is_visible()
 
-        def shown():
-            if bench.is_visible():
-                return True
-            for role in ("link", "button", "menuitem", "tab"):
-                entry = page.get_by_role(role, name="OS Optics", exact=True)
-                for i in range(entry.count()):
-                    if entry.nth(i).is_visible():
-                        entry.nth(i).click()
-                        return bench.is_visible()
-            return False
-        wait_until(shown, "the OS Optics workbench view", 60, interval=1)
+    def expect_workbench(self, timeout: float = 60, what: str = "") -> None:
+        """The workbench must show by itself: it is the runtime's Conversation seat, so every Session navigation
+        (startup, reload, a Session row, New session) lands in it. Never clicks anything: a page that shows another
+        view fails ("landed on the runtime's own conversation page")."""
+        try:
+            wait_until(self.workbench_shown, f"the OS Optics workbench{' ' + what if what else ''}", timeout,
+                       interval=0.2)
+        except CheckFailed as exc:
+            raise CheckFailed(f"landed on the runtime's own conversation page, not the OS Optics workbench"
+                              f"{' ' + what if what else ''}: {exc}") from None
+
+    def view(self) -> str | None:
+        """The workbench's view on screen: presentation (Command Center), workspace (Engineering View), chat."""
+        loc = self.page.locator("[data-os-optics-workbench]")
+        return loc.first.get_attribute("data-os-optics-view") if loc.count() else None
+
+    def set_view(self, view: str) -> None:
+        """Pick a view with the workbench's own switch, as a user does (stored for the focused workspace)."""
+        button = self.page.locator(f'[data-os-optics-views] [data-os-optics-view-button="{view}"]').first
+        button.click()
+        wait_until(lambda: self.view() == view, f"the workbench in view {view}", 15)
+
+    def viewer_frames(self) -> int:
+        return self.page.locator("[data-os-optics-viewer-frame]").count()
+
+    def live_state(self) -> dict | None:
+        return self.viewer_frame().evaluate(LIVE_STATE_JS)
 
     def wait_ready(self, *, viewer: str | None = "connected") -> str:
         page = self.page
-        self.show_workbench()
+        self.expect_workbench()
         wait_until(lambda: self.session_id().startswith("session-"), "the workbench bound to a Session", 60)
         wait_until(lambda: page.locator("[data-composer-input]").count() == 1, "exactly one composer", 30)
         if viewer is not None:
@@ -718,8 +879,8 @@ class Workbench:
         except Exception as exc:  # noqa: BLE001
             return f"{type(exc).__name__}: {exc}"
 
-    def open_session(self, session_id: str, workspace_id: str | None = None) -> None:
-        """Switch to a Session through its row in the sidebar, opening its workspace's row first when needed."""
+    def session_row(self, session_id: str, workspace_id: str | None = None):
+        """The visible sidebar row of a Session, opening its workspace's row first when needed."""
         page = self.page
         row = page.locator(f'[data-row-key="session:{session_id}"]')
 
@@ -738,26 +899,52 @@ class Workbench:
                     with contextlib.suppress(CheckFailed):
                         wait_until(shown, f"the row of {session_id}", 3)
         wait_until(shown, f"the row of {session_id}", 15)
-        row.first.click()
-        self.show_workbench()  # a Session row can open the runtime's own Session page
-        wait_until(lambda: self.session_id() == session_id, f"the workbench on {session_id}", 15)
+        return row.first
 
-    def new_session_in(self, path: Path) -> tuple[dict, str]:
-        """Register ``path`` as a workspace (what Open folder does) and start a Session in it from its sidebar row;
-        returns the registration and the new Session id."""
-        before = self.session_id()
+    def open_session(self, session_id: str, workspace_id: str | None = None) -> None:
+        """Switch to a Session through its row in the sidebar: the workbench shows it by itself."""
+        self.session_row(session_id, workspace_id).click()
+        self.expect_session(session_id, 15, f"after a click on the row of {session_id}")
+
+    def expect_session(self, session_id: str, timeout: float, what: str) -> None:
+        """The workbench (never the runtime's own conversation page) bound to ``session_id``."""
+        try:
+            wait_until(lambda: self.workbench_shown() and self.session_id() == session_id,
+                       f"the workbench on {session_id} {what}", timeout, interval=0.2)
+        except CheckFailed as exc:
+            if not self.workbench_shown():
+                raise CheckFailed(f"landed on the runtime's own conversation page, not the OS Optics workbench "
+                                  f"{what}") from None
+            raise CheckFailed(f"the workbench shows {self.session_id()!r}, not {session_id} {what}: {exc}") from None
+
+    def register_workspace(self, path: Path) -> dict:
+        """Register ``path`` as a workspace (what Open folder does; an already registered folder is kept): its id,
+        title and whether it was new."""
         created = self.api("workspace", "create", {"path": str(path)})
         ws = (created or {}).get("workspace") or {}
-        ws_id, name = ws.get("workspaceId"), ws.get("title") or ws.get("name") or path.name
-        row = self.page.locator(f'[data-row-key="workspace:{ws_id}"]')
-        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), f"the workspace {name!r} in the sidebar", 20)
+        return {"id": ws.get("workspaceId"), "title": ws.get("title") or ws.get("name") or path.name,
+                "created": (created or {}).get("created")}
+
+    def click_new_session(self, ws: dict) -> None:
+        """New session through the workspace row's own button (the runtime reuses the workspace's blank Session)."""
+        row = self.page.locator(f'[data-row-key="workspace:{ws["id"]}"]')
+        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), f"the workspace {ws['title']!r} in the sidebar",
+                   20)
         if row.first.get_attribute("aria-expanded") == "false":
             row.first.click()
         row.first.hover()
-        self.page.locator(f'button[aria-label="{self.L("new_session").format(name=name)}"]').first.click()
-        wait_until(lambda: self.session_id() not in ("", before), f"a new Session in {name!r}", 20)
+        self.page.locator(f'button[aria-label="{self.L("new_session").format(name=ws["title"])}"]').first.click()
+
+    def new_session_in(self, path: Path) -> tuple[dict, str]:
+        """Register ``path`` as a workspace and start a Session in it from its sidebar row; returns the registration
+        and the new Session id."""
+        before = self.session_id()
+        ws = self.register_workspace(path)
+        self.click_new_session(ws)
+        self.expect_workbench(what=f"after New session in {ws['title']!r}")
+        wait_until(lambda: self.session_id() not in ("", before), f"a new Session in {ws['title']!r}", 20)
         wait_until(lambda: self.page.locator("[data-composer-input]").count() == 1, "exactly one composer", 30)
-        return {"id": ws_id, "title": name, "created": (created or {}).get("created")}, self.session_id()
+        return ws, self.session_id()
 
     def api(self, namespace: str, method: str, request=None, args=None):
         """The runtime's API as the page calls it (the browser's own session cookie)."""
@@ -865,6 +1052,546 @@ def persisted_prefs(app: App, lang: str, theme: str) -> bool:
     return False
 
 
+# ------------------------------------------------------------------------------------------------------- the runtime's own strings
+
+_JS_STRING = r"""(?P<q>['"`])(?P<v>(?:\\.|(?!(?P=q))[^\\])*)(?P=q)"""
+
+
+def _js_unescape(text: str) -> str:
+    def one(m):
+        c = m.group(1)
+        if c.startswith("u"):
+            return chr(int(c[1:], 16))
+        return {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}.get(c, c)
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", one, text)
+
+
+def _package_sources(package_dir: Path) -> tuple[list[Path], list[Path]]:
+    """A runtime package's dictionary sources: its TypeScript locale modules first (``src/**/locales*.ts``,
+    ``src/locales/*.ts``), then its built client code (``lib/**/*.js``)."""
+    src = package_dir / "src"
+    dictionaries = sorted({*src.rglob("locales*.ts"), *src.rglob("locales/*.ts")}) if src.is_dir() else []
+    built = sorted(f for f in (package_dir / "lib").rglob("*.js")) if (package_dir / "lib").is_dir() else []
+    return [f for f in dictionaries if not f.name.endswith(".d.ts")], built
+
+
+def runtime_strings(root: Path, package: str, key: str) -> list[str]:
+    """Every value of dictionary ``key`` in the bundled runtime package (every language its dictionaries hold), read
+    from its locale modules, else from its built client code. CheckFailed when the package or the key is not found: a
+    re-pinned runtime that moved them must be re-read, never checked against nothing."""
+    package_dir = root.joinpath(*RUNTIME_SCOPE, package)
+    if not package_dir.is_dir():
+        raise CheckFailed(f"the bundled runtime has no package {package} (re-read BRAND_KEYS for the pinned runtime)")
+    pattern = re.compile(r"(?<![\w.$-])(?P<k>['\"]?)" + re.escape(key) + r"(?P=k)\s*:\s*" + _JS_STRING)
+    for files in _package_sources(package_dir):
+        values: list[str] = []
+        for file in files:
+            text = file.read_text(encoding="utf-8", errors="replace")
+            values += [_js_unescape(m.group("v")) for m in pattern.finditer(text)]
+        values = list(dict.fromkeys(v for v in values if v.strip()))
+        if values:
+            return values
+    raise CheckFailed(f"no dictionary entry {key!r} in the bundled {package} (re-read BRAND_KEYS for the pinned runtime)")
+
+
+def runtime_fish(root: Path) -> dict:
+    """The runtime's fish logo as it ships: {"viewbox": [0, 0, w, h], "path": d}, from its source or built code."""
+    package, viewbox_name, path_name = FISH_SOURCE
+    package_dir = root.joinpath(*RUNTIME_SCOPE, package)
+    box = re.compile(re.escape(viewbox_name) + r"\s*=\s*\{\s*width\s*:\s*([\d.]+)\s*,\s*height\s*:\s*([\d.]+)\s*\}")
+    path = re.compile(re.escape(path_name) + r"\s*=\s*" + _JS_STRING)
+    files = [f for group in _package_sources(package_dir) for f in group] if package_dir.is_dir() else []
+    if package_dir.is_dir():
+        files = sorted((package_dir / "src").rglob("*.tsx")) + files if (package_dir / "src").is_dir() else files
+    found: dict = {}
+    for file in files:
+        text = file.read_text(encoding="utf-8", errors="replace")
+        if "viewbox" not in found and (m := box.search(text)):
+            found["viewbox"] = [0.0, 0.0, float(m.group(1)), float(m.group(2))]
+        if "path" not in found and (m := path.search(text)):
+            found["path"] = " ".join(_js_unescape(m.group("v")).split())
+        if len(found) == 2:
+            return found
+    raise CheckFailed(f"the fish logo ({viewbox_name}, {path_name}) is not in the bundled {package} "
+                      "(re-read FISH_SOURCE for the pinned runtime)")
+
+
+def brand_strings(root: Path) -> dict:
+    """{where: {"<package> <key>": [values]}} for BRAND_KEYS, from the bundled runtime."""
+    out: dict = {}
+    for where, package, key in BRAND_KEYS:
+        out.setdefault(where, {})[f"{package} {key}"] = runtime_strings(root, package, key)
+    return out
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text).split())
+
+
+def brand_findings(page_text: str, leaves: list[str], svgs: list[dict], strings: dict, fish: dict) -> list[str]:
+    """What of the runtime's brand a workbench page shows: ``page_text`` (its document's visible text, frames not
+    included), ``leaves`` (the own text of its visible leaf elements), ``svgs`` ([{"viewBox", "paths"}]) against
+    ``strings`` (brand_strings, without "settings") and ``fish`` (runtime_fish)."""
+    found = []
+    text = _norm(page_text)
+    for name, values in strings.get("page", {}).items():
+        found += [f"{name} {v!r} in the page" for v in values if _norm(v) and _norm(v) in text]
+    own = {_norm(t) for t in leaves}
+    for name, values in strings.get("badge", {}).items():
+        found += [f"{name} {v!r} as an element's text" for v in values if _norm(v) in own]
+    for svg in svgs:
+        box = [float(x) for x in re.findall(r"-?[\d.]+", str(svg.get("viewBox") or ""))]
+        if len(box) == 4 and all(abs(a - b) < 1e-6 for a, b in zip(box, fish["viewbox"])):
+            found.append(f"an svg with the fish logo's viewBox {svg.get('viewBox')!r}")
+        if any(_norm(d) == fish["path"] for d in svg.get("paths") or []):
+            found.append("an svg drawing the fish logo's path")
+    return found
+
+
+def settings_findings(dialog_text: str, strings: dict) -> list[str]:
+    text = _norm(dialog_text)
+    return [f"{name} {v!r} in Settings -> General" for name, values in strings.get("settings", {}).items()
+            for v in values if _norm(v) and _norm(v) in text]
+
+
+def luminance(css_color: str) -> float | None:
+    """Relative luminance (0-1, WCAG) of a CSS ``rgb()``/``rgba()`` colour; None for anything else."""
+    m = re.match(r"rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)", str(css_color or ""))
+    if not m:
+        return None
+    def lin(c: float) -> float:
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(float(x)) for x in m.groups())
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+#: An element's effective background: its own or its nearest ancestor's first opaque background colour.
+OPAQUE_BACKGROUND_JS = r"""el => { for (let n = el; n; n = n.parentElement) {
+    const b = getComputedStyle(n).backgroundColor;
+    if (b && b !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(b)) return b; } return null }"""
+
+
+#: The middle of the 0-255 grey scale and of WCAG relative luminance: a light surface lies above it, a dark one below.
+MID_GREY, MID_LUMINANCE = 127.5, luminance("rgb(118, 118, 118)")
+
+
+def look_problems(theme: str, background: str | None, mean_grey: float | None, host_dark: bool) -> list[str]:
+    """Whether a surface follows the runtime's appearance ``theme``: its effective CSS background and the mean grey of
+    its pixels on the light side of the middle in Light and on the dark side in Dark, as the host document's own dark
+    flag says."""
+    problems = []
+    dark = theme == "dark"
+    if host_dark != dark:
+        problems.append(f"the workbench document is {'dark' if host_dark else 'light'} with Appearance {theme}")
+    lum = luminance(background or "")
+    if lum is None:
+        problems.append(f"no opaque background colour ({background!r})")
+    elif (lum < MID_LUMINANCE) != dark:
+        problems.append(f"its background {background} (luminance {lum:.2f}) is not {theme}")
+    if mean_grey is None:
+        problems.append("its pixels were not measured")
+    elif (mean_grey < MID_GREY) != dark:
+        problems.append(f"its pixels average grey {mean_grey:.0f} of 255: not {theme}")
+    return problems
+
+
+#: The classic (audit) page's engine frame, read in that page's document: the page's theme, whether the active engine
+#: frame is the engine theming its own scene (viewer.js sets data-scene-theme "engine" when the engine's
+#: window.__opensciViewer.themeSupport is 1, "document" when it is not), the theme the Kit gave the engine document, the
+#: theme the engine says its 3D scene follows (data-os-optics-theme-applied, engine-theme.js contract) and the engine
+#: document's effective background. Names observed on os-optics-kit 0.8.0+git.885b6ed and its Inspect overlay rework
+#: (viewer.js, engine-theme.js) with os-optics 0.17.0+git.9509256 (viewer.js themeSupport 1).
+CLASSIC_STATE_JS = """() => { const f = document.querySelector('.engine-frame.active'); let d = null;
+    try { d = f && f.contentDocument; } catch (e) { d = null; }
+    const w = d && d.defaultView, v = w && w.__opensciViewer;
+    let bg = null;
+    for (let n = d && d.body; n; n = n.parentElement) { const b = w.getComputedStyle(n).backgroundColor;
+        if (b && b !== 'transparent' && !/^rgba\\(.*,\\s*0\\)$/.test(b)) { bg = b; break; } }
+    return {pageTheme: document.documentElement.getAttribute('data-os-optics-theme'), path: location.pathname,
+            frame: !!f, sceneTheme: f ? f.getAttribute('data-scene-theme') : null,
+            engineTheme: d ? d.documentElement.getAttribute('data-os-optics-theme') : null,
+            applied: d ? d.documentElement.getAttribute('data-os-optics-theme-applied') : null,
+            themeSupport: v ? (v.themeSupport ?? null) : null, engineBackground: bg,
+            loaded: !!(d && d.readyState === 'complete')} }"""
+
+#: A point of the Live page's 3D stage that nothing covers (relative to #stage), or null: a click there only gives the
+#: page the keyboard (the stage has no click action; an open tree closes on a press outside it).
+FREE_STAGE_POINT_JS = """() => { const st = document.getElementById('stage'); if (!st) return null;
+    const r = st.getBoundingClientRect();
+    for (const fy of [0.5, 0.4, 0.6, 0.3, 0.7]) for (const fx of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy, e = document.elementFromPoint(x, y);
+        if (e && st.contains(e)) return {x: Math.round(x - r.left), y: Math.round(y - r.top)}; }
+    return null }"""
+
+#: The engine document's 3D scene: the index of its largest visible canvas (the renderer's), or -1.
+ENGINE_SCENE_CANVAS_JS = """() => { let best = -1, area = 0;
+    document.querySelectorAll('canvas').forEach((c, i) => { const r = c.getBoundingClientRect();
+        if (r.width * r.height > area) { area = r.width * r.height; best = i; } });
+    return area >= 64 ? best : -1 }"""
+
+#: The Live page's 3D stage: the renderer's canvas (window.__live.stage, live-scene.js), for its box in the window.
+LIVE_STAGE_JS = """() => { const st = window.__live && window.__live.stage;
+    const c = st && st.renderer && st.renderer.domElement; return c && c.isConnected ? c : null }"""
+
+#: The Live page's parts a user sees (boxes in the frame), its layout (<html data-os-optics-layout>: "workspace" or
+#: "presentation"; null for a Kit without layouts) and its diagnostics control (#diagbtn, the workspace layout's
+#: drawer of commands, activity and rate: #status).
+VIEWER_PARTS_JS = """() => {
+    const r = id => { const e = document.getElementById(id); if (!e) return null;
+        const b = e.getBoundingClientRect(); return {w: Math.round(b.width), h: Math.round(b.height),
+        hidden: !!e.hidden, text: (e.innerText || '').trim().slice(0, 160)} };
+    const btn = document.getElementById('diagbtn');
+    return {layout: document.documentElement.getAttribute('data-os-optics-layout'),
+            tree: r('dtree'), treeItems: document.querySelectorAll('#dtree [role=treeitem]').length,
+            results: r('results'), status: r('status'), activityChart: r('trace'), rateChart: r('rate'),
+            tabs: r('tabs-track'), diagButton: r('diagbtn'),
+            diagExpanded: btn ? btn.getAttribute('aria-expanded') : null,
+            noGL: window.__live?.stage?.noGL ?? null} }"""
+
+
+def _shown(part: dict | None) -> bool:
+    return bool(part) and not part.get("hidden") and part.get("w", 0) > 0 and part.get("h", 0) > 0
+
+
+def activity_chart_problems(closed: dict, opened: dict | None) -> list[str]:
+    """Why the Live page's activity chart is not where its layout puts it (VIEWER_PARTS_JS states). The presentation
+    layout (and a Kit without layouts) always shows its instrument deck: the chart is visible in ``closed``, the page
+    as it is. The workspace layout shows diagnostics on demand: as the page is (``closed``) the drawer is collapsed
+    (its control shown, not expanded, no chart), and after the user's click on the control (``opened``) the control
+    is expanded and the drawer shows the chart. Empty when it is."""
+    if closed.get("layout") != "workspace":
+        return [] if _shown(closed.get("activityChart")) else ["no visible activity chart in the Viewer"]
+    problems = []
+    if not _shown(closed.get("diagButton")):
+        problems.append("the workspace layout shows no diagnostics control")
+    if closed.get("diagExpanded") != "false" or _shown(closed.get("status")) or _shown(closed.get("activityChart")):
+        problems.append("the workspace layout's diagnostics drawer is not collapsed by default "
+                        f"(aria-expanded {closed.get('diagExpanded')!r})")
+    if opened is None:
+        problems.append("the diagnostics drawer was not opened")
+    elif opened.get("diagExpanded") != "true" or not _shown(opened.get("activityChart")):
+        problems.append("opening diagnostics shows no activity chart "
+                        f"(aria-expanded {opened.get('diagExpanded')!r})")
+    return problems
+
+
+def engine_classic_problems(state: dict | None, theme: str) -> list[str]:
+    """Why the classic page's engine frame (CLASSIC_STATE_JS) does not show the bundled engine theming its own 3D
+    scene in ``theme``: an engine without theme support keeps the scene document's backdrop (data-scene-theme
+    "document") and never marks data-os-optics-theme-applied, whatever the Kit page around it does."""
+    if not state:
+        return ["no classic page"]
+    problems = []
+    if not state.get("frame"):
+        return ["the classic page has no active engine frame"]
+    if state.get("pageTheme") != theme:
+        problems.append(f"the classic page is {state.get('pageTheme')!r}, the workbench {theme!r}")
+    if state.get("themeSupport") != 1 or state.get("sceneTheme") != "engine":
+        problems.append(f"the engine does not theme its 3D scene (themeSupport {state.get('themeSupport')!r}, "
+                        f"data-scene-theme {state.get('sceneTheme')!r}): not the theme-capable engine")
+    if state.get("engineTheme") != theme or state.get("applied") != theme:
+        problems.append(f"the engine document is {state.get('engineTheme')!r} and its scene follows "
+                        f"{state.get('applied')!r} (data-os-optics-theme-applied), not {theme!r}")
+    return problems
+
+
+def agent_runs(before: dict, after: dict, case_key: str) -> list[str]:
+    """The attempts of case ``case_key`` the Live page learnt of between two LIVE_STATE_JS states (``atts`` maps an
+    attempt's key to its case; an older list of keys counts by its ``<case>/`` prefix)."""
+    def of_case(st: dict) -> set:
+        atts = st.get("atts") or {}
+        if isinstance(atts, dict):
+            return {k for k, c in atts.items() if c == case_key}
+        return {k for k in atts if str(k).startswith(case_key + "/")}
+    return sorted(of_case(after) - of_case(before))
+
+
+def published_cases(before: dict, after: dict, session: str | None = None) -> list[str]:
+    """The cases of the attempts the Live page learnt of between two LIVE_STATE_JS states, in the page's order: those
+    conversation ``session`` published when the page records who published them (``sessions``), else every new one.
+    An ordinary ``os-optics project run`` names no case, so the case its publication gets is read here."""
+    def cases_of(st: dict) -> dict:
+        atts = st.get("atts") or {}
+        return atts if isinstance(atts, dict) else {k: str(k).split("/", 1)[0] for k in atts}
+    old, new = cases_of(before), cases_of(after)
+    fresh = [k for k in new if k not in old and new[k]]
+    who = after.get("sessions") if isinstance(after.get("sessions"), dict) else {}
+    if session is not None and any(who.get(k) for k in fresh):
+        fresh = [k for k in fresh if who.get(k) == session]
+    return list(dict.fromkeys(new[k] for k in fresh))
+
+
+def stage_changed(before: dict, after: dict, case_key: str, frames_later: int | None = None) -> list[str]:
+    """Why the Viewer's stage did not move to the run of case ``case_key`` between two Live page states (LIVE_STATE_JS).
+    The verdict is the page's own state, not pixels (the Live stage animates and its camera moves, so two shots differ
+    with or without a new run): a new attempt of that case, the case featured, its bench the featured model with a
+    snapshot other than before's, the renderer drawing that very model (in its scene, the curtain lifted, WebGL on)
+    and, given ``frames_later`` (the renderer's frame count a moment after ``after``), frames drawn since. Empty when
+    it moved."""
+    problems = []
+    if not agent_runs(before, after, case_key):
+        problems.append(f"the Live page learnt of no new run of {case_key!r}")
+    if after.get("caseKey") != case_key or after.get("owner") != case_key:
+        problems.append(f"the stage features {after.get('caseKey')!r} / {after.get('owner')!r}, not {case_key!r}")
+    elif after.get("snapshot") in (None, before.get("snapshot")):
+        problems.append(f"the bench of {case_key!r} has no snapshot of its own ({after.get('snapshot')!r})")
+    stage = after.get("stage") or {}
+    if stage.get("owner") != case_key or not stage.get("featured"):
+        problems.append(f"the 3D stage draws {stage.get('owner')!r}, not the featured bench of {case_key!r}")
+    elif not stage.get("inScene"):
+        problems.append("the featured bench is not in the 3D scene")
+    if stage.get("curtainHeld"):
+        problems.append("the stage is still curtained")
+    if stage.get("noGL"):
+        problems.append("the stage has no WebGL, so nothing is drawn")
+    if frames_later is not None and isinstance(stage.get("frames"), int) and frames_later <= stage["frames"]:
+        problems.append(f"the renderer drew no frame after the move (frame {stage['frames']} -> {frames_later})")
+    return problems
+
+
+NO_COUNT = "\u2014"  # the stats strip's "targets met" with nothing to count
+
+
+def scope_problems(st: dict | None, session: str, want: str, case_key: str | None = None,
+                   others: tuple[str, ...] = ()) -> list[str]:
+    """Why the Live page (a LIVE_STATE_JS state) is not scoped to conversation ``session`` in scope state ``want``
+    (contract C2). ``waiting``: nothing of this conversation yet, so nothing featured (no case of another conversation,
+    no home bench presented as this design) and "targets met" shows NO_COUNT. ``own``: ``case_key`` is this
+    conversation's, featured, with a count of its own. Either way the stage never features a case of ``others``
+    (another conversation's or workspace's). Empty when it is."""
+    if not st:
+        return ["no Live page state"]
+    scope = st.get("scope")
+    if not isinstance(scope, dict):
+        return ["the Live page has no scope() (a Kit without per-conversation scope, or the page is not the Live page)"]
+    problems = []
+    own = list(scope.get("own") or [])
+    featured = st.get("caseKey")
+    if scope.get("session") != session:
+        problems.append(f"the Live page is scoped to {scope.get('session')!r}, not this conversation {session!r}")
+    if scope.get("state") != want:
+        problems.append(f"the Live page's scope state is {scope.get('state')!r}, not {want!r}")
+    if want == "waiting":
+        if own:
+            problems.append(f"a new conversation already owns {own}")
+        if featured is not None:
+            problems.append(f"a conversation with nothing published features {featured!r}")
+        if st.get("met") != NO_COUNT:
+            problems.append(f"'targets met' shows {st.get('met')!r} for a conversation with no result, not {NO_COUNT}")
+    elif want == "own":
+        if case_key not in own:
+            problems.append(f"{case_key!r} is not among the conversation's own cases {own}")
+        if featured != case_key:
+            problems.append(f"the stage features {featured!r}, not the conversation's own {case_key!r}")
+        if st.get("met") in (None, "", NO_COUNT):
+            problems.append(f"'targets met' shows {st.get('met')!r}, not the conversation's own count")
+    if featured is not None and featured in others:
+        problems.append(f"the stage features {featured!r}, a case of another conversation")
+    return problems
+
+
+def case_sessions(case_list: dict | None, case_key: str) -> list | None:
+    """The publishing conversations ``os-optics-kit live case list`` records for ``case_key`` (its ``sessions``), or
+    None when the case or the field is missing."""
+    for row in (case_list or {}).get("cases") or []:
+        if isinstance(row, dict) and row.get("case_key") == case_key:
+            sessions = row.get("sessions")
+            return list(sessions) if isinstance(sessions, list) else None
+    return None
+
+
+def dump_rows(text: str) -> dict:
+    """The top-level rows of ``dsh --dump-config`` output: {row id: {"layers": the "# == ..." header naming the row's
+    origin and the layers that patched it, "body": the row's lines}}."""
+    rows: dict = {}
+    header, current = "", None
+    for line in str(text).splitlines():
+        if line.startswith("# =="):
+            header, current = line[4:].strip(), None
+            continue
+        m = re.match(r"- id:\s*['\"]?([\w.@/-]+)", line)
+        if m:
+            current = rows.setdefault(m.group(1), {"layers": header, "body": []})
+        elif line and not line[0].isspace():
+            current = None
+        if current is not None:
+            current["body"].append(line)
+    return rows
+
+
+def policy_problems(dump: str, tuning: dict, plugin: str) -> list[str]:
+    """Why the composed runtime (``dsh --dump-config`` of the packaged profile with the launcher's overlays) does not
+    take each of ``tuning``'s product defaults ({(row id, key): value}) from the plugin's own bundle layer (``plugin``,
+    below the profile, so Settings shows, changes and resets it): the row is missing, holds another value, was not
+    patched by the plugin, or a later layer (the profile file or a --patch overlay, named by path) patched it."""
+    rows = dump_rows(dump)
+    problems = []
+    for (row_id, key), value in tuning.items():
+        row = rows.get(row_id)
+        if row is None:
+            problems.append(f"the composed runtime has no {row_id!r} row")
+            continue
+        body = "\n".join(row["body"])
+        found = re.search(rf"^\s+{re.escape(key)}:\s*(\S+)\s*$", body, re.M)
+        got = found.group(1) if found else None
+        if got != str(value):
+            problems.append(f"{row_id}.{key} is {got!r}, not the product default {value}")
+        layers = [part.strip() for part in re.split(r",\s*patched by\s*|,\s*", row["layers"])]
+        if plugin not in layers[1:]:
+            problems.append(f"{row_id} is not patched by the plugin bundle {plugin} (layers: {row['layers']!r})")
+        later = [layer for layer in layers[1:] if layer != plugin and re.match(r"^([A-Za-z]:)?[\\/]", layer)]
+        if later:
+            problems.append(f"{row_id} is also patched by {later}: a profile or overlay layer, not the product default")
+    return problems
+
+
+def progress_problems(chat: str, update: str, final: str) -> list[str]:
+    """Why a conversation's text does not show a turn's progress update above its final answer (after the turn)."""
+    problems = []
+    if update not in chat:
+        problems.append("the progress update is not shown")
+    if final not in chat:
+        problems.append("the final answer is not shown")
+    if not problems and chat.index(update) > chat.rindex(final):
+        problems.append("the progress update is not above the final answer")
+    return problems
+
+
+class Pixels:
+    """Grey-level statistics of PNG screenshots, decoded and measured by Chromium itself in a blank page of its own
+    context (no image library, nothing injected into the app's pages)."""
+
+    _JS = """async ([images, boxes, viewport]) => {
+        const grey = async b64 => { const img = new Image(); img.src = 'data:image/png;base64,' + b64;
+            await img.decode(); const c = new OffscreenCanvas(img.width, img.height); const g = c.getContext('2d');
+            g.drawImage(img, 0, 0); return {g, scale: img.width / viewport}; };
+        const shots = await Promise.all(images.map(grey));
+        const lum = d => { const out = new Float32Array(d.length / 4);
+            for (let i = 0, j = 0; i < d.length; i += 4, j++) out[j] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+            return out; };
+        return boxes.map(b => { const s = shots[0].scale;
+            const x = Math.max(0, Math.round(b.x * s)), y = Math.max(0, Math.round(b.y * s));
+            const w = Math.max(1, Math.round(b.width * s)), h = Math.max(1, Math.round(b.height * s));
+            const a = lum(shots[0].g.getImageData(x, y, w, h).data);
+            let mean = 0; for (const v of a) mean += v; mean /= a.length;
+            if (shots.length < 2) return {mean};
+            const o = lum(shots[1].g.getImageData(x, y, w, h).data);
+            let diff = 0, moved = 0; for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i] - o[i]); diff += d; if (d > 32) moved++; }
+            return {mean, diff: diff / a.length, moved: moved / a.length}; }); }"""
+
+    def __init__(self, browser) -> None:
+        self.browser = browser
+        self._page = None
+
+    def measure(self, images: list[bytes], boxes: list[dict], viewport_width: int) -> list[dict]:
+        if self._page is None:
+            self._page = self.browser.new_context().new_page()
+        return self._page.evaluate(self._JS, [[base64.b64encode(i).decode("ascii") for i in images],
+                                              [{k: b[k] for k in ("x", "y", "width", "height")} for b in boxes],
+                                              viewport_width])
+
+    def close(self) -> None:
+        if self._page is not None:
+            with contextlib.suppress(Exception):
+                self._page.context.close()
+            self._page = None
+
+
+#: The workbench page's brand-relevant state: its visible text (frames not included), the own text of its visible
+#: leaf elements, its svgs, and (observations only) the sidebar's logo row, the empty conversation's headline and its
+#: Preview badges (CSS-module class names observed on @deepseek-ai/dsh 0.3.0-rc.2).
+BRAND_STATE_JS = """() => {
+    const shown = e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+        return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+    const leaves = [...document.body.querySelectorAll('*')].filter(e => !e.children.length && shown(e))
+        .map(e => (e.textContent || '').trim()).filter(t => t && t.length <= 120);
+    const svgs = [...document.querySelectorAll('svg')].map(s => ({viewBox: s.getAttribute('viewBox'),
+        paths: [...s.querySelectorAll('path')].map(p => p.getAttribute('d') || '').filter(d => d.length > 40)}));
+    const hero = document.querySelector('[class*="titleGroup"]'), logo = document.querySelector('[class*="logoRow"]');
+    return {text: document.body.innerText, leaves, svgs, hero: hero ? hero.innerText.trim() : null,
+            sidebar: logo ? logo.innerText.trim() : null,
+            previewBadges: [...document.querySelectorAll('[class*="previewBadge"]')].filter(shown).length} }"""
+
+#: The Live page's state the agent-live step compares: the runs it knows (attempt key -> its case), its cases, what it
+#: features (case, attempt, the bench model's case and snapshot) and what its 3D stage holds (the model the renderer
+#: draws, whether that model's group is in the scene, the curtain, WebGL, the renderer's frame count). Names of
+#: window.__live, its stage and #curtain observed on os-optics-kit 0.8.0+git.d0e3c04 Live pages (live.js, live-scene.js;
+#: unchanged by KL2's working tree). Revisit when the lock's Kit moves: a renamed field fails the step, never passes it.
+#: Per-conversation scope (the round's contract C2): ``scope`` is window.__live.scope() ({session, lineage, own: [case
+#: keys], state: off|waiting|own|reference}, null for a Kit without it), ``met`` the stats strip's "targets met" text
+#: (#nums .n-met, "—" when this conversation has no result), ``sessions`` each attempt's publishing conversation where
+#: the page keeps it (an observation only).
+LIVE_STATE_JS = """() => { const L = window.__live; if (!L || !L.live) return null; const S = L.show || {}, m = S.model;
+    const st = L.stage || {}, sm = st.model || null, info = st.renderer && st.renderer.info;
+    const atts = {}, sessions = {};
+    for (const [k, a] of Object.entries(L.live.atts)) {
+        atts[k] = (a && a.caseKey) || null; sessions[k] = (a && a.session) || null; }
+    const curtain = document.getElementById('curtain'), met = document.querySelector('#nums .n-met b');
+    let scope = null; try { scope = typeof L.scope === 'function' ? L.scope() : null; } catch (e) { scope = null; }
+    return {atts, sessions, scope, met: met ? met.textContent.trim() : null, home: !!L.live.home,
+            cases: L.live.caseOrder.slice(), caseKey: S.caseKey || null, attemptKey: S.attemptKey || null,
+            owner: m ? m.owner || null : null, snapshot: m ? m.snapshotId || null : null,
+            stage: {owner: sm ? sm.owner || null : null, snapshot: sm ? sm.snapshotId || null : null,
+                    featured: !!sm && sm === m,
+                    inScene: !!(sm && st.scene && st.scene.children.includes(sm.group)),
+                    curtainHeld: !!(curtain && curtain.classList.contains('hold')), noGL: !!st.noGL,
+                    frames: info && info.render ? info.render.frame : null},
+            connected: !!L.live.connected} }"""
+
+
+#: The OS Optics runtime's design bindings, relative to the data folder (OS_OPTICS_DATA_DIR): which design and working
+#: copy each Session is bound to (the plugin's BINDINGS_FILE, the store every shell call's DSH_OSO_DESIGN_* come from).
+BINDINGS_FILE = ("oso", "designs", "bindings.json")
+
+
+def _inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def bound_working_folder(data: Path, session: str | None, workspace: Path) -> Path | None:
+    """The working folder of the design ``session`` is bound to, as the runtime recorded the binding: its ``dir``
+    (DSH_OSO_DESIGN_DIR of the Session's shell calls), else the folder of the design's registration
+    (``<workspace>/.os-optics/designs/<id>/design.json`` ``workdir``, then ``main`` or ``variants/<variant>``). None
+    when the Session has no binding, or its folder is not an existing folder inside ``workspace``."""
+    try:
+        doc = json.loads(data.joinpath(*BINDINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessions = doc.get("sessions") if isinstance(doc, dict) else None
+    binding = sessions.get(session) if isinstance(sessions, dict) and session else None
+    if not isinstance(binding, dict) or not isinstance(binding.get("design"), str):
+        return None
+    folder = Path(binding["dir"]) if isinstance(binding.get("dir"), str) and binding["dir"] else None
+    if folder is None:
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            record = json.loads((workspace / ".os-optics" / "designs" / binding["design"] / "design.json")
+                                .read_text(encoding="utf-8"))
+            variant = binding.get("variant")
+            folder = workspace.joinpath(*str(record["workdir"]).split("/"),
+                                        *(("variants", variant) if isinstance(variant, str) and variant else ("main",)))
+    return folder if folder is not None and folder.is_dir() and _inside(folder, workspace) else None
+
+
+def tool_output_documents(text: str) -> dict:
+    """The first ``{"live": ...}``, ``{"warning": ...}`` and ``{"error": ...}`` documents ``os-optics-kit live run``
+    prints on stderr, found in a shell tool's result (a shell may prefix a line): {"live", "warning", "error"}."""
+    found: dict = {"live": None, "warning": None, "error": None}
+    decoder = json.JSONDecoder()
+    for line in str(text).splitlines():
+        for key in found:
+            at = line.find('{"' + key + '"')
+            if at < 0 or found[key] is not None:
+                continue
+            with contextlib.suppress(ValueError):
+                found[key] = decoder.raw_decode(line[at:])[0].get(key)
+    return found
+
+
 def live_run(app: App, case: str, n: int) -> dict:
     project = app.workspace / "deliverable" / "project.json"
     run_dir = app.workspace / "results" / f"gui-run-{n}"
@@ -949,6 +1676,47 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if failed or out_of_time else 0
 
 
+def replace_tree(source: Path, dest: Path, attempts: int = 5) -> None:
+    """``dest`` becomes ``source`` (moved): a just-stopped process may still hold a file for a moment on Windows."""
+    for attempt in range(attempts):
+        try:
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.move(str(source), str(dest))
+            return
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(2)
+
+
+MOCK_MODEL_NAME = "OS Optics Mock Model"
+
+
+def team_menu_state(w: Workbench) -> dict:
+    """The Agent teamwork row of the composer's model menu (dsh-client-ui-agent-team's summary: its label, then On or
+    Off): {"text", "state"}; "state" None with an "error" when the menu or the row could not be read. Closes the
+    menu."""
+    page = w.page
+    trigger = page.locator('[data-os-optics-chat] button[aria-haspopup="menu"]').filter(has_text=MOCK_MODEL_NAME)
+    try:
+        wait_until(lambda: trigger.count() >= 1 and trigger.first.is_visible() and trigger.first.is_enabled(),
+                   "the composer's model menu", 15)
+        trigger.first.click()
+        row = page.locator('[data-model-menu] [data-model-menu-pane="agent-team"]')
+        wait_until(lambda: row.count() >= 1 and row.first.is_visible(), "the model menu's Agent teamwork row", 10)
+        text = row.first.inner_text().strip()
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return {"text": text, "state": lines[-1] if lines else None}
+    except Exception as exc:  # noqa: BLE001 - recorded; the first model request decides
+        return {"state": None, "error": redact(f"{type(exc).__name__}: {exc}")[:400]}
+    finally:
+        with contextlib.suppress(Exception):
+            if page.locator("[data-model-menu]").count():
+                page.keyboard.press("Escape")
+                wait_until(lambda: not page.locator("[data-model-menu]").count(), "the model menu closed", 5)
+
+
 def new_context(browser, **extra):
     ctx = browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
     ctx.set_default_timeout(30_000 * TIME_SCALE)
@@ -957,6 +1725,210 @@ def new_context(browser, **extra):
 
 def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes: list) -> None:
     alpha, beta, held, flaky = "alpha", "beta", "held", "flaky"
+    pixels = Pixels(browser)
+
+    def _look(s, w, theme: str, name: str, locate, extra=lambda: []) -> dict:
+        """A surface in the window's pixels: ``locate()`` gives its (box, CSS background) or None while it is not
+        there; it must be light in Light and dark in Dark (look_problems) and ``extra()`` must name no problem. A
+        scene redraws after a theme change, so the check retries for a bounded time before it fails; the record is
+        the full-window screenshot it keeps and that screenshot's own measurement."""
+        last: dict = {}
+
+        def measured(image: bytes | None = None) -> list[str]:
+            got = locate()
+            if not got:
+                last.update({"problems": ["the surface is not on screen"]})
+                return last["problems"]
+            box, background = got
+            grey = pixels.measure([image or w.page.screenshot()], [box], VIEWPORT["width"])[0]["mean"]
+            host = w.host_document()
+            host_dark = host.get("dark") not in (None, "false")
+            problems = look_problems(theme, background, grey, host_dark) + extra()
+            last.update({"box": {k: round(box[k]) for k in ("x", "y", "width", "height")}, "background": background,
+                         "pixels_mean_grey": round(grey, 1), "host_dark": host.get("dark"), "problems": problems})
+            return problems
+        with contextlib.suppress(CheckFailed):
+            wait_until(lambda: not measured(), f"{name} {theme} in pixels", 20)
+        file = s.shot(name, page=w.page)
+        problems = measured((record.out / file).read_bytes())  # the kept screenshot's own measurement decides
+        for problem in problems:
+            s.check(False, f"{name}: {problem}")
+        return dict(last, screenshot=file)
+
+    def stage_look(s, w, theme: str, name: str) -> dict:
+        """The Live page's 3D stage (its renderer's canvas) in the window's pixels."""
+        def locate():
+            frame = w.viewer_frame()
+            handle = frame.evaluate_handle(LIVE_STAGE_JS).as_element()
+            box = handle.bounding_box() if handle else None
+            if not box or box["width"] < 8 or box["height"] < 8:
+                return None
+            return box, handle.evaluate(OPAQUE_BACKGROUND_JS)
+        return _look(s, w, theme, name, locate)
+
+    def classic_look(s, w, theme: str, name: str) -> dict:
+        """The 3D scene of the classic page's engine frame (its renderer's canvas) in the window's pixels, and the
+        engine's own theme state. The scene, not the whole frame: an engine without theme support still gets its
+        panels themed by the Kit, only its scene keeps the scene document's backdrop."""
+        holder: dict = {}
+
+        def locate():
+            classic, how = w.classic_document(10)
+            st = classic.evaluate(CLASSIC_STATE_JS)
+            holder.update(state=st, opened=how)
+            handle = classic.locator(".engine-frame.active").first.element_handle() if st.get("frame") else None
+            engine = handle.content_frame() if handle else None
+            if not st.get("loaded") or engine is None:
+                return None
+            index = engine.evaluate(ENGINE_SCENE_CANVAS_JS)
+            if index < 0:
+                return None
+            canvas = engine.locator("canvas").nth(index)
+            box = canvas.bounding_box()
+            if not box or box["width"] < 8 or box["height"] < 8:
+                return None
+            return box, canvas.evaluate(OPAQUE_BACKGROUND_JS)
+        found = _look(s, w, theme, name, locate, lambda: engine_classic_problems(holder.get("state"), theme))
+        return dict(found, engine=holder.get("state"), opened=holder.get("opened"))
+
+    def press_in(w, frame, key: str, click: str | None = None) -> None:
+        """A key pressed in ``frame``'s document, as on a keyboard. ``click``: a plain text element of that document
+        the user clicks first (a click is what moves the keyboard into a framed page for sure); otherwise the frames
+        from the workbench page down to it get the focus (their iframe elements, outermost first) and the document's
+        own focused control lets go of it. Then the key goes to the page."""
+        target = frame.locator(click).first if click else None
+        if target is not None and target.count() and target.is_visible():
+            target.click()
+            w.page.keyboard.press(key)
+            return
+        chain = []
+        f = frame
+        while f is not None and f.parent_frame is not None:
+            chain.append(f)
+            f = f.parent_frame
+        for inner in reversed(chain):
+            inner.frame_element().focus()
+        # the key belongs to this document, not to a frame inside it (the classic page's engine frame keeps the focus
+        # it had): a focus held by an inner frame moves to the document's first visible button
+        frame.evaluate("""() => { const a = document.activeElement;
+            if (a && a !== document.body && a.tagName !== 'IFRAME' && a.blur) a.blur();
+            if (document.activeElement && document.activeElement.tagName === 'IFRAME') {
+                const b = [...document.querySelectorAll('button')].find(x => x.offsetParent && !x.disabled);
+                if (b) b.focus(); } }""")
+        w.page.keyboard.press(key)
+
+    def open_classic(w) -> str:
+        """Key A on the Live page, as a user opens the classic page of what is on air."""
+        frame = w.viewer_frame()
+        wait_until(lambda: frame.evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        for attempt in range(3):  # a Live page that has just loaded may not listen for keys yet: the user presses again
+            point = frame.evaluate(FREE_STAGE_POINT_JS)
+            if point:  # a click on the bare stage gives the Live page the keyboard
+                frame.locator("#stage").first.click(position=point)
+                w.page.keyboard.press("a")
+            else:
+                press_in(w, frame, "a")
+            try:
+                return w.classic_document(10 if attempt < 2 else 30)[1]
+            except CheckFailed:
+                if attempt == 2:
+                    raise
+        raise AssertionError("unreachable")
+
+    def back_to_live(w, how: str) -> None:
+        """Escape on the classic page: the overlay closes (the Live page was never left), or the Kit's classic page
+        goes back to the Live page in the Viewer frame."""
+        classic, _ = w.classic_document(10)
+        press_in(w, classic, "Escape", click="#app-title")  # the classic page's title: plain text
+        if how == "inspect-overlay":
+            wait_until(lambda: not any(urlsplit(c.url).path == "/audit" for c in w.viewer_frame().child_frames),
+                       "the Inspect overlay closed", 15)
+        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        wait_until(lambda: w.viewer_state().get("state") == "connected"
+                   and w.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 60)
+
+    def scoped(w, session: str, want: str, case_key: str | None = None, others: tuple[str, ...] = (), extra=None,
+               what: str = "", timeout: float = 20) -> tuple[dict, list[str]]:
+        """Wait (bounded) until the Live page is scoped to ``session`` in state ``want`` (scope_problems) and
+        ``extra(state)`` names no problem; returns the last state and its problems (the caller records them)."""
+        def problems_of(st) -> list[str]:
+            return scope_problems(st, session, want, case_key, others) + (list(extra(st)) if extra and st else [])
+
+        def ok():
+            st = w.live_state()
+            return st if st and not problems_of(st) else None
+        st = None
+        with contextlib.suppress(CheckFailed):
+            st = wait_until(ok, what or f"the Live page {want} for {session}", timeout)
+        if st is None:
+            try:
+                st = w.live_state() or {}
+            except Exception as exc:  # noqa: BLE001 - a frame being replaced
+                st = {"error": f"{type(exc).__name__}: {exc}"}
+        return st, problems_of(st)
+
+    # ---------------------------------------------------------------------------------------- 0 first run, no model
+    def _step_0(s):
+        # The fresh data folder is kept aside and put back afterwards: the next steps start on a fresh profile again.
+        pristine = app.scratch / "data-before-first-run"
+        shutil.copytree(app.data, pristine, symlinks=True)
+        first = app.scratch / "first run"
+        first.mkdir()
+        try:
+            _first_run_body(s, first)
+        finally:
+            _PUMP.clear()
+            stopped = app.stop()
+            s.observe("stop", stopped)
+            s.check(stopped.get("within_60s") is True and not stopped.get("launcher_json_left"),
+                    f"the launcher did not stop cleanly: {stopped}")
+            replace_tree(pristine, app.data)
+
+    def _first_run_body(s, first: Path):
+        ready = app.start(first)
+        s.observe("launcher", {k: ready.get(k) for k in ("product", "version", "origin")})
+        ctx = new_context(browser)
+        try:
+            p = ctx.new_page()
+            set_pump(p)
+            s.page = p
+            p.goto(ready["url"])
+            w = Workbench(p, ready["origin"])
+            p.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=90_000 * TIME_SCALE)
+            start = p.locator("[data-os-optics-start]").first
+            wait_until(lambda: start.is_visible(), "the Start view, shown by itself on a first run with no model", 60)
+            s.observe("start_view", {"shown_by_itself": True, "route": start.get_attribute("data-os-optics-route")})
+            wait_until(lambda: w.viewer_state().get("state") == "connected"
+                       and w.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 90)
+            looks, texts = {}, {}
+            for lang, theme in LOOKS:
+                w.set_prefs(lang, theme)
+                w.expect_viewer_prefs(lang, theme, s, label=f"_{lang}_{theme}")
+                if not s.check(start.is_visible(), f"the Start view closed when the look changed to {lang}/{theme}"):
+                    p.locator("[data-os-optics-start-toggle]").first.click()
+                    wait_until(lambda: start.is_visible(), "the Start view again", 15)
+                box = start.bounding_box()
+                image = (record.out / s.shot(f"first-run-{lang}-{theme}", page=p)).read_bytes()
+                grey = pixels.measure([image], [box], VIEWPORT["width"])[0]["mean"]
+                background = start.evaluate(OPAQUE_BACKGROUND_JS)
+                host = w.host_document()
+                host_dark = host.get("dark") not in (None, "false")  # the runtime's flag: present (empty) in Dark
+                looks[f"{lang}-{theme}"] = {"background": background, "pixels_mean_grey": round(grey, 1),
+                                            "host_dark": host.get("dark"), "color_scheme": host.get("scheme")}
+                texts.setdefault(lang, _norm(start.inner_text())[:2000])
+                for problem in look_problems(theme, background, grey, host_dark):
+                    s.check(False, f"{lang}/{theme}: the Start view does not follow the appearance: {problem}")
+            s.observe("start_view_looks", looks)
+            s.observe("start_view_text", {k: v[:200] for k, v in texts.items()})
+            s.check(texts.get("en") != texts.get("zh") and bool(re.search(r"[\u4e00-\u9fff]", texts.get("zh", ""))),
+                    "the Start view's text did not change to Chinese")
+        finally:
+            ctx.close()
+    record.run("first-run", "First run with no model: the Start view by itself, following the appearance",
+               "on a fresh data folder with no model, the workbench opens its Start view with no user action; through "
+               "Settings -> General in English/Chinese x light/dark its background and its pixels are light in Light "
+               "and dark in Dark (as the workbench document) and the Viewer follows; the data folder is then put back",
+               body=_step_0)
 
     # ---------------------------------------------------------------------------------------- 1 launch
     def _step_1(s):
@@ -1098,7 +2070,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         state["session_a"] = bound
         diag = wb.diagnostics()
         s.observe("first_open", {"session": bound, "workspace": diag.get("Workspace"),
-                                 "launched_workspace": app.workspace.name, "refusal": diag.get("Refusal")})
+                                 "launched_workspace": app.workspace.name, "refusal": diag.get("Refusal"),
+                                 "view": diag.get("View")})
+        # a workspace without a stored choice opens in Command Center (the Live page's presentation layout)
+        s.check(diag.get("View") == "presentation",
+                f"the workbench opens in view {diag.get('View')!r}, not Command Center (presentation)")
         if Path(diag.get("Workspace", "")).name != app.workspace.name:
             raise CheckFailed(f"the first page's Session is in {diag.get('Workspace')!r}, not the launched workspace "
                               f"{app.workspace.name!r} (the one the Viewer runs for)")
@@ -1106,26 +2082,24 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                    and wb.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 60)
         s.observe("viewer", wb.viewer_state())
 
-        # the starter design: the workspace's delivered Project is the Viewer's home scene, and a bench is on stage
-        def design():
-            got = wb.viewer_frame().evaluate("""() => { const L = window.__live; if (!L) return null;
-                const m = L.show && L.show.model, c = document.getElementById('curtain');
-                return {home: L.live.home ? (L.live.home.snapshot_id || 'yes') : null,
-                        model: m ? {owner: m.owner, snapshot: m.snapshotId || null} : null,
-                        noGL: L.stage ? !!L.stage.noGL : null, curtainHold: c ? c.classList.contains('hold') : null} }""")
-            return got if got and got.get("home") and got.get("model") else None
-        shown = None
-        with contextlib.suppress(CheckFailed):
-            shown = wait_until(design, "the starter design on the Viewer's stage", 60)
-        s.observe("starter_design", shown or wb.viewer_frame().evaluate(
-            "() => window.__live ? {home: !!window.__live.live.home, model: !!window.__live.show.model} : null"))
+        # The Live page is scoped to this conversation (C2): a new Session has published nothing, so the page waits
+        # for its first visualization; the workspace's delivered Project (the home bench) and the check's own run of
+        # the project step (no conversation) are never presented as this design.
+        st, problems = scoped(wb, bound, "waiting", what="the Live page waiting for this conversation's first "
+                              "visualization", timeout=60)
+        s.observe("live_scope", {k: st.get(k) for k in ("scope", "caseKey", "owner", "met", "home", "cases")}
+                  | {"noGL": (st.get("stage") or {}).get("noGL")})
         s.shot("first-open")
-        s.check(bool(shown), "the Viewer shows no design: no home scene of the delivered Project, or no bench on stage")
-        s.check(not (shown or {}).get("noGL"), "the Viewer has no WebGL: the design is not drawn")
-    record.run("first-open", "Open the launcher's URL in a fresh browser: the launched workspace and its design",
+        for problem in problems:
+            s.check(False, f"a new conversation's Live page: {problem}")
+        s.check(not (st.get("stage") or {}).get("noGL"), "the Viewer has no WebGL: nothing can be drawn")
+    record.run("first-open", "Open the launcher's URL in a fresh browser: the launched workspace, waiting for its "
+               "design",
                "with no user action, the workbench is bound to a Session in the workspace the launcher started "
-               "(--workspace, registered by the launcher) and shows its connected Viewer with the workspace's "
-               "delivered Project (the home scene) and a bench on the stage", requires=("launch",), body=_step_3a)
+               "(--workspace, registered by the launcher), in Command Center (no stored view choice), and shows its "
+               "connected Viewer's Live page scoped to that new conversation: scope state waiting (window.__live."
+               "scope()), nothing featured, 'targets met' —; neither the delivered Project nor the check's own "
+               "unattributed run is presented as this design", requires=("launch",), body=_step_3a)
 
     def _step_3b(s):
         s.page = page
@@ -1145,9 +2119,51 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "authenticated; the browser blocks none of the Viewer's responses", requires=("first-open",),
                body=_step_3b)
 
+    # ---------------------------------------------------------------------------------------- brand
+    def _step_brand(s):
+        s.page = page
+        strings = brand_strings(app.root)
+        fish = runtime_fish(app.root)
+        s.observe("runtime_strings", {where: {name: values[:3] + ([f"... {len(values)} in all"] if len(values) > 3
+                                                                    else []) for name, values in found.items()}
+                                      for where, found in strings.items()})
+        s.observe("runtime_fish", {"viewbox": fish["viewbox"], "path_sha256": hashlib.sha256(
+            fish["path"].encode("utf-8")).hexdigest()[:16]})
+        for lang, theme in (("en", "light"), ("zh", "dark")):
+            wb.set_prefs(lang, theme)
+            # the first Session has no message yet: its conversation shows the empty-conversation headline
+            got = wait_until(lambda: (st := page.evaluate(BRAND_STATE_JS)) and st.get("hero") is not None and st,
+                             "the empty conversation's headline", 20)
+            found = brand_findings(got["text"], got["leaves"], got["svgs"], strings, fish)
+            s.observe(f"page_{lang}_{theme}", {"sidebar_brand": got.get("sidebar"), "hero": got.get("hero"),
+                                               "preview_badges": got.get("previewBadges"), "svgs": len(got["svgs"]),
+                                               "runtime_brand_found": found})
+            for problem in found:
+                s.check(False, f"{lang}/{theme}: the workbench shows the runtime's brand: {problem}")
+            s.check(not got.get("previewBadges"), f"{lang}/{theme}: the empty conversation shows a Preview badge")
+            s.shot(f"brand-{lang}-{theme}")
+            dialog = wb.open_settings()
+            text = dialog.inner_text()
+            found = settings_findings(text, strings)
+            s.observe(f"settings_general_{lang}_{theme}", {"rows": len([t for t in text.splitlines() if t.strip()]),
+                                                           "runtime_deepseek_rows_found": found})
+            for problem in found:
+                s.check(False, f"{lang}/{theme}: {problem}")
+            dialog.evaluate("""d => { for (const e of d.querySelectorAll('*')) { const cs = getComputedStyle(e);
+                if (e.scrollHeight > e.clientHeight + 20 && /(auto|scroll)/.test(cs.overflowY)) e.scrollTop = e.scrollHeight } }""")
+            s.shot(f"brand-settings-general-{lang}-{theme}")
+            wb.close_settings()
+        wb.set_prefs("en", "light")  # the look the next steps start from
+    record.run("brand", "No DeepSeek Harness brand in the workbench chrome",
+               "in English/light and Chinese/dark: none of the runtime's fallback brand strings (its sidebar build "
+               "name, empty-conversation headline and Preview badge, read from the bundled runtime's dictionaries in "
+               "every language) in the page and no fish logo (path or viewBox, read from the bundled runtime); "
+               "Settings -> General has none of the runtime's DeepSeek session-log upload or chat-import rows",
+               requires=("first-open",), body=_step_brand)
+
     def _step_3(s):
         s.page = page
-        wb.show_workbench()
+        wb.expect_workbench()
         if wb.session_id() != state.get("session_a"):
             wb.open_session(state["session_a"], state.get("workspace_a"))
         wb.wait_ready()
@@ -1168,6 +2184,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             gl = wait_until(live_page, "the Live page in the Viewer frame", 30)
         s.observe("live_page", gl)
         s.check(gl.get("live") is True, "the Viewer document is not the Live page")
+        # the model menu before the Session's first message (the policy step judges it)
+        state["team_menu_before_first_message"] = team_menu_state(wb)
         wb.submit_timed(f"Design a 2x beam expander for a 780 nm beam. [os-optics-mock-tag:{alpha}]", mock, alpha, s,
                         "enter_to_model_s")
         wait_until(lambda: f"[task {alpha}]" in wb.chat_text(), "the alpha answer in the conversation", 90)
@@ -1179,6 +2197,313 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     record.run("workbench", "The Live page in the workbench; one brief reaches the mock's answer",
                "the Session shows one composer and the connected Viewer's Live page; the brief's final answer is "
                "shown and the run status ends finished", requires=("viewer-embedded",), body=_step_3)
+
+    # ---------------------------------------------------------------------------------------- one OS Optics policy
+    def _step_policy(s):
+        s.page = page
+        # Team mode (DSH Agent Teams) was on for the new Autonomous Session before its first message: the very first
+        # model request of its first brief offers the team task tools
+        first = next(iter(mock.requests(classification="tool-call", tag=alpha)), None)
+        s.observe("first_model_request", {k: first.get(k) for k in ("seq", "team_tools", "progress_section")}
+                  if first else None)
+        s.check(bool(first and first.get("team_tools")), "the new Autonomous Session's first model request offers no "
+                "Agent Teams task tools: Team mode was not on before the first message")
+        # the model menu said so before that message (read by the workbench step), and says so now
+        menu = state.get("team_menu_before_first_message") or {}
+        if menu.get("state") is None:
+            menu = dict(team_menu_state(wb), read="after the first message")
+        else:
+            menu = dict(menu, read="before the first message")
+        s.observe("model_menu_agent_teamwork", menu)
+        if menu.get("state") is None:
+            notes.append(f"policy: the model menu's Agent teamwork row was not read ({menu.get('error')}); the first "
+                         "model request decided")
+        else:
+            s.check(menu["state"] == wb.L("team_on"), f"the model menu shows Agent teamwork {menu['state']!r}, not "
+                    f"{wb.L('team_on')!r}")
+        # delegation depth and parallel tool calls: product defaults from the plugin's own bundle layer, which
+        # Settings -> Subagent and Settings -> Agent loop show, change and reset
+        dump = pumped(app.dump_config, "dsh --dump-config of the packaged profile", 240)
+        rows = dump_rows(dump)
+        s.observe("composition", {row_id: {"layers": (rows.get(row_id) or {}).get("layers"),
+                                           "body": (rows.get(row_id) or {}).get("body", [])[:12]}
+                                  for row_id in sorted({r for r, _ in POLICY_TUNING})})
+        for problem in policy_problems(dump, POLICY_TUNING, POLICY_PLUGIN):
+            s.check(False, problem)
+    record.run("policy", "One OS Optics policy: Team mode for a new Autonomous Session, defaults from the plugin",
+               "the first model request of the new Autonomous Session's first brief offers the Agent Teams task tools "
+               "(Team mode on before the first message) and its model menu showed Agent teamwork on before that "
+               "message; the packaged "
+               "composition (dsh --dump-config with the launcher's overlays) takes subagent maxDepth "
+               f"{POLICY_TUNING[('subagent', 'maxDepth')]} and agent-loop maxParallelToolCalls "
+               f"{POLICY_TUNING[('agent-loop', 'maxParallelToolCalls')]} from the plugin bundle, patched by no "
+               "profile or overlay layer", requires=("workbench",), body=_step_policy)
+
+    # ---------------------------------------------------------------------------------------- progress updates
+    def _step_progress(s):
+        s.page = page
+        tag = "progress"
+        if wb.session_id() != state.get("session_a"):
+            wb.open_session(state["session_a"], state.get("workspace_a"))
+        wb.wait_ready()
+        view_before = wb.view() or "presentation"
+        wb.submit_timed(f"Record the brief and tell me what you do next. [oso-gui-progress] "
+                        f"[os-optics-mock-tag:{tag}]", mock, tag, s, "enter_to_model_s")
+        update, final = oso_mock_model.progress_text(tag), f"[task {tag}]"
+        wait_until(lambda: final in wb.chat_text(), "the progress turn's final answer", 90)
+        wait_until(lambda: wb.run_status() == "finished", "run status finished", 30)
+        call = next(iter(mock.requests(classification="tool-call", tag=tag)), {})
+        s.observe("model_request", {k: call.get(k) for k in ("seq", "progress_section", "team_tools")})
+        s.check(call.get("progress_section") is True, "the lead's model request carries no progress-updates section "
+                "(behavior:progress-updates)")
+        seen = {}
+        try:
+            for view in ("presentation", "workspace", "chat"):
+                wb.set_view(view)
+                with contextlib.suppress(CheckFailed):
+                    wait_until(lambda: not progress_problems(wb.chat_text(), update, final), f"the update in {view}",
+                               10)
+                chat = wb.chat_text()
+                problems = progress_problems(chat, update, final)
+                seen[view] = {"problems": problems, "screenshot": s.shot(f"progress-{view}")}
+                for problem in problems:
+                    s.check(False, f"{view}: {problem} after the turn folded")
+        finally:
+            s.observe("views", seen)
+            wb.set_view(view_before)
+        wb.wait_ready()
+    record.run("progress", "A progress update written with a tool call stays readable after the turn folds",
+               "the lead's model request carries the progress-updates section; a scripted reply with an update and a "
+               "tool call, then the final answer: in Command Center, Engineering View and Chat Only the update is "
+               "shown above the final answer once the turn has folded", requires=("workbench",), body=_step_progress)
+
+    # ---------------------------------------------------------------------------------------- agent-driven Live
+    def script_live_run(s, case_name: str, key: str, seat: str, *, ordinary: bool = False) -> str:
+        """Kit case ``case_name`` as a Project in the delivered folder (deliverable/<key>.json) and the scripted
+        model's next turn of the returned tag: one tool call of the agent's own shell tool that runs it as Live case
+        ``key`` (``os-optics-kit live run``, in the agent's sandbox, with the launcher's environment), or with
+        ``ordinary`` the way the workspace guidance runs a Project: ``os-optics project run --progress json
+        --out-dir results/runs/<key>``, no Live case named, nothing published by the agent."""
+        tag = key.replace("-", "")
+        copied = app.kit("cases", "copy", case_name, "--dest", app.scratch / f"case-{key}")
+        source = app.scratch / f"case-{key}" / case_name / "project.json"
+        if copied.returncode != 0 or not source.is_file():
+            raise CheckFailed(f"cases copy {case_name}: exit {copied.returncode}: {copied.stderr[-600:]}")
+        shutil.copy2(source, app.workspace / "deliverable" / f"{key}.json")
+        # the Project by its absolute path (a user input the agent reads), the outputs relative and no workdir: the
+        # runtime binds the conversation to a design at this first design write and runs the call, once, in the
+        # design's working folder (the effective folder of a call without a workdir)
+        project = json.dumps((app.workspace / "deliverable" / f"{key}.json").as_posix())
+        command = (f"os-optics project run {project} --progress json --out-dir results/runs/{key}"
+                   if ordinary else f"os-optics-kit live run {project} --out-dir results/{key} "
+                   f"--case {key} --agent {seat}")
+        mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command,
+                                                  "timeoutMs": 600_000})
+        s.observe(f"{key}_command", command)
+        return tag
+
+    def agent_run_dir(session: str, rel: Path) -> Path | None:
+        """Where the scripted call of conversation ``session`` wrote ``rel``: the working folder of the design the
+        runtime bound it to at that first design write (its binding, bound_working_folder); None when it is unbound."""
+        folder = bound_working_folder(app.data, session, app.workspace)
+        return None if folder is None else folder / rel
+
+    def agent_turn(s, tag: str, brief: str) -> dict:
+        """Submit the brief of a scripted Live-run turn and wait for its answer: the Kit's documents of the agent's
+        tool result (tool_output_documents) and the result's tail."""
+        wb.submit_timed(f"{brief} [os-optics-mock-tag:{tag}]", mock, tag, s, "enter_to_model_s")
+        call = wait_until(lambda: mock.requests(classification="tool-call", tag=tag), "the scripted tool call", 30)[-1]
+        s.observe(f"{tag}_tool", call.get("scripted_tool") or {"offered_tools": call.get("offered_tools")})
+        if not call.get("scripted_tool"):
+            raise CheckFailed(f"the runtime offers none of the shell tools {AGENT_SHELL_TOOLS}: "
+                              f"{call.get('offered_tools')}")
+        final = wait_until(lambda: mock.requests(classification="final", tag=tag),
+                           "the agent's tool result back at the model", 600)[-1]
+        result = final.get("tool_result") or ""
+        docs = tool_output_documents(result)
+        s.observe(f"{tag}_tool_result", docs | {"tail": result[-1200:]})
+        wait_until(lambda: f"[task {tag}]" in wb.chat_text(), "the agent's answer in the conversation", 90)
+        wait_until(lambda: wb.run_status() == "finished", "run status finished", 30)
+        return docs
+
+    def case_list() -> dict:
+        """``os-optics-kit live case list`` of the first workspace's Live channel."""
+        out = app.kit("live", "case", "list", "--project", app.workspace / "deliverable" / "project.json")
+        doc = oso_smoke._last_json(out.stdout) if out.returncode == 0 else None
+        return doc if isinstance(doc, dict) else {"error": f"exit {out.returncode}: {out.stderr[-600:]}"}
+
+    def _step_agent_live(s):
+        s.page = page
+        wb.expect_workbench()
+        if wb.session_id() != state.get("session_a"):
+            wb.open_session(state["session_a"], state.get("workspace_a"))
+        wb.wait_ready()
+        a = state["session_a"]
+        s.observe("live_channel_set_by", {"check": app.base_env().get("OS_OPTICS_KIT_LIVE_CHANNEL"),
+                                          "launcher_env": app.tool_env().get("OS_OPTICS_KIT_LIVE_CHANNEL")})
+        s.check("OS_OPTICS_KIT_LIVE_CHANNEL" not in app.base_env(), "the check sets a Live channel for the app")
+        # a second Project in the delivered Project's folder (a design other than the one on stage), run the ordinary
+        # way: no live run, no case named, no publication by the agent or by this check
+        tag = script_live_run(s, AGENT_LIVE_CASE, AGENT_LIVE_KEY, "gui-agent", ordinary=True)
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiMark = 'kept' }")
+        frame_key = (wb.probe() or {}).get("frameKey")
+        canvas = frame.locator("canvas").first
+        box = (canvas.bounding_box() if canvas.count() else None) or \
+            page.locator("[data-os-optics-viewer-frame]").first.bounding_box()
+        before = wait_until(lambda: frame.evaluate(LIVE_STATE_JS), "the Live page's state", 20)
+        first = (record.out / s.shot("agent-live-before")).read_bytes()
+        _pause(1)
+        second = page.screenshot()
+        docs = agent_turn(s, tag, "Run the second design.")
+        rel = Path("results") / "runs" / AGENT_LIVE_KEY
+        run_dir = agent_run_dir(a, rel)
+        calls = mock.requests(classification="tool-call", tag=tag)
+        s.observe("agent_run", {"run_dir": None if run_dir is None else str(run_dir), "tool_calls": len(calls)})
+        s.check(len(calls) == 1, f"the scripted turn made {len(calls)} tool calls, not one")
+        s.check(run_dir is not None, "the agent's first design write left the conversation without a design "
+                "binding (no working folder recorded for it)")
+        s.check(not (app.workspace / rel).exists(), f"the agent's run wrote into the workspace root ({rel})")
+        ran = run_dir is not None and (run_dir / "manifest.json").is_file()
+        s.check(ran, f"the agent's ordinary project run left no run directory ({run_dir})")
+        s.check(docs["live"] is None, "the agent's tool call published through live run, not the ordinary path")
+
+        def arrived():
+            st = frame.evaluate(LIVE_STATE_JS) or {}
+            keys = published_cases(before, st, a)
+            return st if len(keys) == 1 and not stage_changed(before, st, keys[0]) else None
+        after = None
+        with contextlib.suppress(CheckFailed):
+            after = wait_until(arrived, "the Viewer's stage to draw the agent's run, published by the host",
+                               90 if ran else 10)
+        after = after or frame.evaluate(LIVE_STATE_JS) or {}
+        keys = published_cases(before, after, a)
+        s.check(len(keys) == 1, f"the host published {len(keys)} new case(s) of this conversation for one ordinary "
+                f"run, not one: {keys}")
+        key = keys[0] if keys else AGENT_LIVE_KEY
+        state["agent_live_key"] = key
+        _pause(1)  # the new bench drawn
+        latest = (record.out / s.shot("agent-live-after")).read_bytes()
+        frames_later = ((frame.evaluate(LIVE_STATE_JS) or {}).get("stage") or {}).get("frames")
+        # pixels are an observation only: the stage animates and its camera moves, so shots differ with no new run
+        # (dist-r2: 22.1 against a 2.5 one-second noise) and a correct run can differ less (5.3)
+        noise, change = pixels.measure([first, second], [box], VIEWPORT["width"])[0], \
+            pixels.measure([first, latest], [box], VIEWPORT["width"])[0]
+        shown = ("caseKey", "attemptKey", "owner", "snapshot", "stage", "cases")
+        s.observe("viewer_stage", {"case": key, "before": {k: before.get(k) for k in shown},
+                                   "after": {k: after.get(k) for k in shown},
+                                   "new_runs": agent_runs(before, after, key), "frames_later": frames_later,
+                                   "pixels (observation)": {"noise_1s": noise, "change": change}})
+        for problem in stage_changed(before, after, key, frames_later):
+            s.check(False, f"the open Viewer did not show the agent's run: {problem}")
+        s.check(wb.viewer_frame().evaluate("() => window.__osGuiMark ?? null") == "kept"
+                and (wb.probe() or {}).get("frameKey") == frame_key, "the Viewer was reloaded or its frame recreated")
+        # attribution (C2): the run is recorded for this conversation, and the Live page counts it as its own
+        own, problems = scoped(wb, a, "own", key, what="the agent's case as this conversation's own")
+        sessions = case_sessions(case_list(), key)
+        state["a_met"] = own.get("met")
+        s.observe("attribution", {"conversation": a, "case": key, "case_list_sessions": sessions,
+                                  "scope": own.get("scope"), "met": own.get("met"),
+                                  "attempt_sessions": own.get("sessions"), "view": wb.view()})
+        s.check(a in (sessions or []), f"the agent's run is not recorded for its conversation {a} "
+                f"(live case list: sessions {sessions!r})")
+        for problem in problems:
+            s.check(False, f"the agent's case is not shown as this conversation's own: {problem}")
+    record.run("agent-live", "An ordinary project run by the agent reaches the open Viewer as this design's",
+               "the scripted model's tool call runs os-optics project run --progress json --out-dir (no live run, no "
+               "case named, no publication by the check) through the agent's own shell tool (its sandbox, the "
+               "launcher's environment, no Live channel set by the check) on a second Project in the delivered "
+               "folder: the host publishes the finished run, and the open Viewer (not reloaded) learns of a new run "
+               "of one case this conversation published, features it, and its 3D stage draws that bench (the "
+               "renderer's model, in its scene, curtain lifted, frames drawn); stage pixels before/after are "
+               "recorded, not judged; the run is recorded for that conversation (live case list sessions) and the "
+               "Live page's scope is 'own' with that case", requires=("workbench", "project"), body=_step_agent_live)
+
+    # ---------------------------------------------------------------------------------------- attribution A -> B -> A
+    def _step_attribution(s):
+        s.page = page
+        a = state["session_a"]
+        a_key = state.get("agent_live_key") or AGENT_LIVE_KEY  # A's case, as agent-live read it from the Live page
+        ws_a = wb.register_workspace(app.workspace)
+        if wb.session_id() != a:
+            wb.open_session(a, ws_a["id"])
+        wb.wait_ready()
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiAttrMark = 'kept' }")
+        frame_key = (wb.probe() or {}).get("frameKey")
+
+        def same_document(name: str) -> None:
+            kept = wb.viewer_frame().evaluate("() => window.__osGuiAttrMark ?? null") == "kept"
+            s.check(kept and (wb.probe() or {}).get("frameKey") == frame_key,
+                    f"{name}: the Viewer was reloaded or its frame recreated (one workspace, one Viewer)")
+        a_met = state.get("a_met")
+
+        def a_count(st: dict) -> list[str]:
+            return [] if st.get("met") == a_met else [f"'targets met' shows {st.get('met')!r}, A showed {a_met!r}"]
+        try:
+            # B: a new conversation in the same workspace waits for its own first visualization
+            wb.click_new_session(ws_a)
+            b = wait_until(lambda: wb.workbench_shown() and wb.session_id() not in ("", a) and wb.session_id(),
+                           "a new Session B in the first workspace", 20)
+            wb.wait_ready()
+            s.observe("conversations", {"a": a, "b": b})
+            st, problems = scoped(wb, b, "waiting", others=(a_key,), what="B waiting for its first "
+                                  "visualization")
+            tabs = wb.viewer_frame().evaluate("() => (document.getElementById('tabs-track') || {}).innerText || ''")
+            s.observe("b_waiting", {k: st.get(k) for k in ("scope", "caseKey", "met", "cases")} | {"tabs": tabs[:400]})
+            s.shot("attribution-b-waiting")
+            for problem in problems:
+                s.check(False, f"B before it published: {problem}")
+            same_document("A -> B")
+            # B publishes a design of its own
+            tag = script_live_run(s, ATTRIBUTION_CASE, ATTRIBUTION_KEY, "gui-agent-b")
+            docs = agent_turn(s, tag, "Run this conversation's design live.")
+            s.check(docs["live"] is not None, f"B's live run published nothing: {docs['error'] or docs['warning']}")
+            st_b, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(a_key,),
+                                    extra=lambda x: stage_changed(st, x, ATTRIBUTION_KEY), what="B's own case",
+                                    timeout=60)
+            b_met = st_b.get("met")
+            listing = case_list()
+            s.observe("b_published", {k: st_b.get(k) for k in ("scope", "caseKey", "met", "cases")}
+                      | {"sessions": {k: case_sessions(listing, k) for k in (a_key, ATTRIBUTION_KEY)}})
+            s.shot("attribution-b-own")
+            for problem in problems:
+                s.check(False, f"B after it published: {problem}")
+            s.check(b in (case_sessions(listing, ATTRIBUTION_KEY) or []) and
+                    a not in (case_sessions(listing, ATTRIBUTION_KEY) or []),
+                    f"B's case is not recorded for B alone: {case_sessions(listing, ATTRIBUTION_KEY)!r}")
+            s.check(b not in (case_sessions(listing, a_key) or []),
+                    f"A's case is recorded for B too: {case_sessions(listing, a_key)!r}")
+            # back to A: its own case and count, in the same Viewer document
+            wb.open_session(a, ws_a["id"])
+            st_a, problems = scoped(wb, a, "own", a_key, others=(ATTRIBUTION_KEY,), extra=a_count,
+                                    what="A's own case again")
+            s.observe("a_again", {k: st_a.get(k) for k in ("scope", "caseKey", "met")})
+            s.shot("attribution-a-again")
+            for problem in problems:
+                s.check(False, f"back in A: {problem}")
+            same_document("B -> A")
+            # and B again
+            wb.open_session(b, ws_a["id"])
+            def b_count(x: dict) -> list[str]:
+                return [] if x.get("met") == b_met else [f"'targets met' shows {x.get('met')!r}, B showed {b_met!r}"]
+            st_b2, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(a_key,), extra=b_count,
+                                     what="B's own case again")
+            s.observe("b_again", {k: st_b2.get(k) for k in ("scope", "caseKey", "met")})
+            for problem in problems:
+                s.check(False, f"back in B: {problem}")
+            same_document("A -> B again")
+        finally:
+            with contextlib.suppress(Exception):
+                if wb.session_id() != a:
+                    wb.open_session(a, ws_a["id"])
+        wb.wait_ready()
+    record.run("attribution", "Each conversation's Live page shows its own design, never another's as its own",
+               "a new Session B in the first workspace: the Live page waits (scope waiting, nothing featured, 'targets "
+               "met' —, A's case not featured); B's agent publishes a different case (its own shell tool, live run): "
+               "B's case is featured with its own count and recorded for B only; back in A: A's case and A's count "
+               "again, the same Viewer document (no reload); back in B: B's case", requires=("agent-live",),
+               body=_step_attribution)
 
     # ---------------------------------------------------------------------------------------- the Viewer's own state
     viewer_ok = record.status("workbench") == "PASS"
@@ -1213,7 +2538,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                requires=("workbench", "project"), body=_step_4)
 
     # ---------------------------------------------------------------------------------------- 4 four looks
-    combos = [("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark")]
+    combos = list(LOOKS)
     for lang, theme in combos:
         def _step_5(s, lang=lang, theme=theme):
             s.page = page
@@ -1241,33 +2566,86 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             wb.expect_viewer_prefs(lang, theme, s)
             wait_until(lambda: wb.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame",
                        60)
+            s.observe("live_stage_look", stage_look(s, wb, theme, f"live-stage-{lang}-{theme}"))
             frame = wb.viewer_frame()
             if viewer_ok and record.status("viewer-select") == "PASS":
                 dtree_open = frame.evaluate("() => !document.getElementById('dtree').hidden")
                 if not dtree_open:
                     frame.locator("#treebtn").click()
-            visible = frame.evaluate("""() => {
-                const r = id => { const e = document.getElementById(id); if (!e) return null;
-                    const b = e.getBoundingClientRect(); return {w: Math.round(b.width), h: Math.round(b.height),
-                    hidden: !!e.hidden, text: (e.innerText || '').trim().slice(0, 160)} };
-                return {tree: r('dtree'), treeItems: document.querySelectorAll('#dtree [role=treeitem]').length,
-                        results: r('results'), status: r('status'), activityChart: r('trace'), rateChart: r('rate'),
-                        tabs: r('tabs-track'), noGL: window.__live?.stage?.noGL ?? null} }""")
+            visible = frame.evaluate(VIEWER_PARTS_JS)
             s.observe("viewer_parts", visible)
             chat = wb.chat_text()
             s.observe("conversation_has_answer", f"[task {alpha}]" in chat)
             s.check(f"[task {alpha}]" in chat, "the conversation panel does not show the earlier answer")
-            s.check((visible.get("activityChart") or {}).get("w", 0) > 0, "no visible activity chart in the Viewer")
             s.check(visible.get("treeItems", 0) >= 1 or record.status("viewer-select") != "PASS",
                     "the design tree shows no node")
             s.observe("run_status_text", page.locator("[data-os-optics-chat-header]").first.inner_text()[:200])
+            opened = None
+            if visible.get("layout") == "workspace":
+                # diagnostics on demand: the page as it is (drawer collapsed), then as a user opens it (#diagbtn);
+                # the check closes it again, so every look starts from the page's default
+                s.shot(f"{lang}-{theme}-workspace")
+                if _shown(visible.get("diagButton")):
+                    frame.locator("#diagbtn").click()
+                    with contextlib.suppress(CheckFailed):
+                        wait_until(lambda: _shown(wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("activityChart")),
+                                   "the diagnostics drawer's activity chart", 10)
+                    opened = wb.viewer_frame().evaluate(VIEWER_PARTS_JS)
+                    s.observe("viewer_parts_diagnostics_open", opened)
+            for problem in activity_chart_problems(visible, opened):
+                s.check(False, problem)
             s.shot(f"{lang}-{theme}")
+            if opened is not None and opened.get("diagExpanded") == "true":
+                wb.viewer_frame().locator("#diagbtn").click()
+                with contextlib.suppress(CheckFailed):
+                    wait_until(lambda: wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("diagExpanded") == "false",
+                               "the diagnostics drawer collapsed again", 10)
+                closed_again = wb.viewer_frame().evaluate(VIEWER_PARTS_JS).get("diagExpanded") == "false"
+                s.observe("diagnostics_closed_again", closed_again)
+                s.check(closed_again, "the diagnostics control does not collapse the drawer again")
         record.run(f"prefs-{lang}-{theme}", f"{'English' if lang == 'en' else 'Chinese'} / {theme} through "
                    "Settings", f"Settings -> General -> Language {LANGUAGE_OPTION[lang]} and Appearance "
                    f"{LABELS[lang][theme]}: the workbench reports locale {lang} and theme {theme}; the Viewer "
                    f"document has data-os-optics-theme={theme}, lang={VIEWER_LOCALE[lang]}, data-host-prefs=1; "
-                   "the screenshot shows the design tree, the status, a chart and the conversation",
+                   f"the Live page's 3D stage is {theme} in the window's pixels; the activity chart is shown "
+                   "(workspace layout: the diagnostics drawer is collapsed by default and its control opens it "
+                   "with the chart); the screenshot shows the design tree, the status, a chart and the conversation",
                    requires=("workbench",), body=_step_5)
+
+    # ---------------------------------------------------------------------------------------- engine classic page
+    def _step_engine_classic(s):
+        s.page = page
+        wb.expect_workbench()
+        wb.wait_ready()
+        theme = wb.diagnostics().get("Theme") or "light"
+        other = "light" if theme == "dark" else "dark"
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiClassicMark = 'kept' }")
+        how = open_classic(wb)
+        s.observe("opened_by", {"key": "A", "classic_page_in": how})
+        looks = {"open": classic_look(s, wb, theme, f"engine-classic-open-{theme}")}
+        for i, t in enumerate((other, theme)):  # switched in place, and back
+            wb.set_theme(t)
+            wb.close_settings()
+            looks[f"switched-{i + 1}-{t}"] = classic_look(s, wb, t, f"engine-classic-switched-{i + 1}-{t}")
+        back_to_live(wb, how)
+        looks["back-live"] = stage_look(s, wb, theme, f"engine-classic-back-live-{theme}")
+        kept = wb.viewer_frame().evaluate("() => window.__osGuiClassicMark || null") == "kept"
+        s.observe("live_page_kept_behind_the_classic_page", kept)
+        if how == "inspect-overlay":
+            s.check(kept, "the Live page was reloaded behind its Inspect overlay")
+        how_again = open_classic(wb)
+        looks["reopened"] = classic_look(s, wb, theme, f"engine-classic-reopened-{theme}")
+        back_to_live(wb, how_again)
+        s.observe("looks", looks)
+        s.observe("engine", {k: (looks["open"].get("engine") or {}).get(k) for k in ("themeSupport", "sceneTheme")})
+    record.run("engine-classic", "The engine's classic page inside the workbench follows the appearance",
+               "key A on the Live page opens the classic page inside the workbench Viewer (the Inspect overlay, or "
+               "the Viewer frame with an older Kit); its engine frame is the bundled engine theming its own 3D scene "
+               "(themeSupport 1, data-scene-theme engine, data-os-optics-theme-applied = the Appearance) and its "
+               "pixels are light in Light and dark in Dark: when opened, after the Appearance is switched and "
+               "switched back in place, back on the Live page (whose stage follows too) and when reopened",
+               requires=("workbench", "project"), body=_step_engine_classic)
 
     # ---------------------------------------------------------------------------------------- 5 switches while running
     def _step_6(s):
@@ -1352,6 +2730,18 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 "the second Session shows the first Session's results")
         s.check(vs_b.get("url") != state.get("viewer_url") or vs_b.get("state") != "connected",
                 f"the second workspace shows the first workspace's Viewer: {vs_b}")
+        # never a result of the first workspace: no Viewer of its own (no-endpoint), or a Live page of its own that
+        # features none of the first workspace's cases
+        cases_a = tuple(c for c in (state.get("case"), state.get("agent_live_key") or AGENT_LIVE_KEY, ATTRIBUTION_KEY)
+                        if c)
+        if vs_b.get("state") == "connected":
+            st_b = wb.live_state() or {}
+            s.observe("second_session_live", {k: st_b.get(k) for k in ("scope", "caseKey", "met", "cases")})
+            s.check(st_b.get("caseKey") not in cases_a and not set(st_b.get("cases") or ()) & set(cases_a),
+                    f"the second workspace's Live page shows the first workspace's cases: {st_b.get('cases')}")
+            scope = st_b.get("scope") or {}
+            s.check(scope.get("session") == session_b and scope.get("state") in ("waiting", "own"),
+                    f"the second workspace's Live page is not scoped to its own conversation: {scope}")
         s.shot("second-session")
         # back to the first Session through its row in the sidebar
         wb.open_session(state["session_a"], state.get("workspace_a"))
@@ -1372,12 +2762,129 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.shot("first-session-again")
     record.run("sessions", "A second workspace and Session never show the first one's results",
                "in a second workspace's new Session the conversation holds only its own answer and the Viewer "
-               "is not the first workspace's; back in the first Session its own answer, Viewer and selected "
-               "node return", requires=("workbench",), body=_step_7)
+               "is not the first workspace's (no Viewer of its own, or a Live page of its own scoped to its "
+               "conversation, featuring none of the first workspace's cases); back in the first Session its own "
+               "answer, Viewer and selected node return", requires=("workbench",), body=_step_7)
+
+    # ---------------------------------------------------------------------------------------- workbench navigation
+    def _step_navigation(s):
+        s.page = page
+        a = state["session_a"]
+        ws_a = wb.register_workspace(app.workspace)  # registered by the launcher already: its id and title
+        s.observe("workspace_a", ws_a)
+        if wb.session_id() != a:
+            wb.open_session(a, ws_a["id"])
+        wb.wait_ready()
+        view_a = wb.view()
+        frame = wb.viewer_frame()
+        frame.evaluate("() => { window.__osGuiNavMark = 'kept' }")
+        frame_key = (wb.probe() or {}).get("frameKey")
+        s.observe("start", {"session": a, "view": view_a, "frame_key": frame_key})
+        landings: dict = {}
+        s.observe("landings", landings)
+
+        def nav(name: str, act, *, session: str | None = None, view: str | None = None, same_frame: bool = False,
+                frames: int | None = None, within: float = NAV_WITHIN_S) -> dict:
+            """``act()``, then (after NAV_SETTLE_S) the workbench must show within ``within`` with no click on any
+            OS Optics entry: bound to ``session`` (any Session when None), in ``view``, with exactly one composer,
+            the very same Viewer frame and document when ``same_frame``, ``frames`` Viewer frames when given."""
+            started = time.monotonic()
+            act()
+            _pause(NAV_SETTLE_S)
+            try:
+                wait_until(lambda: wb.workbench_shown() and wb.session_id().startswith("session-")
+                           and (session is None or wb.session_id() == session), f"the workbench after {name}", within,
+                           interval=0.2)
+            except CheckFailed as exc:
+                s.check(False, f"{name}: landed on the runtime's own conversation page, not the OS Optics workbench"
+                        if not wb.workbench_shown() else f"{name}: {exc}")
+            diag = wb._safe(wb.diagnostics)
+            got = {"seconds": round(time.monotonic() - started, 1), "workbench": wb.workbench_shown(),
+                   "session": wb.session_id(), "view": wb.view(), "viewer_frames": wb.viewer_frames(),
+                   "workspace": Path(diag.get("Workspace") or "").name if isinstance(diag, dict) else None,
+                   "composers": page.locator("[data-composer-input]").count()}
+            if got["workbench"]:
+                if view is not None:
+                    s.check(got["view"] == view, f"{name}: the workbench shows view {got['view']!r}, not the "
+                            f"workspace's own {view!r}")
+                if frames is not None:
+                    s.check(got["viewer_frames"] == frames,
+                            f"{name}: {got['viewer_frames']} Viewer frames, not {frames}")
+                s.check(got["composers"] == 1, f"{name}: {got['composers']} composers, not one")
+                if same_frame:
+                    kept = wb._safe(lambda: wb.viewer_frame().evaluate("() => window.__osGuiNavMark ?? null"))
+                    got["same_viewer_document"] = kept == "kept" and (wb.probe() or {}).get("frameKey") == frame_key
+                    s.check(got["same_viewer_document"], f"{name}: the Viewer frame was recreated or reloaded")
+            landings[name] = got
+            return got
+
+        try:
+            # the Session already on screen: its own row
+            nav("active-session-row", lambda: wb.session_row(a, ws_a["id"]).click(), session=a, view=view_a,
+                same_frame=True)
+            # New session, then New session again while that Session is still blank (the runtime reuses it)
+            blank = nav("new-session", lambda: wb.click_new_session(ws_a), view=view_a, same_frame=True)["session"]
+            got = nav("new-session-reused-blank", lambda: wb.click_new_session(ws_a), view=view_a, same_frame=True)
+            got["reused_blank"] = got["session"] == blank
+            if not got["reused_blank"]:
+                notes.append("navigation: New session on a blank Session started another one (the runtime did not "
+                             "reuse the blank); the landing was checked all the same")
+            s.shot("navigation-new-session")
+            # another workspace whose stored view is Chat Only
+            other = app.scratch / "nav chat only"
+            other.mkdir(exist_ok=True)
+            ws_n, session_n = wb.new_session_in(other)
+            wb.set_view("chat")
+            s.observe("chat_only_workspace", {"workspace": ws_n, "session": session_n})
+            nav("session-row-back", lambda: wb.session_row(a, ws_a["id"]).click(), session=a, view=view_a)
+            wb.wait_ready()  # the Viewer again (Chat Only had freed its frame)
+            got = nav("new-session-chat-only-workspace", lambda: wb.click_new_session(ws_n), view="chat", frames=0)
+            s.check(got["session"] != a and got["workspace"] == other.name,
+                    f"New session in {ws_n['title']!r} shows {got['session']} in {got['workspace']!r}")
+            s.shot("navigation-chat-only")
+            # a global page the user opens stays until a Session is picked: then the workbench shows that Session
+            plugins = page.locator(f'nav button[aria-label="{wb.L("plugins")}"]')
+            if plugins.count() and plugins.first.is_visible():
+                plugins.first.click()
+                _pause(3)
+                stayed = not wb.workbench_shown()
+                landings["plugins"] = {"workbench_took_the_page_back": not stayed, "viewer_frames": wb.viewer_frames()}
+                s.check(stayed, "Plugins: the workbench took the page back from the page the user opened")
+                s.shot("navigation-plugins")
+            else:
+                notes.append("navigation: the sidebar shows no Plugins row; the Session row after it was checked alone")
+                landings["plugins"] = "no Plugins row in the sidebar"
+            nav("session-row-after-plugins", lambda: wb.session_row(a, ws_a["id"]).click(), session=a, view=view_a)
+            # a reload of the page: the runtime restores its Session, in the workbench (the page boots first)
+            got = nav("reload", page.reload, within=60)
+            s.check(got["session"] == a, f"reload: the workbench shows {got['session']!r}, not the Session that was "
+                    f"open ({a})")
+            s.check(got["view"] == (view_a if got["workspace"] != other.name else "chat"),
+                    f"reload: the workbench shows view {got['view']!r}, not its workspace's own")
+            s.shot("navigation-reload")
+        finally:
+            with contextlib.suppress(Exception):
+                if not (wb.workbench_shown() and wb.session_id() == a):
+                    wb.open_session(a, ws_a["id"])
+        wb.wait_ready()
+    record.run("navigation", "Every Session navigation lands in the workbench, with its workspace's view",
+               "the workbench is the runtime's Conversation seat: a click on the active Session row, New session "
+               "and New session again (the blank Session reused), New session in another workspace whose stored view is Chat Only (Chat "
+               "Only, no Viewer frame), a Session row after the Plugins page (which stays until then) and a reload "
+               "each show the workbench within a few seconds, with no click on any OS Optics entry, with exactly one "
+               "composer and the workspace's own view; within one workspace the Viewer frame and document are kept",
+               requires=("workbench",), body=_step_navigation)
 
     # ---------------------------------------------------------------------------------------- 7 a recoverable error
+    def back_to_first_session() -> None:
+        """The first workspace's first Session, with its Viewer (the steps before may have moved elsewhere)."""
+        if wb.session_id() != state.get("session_a"):
+            wb.open_session(state["session_a"], state.get("workspace_a"))
+        wb.wait_ready()
+
     def _step_8(s):
         s.page = page
+        back_to_first_session()
         wait_until(lambda: wb.run_status() in ("ready", "finished", "failed"), "the Session idle before the brief", 120)
         wb.submit_timed(f"Re-check the expander. [oso-gui-fail-once] [os-optics-mock-tag:{flaky}]", mock, flaky, s,
                         "enter_to_model_s")
@@ -1429,6 +2936,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     # ---------------------------------------------------------------------------------------- restart
     def _step_10(s):
         s.page = page
+        back_to_first_session()
         wb.set_prefs("zh", "dark")
         wb.expect_viewer_prefs("zh", "dark", s, label="_before")
         # The host saves a settings change asynchronously: wait (bounded, not asserted here) until the profile's
@@ -1463,6 +2971,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         w.wait_ready()
         w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
         s.shot("restart-zh-dark", page=p)
+        # reconnected to the restarted Viewer: the Live stage and the engine's classic page are dark in pixels too
+        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        s.observe("live_stage_look_after_restart", stage_look(s, w, "dark", "restart-live-stage-dark"))
+        if record.status("project") == "PASS":
+            how = open_classic(w)
+            s.observe("engine_classic_after_restart", classic_look(s, w, "dark", "restart-engine-classic-dark"))
+            back_to_live(w, how)
         state["final_stop"] = app.stop()
         s.observe("final_stop", state["final_stop"])
         s.check(state["final_stop"].get("within_60s") is True and not state["final_stop"].get("launcher_json_left"),
@@ -1471,7 +2986,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     record.run("restart", "Preferences persist across a restart of the app",
                "after Chinese/dark is set, the launcher stops cleanly and starts again; a fresh browser profile "
                "with English/light system preferences opens the workbench in Chinese/dark, and the Viewer "
-               "document follows (zh-CN, dark)", requires=("workbench",), body=_step_10)
+               "document follows (zh-CN, dark); reconnected, the Live stage and the engine's classic page are dark "
+               "in the window's pixels", requires=("workbench",), body=_step_10)
+    pixels.close()
 
 if __name__ == "__main__":
     sys.exit(main())

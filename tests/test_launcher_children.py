@@ -2,6 +2,7 @@
 verification, and the installation check (os-optics-agent#1)."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import importlib.util
@@ -393,7 +394,7 @@ def test_every_private_folder_is_created(tmp_path):
     bundle = oso_launcher.Bundle(tmp_path)
     bundle.prepare_data()
     env = bundle.environment({"PATH": "/usr/bin"})
-    for name in ("HOME", "TMPDIR", "DSH_HOME", "DSH_AGENTS_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+    for name in ("TMPDIR", "DSH_HOME", "DSH_AGENTS_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
                  "XDG_STATE_HOME", "MPLCONFIGDIR"):
         assert Path(env[name]).is_dir(), name
 
@@ -651,7 +652,8 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, cod
     (root / "data").mkdir(parents=True)
     script = tmp_path / "run_launcher.py"
     script.write_text(SIGNAL_SCRIPT)
-    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root)}
+    # PYTHONDONTWRITEBYTECODE: loading the launcher as a module must not leave a __pycache__ in the source tree
+    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
     proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root)],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -683,24 +685,34 @@ def test_stop_handlers_are_restored(monkeypatch):
 
 # ------------------------------------------------------------------------------------------------- start without the Viewer
 
-#: The Kit's refusal when a parent folder of the workspace is not private (os-optics-kit viewer/endpoint.py
-#: _check_ancestors, as the linux-x64 and glibc 2.28 smokes of run 48900340487 saw it).
-UNPROTECTED = {"error": {"code": "EMBED_ENDPOINT_UNPROTECTED",
-                         "message": "cannot keep the viewer endpoint private at /home/u/OSO (1)/data/workspace/"
-                                    ".os-optics/run: its ancestor /home belongs to another user",
-                         "path": "/home/u/OSO (1)/data/workspace/.os-optics/run"}}
+def unprotected(folder: str) -> dict:
+    """The Kit's refusal when a parent folder of the workspace is not private (os-optics-kit viewer/endpoint.py
+    _check_ancestors; the linux-x64 and glibc 2.28 smokes of run 48900340487 saw it name /home)."""
+    return {"error": {"code": "EMBED_ENDPOINT_UNPROTECTED",
+                      "message": f"cannot keep the viewer endpoint private at {folder}/u/OSO (1)/data/workspace/"
+                                 f".os-optics/run: its ancestor {folder} belongs to another user",
+                      "path": f"{folder}/u/OSO (1)/data/workspace/.os-optics/run"}}
 
 
-def test_an_unprotected_endpoint_folder_starts_without_the_viewer(children, tmp_path, capsys):
+@pytest.fixture()
+def foreign(tmp_path) -> str:
+    """A shared parent folder that does not hold the test's bundle, wherever the temporary folder lives (a run with
+    TMPDIR under /home must not make the Kit's usual /home a parent of the bundle)."""
+    folder = Path(tmp_path.anchor, f"oso-shared-not-a-parent-{tmp_path.name}").as_posix()
+    assert not tmp_path.as_posix().startswith(folder)
+    return folder
+
+
+def test_an_unprotected_endpoint_folder_starts_without_the_viewer(children, tmp_path, capsys, foreign):
     bundle, fake = children
-    fake.script = {"viewer": {"lines": [], "returncode": 2, "stderr": [json.dumps(UNPROTECTED)]}}
+    fake.script = {"viewer": {"lines": [], "returncode": 2, "stderr": [json.dumps(unprotected(foreign))]}}
     child, info = oso_launcher.start_viewer_or_off(bundle, tmp_path, ORIGIN, {})
     assert child is None and fake.instances[0].stopped >= 1
-    assert info["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and info["folder"] == "/home"
-    assert info["reason"] == "the parent folder /home belongs to another user"
+    assert info["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and info["folder"] == foreign
+    assert info["reason"] == f"the parent folder {foreign} belongs to another user"
     assert "IPv4 loopback" not in info["message"]
     warning = capsys.readouterr().err
-    assert warning.count("\n") == 1 and "3D viewer is off" in warning and "/home belongs to another user" in warning
+    assert warning.count("\n") == 1 and "3D viewer is off" in warning and f"{foreign} belongs to another user" in warning
     assert "folder only you own, such as your home folder" in warning
     assert "Everything else works" in warning and "folder itself" not in warning
 
@@ -778,10 +790,10 @@ def test_every_other_viewer_error_still_stops_the_start(children, tmp_path, caps
 
 
 @pytest.fixture()
-def degraded_launch(children, monkeypatch, tmp_path):
+def degraded_launch(children, monkeypatch, tmp_path, foreign):
     """launch() with the Kit refusing the endpoint folder and a fake workbench that is up."""
     bundle, fake = children
-    fake.script = {"viewer": {"lines": [json.dumps(UNPROTECTED)], "returncode": 2},
+    fake.script = {"viewer": {"lines": [json.dumps(unprotected(foreign))], "returncode": 2},
                    "workbench": {"lines": ["dsh web: http://127.0.0.1:41000/?token=t"], "returncode": 0}}
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
@@ -789,14 +801,14 @@ def degraded_launch(children, monkeypatch, tmp_path):
     return bundle, fake
 
 
-def test_launch_runs_the_workbench_without_the_viewer(degraded_launch, tmp_path, capsys):
+def test_launch_runs_the_workbench_without_the_viewer(degraded_launch, tmp_path, capsys, foreign):
     bundle, fake = degraded_launch
     args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
                                  exit_after_ready=True)
     assert oso_launcher.launch(bundle, args) == 0
     out = capsys.readouterr()
     ready = json.loads(next(line for line in out.out.splitlines() if line.startswith("OSO_READY "))[10:])
-    assert ready["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and ready["viewer"]["folder"] == "/home"
+    assert ready["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and ready["viewer"]["folder"] == foreign
     assert ready["workbench_http"]["status"] == 200
     assert "(Viewer off)" in out.out and out.err.count("3D viewer is off") == 1
     assert [c.name for c in fake.instances] == ["viewer", "workbench"]
@@ -896,6 +908,7 @@ def test_the_launcher_process_starts_without_the_viewer_the_kit_refuses(tmp_path
                f"{tmp_path.as_posix()} is writable by other users")
     out = subprocess.run([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), message],
                          env={"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "OSO_LANG": "en",
+                              "PYTHONDONTWRITEBYTECODE": "1",  # no __pycache__ beside the launcher's source
                               # Windows sockets need SystemRoot (WinError 10106 without it)
                               **{k: os.environ[k] for k in ("SystemRoot", "SYSTEMROOT", "WINDIR") if k in os.environ}},
                          capture_output=True,
@@ -994,3 +1007,79 @@ def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, m
         assert not [e for e in events if e[0] == "retract"]
     else:
         assert events == [("stop", "a"), ("retract", "a"), ("stop", "b"), ("retract", "b")]
+
+
+# ------------------------------------------------------------------------------------------------- the launcher's stdin
+
+SPAWNS = ("run", "Popen", "call", "check_call", "check_output")
+
+
+def test_no_process_the_launcher_starts_is_given_the_launchers_stdin():
+    """Every subprocess call of the launcher names the child's stdin (``stdin=`` or ``input=``). A call that names
+    neither hands the child the launcher's own stdin; for the desktop supervisor that is the app's pipe, which a
+    thread is blocked reading, and on Windows a child stops on it before it runs any code (the test below)."""
+    tree = ast.parse((LAUNCHER_DIR / "oso_launcher.py").read_text(encoding="utf-8"))
+    spawns = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SPAWNS
+              and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"]
+    assert len(spawns) >= 8  # the walk still finds the launcher's calls
+    inheriting = [node.lineno for node in spawns if not {"stdin", "input"} & {kw.arg for kw in node.keywords}]
+    assert inheriting == [], f"oso_launcher.py lines {inheriting}: pass stdin=subprocess.DEVNULL"
+
+
+STDIN_DRIVER = r"""
+import importlib.util, json, os, sys, threading, time
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("oso_launcher_stdin", sys.argv[1])
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+workspace = Path(sys.argv[2])
+
+
+def watch_stdin():  # as desktop_supervisor does once it has printed OSO_DESKTOP_READY
+    read = sys.stdin.buffer.read1
+    while read(1 << 16):
+        pass
+
+
+threading.Thread(target=watch_stdin, daemon=True).start()
+time.sleep(0.5)  # the read is pending
+launcher.Bundle.python = property(lambda self: Path(sys.executable))
+bundle = launcher.Bundle(workspace.parent / "OSO")
+env = dict(os.environ, PYTHONPATH=sys.argv[3])
+print(json.dumps({"tree": launcher.viewer_supports_tree(bundle, env),
+                  "store": launcher.ensure_tree_store(bundle, workspace, env),
+                  "alive": launcher._alive(os.getpid())}), flush=True)
+os._exit(0)  # the thread still reads stdin
+"""
+
+
+def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_path):
+    """The desktop supervisor's helper processes (the Kit's ``view --help``, the design-tree store, the process
+    list) run to their end while another thread of the supervisor is blocked reading its stdin, an open pipe as the
+    desktop app gives it. With the supervisor's stdin handed down, each of them hangs on Windows until its timeout
+    (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
+    kit = fake_kit(tmp_path)
+    (Path(kit["PYTHONPATH"]) / "os_optics_kit" / "__main__.py").write_text("print('usage: view [--tree DIR]')\n")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    driver = tmp_path / "supervisor_stdin.py"
+    driver.write_text(STDIN_DRIVER, encoding="utf-8")
+    with open(tmp_path / "out.txt", "w+b") as out, open(tmp_path / "err.txt", "w+b") as err:
+        proc = subprocess.Popen([sys.executable, str(driver), str(LAUNCHER_DIR / "oso_launcher.py"), str(workspace),
+                                 kit["PYTHONPATH"]], stdin=subprocess.PIPE, stdout=out, stderr=err, cwd=tmp_path)
+        try:
+            code = proc.wait(60)  # the pipe stays open: the supervisor's read never ends
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(30)
+            pytest.fail("a helper process of the launcher did not end while the launcher's stdin was being read")
+        finally:
+            proc.stdin.close()
+        out.seek(0)
+        err.seek(0)
+        text, errors = out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    assert code == 0, errors[-2000:]
+    assert json.loads(text.strip().splitlines()[-1]) == {"tree": True, "store": True, "alive": True}
+    assert (workspace / ".os-optics" / "VERSION").is_file()

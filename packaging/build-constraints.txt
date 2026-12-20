@@ -1,4 +1,4 @@
-# Build backend of the git-built wheels (os-optics-kit): installed into a private build venv,
+# Build backend of the git-built wheels (versions.lock.json builds: os-optics, os-optics-kit): installed into a private build venv,
 # then the wheel is built with --no-build-isolation so the wheel bytes stay reproducible.
 hatchling==1.33.0
 packaging==26.4

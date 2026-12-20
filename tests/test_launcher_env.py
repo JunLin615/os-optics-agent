@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -85,13 +86,27 @@ def test_windows_children_get_one_case_insensitive_entry():
     assert env["TEMP"] == env["TMP"] == str(DATA / "tmp")
 
 
+def test_windows_tools_run_one_blas_thread_unless_the_caller_chose_a_count():
+    """Each OpenBLAS thread reserves its buffer when numpy or scipy is imported, and Windows counts that against the
+    commit limit at once: a tool process with a thread per logical CPU commits several hundred MB it never uses."""
+    assert env_for({"Path": r"C:\Windows"}, os_name="win32")["OPENBLAS_NUM_THREADS"] == "1"
+    chosen = env_for({"Path": r"C:\Windows", "OpenBLAS_Num_Threads": "4"}, os_name="win32")
+    assert {k: v for k, v in chosen.items() if k.upper() == "OPENBLAS_NUM_THREADS"} == {"OpenBLAS_Num_Threads": "4"}
+    assert "OPENBLAS_NUM_THREADS" not in env_for({"PATH": "/usr/bin"})  # POSIX reserves lazily: unchanged
+def test_ordinary_runs_feed_the_live_view_unless_the_caller_turned_it_off():
+    """bin/os-optics hands "project run ... --out-dir D" to the Kit's live feed where this variable is set."""
+    assert env_for({"PATH": "/usr/bin"})["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"Path": r"C:\Windows"}, os_name="win32")["OS_OPTICS_KIT_LIVE_AUTO"] == "1"
+    assert env_for({"PATH": "/usr/bin", "OS_OPTICS_KIT_LIVE_AUTO": "0"})["OS_OPTICS_KIT_LIVE_AUTO"] == "0"
+
+
 # ------------------------------------------------------------------------------------------------- the rest
 
 def test_private_runtime_paths_and_settings():
     env = env_for({"HOME": "/home/u", "PATH": "/usr/bin"})
     assert env["DSH_HOME"] == str(DATA / "dsh")
     assert env["DSH_AGENTS_HOME"] == str(DATA / "agents")
-    assert env["HOME"] == str(DATA / "home") and env["TMPDIR"] == str(DATA / "tmp")
+    assert env["TMPDIR"] == str(DATA / "tmp")
     assert env["DSH_TELEMETRY_DISABLED"] == "1"
     assert env["OPENSCI_CATALOG_DIR"] == str(DATA / "opensci" / "catalog")
     assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
@@ -129,7 +144,8 @@ def test_a_separate_dsh_npm_or_pnpm_setup_never_reaches_a_child():
         assert dsh == {"DSH_HOME": str(DATA / "dsh"), "DSH_AGENTS_HOME": str(DATA / "agents"),
                        "DSH_BUNDLED_SKILL_DIR": str(ROOT / "app" / "skills"),
                        **oso_launcher.DEFAULT_CONTRACT["set"]}, os_name
-        assert not [k for k in env if k.upper().startswith(("NPM_CONFIG_", "PNPM_"))], os_name
+        npm = {k: v for k, v in env.items() if k.upper().startswith(("NPM_CONFIG_", "PNPM_"))}
+        assert npm == {"npm_config_userconfig": str(DATA / "xdg" / "config" / "npmrc")}, os_name  # only our own
         assert env["NODE_ENV"] == "production"  # unrelated settings are kept
 
 
@@ -167,16 +183,168 @@ def test_the_design_mode_is_the_data_folders_kit_settings():
     assert not oso_launcher.is_managed(oso_launcher.KIT_USER_SETTINGS)
 
 
-def test_windows_home_and_appdata_point_into_data():
-    """Node's os.homedir() reads USERPROFILE on Windows; npm and pnpm keep global state under (LOCAL)APPDATA."""
+def test_windows_appdata_points_into_data_and_the_home_stays_the_users():
+    """npm and pnpm keep global state under (LOCAL)APPDATA: both point into the data folder. USERPROFILE (Node's
+    os.homedir() on Windows) stays the user's: the workspace picker and ``~`` reach the user's own files."""
     env = env_for({"UserProfile": r"C:\Users\u", "AppData": r"C:\Users\u\AppData\Roaming",
                    "LOCALAPPDATA": r"C:\Users\u\AppData\Local", "Path": r"C:\Windows"}, os_name="win32")
-    assert env["UserProfile"] == str(DATA / "home") == env["HOME"]
+    assert env["UserProfile"] == r"C:\Users\u" and "HOME" not in env
     assert env["AppData"] == str(DATA / "appdata") and env["LOCALAPPDATA"] == str(DATA / "localappdata")
     for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         assert len([k for k in env if k.upper() == name]) == 1, name
     posix = env_for({"HOME": "/home/u", "PATH": "/usr/bin"})
-    assert "USERPROFILE" not in posix and "APPDATA" not in posix and posix["HOME"] == str(DATA / "home")
+    assert "USERPROFILE" not in posix and "APPDATA" not in posix and posix["HOME"] == "/home/u"
+
+
+#: Where the pinned runtime and the bundled tools would read or write another installation's settings when only the
+#: home folder told them where: every one is named explicitly (observed in @deepseek-ai/dsh 0.2.2-rc.5 and 0.3.0-rc.2:
+#: dsh-home-paths resolves DSH_HOME and DSH_AGENTS_HOME before ~/.dsh and ~/.agents; observed in 0.3.0-rc.2: the
+#: Connectors import (client-ui-connectors scanImports) reads Claude Code's .claude.json from CLAUDE_CONFIG_DIR, else
+#: the home folder, and Codex's config.toml from CODEX_HOME, else ~/.codex; pnpm reads npm_config_userconfig before
+#: ~/.npmrc and XDG_*_HOME first; pip reads PIP_CONFIG_FILE; the Kit reads OS_OPTICS_USER_*; matplotlib MPLCONFIGDIR).
+PRODUCT_STATE = {"DSH_HOME": "dsh", "DSH_AGENTS_HOME": "agents", "npm_config_userconfig": "xdg/config/npmrc",
+                 "XDG_CONFIG_HOME": "xdg/config", "XDG_DATA_HOME": "xdg/data", "XDG_CACHE_HOME": "xdg/cache",
+                 "XDG_STATE_HOME": "xdg/state", "MPLCONFIGDIR": "mpl", "OS_OPTICS_USER_SKILLS": "dsh/skills",
+                 "OS_OPTICS_USER_SETTINGS": "oso/settings.json", "OPENSCI_CATALOG_DIR": "opensci/catalog",
+                 "TMPDIR": "tmp"} | oso_launcher.FOREIGN_HOMES
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "win32"])
+def test_the_home_stays_the_users_and_every_product_setting_is_named(os_name):
+    """The decision of 2026-12-15 (lane AN): HOME/USERPROFILE are no longer redirected into the data folder, which put
+    the workspace picker's start, ``~`` in the agent's paths and terminal, git and the user's fonts in an internal
+    folder. Isolation from another DeepSeek Harness or agent installation never depended on it: every setting the
+    runtime would otherwise find under the home folder is named explicitly, whatever the caller set."""
+    home = r"C:\Users\u" if os_name == "win32" else "/home/u"
+    hostile = {name: f"{home}/elsewhere" for name in PRODUCT_STATE} | {"NPM_CONFIG_USERCONFIG": f"{home}/.npmrc",
+                                                                       "PIP_CONFIG_FILE": f"{home}/pip.conf"}
+    env = env_for(hostile | {("USERPROFILE" if os_name == "win32" else "HOME"): home, "PATH": "/usr/bin"},
+                  os_name=os_name)
+    assert env["USERPROFILE" if os_name == "win32" else "HOME"] == home
+    for name, rel in PRODUCT_STATE.items():
+        assert env[name] == str(DATA.joinpath(*rel.split("/"))), name
+    assert env["PIP_CONFIG_FILE"] == os.devnull and env["PYTHONNOUSERSITE"] == "1"
+    assert not any(value.startswith(f"{home}/") for value in env.values() if value != env.get("PATH"))
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "win32"])
+def test_where_python_caches_bytecode(os_name):
+    """A data folder inside the program folder (the portable archive): no mirrored PYTHONPYCACHEPREFIX, which repeats
+    the whole folder path (2 x the folder path + the module path) and passes Windows MAX_PATH long before the bundle's
+    own files do; a caller's is dropped and Python caches beside the modules. A separate data folder (the desktop
+    app's per-user folder, OSO_DATA_DIR): the cache goes there, so a read-only or signed program folder is never
+    written. A bundle that ships unchecked-hash bytecode: nothing is written anywhere (PYTHONDONTWRITEBYTECODE)."""
+    inherited = {"PYTHONPYCACHEPREFIX": "/elsewhere", "PATH": "/usr/bin"}
+    separate = Path("/home/u/.local/share/os-optics")
+    portable = env_for(inherited, os_name=os_name)
+    assert "PYTHONPYCACHEPREFIX" not in portable and "PYTHONDONTWRITEBYTECODE" not in portable
+    desktop = oso_launcher.child_environment(inherited, root=ROOT, data=separate, os_name=os_name)
+    assert desktop["PYTHONPYCACHEPREFIX"] == str(separate / oso_launcher.PYCACHE_DIR)
+    assert "PYTHONDONTWRITEBYTECODE" not in desktop
+    for data in (DATA, separate):
+        shipped = oso_launcher.child_environment(inherited, root=ROOT, data=data, os_name=os_name, bytecode=True)
+        assert shipped["PYTHONDONTWRITEBYTECODE"] == "1" and "PYTHONPYCACHEPREFIX" not in shipped
+    assert "pycache" not in oso_launcher.PRIVATE_DIRS and "home" not in oso_launcher.PRIVATE_DIRS
+    assert not any(root.startswith(oso_launcher.PYCACHE_DIR) for root in oso_launcher.IMPORT_ROOTS)
+
+
+@pytest.mark.parametrize("layout", ["portable", "separate"])
+def test_python_never_writes_into_the_program_folder_of_a_separate_data_folder(tmp_path, layout):
+    """With the real Python: an import under a desktop layout (separate data folder) leaves the program folder as it
+    was and caches in the data folder; the portable layout caches beside the module, inside its own folder."""
+    root = tmp_path / "program"
+    module = root / "runtime" / "python" / "lib" / "oso_probe_module.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("VALUE = 7\n", encoding="utf-8")
+    data = root / "data" if layout == "portable" else tmp_path / "per-user" / "OS Optics"
+    inherited = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "LANG")}
+    env = oso_launcher.child_environment(inherited, root=root, data=data, os_name=sys.platform)
+    env = {k: v for k, v in env.items() if not k.upper().startswith(("LD_LIBRARY_PATH",))}
+    out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import oso_probe_module;"
+                          " print(oso_probe_module.VALUE)", str(module.parent)],
+                         env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip() == "7", out.stderr
+    beside = list((module.parent / "__pycache__").glob("oso_probe_module.*.pyc"))
+    cached = list((data / oso_launcher.PYCACHE_DIR).rglob("oso_probe_module.*.pyc"))
+    if layout == "portable":
+        assert beside and not cached
+    else:
+        assert not beside and cached
+        assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == [
+            "runtime", "runtime/python", "runtime/python/lib", "runtime/python/lib/oso_probe_module.py"]
+
+
+def fake_python_tree(root: Path, windows: bool, mode) -> Path:
+    """A bundle's runtime/python with the standard library's os module and the Kit's package compiled in ``mode``
+    (py_compile.PycInvalidationMode, or None for no bytecode)."""
+    import py_compile
+    stdlib = root / "runtime" / "python" / ("Lib" if windows else "lib/python3.12")
+    kit = stdlib / "site-packages" / "os_optics_kit"
+    for source in (stdlib / "os.py", kit / "__init__.py"):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("VALUE = 1\n", encoding="utf-8")
+        if mode is not None:
+            py_compile.compile(str(source), cfile=str(source.parent / "__pycache__" / f"{source.stem}.cpython-312.pyc"),
+                               invalidation_mode=mode, doraise=True)
+    return root
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["posix-layout", "windows-layout"])
+def test_shipped_bytecode_is_recognised_only_in_unchecked_hash_mode(tmp_path, windows):
+    """Only unchecked-hash bytecode is valid whatever times an extraction gives the files; timestamp-based .pyc files
+    may be stale after one, and Python must then be free to write fresh ones."""
+    import py_compile
+    modes = {"unchecked": py_compile.PycInvalidationMode.UNCHECKED_HASH,
+             "checked": py_compile.PycInvalidationMode.CHECKED_HASH,
+             "timestamp": py_compile.PycInvalidationMode.TIMESTAMP, "none": None}
+    found = {name: oso_launcher.bundled_bytecode(fake_python_tree(tmp_path / name, windows, mode))
+             for name, mode in modes.items()}
+    assert found == {"unchecked": True, "checked": False, "timestamp": False, "none": False}
+    bundle = oso_launcher.Bundle(tmp_path / "unchecked")
+    assert bundle.environment({"PATH": "/usr/bin"})["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert "PYTHONDONTWRITEBYTECODE" not in oso_launcher.Bundle(tmp_path / "none").environment({"PATH": "/usr/bin"})
+
+
+@pytest.mark.parametrize("layout", ["portable", "separate", "shipped"])
+def test_the_launcher_process_itself_follows_the_same_bytecode_rule(tmp_path, layout):
+    """``python -I`` ignores PYTHONPYCACHEPREFIX: the launcher, run as a program, sets its own process's rule once it
+    knows the data folder (and writes nothing before that)."""
+    root = tmp_path / "program"
+    if layout == "shipped":
+        fake_python_tree(root, sys.platform == "win32", __import__("py_compile").PycInvalidationMode.UNCHECKED_HASH)
+    root.mkdir(exist_ok=True)
+    data = root / "data" if layout == "portable" else tmp_path / "per-user" / "OS Optics"
+    probe = ("import runpy, sys\n"
+             "sys.argv = [sys.argv[1], '--print-env', '--data-dir', sys.argv[2]]\n"
+             "try:\n    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+             "except SystemExit:\n    pass\n"
+             "print('RULE', sys.dont_write_bytecode, sys.pycache_prefix, file=sys.stderr)\n")
+    env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "LANG")} | {
+        "OSO_ROOT": str(root)}
+    out = subprocess.run([sys.executable, "-I", "-c", probe, str(LAUNCHER_DIR / "oso_launcher.py"), str(data)],
+                         env=env, capture_output=True, text=True, timeout=60)
+    [rule] = [line for line in out.stderr.splitlines() if line.startswith("RULE ")]
+    expected = {"portable": "RULE False None", "shipped": "RULE True None",
+                "separate": f"RULE False {data / oso_launcher.PYCACHE_DIR}"}[layout]
+    assert rule == expected, out.stderr
+    printed = json.loads(out.stdout)
+    assert printed.get("PYTHONPYCACHEPREFIX") == (str(data / oso_launcher.PYCACHE_DIR) if layout == "separate"
+                                                   else None)
+
+
+@pytest.mark.parametrize("os_name", ["linux", "darwin", "win32"])
+def test_other_agents_settings_are_never_found_through_the_home_folder(os_name):
+    """dsh 0.3's Connectors import reads Claude Code's and Codex's MCP servers from CLAUDE_CONFIG_DIR and CODEX_HOME,
+    else from the home folder, which stays the user's: both point into the data folder (whatever the caller set),
+    to folders OS Optics never fills; --import-data never copies them."""
+    home = r"C:\Users\u" if os_name == "win32" else "/home/u"
+    inherited = {"CLAUDE_CONFIG_DIR": f"{home}/.claude", "CODEX_HOME": f"{home}/.codex", "PATH": "/usr/bin",
+                 ("USERPROFILE" if os_name == "win32" else "HOME"): home}
+    env = env_for(inherited, os_name=os_name)
+    assert set(oso_launcher.FOREIGN_HOMES) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
+    for name, rel in oso_launcher.FOREIGN_HOMES.items():
+        assert env[name] == str(DATA.joinpath(*rel.split("/"))) and env[name].strip()  # an empty value counts as unset
+    assert not any(rel.startswith(tuple(oso_launcher.IMPORT_ROOTS)) for rel in oso_launcher.FOREIGN_HOMES.values())
 
 
 def test_the_linux_runtime_overlay_only_when_present(tmp_path):
@@ -207,11 +375,85 @@ def test_the_harness_contract_file_matches_the_defaults_when_present():
     assert contract["set"]["DSH_TELEMETRY_DISABLED"] == "1"
 
 
-def test_windows_root_length():
-    assert oso_launcher.windows_root_problem(Path("C:/OSO/OSO-0.1.0-win-x64"), False) is None
-    long_root = Path("C:/Users/someone/Downloads/" + "x" * 40 + "/OSO-0.1.0-win-x64")
-    assert "LongPathsEnabled" in oso_launcher.windows_root_problem(long_root, False)
-    assert oso_launcher.windows_root_problem(long_root, True) is None
+def win_root(length: int) -> Path:
+    """A Windows bundle folder path of exactly ``length`` characters."""
+    base = "C:\\Users\\zhangsan\\Downloads\\OSO-1.0.0-win-x64\\"
+    return Path(base + "x" * (length - len(base)))
+
+
+@pytest.mark.parametrize("depth", [178, 143, 120])
+def test_the_root_budget_is_derived_from_the_measured_depth(depth):
+    """The limit is MAX_PATH less the deepest path the build measured, so it follows the bundle: a deeper bundle
+    allows a shorter folder, a shallower one a longer folder. The folder of exactly the limit fits, one more does not."""
+    limit = oso_launcher.windows_root_limit(depth)
+    assert limit + 1 + depth == oso_launcher.WINDOWS_MAX_PATH
+    assert oso_launcher.windows_root_problem(win_root(limit), False, depth) is None
+    problem = oso_launcher.windows_root_problem(win_root(limit + 1), False, depth)
+    assert problem.code == "WINDOWS_PATH_TOO_LONG"
+    assert problem.values == {"length": limit + 1, "limit": limit}
+
+
+def test_explorers_default_nested_folder_fits_the_measured_budget():
+    """Windows' Extract All proposes Downloads\\OSO-<version>-<target> and the archive's own folder nests inside it:
+    C:\\Users\\zhangsan\\Downloads\\OSO-1.0.0-win-x64\\OSO-1.0.0-win-x64 has 63 characters. The fixed 60-character rule
+    refused it; with 1.0.0's measured depth (178, os-optics-agent v1.0.0 build-info.json) it fits, for user names
+    up to 25 characters."""
+    nested = Path("C:\\Users\\zhangsan\\Downloads\\OSO-1.0.0-win-x64\\OSO-1.0.0-win-x64")
+    assert len(str(nested)) == 63
+    assert oso_launcher.windows_root_problem(nested, False, None) is not None  # the old rule (no measurement)
+    assert oso_launcher.windows_root_problem(nested, False, 178) is None
+    longest_user = oso_launcher.windows_root_limit(178) - len(str(nested)) + len("zhangsan")
+    assert longest_user == 25
+
+
+def test_an_unmeasured_bundle_keeps_the_old_sixty_character_rule():
+    assert oso_launcher.windows_root_limit(None) == 60
+
+
+def test_long_paths_do_not_excuse_files_the_extraction_left_out(tmp_path):
+    """LongPathsEnabled lets Python and Node read long paths, but Windows Explorer's Extract All never writes them: a
+    long folder is accepted only when every file past MAX_PATH is really there."""
+    depth = 120
+    root = tmp_path / ("r" * 10)
+    limit = oso_launcher.windows_root_limit(depth)
+    shallow, deep = "a/short.txt", "b/" + "d" * (depth - 2)
+    long_root = Path(str(root) + "x" * max(0, limit + 5 - len(str(root))))
+    assert len(str(long_root)) > limit
+    (long_root / "a").mkdir(parents=True)
+    (long_root / "a" / "short.txt").write_text("x", encoding="utf-8")
+    shipped = lambda: [shallow, deep]  # noqa: E731
+    over = [rel for rel in shipped() if len(str(long_root)) + 1 + len(rel) > oso_launcher.WINDOWS_MAX_PATH]
+    assert over == [deep]
+    problem = oso_launcher.windows_root_problem(long_root, True, depth, shipped)
+    assert problem.code == "WINDOWS_EXTRACT_INCOMPLETE" and problem.values["missing"] == 1
+    assert problem.values["limit"] == limit
+    assert oso_launcher.windows_root_problem(long_root, False, depth, shipped).code == "WINDOWS_PATH_TOO_LONG"
+    if sys.platform == "win32" and not oso_launcher.long_paths_enabled():
+        return  # the deep file itself cannot be written here
+    (long_root / "b").mkdir()
+    (long_root / deep).write_text("x", encoding="utf-8")  # extracted with a long-path-aware tool
+    assert oso_launcher.windows_root_problem(long_root, True, depth, shipped) is None
+
+
+def test_the_measurements_come_from_the_bundles_build_info(tmp_path):
+    import json
+    (tmp_path / "build-info.json").write_text(json.dumps({"computed": {"max_relative_path": 150}}), encoding="utf-8")
+    assert oso_launcher.bundle_measurements(tmp_path) == {"max_relative_path": 150}
+    (tmp_path / "build-info.json").write_text(json.dumps({"computed": {"max_relative_path": "150"}}), encoding="utf-8")
+    assert oso_launcher.bundle_measurements(tmp_path) == {}
+    assert oso_launcher.bundle_measurements(tmp_path / "nowhere") == {}
+
+
+@pytest.mark.parametrize("language", oso_launcher.LANGUAGES)
+def test_the_path_messages_name_the_numbers_and_not_long_paths_as_a_fix(language):
+    for code, values in (("WINDOWS_PATH_TOO_LONG", {"length": 91, "limit": 80}),
+                         ("WINDOWS_EXTRACT_INCOMPLETE", {"missing": 7, "limit": 80})):
+        text = oso_launcher.error_report(code, "technical", language=language, values=values)
+        what_and_hint = "\n".join(text.splitlines()[:2])
+        for value in values.values():
+            assert str(value) in what_and_hint, (code, language)
+        assert "{" not in what_and_hint
+        assert "LongPathsEnabled" not in what_and_hint, (code, language)
 
 
 def test_the_sign_in_token_is_redacted_from_logs():

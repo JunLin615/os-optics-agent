@@ -13,15 +13,20 @@ detail. On Windows the window then waits for a key, so the message stays readabl
   changed. If any are, extract the archive again into a new folder.
 - **Read the logs.** `data/oso/logs/viewer.log` (the 3D viewer) and `data/oso/logs/workbench.log` (the workbench).
   The sign-in token of the workbench is removed from the logs.
-- **Messages in another language.** Set `OSO_LANG=en` or `OSO_LANG=zh-CN` before starting.
+- **Messages in another language.** Portable bundle: set `OSO_LANG=en` or `OSO_LANG=zh-CN` before starting. Desktop
+  app: choose the language in the app's Settings; its start-up and import messages follow it from the next start (an
+  `OSO_LANG` set elsewhere does not apply to the desktop app).
 
 ## Start-up errors
 
 | Code | What it means | What to try |
 | --- | --- | --- |
 | `IPV4_LOOPBACK_UNAVAILABLE` | the address `127.0.0.1` cannot be used | enable IPv4; allow `127.0.0.1` in the firewall or security software. An IPv6-only loopback is not supported |
-| `WINDOWS_PATH_TOO_LONG` | the folder path is longer than 60 characters | move the folder to a short path such as `C:\OSO\`, or have an administrator enable long paths (`LongPathsEnabled`) |
-| `WINDOWS_DATA_PATH_TOO_LONG` | the `OSO_DATA_DIR` path is longer than 50 characters | set `OSO_DATA_DIR` to a short path such as `C:\OSO-data`, or have an administrator enable long paths (`LongPathsEnabled`) |
+| `WINDOWS_PATH_TOO_LONG` | the folder path is longer than this version allows; the message gives both lengths | extract the archive again into a short path such as `C:\OSO\`; see [Windows paths](#windows-paths) |
+| `WINDOWS_EXTRACT_INCOMPLETE` | long paths are on, but the extraction left out the files whose paths were too long | extract again into a short path such as `C:\OSO\`; long paths do not help Windows' Extract All |
+| `WINDOWS_DATA_PATH_TOO_LONG` | a separate data folder (`OSO_DATA_DIR`, `--data-dir`) is longer than this version allows; the message gives both lengths | choose a shorter folder, such as `C:\OSO-data` |
+| `DESKTOP_DATA_IN_INSTALL` | the desktop app's data folder lies inside the installed program folder, which an update or uninstall replaces | leave the default data folder (see [Upgrade and uninstall](upgrade-uninstall.md#the-desktop-app)) or choose one outside the program folder |
+| `IMPORT_PATH_TOO_LONG` | `--import-data` would create a path longer than Windows allows; nothing was copied | turn on Windows long paths (they do apply to the import), or move both folders to shorter paths, then import again |
 | `WORKBENCH_PORT_BUSY` | no free local port after three tries | close programs you do not need or restart the computer |
 | `WORKBENCH_FAILED` | the workbench process stopped during start | run `--check`; read `workbench.log`; extract again into a new folder |
 | `STARTUP_TIMEOUT` | the viewer (120 s) or the workbench (90 s) did not become ready | start again (a first start, a slow disk or an antivirus scan can take longer); read the logs |
@@ -38,6 +43,36 @@ Messages printed before the Python launcher starts:
 | the bundled Python is missing | the archive was not extracted completely: extract the whole archive again (on Windows with Windows' own extractor or 7-Zip, into a short path) |
 | glibc ... is too old / does not use glibc | Linux needs glibc 2.28 or newer (RHEL 8, Debian 10, Ubuntu 20.04 or newer); CentOS 7 class systems are not supported |
 | macOS ... is too old | update to macOS 13.5 or newer |
+
+## Windows paths
+
+Windows programs that do not use long paths stop at 260 characters (`MAX_PATH`) for a whole file path. Windows'
+own **Extract All** and Command Prompt are such programs. The limit for the OS Optics folder is therefore 259 less the
+longest path inside the bundle, which the build measures (`max_relative_path` in `build-info.json`; a deepest path
+of 178 characters, for example, leaves a folder of at most 80 characters). The message names the limit of your version.
+
+- **Extract All proposes a nested folder.** For `OSO-<version>-win-x64.zip` it proposes
+  `C:\Users\<you>\Downloads\OSO-<version>-win-x64`, and the archive's own folder goes inside it. Choose a short
+  folder such as `C:\OSO\` in the dialog instead.
+- **Long paths (`LongPathsEnabled`) help only programs that use them.** The bundled Python and Node.js do; Extract All
+  and Command Prompt do not. With long paths on, the launcher accepts a longer folder only when every file is there;
+  if Extract All left some out, the start stops with `WINDOWS_EXTRACT_INCOMPLETE`. 7-Zip can extract into a long
+  folder.
+- **The import counts your own files too.** The workbench stores each conversation in a folder named after the
+  workspace's full path, so a long folder counts twice. If `--import-data` stops with `IMPORT_PATH_TOO_LONG`, turn on
+  long paths (the import uses the bundled Python, for which they work) or use shorter folders.
+
+## After an import: older conversations
+
+`--import-data` points the workspace list at the new workspace and merges duplicate entries. Each conversation still
+remembers the folder it started in, and the workbench does not change that record. So:
+
+- while the older OS Optics folder still exists, its conversations stay out of the new workspace's list;
+- once you delete or move the older folder, they are listed in the new workspace. You can read them, but you cannot
+  continue them, because their folder no longer exists. Start a new conversation instead: the new workspace has the
+  same files.
+
+To continue an older conversation, keep the older folder and use it there.
 
 ## The 3D viewer is off
 
@@ -82,7 +117,7 @@ runs.
 | `No API key for provider` | a custom model API needs a key even when the server checks none: enter any non-empty placeholder |
 | the model answers but never uses tools, or stops after one step | enable tool calling on the server (vLLM `--enable-auto-tool-choice --tool-call-parser ...`, SGLang `--tool-call-parser ...`) |
 | long sessions fail or forget the beginning | the context window entered is larger than the server's: enter the server's real context length; start Ollama with `OLLAMA_CONTEXT_LENGTH` |
-| a LAN model cannot be reached behind a proxy | a public host name is not bypassed automatically: add it to `data/oso/lan-model-hosts.txt` and restart OS Optics |
+| a LAN model cannot be reached behind a proxy | a public host name is not bypassed automatically: add it to `data/oso/lan-model-hosts.txt` (desktop app: `oso/lan-model-hosts.txt` in its data folder, `%LOCALAPPDATA%\OS Optics`, `~/Library/Application Support/OS Optics` or `$XDG_DATA_HOME/os-optics`, normally `~/.local/share/os-optics`) and restart OS Optics |
 | the cloud provider cannot be reached | check your proxy settings (`HTTPS_PROXY`); OS Optics keeps them for internet destinations |
 
 More: [Model configuration](models.md).

@@ -20,18 +20,26 @@ import oso_bundle  # noqa: E402
 
 LOCK = oso_bundle.load_lock()
 HASHES = json.loads((REPO / LOCK["wheels"]["hashes"]).read_text(encoding="utf-8"))
-#: os-optics-kit built from git (builds.os-optics-kit): the lock's own entry, else a sample one for the tests below that
-#: exercise that path. A release pins the published wheel instead (wheels.os-optics-kit, hashed like any other wheel).
-KIT_BUILT = "os-optics-kit" in LOCK.get("builds", {})
-GIT_KIT = LOCK["builds"]["os-optics-kit"] if KIT_BUILT else {
-    "source": "git", "repo": "https://github.com/JunLin615/os-optics-kit.git",
-    "commit": "abde5139a825e4592c7c542b3bab4639c34843d8", "version": "0.7.0+git.abde513",
-    "version_file": "tools/os_optics_kit/_version.py", "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl",
-    "sha256": "9f95d7a616bcddbf3b8da1de4aa0017072a5a1c097859772ed05e18eebfd27c7",
-    "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None}
-RUNTIME_PINS = oso_bundle.read_pins(REPO / LOCK["wheels"]["constraints"]) | \
-    ({} if KIT_BUILT else {"os-optics-kit": LOCK["wheels"]["os-optics-kit"]})
-BUILD_PINS = oso_bundle.read_pins(REPO / GIT_KIT["build_constraints"]) if KIT_BUILT else {}
+#: The packages the lock builds from git (builds.<name>): pinned by their own wheel SHA-256, never in the hash file. A
+#: package the lock does not build uses its published wheel (wheels.<name>), hashed per target like any PyPI wheel.
+BUILT = set(oso_bundle.git_builds(LOCK))
+#: A git build of each GIT_BUILDABLE package for the tests below that exercise that path: the lock's own entry, else a
+#: sample one.
+SAMPLE_BUILDS = {
+    "os-optics": {"source": "git", "repo": "https://github.com/JunLin615/os-optics.git",
+                  "commit": "950925673433e228acf230bbe9ad228b9c0576e0", "version": "0.17.0+git.9509256",
+                  "version_file": "src/os_optics/_version.py", "wheel": "os_optics-0.17.0+git.9509256-py3-none-any.whl",
+                  "sha256": None, "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None},
+    "os-optics-kit": {"source": "git", "repo": "https://github.com/JunLin615/os-optics-kit.git",
+                      "commit": "abde5139a825e4592c7c542b3bab4639c34843d8", "version": "0.7.0+git.abde513",
+                      "version_file": "tools/os_optics_kit/_version.py",
+                      "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl", "sha256": None,
+                      "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None},
+}
+GIT_BUILDS = {name: oso_bundle.git_builds(LOCK).get(name, sample) for name, sample in SAMPLE_BUILDS.items()}
+GIT_KIT = GIT_BUILDS["os-optics-kit"]
+RUNTIME_PINS = oso_bundle.runtime_pin_table(LOCK)
+BUILD_PINS = oso_bundle.build_pin_table(LOCK)
 
 
 def git_kit_lock():
@@ -41,7 +49,7 @@ def git_kit_lock():
 
 
 def hash_problems(doc, **kwargs):
-    options = {"kit_built": KIT_BUILT, "targets": list(oso_bundle.TARGETS), "all_targets": True} | kwargs
+    options = {"built": BUILT, "targets": list(oso_bundle.TARGETS), "all_targets": True} | kwargs
     return oso_bundle.wheel_hash_problems(doc, RUNTIME_PINS, BUILD_PINS, **options)
 
 
@@ -51,32 +59,37 @@ def test_every_target_pins_every_wheel_by_sha256():
     assert hash_problems(HASHES) == []
     for target in oso_bundle.TARGETS:
         runtime = HASHES["runtime"][target]
-        assert {"os-optics", "os-optics-lens", "numpy", "scipy", "cadquery-ocp-novtk"} <= set(runtime)
-        # built from git: pinned by builds.os-optics-kit.sha256; published: hashed here like every wheel
-        assert ("os-optics-kit" in runtime) is not KIT_BUILT
+        assert {"os-optics-lens", "numpy", "scipy", "cadquery-ocp-novtk"} <= set(runtime)
+        # built from git: pinned by builds.<name>.sha256; published: hashed here like every wheel
+        for name in oso_bundle.TOOLS:
+            assert (name in runtime) is (name not in BUILT), name
         assert set(HASHES["build"].get(target) or {}) == set(BUILD_PINS)
     assert LOCK["wheels"]["hashes_sha256"] == oso_bundle.sha256_file(REPO / LOCK["wheels"]["hashes"])
 
 
 def test_the_pinned_wheels_fit_each_targets_oldest_supported_os():
-    """A macos-14 build runner would prefer macosx_14_0 wheels; the pins keep macOS 13.5 (and glibc 2.28) working."""
+    """A newer build runner would prefer newer wheels (macosx_15_0 on macos-15); the pins keep every platform's floor
+    of versions.lock.json (platforms.<target>.floor) working."""
     for target, table in HASHES["runtime"].items():
+        spec = oso_bundle.WHEEL_TARGETS[target]
         for entry in table.values():
             name = entry["file"]
-            if target == "win-x64":
-                assert name.endswith(("win_amd64.whl", "none-any.whl")), name
-            elif target == "linux-x64":
+            if "platforms" in spec:
+                assert name.endswith(tuple(f"{tag}.whl" for tag in spec["platforms"]) + ("none-any.whl",)), name
+            elif "glibc" in spec:
                 assert "macosx" not in name and "win" not in name and "musllinux" not in name, name
-                assert all(int(minor) <= 28 for minor in re.findall(r"manylinux_2_(\d+)", name)), name
+                assert all((2, int(minor)) <= spec["glibc"] for minor in re.findall(r"manylinux_2_(\d+)", name)), name
             else:
-                assert all(int(major) <= 13 for major in re.findall(r"macosx_(\d+)_", name)), name
+                assert all((int(major), int(minor)) <= spec["macos"]
+                           for major, minor in re.findall(r"macosx_(\d+)_(\d+)", name)), name
 
 
 @pytest.mark.parametrize("mutate, message", [
-    (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("version", "2.4.0"), "the constraints pin 2.5.5"),
+    (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("version", "0.0.1"),
+     f"the constraints pin {RUNTIME_PINS['numpy']}"),
     (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("sha256", None), "no valid SHA-256"),
     (lambda d: d["runtime"]["darwin-x64"]["numpy"].__setitem__("file", "scipy-1.18.1-py3-none-any.whl"), "names the file"),
-    (lambda d: d["runtime"]["linux-x64"].pop("os-optics"), "os-optics is missing"),
+    (lambda d: d["runtime"]["linux-x64"].pop("os-optics-lens"), "os-optics-lens is missing"),
     (lambda d: d["runtime"].pop("darwin-arm64"), "runtime.darwin-arm64: no wheel hashes"),
     (lambda d: d["runtime"]["linux-x64"].__setitem__("requests", {"version": "2", "file": "x.whl", "sha256": "0" * 64}),
      "requests is not pinned"),
@@ -89,8 +102,15 @@ def test_hash_file_mismatches_are_refused(mutate, message):
     assert any(message in p for p in found), found
 
 
+def test_the_wheels_are_chosen_for_the_bundled_python():
+    assert HASHES["python"] == LOCK["python"]["version"]
+    doc = copy.deepcopy(HASHES)
+    doc["python"] = "3.0.0"
+    assert any("chosen for Python 3.0.0" in p for p in hash_problems(doc, python_version=LOCK["python"]["version"]))
+
+
 def test_check_lock_refuses_an_edited_hash_file(tmp_path):
-    for rel in ("packaging", "workspace/requirements.txt"):
+    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES):
         dest = tmp_path / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         (shutil.copytree if (REPO / rel).is_dir() else shutil.copy2)(REPO / rel, dest)
@@ -107,7 +127,8 @@ def test_hashed_requirements_are_in_require_hashes_form():
     lines = text.splitlines()
     assert lines[-1] == "os-optics-kit[plot]==1+g --hash=sha256:ab"
     numpy = HASHES["runtime"]["linux-x64"]["numpy"]
-    assert f"numpy==2.5.5 --hash=sha256:{numpy['sha256']}" in lines
+    assert numpy["version"] == RUNTIME_PINS["numpy"]
+    assert f"numpy=={numpy['version']} --hash=sha256:{numpy['sha256']}" in lines
     assert all(" --hash=sha256:" in line for line in lines)
 
 
@@ -148,22 +169,39 @@ def fake_pypi(requires: dict[str, list[str]], pins: dict[str, str]):
     return release
 
 
-def mini_repo(tmp_path, constraints: str, build: str = "hatchling==1.0\n") -> tuple[dict, Path]:
+def mini_repo(tmp_path, constraints: str, build: str = "hatchling==1.0\n", built=("os-optics-kit",)) -> tuple[dict, Path]:
+    """A repository with these constraints and a lock that builds ``built`` from git (null wheel pins). A
+    GIT_BUILDABLE package written as a constraint is the lock's published wheel (wheels.<name>) instead, as in the
+    repository: constraints.txt never pins it."""
+    lock = copy.deepcopy(LOCK)
+    lines = []
+    for line in constraints.splitlines():
+        name, _, version = line.partition("==")
+        if name in oso_bundle.GIT_BUILDABLE:
+            lock["wheels"][name] = version
+        else:
+            lines.append(line + "\n")
     (tmp_path / "packaging").mkdir()
-    (tmp_path / "packaging" / "constraints.txt").write_text(constraints, encoding="utf-8")
+    (tmp_path / "packaging" / "constraints.txt").write_text("".join(lines), encoding="utf-8")
     (tmp_path / "packaging" / "build-constraints.txt").write_text(build, encoding="utf-8")
-    lock = git_kit_lock()
-    lock["builds"]["os-optics-kit"]["sha256"] = None
+    lock["builds"] = {name: dict(GIT_BUILDS[name], sha256=None) for name in built}
+    for name, entry in lock["builds"].items():
+        lock["wheels"][name] = entry["version"].split("+")[0]
     return lock, tmp_path
 
 
-def kit_wheel(tmp_path, requires: list[str]) -> Path:
-    path = tmp_path / "os_optics_kit-0.7.0+git.x-py3-none-any.whl"
-    meta = "Metadata-Version: 2.1\nName: os-optics-kit\nVersion: 0.7.0+git.x\n" + \
+def fake_wheel(tmp_path, name: str, version: str, requires: list[str]) -> Path:
+    stem = name.replace("-", "_")
+    path = tmp_path / f"{stem}-{version}-py3-none-any.whl"
+    meta = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n" + \
         "".join(f"Requires-Dist: {r}\n" for r in requires)
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("os_optics_kit-0.7.0+git.x.dist-info/METADATA", meta)
+        zf.writestr(f"{stem}-{version}.dist-info/METADATA", meta)
     return path
+
+
+def kit_wheel(tmp_path, requires: list[str]) -> Path:
+    return fake_wheel(tmp_path, "os-optics-kit", GIT_KIT["version"], requires)
 
 
 def test_wheel_hashes_follow_each_targets_markers(tmp_path):
@@ -172,7 +210,8 @@ def test_wheel_hashes_follow_each_targets_markers(tmp_path):
     lock, repo = mini_repo(tmp_path, "".join(f"{n}=={v}\n" for n, v in pins.items() if n != "hatchling"))
     requires = {"os-optics": ["numpy>=2", "colorama; sys_platform == 'win32'"], "os-optics-lens": ["os-optics>=0.16"]}
     wheel = kit_wheel(tmp_path, ["os-optics>=0.16", "matplotlib>=3.8; extra == 'plot'", "pandas; extra == 'excel'"])
-    doc = oso_bundle.compute_wheel_hashes(lock, repo, kit_wheel=wheel, release=fake_pypi(requires, pins))
+    doc = oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics-kit": wheel},
+                                          release=fake_pypi(requires, pins))
     assert set(doc["runtime"]["win-x64"]) == {"os-optics", "os-optics-lens", "numpy", "colorama", "matplotlib"}
     assert set(doc["runtime"]["linux-x64"]) == {"os-optics", "os-optics-lens", "numpy", "matplotlib"}
     assert set(doc["build"]["darwin-arm64"]) == {"hatchling"}
@@ -184,7 +223,7 @@ def test_an_unpinned_dependency_stops_lock_refresh(tmp_path):
     lock, repo = mini_repo(tmp_path, "os-optics==0.16.0\nos-optics-lens==0.2.0\n")
     requires = {"os-optics": ["requests>=2"]}
     with pytest.raises(oso_bundle.BuildError, match="requests .* is not pinned"):
-        oso_bundle.compute_wheel_hashes(lock, repo, kit_wheel=kit_wheel(tmp_path, []),
+        oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics-kit": kit_wheel(tmp_path, [])},
                                         release=fake_pypi(requires, pins))
 
 
@@ -192,16 +231,132 @@ def test_a_constraint_outside_a_requirement_stops_lock_refresh(tmp_path):
     pins = {"os-optics": "0.16.0", "os-optics-lens": "0.2.0", "numpy": "1.26.0", "hatchling": "1.0"}
     lock, repo = mini_repo(tmp_path, "os-optics==0.16.0\nos-optics-lens==0.2.0\nnumpy==1.26.0\n")
     with pytest.raises(oso_bundle.BuildError, match="needs numpy>=2"):
-        oso_bundle.compute_wheel_hashes(lock, repo, kit_wheel=kit_wheel(tmp_path, []),
+        oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics-kit": kit_wheel(tmp_path, [])},
                                         release=fake_pypi({"os-optics": ["numpy>=2"]}, pins))
 
 
-def test_lock_refresh_needs_the_kit_wheel_it_pins(tmp_path):
-    with pytest.raises(oso_bundle.BuildError, match="--kit-wheel"):
-        oso_bundle.compute_wheel_hashes(git_kit_lock(), REPO, kit_wheel=None, release=lambda *a: pytest.fail("no PyPI"))
-    with pytest.raises(oso_bundle.BuildError, match="not the pinned os-optics-kit wheel"):
-        oso_bundle.compute_wheel_hashes(git_kit_lock(), REPO, kit_wheel=kit_wheel(tmp_path, []),
-                                        release=lambda *a: pytest.fail("no PyPI"))
+@pytest.mark.parametrize("name", sorted(oso_bundle.GIT_BUILDABLE))
+def test_lock_refresh_needs_the_wheel_of_each_git_build_it_pins(tmp_path, name):
+    lock = copy.deepcopy(LOCK)
+    lock["builds"] = {name: dict(GIT_BUILDS[name], sha256="0" * 64)}
+    with pytest.raises(oso_bundle.BuildError, match=oso_bundle.GIT_WHEEL_OPTIONS[name]):
+        oso_bundle.compute_wheel_hashes(lock, REPO, built_wheels={}, release=lambda *a: pytest.fail("no PyPI"))
+    wheel = fake_wheel(tmp_path, name, GIT_BUILDS[name]["version"], [])
+    with pytest.raises(oso_bundle.BuildError, match=f"not the pinned {name} wheel"):
+        oso_bundle.compute_wheel_hashes(lock, REPO, built_wheels={name: wheel}, release=lambda *a: pytest.fail("no"))
+    lock["builds"][name]["sha256"] = None  # any wheel, but it must be the version the lock names
+    other = fake_wheel(tmp_path / "other", name, "0.0.1", []) if (tmp_path / "other").mkdir() is None else None
+    with pytest.raises(oso_bundle.BuildError, match=f"builds.{name}.version"):
+        oso_bundle.compute_wheel_hashes(lock, REPO, built_wheels={name: other}, release=lambda *a: pytest.fail("no"))
+
+
+def test_a_git_built_engine_is_not_hashed_and_its_wheel_gives_its_requirements(tmp_path):
+    """builds.os-optics (owner, 2026-12-16: the theme-capable engine ships without a release): the runtime tables carry
+    no os-optics row; the engine's requirements come from the built wheel and the Kit's os-optics requirement is
+    checked against the engine's local version."""
+    pins = {"os-optics-lens": "0.2.0", "numpy": "2.5.5", "scipy": "1.18.1", "hatchling": "1.0"}
+    lock, repo = mini_repo(tmp_path, "".join(f"{n}=={v}\n" for n, v in pins.items() if n != "hatchling"),
+                           built=("os-optics", "os-optics-kit"))
+    engine = lock["builds"]["os-optics"]
+    engine_wheel = fake_wheel(tmp_path, "os-optics", engine["version"], ["numpy>=2", "scipy>=1.16"])
+    major, minor = (int(x) for x in engine["version"].split(".")[:2])
+    kit = kit_wheel(tmp_path, [f"os-optics>={major}.{minor},<{major}.{minor + 1}"])
+    doc = oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics": engine_wheel, "os-optics-kit": kit},
+                                          release=fake_pypi({}, pins))
+    for target in oso_bundle.TARGETS:
+        assert set(doc["runtime"][target]) == {"os-optics-lens", "numpy", "scipy"}
+    runtime = oso_bundle.read_pins(repo / "packaging" / "constraints.txt")
+    assert oso_bundle.wheel_hash_problems(doc, runtime, {"hatchling": "1.0"}, built={"os-optics", "os-optics-kit"},
+                                          targets=list(oso_bundle.TARGETS), all_targets=True) == []
+    # a Kit that needs another engine minor than the built one stops the refresh
+    kit = kit_wheel(tmp_path, [f"os-optics>={major}.{minor + 1}"])
+    with pytest.raises(oso_bundle.BuildError, match="the lock installs os-optics"):
+        oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics": engine_wheel, "os-optics-kit": kit},
+                                        release=fake_pypi({}, pins))
+
+
+def test_the_hash_file_refuses_a_row_for_a_git_built_package():
+    doc = copy.deepcopy(HASHES)
+    extra = {"version": "0.0.1", "file": "os_optics-0.0.1-py3-none-any.whl", "sha256": "0" * 64}
+    for name in oso_bundle.GIT_BUILDABLE:
+        found = oso_bundle.wheel_hash_problems(doc | {"runtime": {t: {**doc["runtime"][t], name: extra}
+                                                                   for t in doc["runtime"]}},
+                                               RUNTIME_PINS, BUILD_PINS, built={name}, targets=list(oso_bundle.TARGETS),
+                                               all_targets=False)
+        assert any(f"{name} is built from git (builds.{name}), not hashed here" in p for p in found), found
+
+
+def test_deleting_a_git_build_returns_to_the_published_wheel(tmp_path):
+    """The published-wheel option stays (owner, 2026-12-16; builds.note): without builds.os-optics, lock-refresh
+    --wheels hashes the published engine wheel (wheels.os-optics) for every target again, and the hash file then passes
+    with the Kit alone built from git."""
+    pins = {"os-optics-lens": "0.2.0", "numpy": "2.5.5", "hatchling": "1.0"}
+    lock, repo = mini_repo(tmp_path, "".join(f"{n}=={v}\n" for n, v in pins.items() if n != "hatchling"),
+                           built=("os-optics", "os-optics-kit"))
+    published = lock["wheels"]["os-optics"]
+    assert lock["builds"]["os-optics"]["version"].startswith(published + "+git.")
+    del lock["builds"]["os-optics"]
+    kit = kit_wheel(tmp_path, [f"os-optics=={published}"])
+    doc = oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={"os-optics-kit": kit},
+                                          release=fake_pypi({"os-optics": ["numpy>=2"]},
+                                                            pins | {"os-optics": published}))
+    for target in oso_bundle.TARGETS:
+        row = doc["runtime"][target]["os-optics"]
+        assert row["version"] == published and row["file"].startswith(f"os_optics-{published}-")
+    assert oso_bundle.wheel_hash_problems(doc, oso_bundle.runtime_pin_table(lock, repo), {"hatchling": "1.0"},
+                                          built=set(oso_bundle.git_builds(lock)), targets=list(oso_bundle.TARGETS),
+                                          all_targets=True) == []
+    # the engine wheel is no longer asked for: a stray one is not needed (and the Kit's is still)
+    with pytest.raises(oso_bundle.BuildError, match=oso_bundle.GIT_WHEEL_OPTIONS["os-optics-kit"]):
+        oso_bundle.compute_wheel_hashes(lock, repo, built_wheels={}, release=fake_pypi({}, pins))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_the_local_version_is_written_byte_for_byte(tmp_path, newline):
+    """Only the version string changes: the commit's line endings stay (a text-mode rewrite on Windows turns LF into
+    CRLF and so gives another wheel SHA-256 than the Linux sources job)."""
+    lines = ["# version", '__version__ = "0.17.0"', 'x = "0.17.0"', ""]
+    path = tmp_path / "_version.py"
+    path.write_bytes(newline.join(lines).encode())
+    oso_bundle.set_local_version(path, "0.17.0", "0.17.0+git.abc1234", "v")
+    assert path.read_bytes() == newline.join(lines).replace('__version__ = "0.17.0"',
+                                                            '__version__ = "0.17.0+git.abc1234"').encode()
+    for text in ('x = "1"\n', '__version__ = "0.17.0"\n__version__ = "0.17.0"\n'):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(oso_bundle.BuildError, match="exactly one line"):
+            oso_bundle.set_local_version(path, "0.17.0", "0.17.0+git.abc1234", "v")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_git_export_does_not_depend_on_the_hosts_git_settings(tmp_path, monkeypatch):
+    """A host whose git converts line endings (core.autocrlf, core.eol, a global attributes file: what a Windows Git
+    install may set) exports the commit's own bytes all the same; plain git archive there would not."""
+    import subprocess
+    env_home = tmp_path / "home"
+    env_home.mkdir()
+    attributes = env_home / "attributes"
+    attributes.write_text("* text eol=crlf\n", encoding="utf-8")
+    config = env_home / "gitconfig"
+    config.write_text(f"[core]\n\tautocrlf = true\n\teol = crlf\n\tattributesFile = {attributes.as_posix()}\n"
+                      "[user]\n\tname = t\n\temail = t@example.invalid\n", encoding="utf-8")
+    for key in ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    src = tmp_path / "src"
+    src.mkdir()
+    content = b'__version__ = "1.0"\nprint("a")\n'
+    git = ["git", "-c", "core.autocrlf=false", "-C", str(src)]
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    (src / "m.py").write_bytes(content)
+    subprocess.run([*git, "add", "m.py"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+    commit = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    plain = subprocess.run(["git", "-C", str(src), "archive", "--format=tar", commit], check=True,
+                           capture_output=True).stdout
+    assert b"\r\n" in plain  # the host's settings do convert a plain export
+    oso_bundle.git_export(str(src), commit, tmp_path / "out", tmp_path / "cache")
+    assert (tmp_path / "out" / "m.py").read_bytes() == content
 
 
 # ------------------------------------------------------------------------------------------------- build inputs
@@ -318,7 +473,7 @@ def test_junctions_are_detected_by_their_reparse_attribute(monkeypatch, tmp_path
     assert not oso_bundle.is_link(tmp_path)
 
 
-@pytest.mark.skipif(not KIT_BUILT, reason="the lock pins the published os-optics-kit wheel: no build constraints")
+@pytest.mark.skipif(not BUILT, reason="the lock builds nothing from git: no build constraints")
 def test_build_hashes_cover_exactly_the_build_constraints():
     doc = copy.deepcopy(HASHES)
     doc["build"]["win-x64"].pop("hatchling")

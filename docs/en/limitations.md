@@ -20,30 +20,44 @@
 
 ## Platforms and start
 
-- Windows x64, Linux x86_64 (glibc 2.28 or newer) and macOS 13.5 or newer only; Linux aarch64 (Kylin, UOS) is not
-  available yet.
+<!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- Portable archives for: Windows x64 (Windows 10 or newer); Linux x86_64 (glibc 2.28 or newer); macOS, Apple silicon (macOS 13.5 or newer); macOS, Intel (macOS 13.5 or newer). Not available yet: Linux aarch64 (Kylin, UOS).
+- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
+<!-- oso-release:limitations end -->
 - The workbench and the 3D viewer need the IPv4 loopback address `127.0.0.1`; an IPv6-only loopback is not supported.
 - The macOS build is not notarized and the Windows launcher is not signed: Gatekeeper and SmartScreen ask once.
-- On Windows the folder path must stay within 60 characters unless long paths are enabled.
+- On Windows, extract into a short folder such as `C:\OSO\`: each version has a folder-length limit (the launcher's
+  message names it) that long paths do not lift for Windows' own Extract All ([Troubleshooting](troubleshooting.md#windows-paths)).
 - When a parent folder can be changed by other users, OS Optics starts without the 3D viewer
   ([Troubleshooting](troubleshooting.md#the-3d-viewer-is-off)).
-- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
 
 ## Language and appearance
 
 - The launcher's messages, these documents and the agent's answers are in English or Simplified Chinese.
-- The 3D viewer page inside the workbench is, in this release, English-only and dark-only; the workbench's own texts
-  follow the workbench's language setting.
+<!-- oso-release:appearance begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- The 3D viewer page inside the workbench follows the workbench's language (English or Simplified Chinese) and its Light or Dark appearance, the Live page's 3D stage and the classic page's 3D scene included. Saved and exported figures keep their document look whatever the theme.
+<!-- oso-release:appearance end -->
 
 ## Models and network
 
-- There is no **Test connection** button and no first-run model wizard: add the model in **Settings -> Models** and
-  send a short message to check it.
+- **Test connection** (in the Start view and on each provider in **Settings -> Models**) checks that the model
+  answers; it does not check that the model handles OS Optics' tool calls well, which only a real design run shows.
 - A custom model API needs a non-empty key even when the server checks none.
 - LAN-only mode removes web search and fetch, but commands the agent runs in its terminal are not confined to the
   network: for a strict no-internet setup, use firewall rules or a network without an internet route.
 - Real vLLM, Ollama, SGLang and gateway servers, their tool-call and reasoning parsers, and behaviour on a real
   air-gapped network are tested per deployment, not by the automated tests of this release.
+
+## Design team and progress
+
+- **Review isolation is best effort.** An independent review starts from a fresh helper with your request and the
+  facts, and the workbench keeps the team's earlier conclusions from it where it can, but this is not a sandbox: a
+  reviewer that runs commands in the workspace can still find the team's record. The outcome's `review` block
+  reports what the reviews covered; it is not a certificate.
+- **Progress updates depend on the model.** The lead is asked to write a short update in your language between its
+  steps; how often it does, and how much it says, varies with the model.
+- **Team role names.** The portable web workbench shows the team presets' names (OS Optics lead, staff, commander,
+  secretary) in English, also when the workbench is in Chinese; the desktop app shows them in its language.
 
 ## Workspace
 

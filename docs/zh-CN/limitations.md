@@ -17,26 +17,39 @@
 
 ## 平台与启动
 
-- 仅支持 Windows x64、Linux x86_64（glibc 2.28 或更新）和 macOS 13.5 或更新；Linux aarch64（麒麟、统信 UOS）暂不提供。
+<!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- 提供便携版压缩包的平台：Windows x64（Windows 10 或更新版本）；Linux x86_64（glibc 2.28 或更新版本）；macOS，Apple 芯片（macOS 13.5 或更新版本）；macOS，Intel（macOS 13.5 或更新版本）。暂不提供：Linux aarch64（麒麟、统信 UOS）。
+- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。
+<!-- oso-release:limitations end -->
 - 工作台和 3D 查看器需要 IPv4 回环地址 `127.0.0.1`；不支持仅有 IPv6 回环的环境。
 - macOS 版本未经过公证，Windows 启动器未签名：Gatekeeper 和 SmartScreen 会询问一次。
-- Windows 上文件夹路径不能超过 60 个字符，除非已开启长路径支持。
+- Windows 上请解压到较短的文件夹，例如 `C:\OSO\`：每个版本都有文件夹路径长度上限（启动器的提示会给出），开启长路径也不能为 Windows 自带的“全部解压缩”放宽该上限（见 [故障排除](troubleshooting.md#windows-路径)）。
 - 当某个上级文件夹可被其他用户修改时，OS Optics 会在没有 3D 查看器的情况下启动（见 [故障排除](troubleshooting.md#3d-查看器已关闭)）。
-- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。
 
 ## 语言与外观
 
 - 启动器提示、本文档和智能体的回答提供英文和简体中文。
-- 本版本中，工作台内的 3D 查看器页面只有英文和深色主题；工作台自身的文字跟随工作台的语言设置。
+<!-- oso-release:appearance begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
+- 工作台内的 3D 查看器页面跟随工作台的语言（英文或简体中文）和浅色/深色外观，Live 页面的 3D 舞台和经典页面的 3D 场景也随之切换。保存和导出的图形始终保持其文档外观，不随主题变化。
+<!-- oso-release:appearance end -->
 
 ## 模型与网络
 
-- 没有“测试连接”按钮，也没有首次运行的模型向导：在 **Settings -> Models** 中添加模型后，发送一条简短消息即可检验。
+- **测试连接**（在“开始”视图和 **Settings -> Models** 中的每个提供方上）只检查模型能否应答，不检查模型能否很好地处理
+  OS Optics 的工具调用，这只有真实的设计运行才能体现。
 - 自定义模型 API 即使服务不校验密钥，也需要填写非空密钥。
 - 仅局域网模式会移除网页搜索和抓取，但智能体在终端中运行的命令不受网络限制：如需严格断网，请使用防火墙规则或没有互联网路由的
   网络。
 - 真实的 vLLM、Ollama、SGLang 和网关服务、它们的工具调用与推理解析器，以及在真实隔离网络中的行为，需要在各自部署中测试，
   本版本的自动化测试并不覆盖。
+
+## 设计团队与进展说明
+
+- **评审隔离尽力而为。** 独立评审由新启动的子智能体从你的需求和客观事实开始，工作台会尽量不让它接触团队之前的结论，但这不是
+  沙箱：在工作区中运行命令的评审者仍能找到团队的记录。结果中的 `review` 部分说明评审覆盖了哪些内容，并不是认证。
+- **进展说明取决于模型。** 主智能体被要求在各步骤之间用你的语言写简短的进展说明；写得多频繁、写多少，因模型而异。
+- **团队角色名称。** 便携版的网页工作台以英文显示团队预设的名称（OS Optics lead、staff、commander、secretary），即使工作台
+  使用中文也是如此；桌面应用以应用的语言显示（OS Optics 主智能体、参谋、战术指挥官、智能秘书）。
 
 ## 工作区
 

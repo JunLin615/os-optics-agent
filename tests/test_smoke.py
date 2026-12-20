@@ -393,3 +393,23 @@ def test_the_environment_check_wants_the_official_skill_in_app_and_an_empty_user
                                                "optical-design")
     assert any("DSH_BUNDLED_SKILL_DIR" in p for p in problems)
     assert any("data/agents/skills is not empty" in p for p in problems)
+
+
+def test_the_environment_check_follows_the_launchers_data_folder_contract(tmp_path):
+    """The smoke test's environment check accepts exactly what the launcher's child_environment gives: OS Optics'
+    own state in the data folder, HOME left to the user; and refuses a child that shares the runtime's homes."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("oso_launcher_env", REPO / "packaging" / "launcher" / "oso_launcher.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    root, home = tmp_path / "OSO", str(tmp_path / "user-home")
+    data = root / "data"
+    for windows in (False, True):
+        inherited = {"PATH": "/usr/bin", "HOME": home, "USERPROFILE": home, "APPDATA": home, "LOCALAPPDATA": home}
+        child = launcher.child_environment(inherited, root=root, data=data, os_name="win32" if windows else "linux")
+        assert oso_smoke.data_folder_problems(child, data.resolve(), home, windows=windows) == [], windows
+    shared = child | {"DSH_HOME": str(tmp_path / ".dsh")}
+    assert any("DSH_HOME" in p for p in oso_smoke.data_folder_problems(shared, data.resolve(), home, windows=True))
+    moved = launcher.child_environment({"HOME": home}, root=root, data=data, os_name="linux") | {"HOME": str(data)}
+    assert any("HOME=" in p for p in oso_smoke.data_folder_problems(moved, data.resolve(), home, windows=False))

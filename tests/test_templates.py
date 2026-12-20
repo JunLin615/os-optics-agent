@@ -163,17 +163,128 @@ def test_the_question_gate_asks_the_workspace_kit_then_the_command(tmp_path):
     assert _ask_gate(tmp_path, None, path=str(cli.parent), **bare).returncode == 2  # nothing answers: autonomous
 
 
-def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
+def _git_exec_path():
+    """`git --exec-path`, or None when there is no working git."""
+    import shutil
+    import subprocess
+
+    git = shutil.which("git")
+    if git is None:
+        return None
+    try:
+        done = subprocess.run([git, "--exec-path"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (done.stdout.strip() or None) if done.returncode == 0 else None
+
+
+def _is_wsl_launcher(path, system_root):
+    """The WSL `bash.exe` launcher: a bash in a Windows system folder (System32, Sysnative, SysWOW64, or anywhere
+    under `%SYSTEMROOT%`) or an app execution alias under WindowsApps. It starts Linux bash in a WSL distro (or fails
+    without one), not Git Bash."""
+    from pathlib import PureWindowsPath
+
+    parts = [part.lower() for part in PureWindowsPath(path).parts]
+    if "windowsapps" in parts or {"system32", "sysnative", "syswow64"} & set(parts[:-1]):
+        return True
+    prefix = [part.lower() for part in PureWindowsPath(system_root).parts] if system_root else []
+    return bool(prefix) and parts[:len(prefix)] == prefix
+
+
+def _question_gate_bash(*, platform=None, which=None, git_exec_path=_git_exec_path, is_file=None, system_root=None):
+    """The bash that runs the registered hook command as Claude Code runs it: `(path, None)` or `(None, reason)`.
+
+    Linux and macOS: the bash on PATH. Windows: Claude Code runs hooks with Git for Windows' bash, so this picks that
+    bash from `git --exec-path` (`<git>/mingw64/libexec/git-core` -> `<git>/bin/bash.exe`, else
+    `<git>/usr/bin/bash.exe`). A bash found on PATH is used only when it is not the WSL launcher, which a plain
+    Windows PATH lists first (`C:\\Windows\\System32\\bash.exe`): that one cannot run the gate on `C:\\...` paths.
+    """
     import os
     import shutil
+    import sys
+    from pathlib import PureWindowsPath
+
+    platform = sys.platform if platform is None else platform
+    which = shutil.which if which is None else which
+    is_file = os.path.isfile if is_file is None else is_file
+    if platform != "win32":
+        found = which("bash")
+        return (found, None) if found else (None, "no bash on PATH")
+    system_root = os.environ.get("SYSTEMROOT") if system_root is None else system_root
+    exec_path = git_exec_path()
+    if exec_path:
+        parts = PureWindowsPath(exec_path).parents
+        if len(parts) > 2:
+            root = parts[2]
+            for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+                if is_file(str(candidate)) and not _is_wsl_launcher(candidate, system_root):
+                    return str(candidate), None
+    found = which("bash")
+    if found and not _is_wsl_launcher(found, system_root):
+        return found, None
+    reason = ("host has no Git for Windows bash beside " + exec_path if exec_path
+              else "host has no Git for Windows bash (no git --exec-path)")
+    if found:
+        reason += f"; {found} is the WSL launcher, which cannot run this hook"
+    return None, reason
+
+
+def test_the_question_gate_test_picks_git_bash_and_never_the_wsl_launcher():
+    """The bash choice of the next test, on fake Windows and POSIX hosts (no files touched)."""
+    git_root = "C:\\Program Files\\Git"
+    exec_path = "C:/Program Files/Git/mingw64/libexec/git-core"
+    wsl = "C:\\Windows\\System32\\bash.exe"
+
+    def pick(*, platform="win32", on_path=wsl, git=exec_path, files=(), system_root="C:\\WINDOWS"):
+        present = {name.lower() for name in files}
+        return _question_gate_bash(platform=platform, which=lambda name: on_path, git_exec_path=lambda: git,
+                                   is_file=lambda path: path.lower() in present, system_root=system_root)
+
+    git_bin, git_usr = git_root + "\\bin\\bash.exe", git_root + "\\usr\\bin\\bash.exe"
+    # Git's bash wins over the WSL launcher that comes first on a plain Windows PATH
+    assert pick(files=[git_bin, git_usr]) == (git_bin, None)
+    assert pick(files=[git_usr]) == (git_usr, None)
+    # the launcher is refused whatever the case of its path or where Windows lives
+    for launcher, root in ((wsl, "C:\\WINDOWS"), ("c:\\windows\\system32\\BASH.EXE", "C:\\Windows"),
+                           ("D:\\Win\\Sysnative\\bash.exe", "D:\\Win"), ("D:\\Win\\SysWOW64\\bash.exe", None),
+                           ("C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", "C:\\Windows")):
+        found, reason = pick(on_path=launcher, git=None, system_root=root or "")
+        assert found is None and "WSL launcher" in reason and launcher in reason, (launcher, root)
+    # no git and no bash at all: a host reason, not a failure
+    found, reason = pick(on_path=None, git=None)
+    assert found is None and "Git for Windows" in reason
+    # a bash elsewhere under the Windows folder counts as the launcher too
+    assert pick(on_path="C:\\WINDOWS\\bash.exe", git=None)[0] is None
+    # a git whose bash is missing (MinGit) falls back to another bash on PATH, never to the launcher
+    assert pick(git=exec_path, on_path=wsl)[0] is None
+    assert pick(git=exec_path, on_path="C:\\msys64\\usr\\bin\\bash.exe") == ("C:\\msys64\\usr\\bin\\bash.exe", None)
+    # Linux and macOS: the bash on PATH, git not consulted
+    for platform in ("linux", "darwin"):
+        assert _question_gate_bash(platform=platform, which=lambda name: "/usr/bin/bash",
+                                   git_exec_path=lambda: 1 / 0) == ("/usr/bin/bash", None)
+        assert _question_gate_bash(platform=platform, which=lambda name: None, git_exec_path=lambda: 1 / 0)[0] is None
+
+
+def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
+    """Claude Code runs the registered hook command with bash from any folder; the gate must refuse a question in
+    `autonomous` and allow it otherwise.
+
+    Classification of the Windows failure of Dec 16, 2026 (`C:\\Windows\\System32\\bash.exe` exited 0 instead of 2):
+    an environment and fixture defect, not a product defect. A plain Windows PATH lists System32 before Git, so
+    `shutil.which("bash")` found the WSL launcher, which runs Linux bash (or nothing without a distro) and cannot see
+    the `C:\\...` workspace, so the hook command found no gate and allowed the question. Claude Code on Windows uses Git
+    for Windows' bash as its shell, and the owner's controlled retest with Git Bash passed. The test now picks that bash
+    (`_question_gate_bash`) and skips, naming the host gap, when the host has none; Linux and macOS are unchanged.
+    """
+    import os
     import subprocess
     import sys
 
     import pytest
 
-    bash = shutil.which("bash")
+    bash, reason = _question_gate_bash()
     if bash is None:
-        pytest.skip("no bash")
+        pytest.skip(f"host: {reason}")
     settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
     commands = [hook["command"] for entry in settings["hooks"]["PreToolUse"] if entry["matcher"] == "AskUserQuestion"
                 for hook in entry["hooks"]]
@@ -208,3 +319,197 @@ def test_the_registered_question_gate_command_works_from_any_folder(tmp_path):
     wrapper(only_python3 / "python")
     assert gate("autonomous").returncode == 2
     assert gate("user-directed").returncode == 0
+
+
+# --- instruction risk (D5, 2026-12-15): unattended rules only in autonomous, the user's decisions win, provenance -----
+
+UNATTENDED_PHRASES = ("Never ask a question", "never wait for anyone", "nobody waits to answer", "AskUserQuestion")
+OUTPUTS = ("AGENTS.md", "CLAUDE.md")
+
+
+def _rendered(name):
+    return (REPO / "workspace" / name).read_text(encoding="utf-8")
+
+
+def _flat(text):
+    return " ".join(text.split())
+
+
+def _bullets(text):
+    """Top-level bullets with their continuation lines, one flattened string each."""
+    out, current = [], None
+    for line in text.splitlines():
+        if line.startswith("- "):
+            current = [line]
+            out.append(current)
+        elif current is not None and line.startswith("  "):
+            current.append(line)
+        else:
+            current = None
+    return [_flat(" ".join(bullet)) for bullet in out]
+
+
+def test_unattended_rules_are_scoped_to_autonomous_mode():
+    """Every rule that removes the user from the loop names `autonomous` before it, in the same bullet; no heading
+    applies it to both modes."""
+    for name in OUTPUTS:
+        text = _rendered(name)
+        headings = [line for line in text.splitlines() if line.startswith("#")]
+        assert not [h for h in headings if "without stopping" in h.lower() or "unattended" in h.lower()], name
+        found = 0
+        for bullet in _bullets(text):
+            for phrase in UNATTENDED_PHRASES:
+                if phrase in bullet:
+                    found += 1
+                    assert "`autonomous`" in bullet, (name, bullet)
+                    assert bullet.index("`autonomous`") < bullet.index(phrase), (name, bullet)
+        assert found >= 2, name  # the rules still exist; they are scoped, not dropped
+        assert "one design brief" not in _flat(text), name  # the one-message run belongs to the benchmark protocol
+
+
+def test_explicit_user_decisions_win_in_both_modes():
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        assert "In both modes an explicit user decision" in flat and "never override it" in flat, name
+        assert "to stop or change course" in flat, name
+        assert "Decide the choices the user left open yourself" in flat, name
+        assert "Decide ordinary engineering choices yourself" not in flat, name
+        assert "Keep trying while a target is unmet, unless the user says to stop or changes course" in flat, name
+        assert "`user-directed`: follow the user and ask when a choice is theirs" in flat, name
+
+
+def test_handoffs_label_user_words_apart_from_agent_assumptions():
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        for kind in ("requirement", "threshold", "tolerance", "ranking", "shortlist"):
+            assert kind in flat.split("Provenance:", 1)[1].split("`user`", 1)[0], (name, kind)
+        for where in ("notes", "commit messages", "handoffs", "reports"):
+            assert where in flat.split("Provenance:", 1)[1].split("mark each", 1)[0], (name, where)
+        assert "`user` (the user's words)" in flat and "`assumed` (your or a helper's choice)" in flat, name
+        assert "never becomes a requirement in a later session" in flat, name
+        assert "`assumed` values" in flat, name  # the final message names them
+
+
+def test_no_guide_or_default_outranks_an_explicit_user_decision():
+    """Item 8 (2026-12-16): the skill guides never win over the user, a stage sequence is a default for a method the
+    user left open, an explicit method or stage choice is one of the decisions that win, and that precedence leaves
+    the evidence rule standing."""
+    for name in OUTPUTS:
+        text = _rendered(name)
+        bullets = _bullets(text)
+        decision = [b for b in bullets if "explicit user decision" in b and "is a requirement" in b]
+        assert len(decision) == 1 and "stage" in decision[0].split("is a requirement", 1)[0], name
+        wins = decision[0].split("is a requirement", 1)[1]
+        assert "guide" in wins and "`MET`" in wins.split("guide", 1)[1], name  # evaluator truth still holds
+        guides = [b for b in bullets if "guides/context-budget.md" in b]
+        assert guides and not any("win over" in b or "wins over" in b for b in guides), name
+        staged = [b for b in bullets if "coarse sweep" in b]
+        assert len(staged) == 1, name
+        assert staged[0].index("left the method open") < staged[0].index("coarse sweep"), name
+        assert "user chose" in staged[0].split("coarse sweep", 1)[1], name
+
+
+def test_autonomous_mode_names_the_switch_for_a_user_who_wants_to_be_consulted():
+    """Item 8: in `autonomous` the hook refuses questions whatever the brief asks, so the instructions name the mode
+    switch, and the command they name is one the Kit's `mode` tool accepts."""
+    import re
+
+    import pytest
+
+    commands = set()
+    for name in OUTPUTS:
+        auto = [b for b in _bullets(_rendered(name)) if b.startswith("- `autonomous` (default)")]
+        assert len(auto) == 1, name
+        switch = re.findall(r"`os-optics-kit mode ([^`]+)`", auto[0])
+        assert switch and "user-directed" in switch[0] and auto[0].index("Never ask") < auto[0].index(switch[0]), name
+        commands.add(switch[0])
+    mode_tool = pytest.importorskip("os_optics_kit.mode_tool")
+    for command in commands:
+        assert mode_tool.build_parser().parse_args(command.split()).action == "set", command
+
+
+def test_agent_chosen_thresholds_stay_working_choices():
+    """Item 8: a threshold the agent picked to steer a search never becomes a user target later: a target that only
+    serves the search is marked `assumed_` and kept out of the delivered Project. (outcome.py's handling of such
+    targets is tested with the script.)"""
+    for name in OUTPUTS:
+        bullets = _bullets(_rendered(name))
+        working = [b for b in bullets if "working choice" in b]
+        assert len(working) == 1, name
+        assert "`assumed_`" in working[0] and "`deliverable/project.json`" in working[0], name
+
+
+def test_reviews_come_from_fresh_staff_and_a_missing_one_is_reported():
+    """os-optics-agent#12 principles 13 and 15 (December 17 run): independent reviews are commissioned from fresh
+    staff, never written by the lead; a missing review is reported as unreviewed scope, apart from the physical
+    results, and the work is never called reviewed. (outcome.py's review block is tested with the script.)"""
+    for name in OUTPUTS:
+        bullets = _bullets(_rendered(name))
+        fresh = [b for b in bullets if "Independent optical and mission reviews" in b]
+        assert len(fresh) == 1 and "fresh staff" in fresh[0] and "never from you" in fresh[0], name
+        missing = [b for b in bullets if "unreviewed scope" in b]
+        assert len(missing) == 1, name
+        assert "apart from the physical results" in missing[0] and "never call the work reviewed" in missing[0], name
+
+
+def test_safety_lines_survive():
+    """Explicit requirements, evaluator truth, scientific limits, permission limits and private-skill isolation stay."""
+    for name in OUTPUTS:
+        flat = _flat(_rendered(name))
+        assert "Never rewrite an explicit requirement of the brief" in flat, name
+        assert "A target is met only when a current run assessed it `MET`" in flat, name
+        assert "`INDETERMINATE`, `UNKNOWN`, `OUT_OF_MODEL` and `PARTIAL` are not passes" in flat, name
+        assert "Never write your own ray tracer or Gaussian propagator" in flat, name
+        assert "Ordinary uncertainty, missing nonessential detail, difficulty or a failed optimization is never enough" \
+            in flat, name
+        assert "only the user may authorise (publishing, spending), left undone" in flat, name
+    agents = _flat(_rendered("AGENTS.md"))
+    assert "`app/skills` (replaced on upgrade): never edit them" in agents
+    assert "under a name no shared, user or official skill uses" in agents
+    settings = json.loads((REPO / "workspace" / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert settings["permissions"].get("deny"), "the Claude Code deny list (web, installs, push) is kept"
+
+
+def test_the_byte_limit_is_the_gate_and_the_line_budget_a_looser_review_budget(tmp_path):
+    """The host's limit is bytes (DSH agent-instructions maxBytes); lines are a review budget with a stated reason. Both
+    are enforced from templates/hosts.json, whatever their values."""
+    import shutil
+
+    config = json.loads((REPO / "templates" / "hosts.json").read_text(encoding="utf-8"))
+    assert config["max_bytes"] < 64 * 1024
+    assert "host limit" in config["max_bytes_basis"] and "review budget" in config["max_lines_basis"]
+    sizes = {o["path"]: (REPO / o["path"]).read_bytes() for o in config["outputs"]}
+    assert all(data.count(b"\n") < config["max_lines"] for data in sizes.values()), "room left under the budget"
+
+    copies = iter(range(10))
+
+    def check(**limits):
+        copy = tmp_path / f"repo-{next(copies)}"
+        for part in ("templates", "tools", "workspace"):
+            shutil.copytree(REPO / part, copy / part)
+        (copy / "templates" / "hosts.json").write_text(json.dumps({**config, **limits}), encoding="utf-8")
+        return run([copy / "tools" / "render_instructions.py", "--check"], copy)
+
+    longest = max(data.count(b"\n") for data in sizes.values())
+    largest = max(len(data) for data in sizes.values())
+    code, payload, _ = check(max_lines=longest, max_bytes=largest)
+    assert code == 0 and payload["status"] == "OK"
+    code, payload, _ = check(max_lines=longest - 1)
+    assert code == 1 and any("review budget" in p for o in payload["outputs"] for p in o.get("problems", []))
+    code, payload, _ = check(max_bytes=largest - 1)
+    assert code == 1 and any("instruction limit" in p for o in payload["outputs"] for p in o.get("problems", []))
+
+
+def test_the_benchmark_protocol_pins_the_autonomous_mode(tmp_path):
+    """An evaluation run is unattended by protocol: the pinned environment wins over a User-Directed mode saved on the
+    machine that runs it (the Claude Code question gate reads that saved mode)."""
+    protocol = json.loads((REPO / "benchmarks" / "protocols" / "unattended_workflow.v1.json").read_text(encoding="utf-8"))
+    policy = protocol["interaction_policy"]
+    assert policy["design_mode"] == "autonomous"
+    assert policy["design_mode_environment"] == {"OS_OPTICS_DESIGN_MODE": policy["design_mode"]}
+    assert "OS_OPTICS_DESIGN_MODE" in (REPO / "benchmarks" / "README.md").read_text(encoding="utf-8")
+    saved = tmp_path / "settings.json"
+    saved.write_text(json.dumps({"design_mode": "user-directed"}), encoding="utf-8")
+    assert _ask_gate(tmp_path, None, settings=saved, python_flags=("-S",), path="").returncode == 0  # unpinned: asks
+    pinned = policy["design_mode_environment"]["OS_OPTICS_DESIGN_MODE"]
+    assert _ask_gate(tmp_path, pinned, settings=saved, python_flags=("-S",), path="").returncode == 2

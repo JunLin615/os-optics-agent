@@ -1,5 +1,14 @@
 # OS Optics v1.0 pre-release UX: implementation checklist
 
+> **Historical record; current theme decision (note added Dec 16, 2026).** OS Optics switches between Light and
+> Dark, and each theme covers the whole surface: the workbench, the Kit Live page with its 3D stage, the classic page
+> and its engine-owned 3D view. Every "dark-only" or "stage stays dark" line below (the key fact that follows, the
+> Dec 13 kit bullet, section 1) describes the audit and plans of Dec 12-13, 2026, not the product; the owner's
+> correction is in [Update (Dec 15, 2026)](#update-dec-15-2026-owner-review-corrections). The broadcast
+> presentation look stays the Dark look, and exported scientific figures never follow the UI theme. Which pinned Kit
+> and Engine deliver this is recorded in `versions.lock.json`; [limitations](en/limitations.md) states any gap of the
+> pinned builds. The dated text below is kept as written.
+
 Audit of main on Dec 12, 2026: kit 2091642, harness 2a73a45, agent 5daecab.
 Status key: EXISTS (already shipped), PLAN (this round), DONE (merged and checked), LEFT (not this round, with reason).
 
@@ -138,3 +147,23 @@ theme/language controls on narrow Live pages:
 
 ## 20. Release
 - No tags, no published releases, no paid signing. A release candidate is prepared only as a dev distribution run.
+
+## Update (Dec 15, 2026): owner review corrections
+
+The owner's review of Dec 15 supersedes the lines named below; the dated sections above stay as they were written.
+
+- Theme. Supersedes "dark-only" in the key fact at the top, "Live stage stays dark" in the Dec 13 kit bullet, and the
+  section 1 lines "live page keeps its dark 3D stage by design" and "LEFT: full light HUD for the live broadcast page".
+  The owner requires the workbench hub to switch between light and dark ("中台要支持明暗主题切换"): Light and Dark each
+  theme the whole surface, the Live page's 3D stage included. The dark-stage exception came from an earlier plan line,
+  not from a user requirement. The broadcast presentation look stays the Dark look. Exported scientific figures never
+  follow the UI theme. The Kit and Engine changes reach OS Optics with their next pins; until then
+  [limitations](en/limitations.md) states what the pinned Kit does.
+- Release. Supersedes section 20 "No tags, no published releases": v1.0.0 was published on Dec 14, 2026. What a
+  release ships is `release` in `versions.lock.json` (portable archives and desktop apps, per platform), and the draft
+  fails when an artifact of it is missing; "four native bundles" and "all four targets" above describe the selection
+  of that time. Linux desktop is not a release target; Linux CI and the portable Linux archive continue. The
+  packaged-GUI check also runs on macOS (Apple silicon).
+- Versions. The pinned runtime, Node.js and Python move with the project ("到底锁定哪个版本，这个也应该是随着项目推进要调整的"):
+  the checks compare every place that states a version with the lock and the installed bundle, never with a fixed
+  version.

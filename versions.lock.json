@@ -1,32 +1,224 @@
 {
   "schema": "os-optics-agent.versions-lock",
-  "schema_version": 2,
-  "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`.",
+  "schema_version": 3,
+  "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`. `platforms` says what the code can build (status, floors, archive, launchers, wheel tags); `release` says what one release ships per artifact kind; the per-platform pins stay in their component (python, node, wheels.hashes). Where CI runs each check is workflow data (.github/distribution-hosts.json), not part of this file.",
   "product": {
     "name": "OS Optics",
-    "version": "1.0.0",
-    "archive_name": "OSO-{version}-{target}",
-    "targets": [
+    "version": "1.1.0-rc.1",
+    "published": {
+      "note": "The last published release: the README's download table links its files (python tools/oso_bundle.py docs --write), never the candidate's (product.version, whose files exist only once it is published). Copied from that release's release-manifest.json and SHA256SUMS (kind, target, file, sha256; floor: the minimum system it was released for). After publishing a release, its release commit's follow-up sets this to it.",
+      "version": "1.0.0",
+      "tag": "v1.0.0",
+      "artifacts": [
+        {
+          "kind": "portable",
+          "target": "win-x64",
+          "file": "OSO-1.0.0-win-x64.zip",
+          "sha256": "f8fb426748eab79c2418d00c0bb5d4b1b7b68b2089242e9f44845cca87d34f28",
+          "floor": {
+            "windows": [
+              10
+            ]
+          }
+        },
+        {
+          "kind": "portable",
+          "target": "linux-x64",
+          "file": "OSO-1.0.0-linux-x64.tar.gz",
+          "sha256": "a76f27d2e6fd17bc790fd07dedd6d50c2720fbf2ea246757c2aca6ba8c670ed0",
+          "floor": {
+            "glibc": [
+              2,
+              28
+            ]
+          }
+        },
+        {
+          "kind": "portable",
+          "target": "darwin-arm64",
+          "file": "OSO-1.0.0-darwin-arm64.tar.gz",
+          "sha256": "f647923585d1b86d559e72f3bec6470fef70caf0fe5b8b51070ff75e4d53aee1",
+          "floor": {
+            "macos": [
+              13,
+              5
+            ]
+          }
+        },
+        {
+          "kind": "portable",
+          "target": "darwin-x64",
+          "file": "OSO-1.0.0-darwin-x64.tar.gz",
+          "sha256": "e8785b4d8e29e1efd1d464793673b322ae0b9c89ba4053585c3bb7895d49f303",
+          "floor": {
+            "macos": [
+              13,
+              5
+            ]
+          }
+        }
+      ]
+    },
+    "repository": "https://github.com/JunLin615/os-optics-agent",
+    "archive_name": "OSO-{version}-{target}"
+  },
+  "release": {
+    "note": "What one release ships, per artifact kind: platforms whose status for that kind is available. Change it in a reviewed commit; the distribution workflow builds, smoke-tests and drafts exactly this selection (python tools/oso_bundle.py plan) and the draft fails when an artifact of it is missing. A desktop target also ships its portable archive, which is the desktop app's payload.",
+    "portable": [
       "win-x64",
       "linux-x64",
       "darwin-arm64",
       "darwin-x64"
     ],
-    "deferred_targets": {
-      "linux-arm64": "Linux aarch64 (Kylin, UOS): E1, after v1"
+    "desktop": []
+  },
+  "platforms": {
+    "win-x64": {
+      "status": "available",
+      "os": "win32",
+      "arch": "x64",
+      "machines": [
+        "amd64",
+        "x86_64"
+      ],
+      "label": {
+        "en": "Windows x64",
+        "zh-CN": "Windows x64"
+      },
+      "floor": {
+        "windows": [
+          10
+        ]
+      },
+      "archive": "zip",
+      "launchers": [
+        "launch.cmd"
+      ],
+      "wheel": {
+        "platforms": [
+          "win_amd64"
+        ],
+        "platform_machine": "AMD64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}-setup.exe",
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
+      }
     },
-    "minimum": {
-      "win-x64": "Windows 10 or 11, x64",
-      "linux-x64": "x86_64, glibc 2.28",
-      "darwin-arm64": "macOS 13.5, Apple silicon",
-      "darwin-x64": "macOS 13.5, Intel"
+    "linux-x64": {
+      "status": "available",
+      "os": "linux",
+      "arch": "x64",
+      "machines": [
+        "x86_64"
+      ],
+      "label": {
+        "en": "Linux x86_64",
+        "zh-CN": "Linux x86_64"
+      },
+      "floor": {
+        "glibc": [
+          2,
+          28
+        ]
+      },
+      "floor_examples": [
+        "RHEL/Rocky/Alma 8",
+        "Debian 10",
+        "Ubuntu 20.04"
+      ],
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.sh"
+      ],
+      "wheel": {
+        "arch": "x86_64",
+        "platform_machine": "x86_64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.AppImage",
+        "reason": "Linux desktop is not a release target (owner, 2026-12-15); a Linux build of the desktop app is a build and behaviour smoke only. The portable archive stays."
+      }
+    },
+    "darwin-arm64": {
+      "status": "available",
+      "os": "darwin",
+      "arch": "arm64",
+      "machines": [
+        "arm64"
+      ],
+      "label": {
+        "en": "macOS, Apple silicon",
+        "zh-CN": "macOS，Apple 芯片"
+      },
+      "floor": {
+        "macos": [
+          13,
+          5
+        ]
+      },
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.command"
+      ],
+      "wheel": {
+        "arch": "arm64",
+        "platform_machine": "arm64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.dmg",
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
+      }
+    },
+    "darwin-x64": {
+      "status": "available",
+      "os": "darwin",
+      "arch": "x64",
+      "machines": [
+        "x86_64"
+      ],
+      "label": {
+        "en": "macOS, Intel",
+        "zh-CN": "macOS，Intel"
+      },
+      "floor": {
+        "macos": [
+          13,
+          5
+        ]
+      },
+      "archive": "tar.gz",
+      "launchers": [
+        "launch.command"
+      ],
+      "wheel": {
+        "arch": "x86_64",
+        "platform_machine": "x86_64"
+      },
+      "desktop": {
+        "status": "deferred",
+        "artifact": "OSO-{version}-{target}.dmg",
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
+      }
+    },
+    "linux-arm64": {
+      "status": "deferred",
+      "os": "linux",
+      "arch": "arm64",
+      "machines": [
+        "aarch64"
+      ],
+      "label": {
+        "en": "Linux aarch64 (Kylin, UOS)",
+        "zh-CN": "Linux aarch64（麒麟、统信 UOS）"
+      },
+      "reason": "E1, after v1 (os-optics-harness#3): no runtime overlay and no pinned Node, Python or wheels yet"
     }
   },
   "python": {
-    "requires": ">=3.11",
-    "ci": [
-      "3.12"
-    ],
     "version": "3.12.16",
     "pbs_release": "20261211",
     "url": "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/cpython-{version}%2B{release}-{triple}-install_only.tar.gz",
@@ -62,11 +254,11 @@
   "dsh": {
     "package": "@deepseek-ai/dsh",
     "npm": "@deepseek-ai/dsh",
-    "version": "0.2.2-rc.5",
+    "version": "0.3.0-rc.2",
     "manifest": "packaging/app/package.json",
-    "manifest_sha256": "e84b72e5d2a317e64bd084f94cbfb2a267f8a727b9b0576364c44d2a862784a8",
+    "manifest_sha256": "cb94de05f6ae766f0938f47e5a2677fb3c56560544206db002fca71305f1b20f",
     "lockfile": "packaging/app/package-lock.json",
-    "lockfile_sha256": "62867efc5cb8d158d714827b2a3916cc11265ebb3b3318a18f3285e136ba23ea"
+    "lockfile_sha256": "30d3095a972eb3a397271568fef4ab427bba9c9747245f2ccafce47cf673171d"
   },
   "wheels": {
     "os-optics": "0.17.0",
@@ -77,11 +269,39 @@
       "image"
     ],
     "constraints": "packaging/constraints.txt",
-    "constraints_sha256": "19c2d03da9e2246de6a6510316f2894ae8a60f4438bc2228cfdfc288849ac952",
+    "constraints_sha256": "80f0751b0f41a2ca42599590133f985c14d2c40c0c35709a5722168dd39be7f7",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "8099a6767ec4698c3bfed23b38da60ad63a0f3bed5735b6489936952d61374aa"
+    "hashes_sha256": "3da15dde33b16b45cbb5d15bbd01aca32061d950ac822aaa6c1a067bddbb0662"
   },
   "engine_range": "os-optics>=0.17,<0.18",
+  "builds": {
+    "note": "Packages built from a pinned git commit instead of the published wheel (wheels.<name>): the wheel gets the local version <wheels.<name>>+git.<commit> and is pinned by its SHA-256. Neither os-optics nor os-optics-kit is pinned in packaging/constraints.txt. To use the published wheel instead: delete builds.<name>, run `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (the wheel of each remaining git build; the published package's PyPI rows return to wheels.hashes) `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write` (the generated limitations follow builds.os-optics.viewer_theme); check-lock then passes and the build installs wheels.<name> from PyPI by its pinned hashes. CI's test job follows the lock: it installs each git build's wheel from the ci workflow's sources job (built from builds.<name>.commit, which must be pushed to builds.<name>.repo) and, with no git build, the published wheels; either way it checks that the engine and kit under test are the bundle's.",
+    "os-optics": {
+      "source": "git",
+      "repo": "https://github.com/JunLin615/os-optics.git",
+      "commit": "16b51cd52131cb0887fa7769b822dff4ca996989",
+      "note": "os-optics at 16b51cd, the merge of the earlier candidate 9509256 into main (PR #224; its tree is identical to 9509256's): the Viewer's interactive themes (the classic page's 3D scene follows Light and Dark: themeSupport, data-os-optics-theme-applied); saved figures keep the document look. The published os-optics 0.17.0 wheel lacks them. Its catalog code is that of 0.17.0; besides the Viewer assets and the version it differs from the 0.17.0 wheel in three modules of later main commits: assembly_plan/derive.py (a --beam-height-mm outside the mechanical policy range is refused), local/run.py (element model rows take their fidelity from model_fidelity) and interop/entries.py (scenario text). Measured against the 0.17.0 wheel (2026-12-16, every Kit case): the same results and targets (cases verify 21/21 MATCH under both); run records differ in the engine version and build id and, for a MODULATOR element, in element_models[].fidelity, which this build states. viewer_theme: this engine themes the classic page's 3D scene (the generated limitations say so; the packaged-GUI check's engine-classic step checks it). CI's test job tests this build (measured on 9509256, 2026-12-16): the ci workflow's sources job builds it from this commit as the distribution does (tools/oso_bundle.py sources) and the test job installs that wheel and refuses to run the Agent suite unless the engine under test is this build (builds.os-optics.version; oso_bundle.check_tested_packages). CI fetches the commit from repo; this one is on main, so the sources job can build it (the Kit and Harness pins still have to be pushed).",
+      "viewer_theme": true,
+      "version": "0.17.0+git.16b51cd",
+      "version_file": "src/os_optics/_version.py",
+      "wheel": "os_optics-0.17.0+git.16b51cd-py3-none-any.whl",
+      "sha256": "2a4b997528250ecbbc5c65fb31770b9a8eb884da291980f2529aa382365b22db",
+      "build_constraints": "packaging/build-constraints.txt",
+      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
+    },
+    "os-optics-kit": {
+      "source": "git",
+      "repo": "https://github.com/JunLin615/os-optics-kit.git",
+      "commit": "f5266a76571668734f4f6a9a10fed1d18f996509",
+      "note": "os-optics-kit candidate at b87d34a (branch agent/claude/prd17-kit-identity, NOT pushed as of 2026-12-17), main 8c9a4ae (the earlier candidate b70f2c2, merged as PR #186) plus the December 17 repair round: Live records which conversation published each run (--session, else DSH_OSO_ROOT_SESSION_ID, then DSH_SESSION_ID) and a Live page with the scope capability shows the focused conversation's design (a waiting state, other conversations' cases marked, a held one labelled a reference); the team record attests who did each step (actor from the host's DSH_OSO_* identity), journals review-history reads, refuses a final judgement before the history is read (HISTORY_NOT_READ) and reports per-review independence (team status observations.reviews); review start is idempotent on a retry; team status counts a review as independent only when one attested fresh os-optics-staff helper of the starter's conversation (not the starter, never seen in the team record before the review, its context fresh) wrote every step and read the history before its final judgement (else independent false with not-staff-reviewer, other-conversation, context-not-fresh or reviewer-not-fresh, or null when unattested), and reports the mandate changes (requirement, user-change, criterion) recorded since the review started (mandate_changes_since_start), so a review of an older goal is not current; each review's started_by names the conversation (root) that opened it, and a pending review is reused only within that conversation; render keeps the document's own look (backdrop, beam colours) with an Engine page that follows the browser theme, as the Engine's Save PNG does; skill pages team 0.2.0 and design-team 0.2.0. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
+      "version": "0.8.0+git.f5266a7",
+      "version_file": "tools/os_optics_kit/_version.py",
+      "wheel": "os_optics_kit-0.8.0+git.f5266a7-py3-none-any.whl",
+      "sha256": "24725605b83b63592f7f256e1d93af29aed422b3c7846f8968adb11e157a728d",
+      "build_constraints": "packaging/build-constraints.txt",
+      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
+    }
+  },
   "catalog": {
     "release": "2026-10-28.1",
     "sha256": "7d7f5f0a6fa1db7ce32503a6a1d86c5bdcd167035782b47b73c2ac00fc1acf30",
@@ -97,38 +317,50 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
+    "history_sha256": "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
     "released_history_sha256": [
+      "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
+    ],
+    "unreleased_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
       "60f7eeef64286338b755e61e3c86835e09758acff289268600c0ff98940db88b",
       "10a44198fc9360a7047982ec2d428d2beb2da41678badf2e09d71f11f19cca03",
       "3edf9bba42a959d7fbccde44b36c284d8f0b6f12c2c58a21127f785e576df581",
-      "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
+      "0cb9eea0579a119ecd9e734d1db5e689d23700e0ed6a14617727d198d9741485",
+      "e7c07fb189478fea8780986e5dd8025e1a0af6434fadd34ad7fdfe2a86e47e58",
+      "c93f70cc3a502b399f274c19a9552c6ecf3b9274e28ff79592002d8285ac2306",
+      "032faccdfb346a13471c74e074f3bb51ebd5343ed95df7c234b43484c9030d0e",
+      "b395eaf78d0dddd0d2326dbdae66428a09b687ce5ea493d4022db27847d83c7f",
+      "4fa77f3740bcedc1e5381ffb361d11a21e641806897bb2b497c641d173593071",
+      "07aceee655ca335e337367ee994e55885c2213179c01eecfd78a39fe7b20e743",
+      "47a2e187f15a3a010ac2dfb2a18f80161918f9c910add5d7b71da4d559c6042a",
+      "0ca21fc515121a54aadcfcc55a036e5394511dd7c3e1989cbcb8d8a4cc22c5a3"
     ],
+    "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
   },
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "cb6dac426439ca5fb83a237a09455bd591b818bc",
+    "commit": "267db7fc871d4bddee618d103c372c8a87c65728",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
-      "version": "0.1.0",
+      "version": "0.3.0",
       "package_dir": "packages/dsh-plugin-os-optics",
-      "tarball": "os-optics-dsh-plugin-os-optics-0.1.0.tgz"
+      "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
     },
-    "plugin_sha256": "75a0c2cb592b1c0869f261faa7017f0f528d5bb3f432d634b6c7f5c3d56da933",
+    "plugin_sha256": "279a0904dd1caf6c8d3ce3ab3a119ab47f9b5130fb50a04545440f607f0ac03e",
     "templates": "dsh/composition",
-    "templates_sha256": "9c176220c1b20d588718057142cc6d1b0e0e760fdcb24e413fd517e5e4b32abe",
+    "templates_sha256": "fc2e3ff0b27f3dca1091b998eb74a29ac4cd4c18e90ccb8bf490ab4b1d23bb07",
     "runtime_overlay": {
       "linux-arm64": null
     }
   },
   "identity": {
     "overlay": "packaging/identity/overlay.json",
-    "overlay_sha256": "ecf0c380fe3b5db7c401163acf700cbbffa2d793f57ee0af797a00d6ed8e95a0",
+    "overlay_sha256": "6bca04c34661f2fd11e7de5bc4fe9ab09cb5892514c8352c987e41746b7a623a",
     "patch": "packaging/identity/os-optics-identity.patch.yml",
-    "patch_sha256": "74d1772b42a45cdd33bf6347fca3daf044d17b544b71000f6c26a9cf458b5797"
+    "patch_sha256": "a6ecf3ab642a0ff155de56b033f1bd2af1e768a1ae1a6b38e8b0c13145c8b962"
   }
 }

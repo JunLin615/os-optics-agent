@@ -7,9 +7,16 @@ The archive is extracted (or the folder copied) under a path with a space and Ch
 also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKIP with its evidence:
 
   integrity      the launcher's --check: every shipped file matches SHA256SUMS
-  versions       os-optics, os-optics-kit and os-optics-lens via bin/, Node.js, the runtime (dsh --version), Python
+  versions       os-optics, os-optics-kit and os-optics-lens: the installed distributions' exact versions are the
+                 bundle lock's (a git build's full local version, builds.<name>.version, else wheels.<name>) and bin/
+                 reports the same; Node.js, the runtime (dsh --version), Python
+  engine-assets  the installed engine's Viewer assets (os_optics/viewer/assets, which the classic page's engine frame
+                 loads) are, file for file and byte for byte, those of the os-optics wheel the bundle ships in wheels/
   python-stack   the scientific stack and native modules import offline; NumPy's BLAS solves a system
   node-native    the runtime's native modules load (node-pty, koffi, sharp) and ripgrep runs
+  import-helper  the launcher shipped in app/launcher finds its import tools (import_tools: the bundled Node.js, the
+                 helper beside it, app/node_modules/yaml) and, through its own run_import_helper, the helper parses a
+                 settings layer whose route is an alias and reads a plain and a zstd-compressed Session header
   catalog        the pre-synced catalog verifies offline at the pinned release (SKIP in a dev build without one)
   kit-case       a Kit case runs with the bundled engine and renders an HTML page (render --html-only)
   lens           os-optics-lens hands off a native Project that the engine checks
@@ -92,6 +99,26 @@ def windows_command_line(argv: list, comspec: str = "cmd.exe") -> str:
             arg = '"' + re.sub(r'(\\+)$', r'\1\1', arg) + '"'
         parts.append(arg)
     return f'"{comspec}" /d /v:off /s /c "{" ".join(parts)}"'
+
+
+#: What a child of the launcher keeps in the OS Optics data folder, never shared with another installation: the
+#: runtime's homes, the plugin manager's npm/pnpm configuration, store, cache and state, temporary files, the
+#: catalog and Matplotlib's settings (and on Windows the npm/pnpm folders of APPDATA and LOCALAPPDATA).
+DATA_OWNED = ("DSH_HOME", "DSH_AGENTS_HOME", "MPLCONFIGDIR", "OPENSCI_CATALOG_DIR", "TMPDIR", "XDG_DATA_HOME",
+              "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "npm_config_userconfig")
+DATA_OWNED_WINDOWS = ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
+
+
+def data_folder_problems(child: dict, data: Path, user_home: str | None, windows: bool = WINDOWS) -> list[str]:
+    """The child environment keeps OS Optics' own state in ``data`` and leaves HOME the user's own (the workspace
+    picker, ``~`` in the agent's paths and terminal, git and fonts reach the user's files)."""
+    problems = []
+    for name in DATA_OWNED + (DATA_OWNED_WINDOWS if windows else ()):
+        if not child.get(name) or not Path(child[name]).resolve().is_relative_to(data):
+            problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
+    if not windows and user_home and child.get("HOME") != user_home:
+        problems.append(f"HOME={child.get('HOME')!r} is not the user's own ({user_home})")
+    return problems
 
 
 class Smoke:
@@ -252,19 +279,21 @@ class Smoke:
 
     def check_versions(self) -> None:
         found, wrong = {}, {}
-        expect = {"os-optics": self.lock["wheels"]["os-optics"],
-                  "os-optics-kit": (self.lock.get("builds", {}).get("os-optics-kit") or {}).get("version")
-                  or self.lock["wheels"]["os-optics-kit"]}
-        for name, wanted in expect.items():
+        expect = tool_versions(self.lock)
+        code = ("import json,importlib.metadata as m;"
+                f"print(json.dumps({{n: m.version(n) for n in {sorted(expect)!r}}}))")
+        out = self.run([self.python, "-I", "-c", code], offline=True)
+        installed = _last_json(out.stdout) or {}
+        for name, wanted in expect.items():  # the whole version: a git build's local part included
+            found[name] = installed.get(name)
+            if installed.get(name) != wanted:
+                wrong[name] = installed.get(name) or out.stderr[-300:]
+        for name in ("os-optics", "os-optics-kit"):  # the bin/ wrappers name the same exact version
             out = self.run(self.bin(name) + ["--version"], offline=True)
             text = (out.stdout + out.stderr).strip()
-            found[name] = text
-            if out.returncode != 0 or wanted.split("+")[0] not in text:
-                wrong[name] = text
-        out = self.run([self.python, "-I", "-c", "import importlib.metadata as m;print(m.version('os-optics-lens'))"])
-        found["os-optics-lens"] = out.stdout.strip()
-        if found["os-optics-lens"] != self.lock["wheels"]["os-optics-lens"]:
-            wrong["os-optics-lens"] = found["os-optics-lens"]
+            found[f"bin/{name}"] = text
+            if out.returncode != 0 or not exact_version_in(expect[name], text):
+                wrong[f"bin/{name}"] = text
         out = self.run([self.python, "-I", "-c", "import platform;print(platform.python_version())"])
         found["python"] = out.stdout.strip()
         if found["python"] != self.lock["python"]["version"]:
@@ -279,6 +308,31 @@ class Smoke:
         if found["dsh"] != self.lock["dsh"]["version"]:
             wrong["dsh"] = found["dsh"] + out.stderr[-300:]
         self.record("versions", "FAIL" if wrong else "PASS", detail=wrong or found, versions=found)
+
+    def check_engine_assets(self) -> None:
+        version = tool_versions(self.lock)["os-optics"]
+        stem = f"os_optics-{version}-"
+        wheels = sorted(p for p in (self.root / "wheels").glob("*.whl") if p.name.lower().startswith(stem))
+        if len(wheels) != 1:
+            self.record("engine-assets", "FAIL", detail=f"wheels/ holds {[p.name for p in wheels]}, expected one "
+                                                        f"os-optics {version} wheel")
+            return
+        want = wheel_listing(wheels[0], ENGINE_ASSETS)
+        code = ("import hashlib,importlib.util,json,pathlib;"
+                "root=pathlib.Path(importlib.util.find_spec('os_optics').origin).parent/'viewer'/'assets';"
+                "print(json.dumps({p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() "
+                "for p in root.rglob('*') if p.is_file() and '__pycache__' not in p.parts}))")
+        out = self.run([self.python, "-I", "-c", code], offline=True)
+        have = _last_json(out.stdout)
+        if not want or have is None:
+            self.record("engine-assets", "FAIL", detail=f"no assets: wheel {len(want)}, installed {out.stderr[-500:]}")
+            return
+        problems = [f"missing {r}" for r in sorted(set(want) - set(have))]
+        problems += [f"not in the wheel: {r}" for r in sorted(set(have) - set(want))]
+        problems += [f"{r} differs from the wheel" for r in sorted(set(want) & set(have)) if want[r] != have[r]]
+        self.record("engine-assets", "FAIL" if problems else "PASS",
+                    detail=problems or {"wheel": wheels[0].name, "files": len(want),
+                                        "viewer.js": want.get("viewer.js")})
 
     def check_python_stack(self) -> None:
         code = (
@@ -324,6 +378,66 @@ class Smoke:
                 problems["rg"] = doc["rg_version"]
         status = "PASS" if doc and not problems else "FAIL"
         self.record("node-native", status, detail=problems or doc or out.stderr[-800:])
+
+    def check_import_helper(self) -> None:
+        """--import-data and the in-app import merge the older folder's model routes with the helper the launcher
+        runs on the bundled Node.js; a bundle without it imports settings entry by entry only ("helper-missing")."""
+        work = self.scratch / "import-helper"
+        work.mkdir(exist_ok=True)
+        header = {"type": "session", "id": "smoke-session", "cwd": str(work)}
+        line = json.dumps(header) + "\n"
+        (work / "plain.jsonl").write_text(line, encoding="utf-8")
+        zstd = ("require('fs').writeFileSync(process.argv[1], "
+                "require('zlib').zstdCompressSync(Buffer.from(process.argv[2], 'utf8')))")
+        made = self.run([self.node, "-e", zstd, work / "packed.jsonl.zst", line], offline=True)
+        if made.returncode != 0:
+            self.record("import-helper", "FAIL", detail=f"the bundled Node.js cannot write zstd: {made.stderr[-500:]}")
+            return
+        layer = ("- id: llm-pi-ai\n  config:\n    providers:\n"
+                 "      smoke: &route {baseUrl: 'http://127.0.0.1:9/v1', models: [smoke-model]}\n"
+                 "      again: *route\n")
+        code = (
+            "import importlib.util, json, pathlib, sys\n"
+            "root, work, layer = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]\n"
+            "spec = importlib.util.spec_from_file_location('oso_launcher_smoke', "
+            "root / 'app' / 'launcher' / 'oso_launcher.py')\n"
+            "launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)\n"
+            "bundle = launcher.Bundle(root)\n"
+            "missing = launcher.import_tools_missing(bundle)\n"
+            "if missing:\n"
+            "    print(json.dumps({'missing': missing})); sys.exit(0)\n"
+            "tools = launcher.import_tools(bundle)\n"
+            "paths = [str(work / 'plain.jsonl'), str(work / 'packed.jsonl.zst')]\n"
+            "print(json.dumps({'tools': [str(t) for t in tools],\n"
+            "    'profiles': launcher.run_import_helper(tools, {'op': 'parse-profiles', 'texts': {'smoke': layer}}),\n"
+            "    'headers': launcher.run_import_helper(tools, {'op': 'session-headers', 'paths': paths}),\n"
+            "    'paths': paths}))\n")
+        out = self.run([self.python, "-I", "-c", code, self.root, work, layer], offline=True)
+        doc = _last_json(out.stdout)
+        if doc is None:
+            self.record("import-helper", "FAIL", detail=f"exit {out.returncode}: {out.stderr[-1500:]}")
+            return
+        if doc.get("missing"):
+            self.record("import-helper", "FAIL", detail=f"the launcher finds no {', '.join(doc['missing'])} for "
+                                                        f"imports (app/launcher, app/node_modules/yaml, runtime/node)")
+            return
+        problems = []
+        profile = (doc.get("profiles") or {}).get("smoke") or {}
+        entries = profile.get("entries") or []
+        providers = ((entries[0].get("value") or {}).get("config") or {}).get("providers") if entries else None
+        if not profile.get("ok") or len(entries) != 1 or entries[0].get("id") != "llm-pi-ai":
+            problems.append(f"parse-profiles answered {profile}")
+        elif not isinstance(providers, dict) or not providers.get("smoke") or providers.get("again") != providers["smoke"]:
+            problems.append(f"parse-profiles did not resolve the route alias: {providers}")
+        for path in doc.get("paths", []):
+            if (doc.get("headers") or {}).get(path) != header:
+                problems.append(f"session-headers read {(doc.get('headers') or {}).get(path)} from {Path(path).name}")
+        yaml_manifest = self.root / "app" / "node_modules" / "yaml" / "package.json"
+        yaml_version = json.loads(yaml_manifest.read_text(encoding="utf-8")).get("version")
+        self.record("import-helper", "FAIL" if problems else "PASS",
+                    detail=problems or {"helper": Path(os.path.relpath(Path(doc["tools"][1]).resolve(),
+                                                                         self.root.resolve())).as_posix(),
+                                        "yaml": yaml_version, "ops": ["parse-profiles", "session-headers"]})
 
     def check_catalog(self) -> None:
         store = self.root / "data" / "opensci" / "catalog"
@@ -411,9 +525,7 @@ class Smoke:
         expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
                   "OS_OPTICS_PRODUCT": "OS Optics"}
         problems += [f"{k}={child.get(k)!r}, expected {v!r}" for k, v in expect.items() if child.get(k) != v]
-        for name in ("DSH_HOME", "DSH_AGENTS_HOME", "MPLCONFIGDIR", "OPENSCI_CATALOG_DIR", "HOME"):
-            if not child.get(name) or not Path(child[name]).resolve().is_relative_to(data):
-                problems.append(f"{name}={child.get(name)!r} is not under the OS Optics data folder")
+        problems += data_folder_problems(child, data, env.get("HOME"))
         if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
             problems.append(f"PIP_FIND_LINKS={child.get('PIP_FIND_LINKS')!r}")
         problems += skill_layout_problems(self.root, child, self.lock.get("skill", {}).get("name", "optical-design"))
@@ -1193,6 +1305,31 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+#: The engine's Viewer assets inside the os-optics wheel (and below site-packages once installed).
+ENGINE_ASSETS = "os_optics/viewer/assets/"
+
+
+def tool_versions(lock: dict) -> dict[str, str]:
+    """The exact version of each Python tool a bundle of ``lock`` installs: a git build's local version
+    (builds.<name>.version, tools/oso_bundle.py), else the published wheel's (wheels.<name>)."""
+    builds = lock.get("builds") or {}
+    return {name: str(builds[name]["version"]) if isinstance(builds.get(name), dict) and builds[name].get("version")
+            else str(lock["wheels"][name]) for name in ("os-optics", "os-optics-kit", "os-optics-lens")}
+
+
+def exact_version_in(version: str, text: str) -> bool:
+    """Whether ``text`` names exactly ``version``: not a longer one (0.17.0 is not in 0.17.0+git.x or 0.17.01) and
+    not a prefix of it (0.17.0+git.x is not in 0.17.0)."""
+    return re.search(rf"(?<![\w.+-]){re.escape(version)}(?![\w.+-])", text) is not None
+
+
+def wheel_listing(wheel: Path, prefix: str) -> dict[str, str]:
+    """{path below ``prefix``: sha256} of a wheel's files under ``prefix``."""
+    with zipfile.ZipFile(wheel) as zf:
+        return {i.filename[len(prefix):]: hashlib.sha256(zf.read(i)).hexdigest() for i in zf.infolist()
+                if i.filename.startswith(prefix) and not i.is_dir()}
+
+
 def _last_json(text: str):
     """The last JSON document of a program's output (a single line, or the whole text)."""
     with_braces = text.strip()
@@ -1219,8 +1356,8 @@ def unpack(archive: Path, work: Path) -> Path:
     return top
 
 
-CHECKS = ("integrity", "versions", "python-stack", "node-native", "catalog", "kit-case", "lens", "environment",
-          "launch", "viewer-embed", "tool-roundtrip")
+CHECKS = ("integrity", "versions", "engine-assets", "python-stack", "node-native", "import-helper", "catalog", "kit-case",
+          "lens", "environment", "launch", "viewer-embed", "tool-roundtrip")
 
 
 def main(argv: list[str] | None = None) -> int:
