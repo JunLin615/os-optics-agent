@@ -113,6 +113,9 @@ def test_the_bin_wrappers_are_relocatable():
     assert "/home" not in posix and "C:\\" not in windows
 
 
+def test_the_windows_bin_wrappers_run_one_blas_thread_unless_the_caller_chose_a_count():
+    windows = oso_bundle.WINDOWS_WRAPPER.format(name="os-optics", module="os_optics")
+    assert 'if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"' in windows.splitlines()
 def test_the_engines_wrapper_hands_its_command_line_to_the_kits_live_feed_where_asked():
     """Inside OS Optics (OS_OPTICS_KIT_LIVE_AUTO, the launcher's) and with a bundled Kit that has the module,
     ``os-optics`` runs ``os_optics_kit.live.auto``, so an ordinary ``project run`` feeds the Live view while it runs.

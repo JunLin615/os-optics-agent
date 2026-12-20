@@ -86,6 +86,13 @@ def test_windows_children_get_one_case_insensitive_entry():
     assert env["TEMP"] == env["TMP"] == str(DATA / "tmp")
 
 
+def test_windows_tools_run_one_blas_thread_unless_the_caller_chose_a_count():
+    """Each OpenBLAS thread reserves its buffer when numpy or scipy is imported, and Windows counts that against the
+    commit limit at once: a tool process with a thread per logical CPU commits several hundred MB it never uses."""
+    assert env_for({"Path": r"C:\Windows"}, os_name="win32")["OPENBLAS_NUM_THREADS"] == "1"
+    chosen = env_for({"Path": r"C:\Windows", "OpenBLAS_Num_Threads": "4"}, os_name="win32")
+    assert {k: v for k, v in chosen.items() if k.upper() == "OPENBLAS_NUM_THREADS"} == {"OpenBLAS_Num_Threads": "4"}
+    assert "OPENBLAS_NUM_THREADS" not in env_for({"PATH": "/usr/bin"})  # POSIX reserves lazily: unchanged
 def test_ordinary_runs_feed_the_live_view_unless_the_caller_turned_it_off():
     """bin/os-optics hands "project run ... --out-dir D" to the Kit's live feed where this variable is set."""
     assert env_for({"PATH": "/usr/bin"})["OS_OPTICS_KIT_LIVE_AUTO"] == "1"

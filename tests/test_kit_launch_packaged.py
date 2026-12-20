@@ -133,7 +133,8 @@ def test_the_windows_bundle_runs_its_kit_through_the_cmd_wrapper_only(tmp_path):
     assert cmd["cleared"] == ["PYTHONHOME", "PYTHONPATH"]
     assert cmd["set"] == {"PYTHONNOUSERSITE": "1"}
     assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "OPENSCI_CATALOG_CHECK_INTERVAL", "MPLBACKEND",
-                                    "MPLCONFIGDIR", "OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS"}
+                                    "MPLCONFIGDIR", "OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS",
+                                    "OPENBLAS_NUM_THREADS"}
     # No folder on the bundle's PATH holds a Kit that can be started without cmd.exe: only the .cmd wrapper.
     entries = oso_launcher.path_entries(root, "win32")
     assert entries[0] == str(root / "bin")

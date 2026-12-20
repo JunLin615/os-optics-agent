@@ -860,6 +860,8 @@ def path_entries(root: Path, os_name: str) -> list[str]:
             str(root / "app" / "node_modules" / ".bin")]
 
 
+#: The thread count of the OpenBLAS that numpy and scipy load (child_environment, the bin wrappers).
+BLAS_THREADS = "OPENBLAS_NUM_THREADS"
 #: Asks bin/os-optics for a live feed of ordinary runs (tools/oso_bundle.py LIVE_FEED_ENV, the Kit's live.auto).
 LIVE_FEED_ENV = "OS_OPTICS_KIT_LIVE_AUTO"
 
@@ -960,6 +962,14 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         for name, sub in (("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")):
             key = next((k for k in env if k.upper() == name), name)
             env[key] = str(data / sub)
+        # One BLAS thread per process unless the caller chose a count. numpy and scipy each load an OpenBLAS that
+        # reserves a buffer per thread (the logical CPUs) at import, and Windows counts the reservation against
+        # the commit limit at once: on a 12-thread machine importing the engine committed 813 MB (106 MB with one
+        # thread) and a field-points run peaked at 1.2 GB (0.5 GB), no faster. A few tool processes side by side
+        # (helpers, parallel runs) then end in "OpenBLAS error: Memory allocation still failed" or MemoryError.
+        # The Kit's study workers already run with one thread.
+        if not any(k.upper() == BLAS_THREADS for k in env):
+            env[BLAS_THREADS] = "1"
     else:
         env["no_proxy"] = no_proxy
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")

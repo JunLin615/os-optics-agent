@@ -1727,6 +1727,9 @@ if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\open
 if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
 if not defined MPLBACKEND set "MPLBACKEND=Agg"
 if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
+rem One BLAS thread unless the caller chose a count: each OpenBLAS thread reserves its buffer at import, and Windows
+rem counts that against the commit limit at once (oso_launcher.child_environment has the figures).
+if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"
 if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"
 if not defined OS_OPTICS_USER_SETTINGS set "OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"
 set "PYTHONNOUSERSITE=1"
