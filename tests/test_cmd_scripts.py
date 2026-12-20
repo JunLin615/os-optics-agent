@@ -195,6 +195,13 @@ def test_the_bin_wrappers_survive_every_environment_and_an_awkward_folder(env):
     assert problems(text, env, AWKWARD_ROOT + "\\bin\\os-optics-kit.cmd") == []
 
 
+@pytest.mark.parametrize("env", [BARE, FULL, FULL | {"OS_OPTICS_KIT_LIVE_AUTO": "1"}],
+                         ids=["nothing-set", "everything-set", "live-feed"])
+def test_the_engines_wrapper_survives_every_environment_and_an_awkward_folder(env):
+    text = oso_bundle.wrapper_text("os-optics", "os_optics", windows=True)
+    assert problems(text, env, AWKWARD_ROOT + "\\bin\\os-optics.cmd") == []
+
+
 def test_the_model_catches_the_undefined_substitution_of_run_48900340487():
     """The win-x64 smoke's 'which was unexpected at this time.': "if defined X" on the same line does not stop cmd
     from expanding %X:,=" "% first; with X undefined the line keeps an unclosed quote and "for ... in (", which

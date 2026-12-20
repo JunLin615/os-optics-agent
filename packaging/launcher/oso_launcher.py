@@ -860,6 +860,10 @@ def path_entries(root: Path, os_name: str) -> list[str]:
             str(root / "app" / "node_modules" / ".bin")]
 
 
+#: Asks bin/os-optics for a live feed of ordinary runs (tools/oso_bundle.py LIVE_FEED_ENV, the Kit's live.auto).
+LIVE_FEED_ENV = "OS_OPTICS_KIT_LIVE_AUTO"
+
+
 def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_name: str,
                       lan_hosts: list[str] = (), contract: dict | None = None, version: str = "",
                       bytecode: bool = False, shell: str = "portable") -> dict[str, str]:
@@ -924,6 +928,9 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
         "MPLBACKEND": "Agg",
         "MPLCONFIGDIR": str(data / "mpl"),
+        # an ordinary "os-optics project run ... --out-dir D" feeds the Live view while it runs: bin/os-optics hands
+        # the command line to the bundled Kit (os_optics_kit.live.auto) where this is set; "0" turns it off
+        LIVE_FEED_ENV: inherited.get(LIVE_FEED_ENV, "1"),
         "OS_OPTICS_PRODUCT": PRODUCT,
         "OS_OPTICS_ROOT": str(root),
         "OS_OPTICS_DATA": str(data),
