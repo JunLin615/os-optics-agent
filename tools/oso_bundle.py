@@ -120,6 +120,12 @@ WINDOWS_MAX_RELATIVE = 260 - 60 - 2
 SHORT_LIB_DISTRIBUTIONS = {"os-optics-lens": ("os_optics_lens",)}
 SHORT_LIB = "runtime/pylib"
 SHORT_LIB_PTH = "oso-pylib.pth"
+#: The bundled Python's start-up customization (packaging/python/sitecustomize.py): on Windows, temporary folders that
+#: inherit their parent's access, so a script run in the app's sandbox can write into the folders of tempfile.mkdtemp
+#: and TemporaryDirectory (Python 3.12.4+ gives them an access list of their own). It goes into the standard library
+#: folder, not site-packages, so -s, -P and -I launches and the venvs made from this Python load it too; it ships on
+#: every target (it does nothing outside Windows), so the POSIX builds exercise the same layout.
+SITECUSTOMIZE = "sitecustomize.py"
 #: Folders of the installed app (relative to app/) that the bundle does not ship, because their paths alone exceed the
 #: Windows path budget of the desktop app's payload (os-optics-harness desktop: 258 - 60 - 36 = 162 characters below
 #: the bundle root). Measured limit, observed on @deepseek-ai/dsh 0.3.0-rc.2 and 0.2.2-rc.5: the Chrome DevTools issue
@@ -173,7 +179,9 @@ def layout_problems(stage: Path, target: str, plugin_version: str, lock: dict | 
     wanted += [f"plugins/dsh-plugin-os-optics-{plugin_version}.tgz"]
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
         ["runtime/node/bin/node", "runtime/python/bin/python3"]
-    problems = [f"missing {rel}" for rel in wanted if not (stage / rel).exists()]
+    wanted += [f"{stdlib_rel(windows, (lock or {}).get('python', {}).get('version'))}/{SITECUSTOMIZE}"]
+    problems = [f"missing {rel}" for rel in wanted
+                if not (any(stage.glob(rel)) if "*" in rel else (stage / rel).exists())]
     user_skills = stage / USER_SKILLS
     if user_skills.is_dir() and any(user_skills.iterdir()):
         problems.append(f"{USER_SKILLS} must ship empty: it holds the user's skills (official skills go in "
@@ -187,6 +195,15 @@ def layout_problems(stage: Path, target: str, plugin_version: str, lock: dict | 
 
 class BuildError(Exception):
     pass
+
+
+def stdlib_rel(windows: bool, python_version: str | None) -> str:
+    """The bundled Python's standard library folder, relative to the bundle root (``python_version`` as the lock has
+    it, e.g. 3.12.16; on POSIX the folder carries the minor version: without one, any lib/python3.*)."""
+    if windows:
+        return "runtime/python/Lib"
+    minor = ".".join(python_version.split(".")[:2]) if python_version else "3.*"
+    return f"runtime/python/lib/python{minor}"
 
 
 def log(message: str) -> None:
@@ -1919,6 +1936,7 @@ class BundleBuilder:
         self.computed["engine_viewer_assets"] = self.engine_viewer_assets(wheels, versions["os-optics"])
         self.relocatable_scripts()
         self.short_lib()
+        self.sitecustomize()
 
     def engine_viewer_assets(self, wheels: Path, version: str) -> dict:
         """The engine's Viewer assets as installed are the ones of the os-optics wheel the bundle ships (whichever
@@ -1966,6 +1984,31 @@ class BundleBuilder:
         if Path(where).resolve().parent.parent != short.resolve() or Path(metadata).resolve() != short.resolve():
             raise BuildError(f"os-optics-lens still loads from {where} (metadata {metadata}), not {SHORT_LIB}")
         self.computed["short_lib"] = {"path": SHORT_LIB, "pth": rel, "moved": sorted(moved), "os-optics-lens": version}
+
+    def stdlib(self) -> Path:
+        return self.stage / stdlib_rel(self.windows, self.lock["python"]["version"])
+
+    def sitecustomize(self) -> None:
+        """Put SITECUSTOMIZE into the standard library folder (after every package is installed, so pip runs without
+        it) and check that a wrapper's ``-s -P`` launch loads it: on Windows ``tempfile.mkdtemp`` is then the
+        inheriting one, elsewhere CPython's own."""
+        stdlib = self.stdlib()
+        if not (stdlib / "tempfile.py").is_file():
+            raise BuildError(f"no standard library at {stdlib}")
+        target = stdlib / SITECUSTOMIZE
+        if target.exists():
+            raise BuildError(f"the bundled Python already has a {SITECUSTOMIZE}: {target}")
+        shutil.copyfile(PACKAGING / "python" / SITECUSTOMIZE, target)
+        out = run([self.runtimes.python, "-s", "-P", "-c",
+                   "import json,sitecustomize,tempfile;print(json.dumps([sitecustomize.__file__,"
+                   "getattr(tempfile.mkdtemp,'__oso_inherit__',False)]))"],
+                  env=self.tool_env(), capture=True)
+        where, inherit = json.loads(out.stdout.strip().splitlines()[-1])
+        if Path(where).resolve() != target.resolve() or inherit is not self.windows:
+            raise BuildError(f"a -s -P launch loads {where} (tempfile patched: {inherit}), not {target} "
+                             f"(patched on Windows only)")
+        self.computed["sitecustomize"] = {"path": target.relative_to(self.stage).as_posix(),
+                                          "sha256": sha256_file(target), "tempfile_inherit": inherit}
 
     def relocatable_scripts(self) -> None:
         """pip writes absolute interpreter paths into console scripts; make them relative (POSIX) or drop them

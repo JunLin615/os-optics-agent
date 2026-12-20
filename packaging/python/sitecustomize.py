@@ -1,0 +1,114 @@
+"""OS Optics: the bundled Python's start-up customization (site.py imports it on every launch that does not use -S;
+the bundle puts it in the standard library folder, so -s, -P, -I and the venvs made from this Python load it too).
+
+Windows only: temporary folders a sandboxed process can write into. Python 3.12.4 and later give a folder that
+``os.mkdir(path, 0o700)`` makes on Windows an access list of its own (full control for its owner, SYSTEM and
+Administrators, nothing inherited), and ``tempfile.mkdtemp`` makes every folder that way, ``TemporaryDirectory``
+included. The app's Windows sandbox (the ACL runner of the workspace-write mode) grants its writes as an inherited
+entry of the workspace and of its temporary folder, so a script run there could make such a folder but write nothing
+in it. Here ``tempfile.mkdtemp`` makes the folder with a plain ``os.mkdir`` under the same random name, so it inherits
+the access of the folder it lies in, as on every Python before 3.12.4 (whose 0700 meant nothing on Windows); the rest
+is CPython's own code. ``tempfile`` is patched when it is first imported, so a program that never uses it pays nothing.
+Elsewhere this file does nothing. ``OSO_PYTHON_TEMPFILE_INHERIT=0`` turns the patch off.
+"""
+
+import sys
+
+
+def _inheriting_mkdtemp(tempfile, original):
+    """``tempfile.mkdtemp`` (CPython 3.12's code) whose ``os.mkdir`` gives no mode: the folder inherits its access."""
+    import errno
+    import os
+
+    def mkdtemp(suffix=None, prefix=None, dir=None):
+        prefix, suffix, dir, output_type = tempfile._sanitize_params(prefix, suffix, dir)
+        names = tempfile._get_candidate_names()
+        if output_type is bytes:
+            names = map(os.fsencode, names)
+        for _ in range(tempfile.TMP_MAX):
+            name = next(names)
+            file = os.path.join(dir, prefix + name + suffix)
+            sys.audit("tempfile.mkdtemp", file)
+            try:
+                os.mkdir(file)  # no 0o700: on Windows that mode is an access list that drops the inherited grants
+            except FileExistsError:
+                continue
+            except PermissionError:
+                # Windows raises this when a folder of the chosen name already exists.
+                if os.name == "nt" and os.path.isdir(dir) and os.access(dir, os.W_OK):
+                    continue
+                raise
+            return os.path.abspath(file)
+        raise FileExistsError(errno.EEXIST, "No usable temporary directory name found")
+
+    mkdtemp.__doc__ = original.__doc__
+    mkdtemp.__wrapped__ = original
+    mkdtemp.__oso_inherit__ = True
+    return mkdtemp
+
+
+def _patch(tempfile):
+    """Replace ``tempfile.mkdtemp`` (``TemporaryDirectory`` calls the module's name, so it follows)."""
+    original = getattr(tempfile, "mkdtemp", None)
+    if original is None or getattr(original, "__oso_inherit__", False):
+        return
+    if not all(hasattr(tempfile, name) for name in ("_sanitize_params", "_get_candidate_names", "TMP_MAX")):
+        return  # another tempfile than the one this was written for: leave it alone
+    tempfile.mkdtemp = _inheriting_mkdtemp(tempfile, original)
+
+
+class _TempfileHook:
+    """A meta path finder that only waits for ``tempfile``: it finds the module with the finders after it, and patches
+    the module as soon as its code has run, before any importer sees it. It leaves ``sys.meta_path`` at first use."""
+
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name != "tempfile":
+            return None
+        try:
+            sys.meta_path.remove(cls)
+        except ValueError:
+            pass
+        for finder in sys.meta_path:
+            find = getattr(finder, "find_spec", None)
+            spec = find(name, path, target) if find is not None else None
+            if spec is not None:
+                break
+        else:
+            return None
+        loader = spec.loader
+        run = getattr(loader, "exec_module", None)
+        if run is None:
+            return spec
+
+        def exec_module(module):
+            run(module)
+            try:
+                _patch(module)
+            except Exception:  # never cost an import
+                pass
+
+        try:
+            loader.exec_module = exec_module  # this file's loader instance only
+        except Exception:
+            pass
+        return spec
+
+
+def _install():
+    import os
+
+    if os.environ.get("OSO_PYTHON_TEMPFILE_INHERIT", "") == "0":
+        return
+    loaded = sys.modules.get("tempfile")
+    if loaded is not None:
+        _patch(loaded)
+    else:
+        sys.meta_path.insert(0, _TempfileHook)
+
+
+if sys.platform == "win32":
+    try:
+        _install()
+    except Exception:  # a start-up customization never stops Python from starting
+        pass

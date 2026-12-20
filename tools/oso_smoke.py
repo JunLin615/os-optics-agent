@@ -13,6 +13,9 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
   engine-assets  the installed engine's Viewer assets (os_optics/viewer/assets, which the classic page's engine frame
                  loads) are, file for file and byte for byte, those of the os-optics wheel the bundle ships in wheels/
   python-stack   the scientific stack and native modules import offline; NumPy's BLAS solves a system
+  python-tempdir the bundled Python's tempfile (-I and -s -P launches): a TemporaryDirectory takes a file; on Windows
+                 its folder inherits its parent's access (the bundle's sitecustomize; no access list of its own, which
+                 the app's sandbox could not write into)
   node-native    the runtime's native modules load (node-pty, koffi, sharp) and ripgrep runs
   import-helper  the launcher shipped in app/launcher finds its import tools (import_tools: the bundled Node.js, the
                  helper beside it, app/node_modules/yaml) and, through its own run_import_helper, the helper parses a
@@ -355,6 +358,18 @@ class Smoke:
         doc = _last_json(out.stdout)
         self.record("python-stack", "PASS" if out.returncode == 0 and doc else "FAIL",
                     detail=doc or out.stderr[-1500:])
+
+    def check_python_tempdir(self) -> None:
+        results, ok = {}, True
+        for flags in (["-I"], ["-s", "-P"]):
+            out = self.run([self.python, *flags, "-c", TEMPDIR_PROBE], env=self.env(), offline=True)
+            doc = _last_json(out.stdout)
+            good = out.returncode == 0 and bool(doc) and doc.get("wrote") is True
+            if WINDOWS:
+                good = good and doc.get("inherit") is True and doc.get("protected") is False
+            ok = ok and good
+            results[" ".join(flags)] = doc or out.stderr[-800:]
+        self.record("python-tempdir", "PASS" if ok else "FAIL", detail=results)
 
     def check_node_native(self) -> None:
         app = self.root / "app"
@@ -1356,7 +1371,30 @@ def unpack(archive: Path, work: Path) -> Path:
     return top
 
 
-CHECKS = ("integrity", "versions", "engine-assets", "python-stack", "node-native", "import-helper", "catalog", "kit-case",
+#: The python-tempdir probe: a TemporaryDirectory that takes a file, whether tempfile.mkdtemp is the bundle's
+#: inheriting one (packaging/python/sitecustomize.py) and, on Windows, whether the folder's access list is protected
+#: (SE_DACL_PROTECTED: no inherited entries, what Python 3.12.4+ gives a 0o700 folder).
+TEMPDIR_PROBE = """
+import json, os, sys, tempfile
+protected = None
+with tempfile.TemporaryDirectory() as folder:
+    with open(os.path.join(folder, "probe.txt"), "w", encoding="utf-8") as f:
+        f.write("ok")
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        advapi = ctypes.WinDLL("advapi32")
+        dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
+        if advapi.GetNamedSecurityInfoW(folder, 1, 4, None, None, ctypes.byref(dacl), None, ctypes.byref(sd)) == 0:
+            control, revision = wintypes.WORD(), wintypes.DWORD()
+            if advapi.GetSecurityDescriptorControl(sd, ctypes.byref(control), ctypes.byref(revision)):
+                protected = bool(control.value & 0x1000)
+            ctypes.windll.kernel32.LocalFree(sd)
+print(json.dumps({"wrote": True, "inherit": bool(getattr(tempfile.mkdtemp, "__oso_inherit__", False)),
+                  "protected": protected}))
+"""
+
+CHECKS = ("integrity", "versions", "engine-assets", "python-stack", "python-tempdir", "node-native", "import-helper", "catalog", "kit-case",
           "lens", "environment", "launch", "viewer-embed", "tool-roundtrip")
 
 
