@@ -2064,6 +2064,13 @@ def write_private(path: Path, payload: dict) -> None:
 
 # ------------------------------------------------------------------------------------------------- children
 
+# Every process this launcher starts gets ``stdin=subprocess.DEVNULL`` (or its own ``input``), never the launcher's
+# stdin. The desktop supervisor keeps a thread blocked reading its stdin, the app's pipe (desktop_supervisor:
+# watch_stdin). On Windows that pipe is synchronous: while the read is pending, every other operation on the pipe
+# waits behind it, in any process that holds it. A child that inherited it stops as soon as it touches its own stdin,
+# which Python does while it starts, so the helper runs no code and ends in its timeout (a project's Viewer then
+# never starts: VIEWER_FAILED, TimeoutExpired). tests/test_launcher_children.py checks every call in this file.
+
 class Child:
     """A managed child process whose output goes to a log file; ``first_line`` / ``match`` read its stdout."""
 
@@ -2173,7 +2180,7 @@ def descriptor_file(workspace: Path) -> Path:
 
 def viewer_supports_tree(bundle: Bundle, env: dict) -> bool:
     out = subprocess.run(bundle.tool("os-optics-kit") + ["view", "--help"], env=env, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=120)
+                         encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
     return "--tree" in out.stdout
 
 
@@ -2185,7 +2192,7 @@ def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
         return True
     argv = [str(bundle.python), "-s", "-P", "-c", _CREATE_STORE, str(workspace)]
     out = subprocess.run(argv, env=env, cwd=str(workspace), capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", timeout=120)
+                         errors="replace", timeout=120, stdin=subprocess.DEVNULL)
     doc = _json_line(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() else None
     if out.returncode != 0 or doc is None:
         raise LaunchError("TREE_STORE", f"could not create the design-tree store of the workspace {workspace}",
@@ -2248,12 +2255,12 @@ def starter_project(bundle: Bundle, env: dict) -> bytes:
     example (which needs the catalog)."""
     with tempfile.TemporaryDirectory(dir=env.get("TMPDIR")) as tmp:
         out = subprocess.run(bundle.tool("os-optics-kit") + ["cases", "copy", STARTER_CASE, "--dest", tmp], env=env,
-                             capture_output=True, timeout=300, cwd=tmp)
+                             capture_output=True, timeout=300, cwd=tmp, stdin=subprocess.DEVNULL)
         project = Path(tmp) / STARTER_CASE / "project.json"
         if out.returncode == 0 and project.is_file():
             return project.read_bytes()
         out = subprocess.run(bundle.tool("os-optics") + ["project", "example"], env=env, capture_output=True,
-                             timeout=300, cwd=tmp)
+                             timeout=300, cwd=tmp, stdin=subprocess.DEVNULL)
     if out.returncode != 0 or not out.stdout.strip().startswith(b"{"):
         raise LaunchError("VIEWER_INPUT", "could not prepare the Viewer's starter Project",
                           out.stderr.decode("utf-8", "replace")[-2000:] + out.stdout.decode("utf-8", "replace")[-1000:])
@@ -3254,7 +3261,8 @@ def _alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL)
         return tasklist_has_pid(out.stdout, pid)
     try:
         os.kill(pid, 0)

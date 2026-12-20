@@ -2,6 +2,7 @@
 verification, and the installation check (os-optics-agent#1)."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import importlib.util
@@ -1006,3 +1007,79 @@ def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, m
         assert not [e for e in events if e[0] == "retract"]
     else:
         assert events == [("stop", "a"), ("retract", "a"), ("stop", "b"), ("retract", "b")]
+
+
+# ------------------------------------------------------------------------------------------------- the launcher's stdin
+
+SPAWNS = ("run", "Popen", "call", "check_call", "check_output")
+
+
+def test_no_process_the_launcher_starts_is_given_the_launchers_stdin():
+    """Every subprocess call of the launcher names the child's stdin (``stdin=`` or ``input=``). A call that names
+    neither hands the child the launcher's own stdin; for the desktop supervisor that is the app's pipe, which a
+    thread is blocked reading, and on Windows a child stops on it before it runs any code (the test below)."""
+    tree = ast.parse((LAUNCHER_DIR / "oso_launcher.py").read_text(encoding="utf-8"))
+    spawns = [node for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SPAWNS
+              and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"]
+    assert len(spawns) >= 8  # the walk still finds the launcher's calls
+    inheriting = [node.lineno for node in spawns if not {"stdin", "input"} & {kw.arg for kw in node.keywords}]
+    assert inheriting == [], f"oso_launcher.py lines {inheriting}: pass stdin=subprocess.DEVNULL"
+
+
+STDIN_DRIVER = r"""
+import importlib.util, json, os, sys, threading, time
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("oso_launcher_stdin", sys.argv[1])
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+workspace = Path(sys.argv[2])
+
+
+def watch_stdin():  # as desktop_supervisor does once it has printed OSO_DESKTOP_READY
+    read = sys.stdin.buffer.read1
+    while read(1 << 16):
+        pass
+
+
+threading.Thread(target=watch_stdin, daemon=True).start()
+time.sleep(0.5)  # the read is pending
+launcher.Bundle.python = property(lambda self: Path(sys.executable))
+bundle = launcher.Bundle(workspace.parent / "OSO")
+env = dict(os.environ, PYTHONPATH=sys.argv[3])
+print(json.dumps({"tree": launcher.viewer_supports_tree(bundle, env),
+                  "store": launcher.ensure_tree_store(bundle, workspace, env),
+                  "alive": launcher._alive(os.getpid())}), flush=True)
+os._exit(0)  # the thread still reads stdin
+"""
+
+
+def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_path):
+    """The desktop supervisor's helper processes (the Kit's ``view --help``, the design-tree store, the process
+    list) run to their end while another thread of the supervisor is blocked reading its stdin, an open pipe as the
+    desktop app gives it. With the supervisor's stdin handed down, each of them hangs on Windows until its timeout
+    (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
+    kit = fake_kit(tmp_path)
+    (Path(kit["PYTHONPATH"]) / "os_optics_kit" / "__main__.py").write_text("print('usage: view [--tree DIR]')\n")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    driver = tmp_path / "supervisor_stdin.py"
+    driver.write_text(STDIN_DRIVER, encoding="utf-8")
+    with open(tmp_path / "out.txt", "w+b") as out, open(tmp_path / "err.txt", "w+b") as err:
+        proc = subprocess.Popen([sys.executable, str(driver), str(LAUNCHER_DIR / "oso_launcher.py"), str(workspace),
+                                 kit["PYTHONPATH"]], stdin=subprocess.PIPE, stdout=out, stderr=err, cwd=tmp_path)
+        try:
+            code = proc.wait(60)  # the pipe stays open: the supervisor's read never ends
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(30)
+            pytest.fail("a helper process of the launcher did not end while the launcher's stdin was being read")
+        finally:
+            proc.stdin.close()
+        out.seek(0)
+        err.seek(0)
+        text, errors = out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    assert code == 0, errors[-2000:]
+    assert json.loads(text.strip().splitlines()[-1]) == {"tree": True, "store": True, "alive": True}
+    assert (workspace / ".os-optics" / "VERSION").is_file()
