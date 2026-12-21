@@ -279,25 +279,25 @@
     "os-optics": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics.git",
-      "commit": "16b51cd52131cb0887fa7769b822dff4ca996989",
-      "note": "os-optics at 16b51cd, the merge of the earlier candidate 9509256 into main (PR #224; its tree is identical to 9509256's): the Viewer's interactive themes (the classic page's 3D scene follows Light and Dark: themeSupport, data-os-optics-theme-applied); saved figures keep the document look. The published os-optics 0.17.0 wheel lacks them. Its catalog code is that of 0.17.0; besides the Viewer assets and the version it differs from the 0.17.0 wheel in three modules of later main commits: assembly_plan/derive.py (a --beam-height-mm outside the mechanical policy range is refused), local/run.py (element model rows take their fidelity from model_fidelity) and interop/entries.py (scenario text). Measured against the 0.17.0 wheel (2026-12-16, every Kit case): the same results and targets (cases verify 21/21 MATCH under both); run records differ in the engine version and build id and, for a MODULATOR element, in element_models[].fidelity, which this build states. viewer_theme: this engine themes the classic page's 3D scene (the generated limitations say so; the packaged-GUI check's engine-classic step checks it). CI's test job tests this build (measured on 9509256, 2026-12-16): the ci workflow's sources job builds it from this commit as the distribution does (tools/oso_bundle.py sources) and the test job installs that wheel and refuses to run the Agent suite unless the engine under test is this build (builds.os-optics.version; oso_bundle.check_tested_packages). CI fetches the commit from repo; this one is on main, so the sources job can build it (the Kit and Harness pins still have to be pushed).",
+      "commit": "801f35187c2a86629e5526d9e104dced97dac861",
+      "note": "os-optics main at 801f351 (2026-12-21), a temporary git build for the OS Optics 1.1.0 stack until the published os-optics 0.18.0 wheel replaces it (builds.note says how). Its version file still reads 0.17.0, so the build is 0.17.0+git.801f351 and engine_range stays os-optics>=0.17,<0.18. Against the published 0.17.0 wheel it adds the Viewer's interactive themes (themeSupport, data-os-optics-theme-applied; saved figures keep the document look) and the later main work through #232 (monitor providers, --beam-height-mm range refusal, element model fidelity from model_fidelity). viewer_theme: this engine themes the classic page's 3D scene (the generated limitations say so; the packaged-GUI check's engine-classic step checks it). CI's test job tests this build: the ci workflow's sources job builds it from this commit (tools/oso_bundle.py sources) and the test job refuses to run unless the engine under test is this build (oso_bundle.check_tested_packages). The commit is on main, so CI can fetch it.",
       "viewer_theme": true,
-      "version": "0.17.0+git.16b51cd",
+      "version": "0.17.0+git.801f351",
       "version_file": "src/os_optics/_version.py",
-      "wheel": "os_optics-0.17.0+git.16b51cd-py3-none-any.whl",
-      "sha256": "2a4b997528250ecbbc5c65fb31770b9a8eb884da291980f2529aa382365b22db",
+      "wheel": "os_optics-0.17.0+git.801f351-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "f5266a76571668734f4f6a9a10fed1d18f996509",
-      "note": "os-optics-kit candidate at b87d34a (branch agent/claude/prd17-kit-identity, NOT pushed as of 2026-12-17), main 8c9a4ae (the earlier candidate b70f2c2, merged as PR #186) plus the December 17 repair round: Live records which conversation published each run (--session, else DSH_OSO_ROOT_SESSION_ID, then DSH_SESSION_ID) and a Live page with the scope capability shows the focused conversation's design (a waiting state, other conversations' cases marked, a held one labelled a reference); the team record attests who did each step (actor from the host's DSH_OSO_* identity), journals review-history reads, refuses a final judgement before the history is read (HISTORY_NOT_READ) and reports per-review independence (team status observations.reviews); review start is idempotent on a retry; team status counts a review as independent only when one attested fresh os-optics-staff helper of the starter's conversation (not the starter, never seen in the team record before the review, its context fresh) wrote every step and read the history before its final judgement (else independent false with not-staff-reviewer, other-conversation, context-not-fresh or reviewer-not-fresh, or null when unattested), and reports the mandate changes (requirement, user-change, criterion) recorded since the review started (mandate_changes_since_start), so a review of an older goal is not current; each review's started_by names the conversation (root) that opened it, and a pending review is reused only within that conversation; render keeps the document's own look (backdrop, beam colours) with an Engine page that follows the browser theme, as the Engine's Save PNG does; skill pages team 0.2.0 and design-team 0.2.0. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
-      "version": "0.8.0+git.f5266a7",
+      "commit": "1f802dc17a37e5b2eb9ec82271c19ca67f007037",
+      "note": "os-optics-kit main at 1f802dc (2026-12-21), a temporary git build for the OS Optics 1.1.0 stack until the published os-optics-kit 0.9.0 wheel replaces it (builds.note says how). Its version file still reads 0.8.0, so the build is 0.8.0+git.1f802dc. Against the earlier pin f5266a7 it adds the requirement tree (a node commit outside a host with no tree registers a requirement and makes it current; a bound conversation's Live page shows its own design's tree), live auto, the Viewer header logo and favicons (#226) and the main work through #226. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note). The commit is on main, so CI can fetch it.",
+      "version": "0.8.0+git.1f802dc",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.8.0+git.f5266a7-py3-none-any.whl",
-      "sha256": "24725605b83b63592f7f256e1d93af29aed422b3c7846f8968adb11e157a728d",
+      "wheel": "os_optics_kit-0.8.0+git.1f802dc-py3-none-any.whl",
+      "sha256": null,
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -317,7 +317,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
+    "history_sha256": null,
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
     ],
@@ -342,7 +342,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "267db7fc871d4bddee618d103c372c8a87c65728",
+    "commit": "87bd97370c65d3ff8ad2bcf1dcad2f651af3faae",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -350,9 +350,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
     },
-    "plugin_sha256": "279a0904dd1caf6c8d3ce3ab3a119ab47f9b5130fb50a04545440f607f0ac03e",
+    "plugin_sha256": null,
     "templates": "dsh/composition",
-    "templates_sha256": "fc2e3ff0b27f3dca1091b998eb74a29ac4cd4c18e90ccb8bf490ab4b1d23bb07",
+    "templates_sha256": null,
     "runtime_overlay": {
       "linux-arm64": null
     }
