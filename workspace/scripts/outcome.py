@@ -27,7 +27,8 @@ It also records 'review': whether independent reviews were required (a design te
 has more than one branch, or the host saw substantive design work: DSH_OSO_REVIEW_EXPECTED=1), which optical and
 mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed independently:
   REVIEWED      a final optical review and mission review that the kit reports independent, with no design commit
-                and no change of the mandate (a requirement, user change, constraint or criterion) after they started,
+                that changed the Project (below) and no change of the mandate (a requirement, user change,
+                constraint or criterion) after they started,
                 of the delivered scope: when the kit records what a review started on (its basis: branch, node and
                 project hash), a review of another project version than the first run's never counts
   PARTIAL       some of that is missing or stale; unreviewed_scope says what
@@ -37,6 +38,10 @@ mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed
                 user-change or constraint entry that records the decision)
 A review counts only when the kit reports the evidence for it: a kit that does not report both the design commits
 and the mandate changes since each review started never gives REVIEWED (unreviewed_scope says the record lacks it).
+A design commit changes the reviewed design only when it changes the Project: where the kit reports
+project_changes_since_start (the commits after the review whose Project hash differs from its basis project_hash), a
+review covers the design while that is 0, so records-only commits (notes, evidence, a re-commit of the same Project)
+never make it stale; where the kit reports no such count (absent or null), every design commit does, as before.
 Under an agent host that names this conversation (DSH_OSO_ROOT_SESSION_ID, else DSH_SESSION_ID; recorded as
 'conversation') a review counts only when the kit reports this conversation as the root of the agent that started it:
 another conversation's review in a shared workspace, or one whose starter's conversation is unknown, is named in
@@ -82,6 +87,8 @@ TEAM_JOURNAL = WORKSPACE / ".os-optics" / "team" / "journal.jsonl"  # unbound: t
 CONVERSATION_ENV = ("DSH_OSO_ROOT_SESSION_ID", "DSH_SESSION_ID")
 ACTOR_FIELDS = ("session", "root", "preset", "context", "name", "design", "variant")  # what a row keeps of an actor
 BASIS_FIELDS = ("branch", "node", "project_hash")  # what a review started on (team review start, round 9)
+#: the design commits after a review whose Project hash differs from its basis project_hash (null: unknown)
+PROJECT_CHANGES = "project_changes_since_start"
 #: how messages name the data root
 FOLDER = "the working folder" if DATA_ROOT != WORKSPACE else "the workspace"
 
@@ -224,13 +231,13 @@ def review_problems(review: Any, *, variant: Any = None, run_hash: Any = None) -
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
             if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
-                       and evidenced(r) and r["commits_since_start"] == 0 and r["mandate_changes_since_start"] == 0
+                       and evidenced(r) and design_changes(r) == 0 and r["mandate_changes_since_start"] == 0
                        and applies(r, here, design) and scope_gap(r, design, variant, run_hash) is None
                        for r in reviews):
                 where = (", started for design " + design if isinstance(design, str) else
                          ", started in conversation " + here if isinstance(here, str) else "")
                 found.append(f"review REVIEWED needs a final, independent {kind} review of the delivered scope with "
-                             "no design commit and no mandate change after it started" + where)
+                             "no design commit changing the Project and no mandate change after it started" + where)
     return found
 
 
@@ -324,10 +331,14 @@ def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
     rows = observations.get("reviews")
     if isinstance(rows, list):
         keep = ("id", "kind", "stage", "independent", "started_by", "reviewer", "problems", "commits_since_start",
-                "mandate_changes_since_start", "mandate_changes", "basis")
-        out = [{k: r.get(k) for k in keep if k != "basis" or k in r} for r in rows
+                "mandate_changes_since_start", "mandate_changes", "basis", PROJECT_CHANGES)
+        optional = ("basis", PROJECT_CHANGES)  # kept only when the kit reports them (older kits do not)
+        out = [{k: r.get(k) for k in keep if k not in optional or k in r} for r in rows
                if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
         for row in out:
+            # the commits after it that changed the Project (round 10 kit); anything but a count: unknown (null)
+            if PROJECT_CHANGES in row and not counted(row[PROJECT_CHANGES]):
+                row[PROJECT_CHANGES] = None
             ids = row["mandate_changes"]
             row["mandate_changes"] = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else None
             # who started it and who wrote it, as the kit attested them: which conversation a review belongs to is
@@ -372,11 +383,23 @@ def waiver_source(source: str, journal: bool) -> str:
     return f"{entry['id']}: {entry.get('text')}"[:300]
 
 
+def counted(value: Any) -> bool:
+    """Whether ``value`` is a count the kit reported (a non-negative integer, never a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def evidenced(review: dict[str, Any]) -> bool:
     """Whether the kit reported how many design commits and mandate changes followed the start of ``review`` (a kit
     without these facts cannot show that the review covers the delivered design and the current mandate)."""
-    return all(isinstance(review.get(k), int) and not isinstance(review.get(k), bool) and review[k] >= 0
-               for k in ("commits_since_start", "mandate_changes_since_start"))
+    return all(counted(review.get(k)) for k in ("commits_since_start", "mandate_changes_since_start"))
+
+
+def design_changes(review: dict[str, Any]) -> int:
+    """How many design commits after the start of an ``evidenced`` review changed what it reviewed: the kit's
+    project_changes_since_start (commits whose Project hash differs from the review's basis) when it reports a count,
+    else every design commit (commits_since_start), as kits without that count are read."""
+    changes = review.get(PROJECT_CHANGES)
+    return changes if counted(changes) else review["commits_since_start"]
 
 
 _FROM_ENV: Any = object()
@@ -427,14 +450,17 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
         # of the delivered scope: this working copy's branch and the delivered run's project version
         gaps = {id(r): scope_gap(r, design, variant, run_hash) for r in good}
         current = [r for r in good if gaps[id(r)] is None]
-        if any(r["commits_since_start"] == 0 and r["mandate_changes_since_start"] == 0 for r in current):
+        # covered while no design commit after it changed the Project it reviewed (records-only commits do not)
+        if any(design_changes(r) == 0 and r["mandate_changes_since_start"] == 0 for r in current):
             covered += 1
             continue
         if current:
-            fresh = min(current, key=lambda r: (r["commits_since_start"] + r["mandate_changes_since_start"],
+            fresh = min(current, key=lambda r: (design_changes(r) + r["mandate_changes_since_start"],
                                                 r["mandate_changes_since_start"]))
-            later, changed = fresh["commits_since_start"], fresh["mandate_changes_since_start"]
-            if later:
+            later, changed = design_changes(fresh), fresh["mandate_changes_since_start"]
+            if later and counted(fresh.get(PROJECT_CHANGES)):
+                scope.append(f"{later} design commit(s) changing the Project after {kind} review {fresh['id']}")
+            elif later:
                 scope.append(f"{later} design commit(s) after {kind} review {fresh['id']}")
             if changed:
                 ids = [i for i in fresh.get("mandate_changes") or [] if isinstance(i, str)]
