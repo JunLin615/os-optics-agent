@@ -2534,7 +2534,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             docs = agent_turn(s, tag, "Run this conversation's design live.")
             if choose is not None:
                 choice, b_binding = docs.get("choice") or {}, session_binding(app.data, b) or {}
-                s.observe("b_binding", {k: b_binding.get(k) for k in ("design", "solution", "origin", "dir")})
+                s.observe("b_binding", {k: b_binding.get(k) for k in ("design", "solution", "variant", "origin", "dir")})
                 s.check(choice.get("ok") is True and (choice.get("binding") or {}).get("requirement") not in
                         (None, state["requirement"]), f"B's requirement tool did not start a requirement of its own: "
                         f"{_short(choice) if choice else 'no requirement-tool answer'}")
@@ -2600,7 +2600,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         binding = session_binding(app.data, shown)
         s.observe("conversation", {"session": shown, "is_a": shown == state.get("session_a"), "requirement": wanted,
                                    "bound_to": (binding or {}).get("design"),
-                                   "solution": (binding or {}).get("solution")})
+                                   "solution": (binding or {}).get("solution") or (binding or {}).get("variant")})
         if wanted is not None and (binding or {}).get("design") != wanted:
             raise CheckFailed(f"the conversation on screen ({shown}) is bound to {(binding or {}).get('design')!r}, not "
                               f"the project's requirement {wanted}: its design tree is not the one that holds the "
