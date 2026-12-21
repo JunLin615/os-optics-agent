@@ -43,7 +43,8 @@ def fresh_tempfile():
 
 def python(code: str, *, customize: bool = True, flags=(), env: dict | None = None):
     """Run ``code`` in a new interpreter; ``customize`` puts the sitecustomize on sys.path ahead of any other."""
-    environ = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "OSO_PYTHON_TEMPFILE_INHERIT")}
+    environ = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONPATH", "PYTHONHOME", "OSO_PYTHON_TEMPFILE_INHERIT", "OPENBLAS_NUM_THREADS")}
     if customize:
         environ["PYTHONPATH"] = str(SOURCE.parent)
     environ.update(env or {})
@@ -51,6 +52,17 @@ def python(code: str, *, customize: bool = True, flags=(), env: dict | None = No
                          timeout=120)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_openblas_gets_one_thread_unless_the_environment_names_a_count():
+    """Every platform: OpenBLAS reserves a buffer per thread in each copy numpy and scipy load (about 0.8 GB of commit
+    per process on a 12-thread machine); one thread is the default, a count already set wins, -s -P keep it, and
+    without the customization nothing is set."""
+    code = "import json, os\nprint(json.dumps(os.environ.get('OPENBLAS_NUM_THREADS')))\n"
+    assert python(code) == "1"
+    assert python(code, flags=["-s", "-P"]) == "1"
+    assert python(code, env={"OPENBLAS_NUM_THREADS": "4"}) == "4"
+    assert python(code, customize=False) is None
 
 
 def test_the_smoke_probe_folder_takes_a_file_and_inherits_on_windows():

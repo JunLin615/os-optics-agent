@@ -9,7 +9,15 @@ entry of the workspace and of its temporary folder, so a script run there could 
 in it. Here ``tempfile.mkdtemp`` makes the folder with a plain ``os.mkdir`` under the same random name, so it inherits
 the access of the folder it lies in, as on every Python before 3.12.4 (whose 0700 meant nothing on Windows); the rest
 is CPython's own code. ``tempfile`` is patched when it is first imported, so a program that never uses it pays nothing.
-Elsewhere this file does nothing. ``OSO_PYTHON_TEMPFILE_INHERIT=0`` turns the patch off.
+Elsewhere the tempfile patch is not installed. ``OSO_PYTHON_TEMPFILE_INHERIT=0`` turns the patch off.
+
+Every platform: one OpenBLAS thread by default. OpenBLAS reserves a buffer for each thread it may use, in every copy
+loaded (numpy's and scipy's wheels each ship one), so on a 12-thread machine an Engine or Kit process, a design script
+or the Viewer held about 0.8 GB of committed memory, almost none of it used; a few conversations with helpers then
+exhausted a 16 GB machine's commit and the desktop host died out of memory (kit#216 trial, 2026-12-21). With one
+thread a process holds about 0.1 GB, and the Engine's work is as fast (a field-points run: 35-37 s either way, same
+results): its arrays are small and its parallelism is processes (study workers), not BLAS threads. An
+``OPENBLAS_NUM_THREADS`` already set wins.
 """
 
 import sys
@@ -106,6 +114,18 @@ def _install():
     else:
         sys.meta_path.insert(0, _TempfileHook)
 
+
+def _blas_threads():
+    """One OpenBLAS thread unless the environment names a count (read when numpy or scipy first loads OpenBLAS)."""
+    import os
+
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+
+try:
+    _blas_threads()
+except Exception:  # a start-up customization never stops Python from starting
+    pass
 
 if sys.platform == "win32":
     try:
