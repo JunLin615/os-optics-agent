@@ -2359,7 +2359,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         rel = Path("results") / "runs" / AGENT_LIVE_KEY
         run_dir = agent_run_dir(a, rel)
         calls = mock.requests(classification="tool-call", tag=tag)
-        s.observe("agent_run", {"run_dir": None if run_dir is None else str(run_dir), "tool_calls": len(calls)})
+        # the runtime's user-role context after the tool result (the workspace instructions again, for the design's
+        # working folder the first design write moved the conversation to): the mock answers it as the turn's end
+        finals = mock.requests(classification="final", tag=tag)
+        s.observe("agent_run", {"run_dir": None if run_dir is None else str(run_dir), "tool_calls": len(calls),
+                                "context_after_tool": finals[-1].get("context_after_tool") if finals else None})
         s.check(len(calls) == 1, f"the scripted turn made {len(calls)} tool calls, not one")
         s.check(run_dir is not None, "the agent's first design write left the conversation without a design "
                 "binding (no working folder recorded for it)")

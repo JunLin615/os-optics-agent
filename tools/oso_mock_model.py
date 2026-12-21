@@ -7,8 +7,15 @@ mock the workbench's own browser tests use, rewritten with the Python standard l
 Every request is classified from its own content, as in the harness mock:
 
   system prompt matches /concise title/i      a text-only title (TITLE_TEXT)
-  last message role "tool"                    the final text, finish_reason "stop"
+  last message role "tool", or a tool result  the final text, finish_reason "stop"
+  already follows the turn's brief
   otherwise                                   one ``todo_write`` tool call, finish_reason "tool_calls"
+
+A turn's tool call is made once. The runtime may add user-role context after a tool result and before the turn's next
+model request (the OS Optics runtime does after a conversation's first design write: the call ran in the design's
+working folder, so the workspace instructions come again for that folder). That request is still the turn's final one,
+as in the harness mock, which counts a scripted turn's steps since its brief; its log entry records
+``context_after_tool`` (how many messages follow the newest tool result).
 
 Markers in the first user message that holds one (the brief):
 
@@ -120,7 +127,9 @@ def classify(body) -> dict:
         return {"classification": "title", "tag": None, "hold": False, "fail_once": False, "progress": False,
                 "last_role": last_role}
     tag, hold, fail_once, progress = None, False, False, False
-    for m in reversed(messages):  # the newest user message that carries a marker: the turn being answered
+    brief = None  # the index of the turn's brief
+    for i in range(len(messages) - 1, -1, -1):  # the newest user message that carries a marker: the turn answered
+        m = messages[i]
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
         text = content_text(m.get("content"))
@@ -128,13 +137,22 @@ def classify(body) -> dict:
         if found or HOLD_MARKER in text or FAIL_ONCE_MARKER in text or PROGRESS_MARKER in text:
             tag = found.group(1).lower() if found else None
             hold, fail_once, progress = HOLD_MARKER in text, FAIL_ONCE_MARKER in text, PROGRESS_MARKER in text
+            brief = i
             break
-    kind = "final" if last_role == "tool" else "tool-call"
+    # The turn's one tool call is made once: when a tool result already follows the brief, the request is the turn's
+    # final one even if user-role context the runtime adds mid-turn comes after that result (``context_after_tool``).
+    answered = brief is not None and any(isinstance(m, dict) and m.get("role") == "tool"
+                                         for m in messages[brief + 1:])
+    kind = "final" if last_role == "tool" or answered else "tool-call"
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
     tags = [f.group(1).lower() for m in messages if isinstance(m, dict) and m.get("role") == "user"
             for f in TAG_MARKER.finditer(content_text(m.get("content")))]
-    return {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "progress": progress,
-            "last_role": last_role, "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
+    trailing = len(roles) - 1 - max((i for i, r in enumerate(roles) if r == "tool"), default=len(roles) - 1)
+    out = {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "progress": progress,
+           "last_role": last_role, "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
+    if answered and last_role != "tool":
+        out["context_after_tool"] = trailing
+    return out
 
 
 def final_text(tag: str | None) -> str:

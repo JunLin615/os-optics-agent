@@ -67,6 +67,37 @@ def test_a_later_turn_is_answered_by_its_own_markers():
     assert (c["classification"], c["tag"], c["hold"]) == ("final", "held", True)
 
 
+def test_context_the_runtime_adds_after_a_tool_result_ends_the_turn(mock):
+    """After a conversation's first design write the runtime sends the workspace instructions again (user-role
+    context, for the design's working folder) between the tool result and the turn's next request (Packaged GUI run
+    50165533827: roles ...atu). That request is the turn's final one: the scripted call is made once, not again."""
+    args = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k"}
+    mock.script_tool("bound", ("bash",), args)
+    brief = {"role": "user", "content": "Run the second design. [os-optics-mock-tag:bound]"}
+    call = {"role": "assistant", "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}
+    context = {"role": "user", "content": "# AGENTS.md instructions for the workspace\n\nWork in the design folder."}
+    _, frames = chat_with_tools(mock.port, [brief], ["bash"])
+    assert tool_call_of(frames) == ("bash", args)
+    _, frames = chat_with_tools(mock.port, [brief, call, {"role": "tool", "content": "done"}, context], ["bash"])
+    assert text_of(frames).endswith("[task bound]")
+    assert not any(c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    first, final = mock.requests(tag="bound")
+    assert (first["classification"], final["classification"]) == ("tool-call", "final")
+    assert (final["last_role"], final["context_after_tool"], final["tool_result"]) == ("user", 1, "done")
+    assert "context_after_tool" not in first
+    assert len(mock.requests(tag="bound", classification="tool-call")) == 1
+    # a later turn of the same conversation still gets its own tool call
+    later = {"role": "user", "content": "Again. [os-optics-mock-tag:later]"}
+    history = [brief, call, {"role": "tool", "content": "done"}, context, {"role": "assistant", "content": "ok"}]
+    c = oso_mock_model.classify({"messages": [*history, later]})
+    assert (c["classification"], c["tag"]) == ("tool-call", "later") and "context_after_tool" not in c
+    # a turn whose brief has no answer yet (a dropped connection, then the user's Continue) still calls its tool
+    flaky = {"role": "user", "content": "Re-check. [oso-gui-fail-once] [os-optics-mock-tag:flaky]"}
+    c = oso_mock_model.classify({"messages": [*history, flaky, {"role": "user", "content": "Continue"}]})
+    assert (c["classification"], c["tag"]) == ("tool-call", "flaky")
+
+
 def test_hold_waits_for_release(mock):
     brief = {"role": "user", "content": "Survey. [oso-gui-hold] [os-optics-mock-tag:held]"}
     result = {}
