@@ -178,6 +178,14 @@ RUNTIME_SCOPE = ("app", "node_modules", "@deepseek-ai")
 #: runtime offers ``bash`` on POSIX and ``pwsh`` on Windows), the second Project it runs (a catalog-free Kit case,
 #: so the stage shows a design other than the one already on it) and its Live case.
 AGENT_SHELL_TOOLS = ("bash", "pwsh")
+#: The runtime's model tool that binds a conversation to a requirement and solution (os-optics-harness
+#: design-binding-contract.ts REQUIREMENT_TOOL, and its earlier name DESIGN_TOOL). In a workspace that already has
+#: requirements an unbound conversation runs read-only until its lead chooses one (the requirement-choice gate), so a
+#: scripted turn that writes chooses first: agent-live continues the project step's requirement (its tree holds the
+#: committed node), attribution's Session B starts a new one of its own.
+REQUIREMENT_TOOLS = ("requirement", "design")
+ATTRIBUTION_REQUIREMENT = {"name": "Attribution B", "statement": "A second design of the packaged-GUI check, made by "
+                           "Session B in the first workspace: the catalog-free beam expander, run live."}
 AGENT_LIVE_CASE = "ideal-lens-focus"
 #: The Project's name in the delivered folder and its run folder. The Live case of its ordinary run is the one the
 #: host's publication gives it (the Kit's own key for the Project), read from the Live page (published_cases).
@@ -1558,13 +1566,8 @@ def bound_working_folder(data: Path, session: str | None, workspace: Path) -> Pa
     (DSH_OSO_DESIGN_DIR of the Session's shell calls), else the folder of the design's registration
     (``<workspace>/.os-optics/designs/<id>/design.json`` ``workdir``, then ``main`` or ``variants/<variant>``). None
     when the Session has no binding, or its folder is not an existing folder inside ``workspace``."""
-    try:
-        doc = json.loads(data.joinpath(*BINDINGS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    sessions = doc.get("sessions") if isinstance(doc, dict) else None
-    binding = sessions.get(session) if isinstance(sessions, dict) and session else None
-    if not isinstance(binding, dict) or not isinstance(binding.get("design"), str):
+    binding = session_binding(data, session)
+    if binding is None:
         return None
     folder = Path(binding["dir"]) if isinstance(binding.get("dir"), str) and binding["dir"] else None
     if folder is None:
@@ -1575,6 +1578,33 @@ def bound_working_folder(data: Path, session: str | None, workspace: Path) -> Pa
             folder = workspace.joinpath(*str(record["workdir"]).split("/"),
                                         *(("variants", variant) if isinstance(variant, str) and variant else ("main",)))
     return folder if folder is not None and folder.is_dir() and _inside(folder, workspace) else None
+
+
+def session_binding(data: Path, session: str | None) -> dict | None:
+    """The binding the runtime recorded for conversation ``session`` (``<data>/oso/designs/bindings.json``
+    ``sessions.<id>``: design, solution, dir, origin, ...), or None when it has none."""
+    try:
+        doc = json.loads(data.joinpath(*BINDINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessions = doc.get("sessions") if isinstance(doc, dict) else None
+    binding = sessions.get(session) if isinstance(sessions, dict) and session else None
+    return binding if isinstance(binding, dict) and isinstance(binding.get("design"), str) else None
+
+
+def requirement_answer(text: str) -> dict | None:
+    """The ``requirement`` tool's answer in a tool result (its JSON document: ok, action, binding, error, ...), or None
+    when the result holds none (a shell may wrap it, so the first JSON object with ``ok`` and ``action`` counts)."""
+    decoder = json.JSONDecoder()
+    text = str(text)
+    at = text.find("{")
+    while at >= 0:
+        with contextlib.suppress(ValueError):
+            doc = decoder.raw_decode(text[at:])[0]
+            if isinstance(doc, dict) and "ok" in doc and "action" in doc:
+                return doc
+        at = text.find("{", at + 1)
+    return None
 
 
 def tool_output_documents(text: str) -> dict:
@@ -1971,13 +2001,18 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                          "-m", f"{state['case']} baseline (packaged-GUI check)", "--run", run["run_dir"],
                          "--workspace", app.workspace)
         doc = oso_smoke._last_json(commit.stdout) or {}
-        s.observe("node_commit", {k: doc.get(k) for k in ("status", "node_id", "branch", "metrics", "created")}
+        s.observe("node_commit", {k: doc.get(k) for k in ("status", "node_id", "branch", "metrics", "created",
+                                                          "requirement", "solution", "requirement_created")}
                   if commit.returncode == 0 else f"exit {commit.returncode}: {commit.stderr[-600:]}")
         s.check(commit.returncode == 0 and doc.get("status") == "COMPLETED", "node commit failed")
         state["node_id"] = doc.get("node_id")
+        # A Kit with requirements registers one for a commit outside a host in a workspace that has none, makes it
+        # current and commits into its tree (``requirement``); an earlier Kit commits into the workspace-wide tree.
+        state["requirement"] = doc.get("requirement") if isinstance(doc.get("requirement"), str) else None
     record.run("project", "Run the optical project and record it in the design tree",
                "os-optics-kit live run of the case completes (the Live page's case, results, activity) and "
-               "node commit records it on branch main", requires=("launch",), body=_step_2)
+               "node commit records it on branch main (with a Kit that has requirements: in the requirement it "
+               "registers, the workspace's first)", requires=("launch",), body=_step_2)
 
     # ---------------------------------------------------------------------------------------- 3 open the workbench
     context = new_context(browser)
@@ -2278,12 +2313,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "shown above the final answer once the turn has folded", requires=("workbench",), body=_step_progress)
 
     # ---------------------------------------------------------------------------------------- agent-driven Live
-    def script_live_run(s, case_name: str, key: str, seat: str, *, ordinary: bool = False) -> str:
+    def script_live_run(s, case_name: str, key: str, seat: str, *, ordinary: bool = False,
+                        choose: dict | None = None) -> str:
         """Kit case ``case_name`` as a Project in the delivered folder (deliverable/<key>.json) and the scripted
         model's next turn of the returned tag: one tool call of the agent's own shell tool that runs it as Live case
         ``key`` (``os-optics-kit live run``, in the agent's sandbox, with the launcher's environment), or with
         ``ordinary`` the way the workspace guidance runs a Project: ``os-optics project run --progress json
-        --out-dir results/runs/<key>``, no Live case named, nothing published by the agent."""
+        --out-dir results/runs/<key>``, no Live case named, nothing published by the agent. With ``choose`` (the
+        arguments of the runtime's ``requirement`` tool) the turn first binds its conversation with that call, as a
+        lead does in a workspace that already has requirements, and the shell call follows its result."""
         tag = key.replace("-", "")
         copied = app.kit("cases", "copy", case_name, "--dest", app.scratch / f"case-{key}")
         source = app.scratch / f"case-{key}" / case_name / "project.json"
@@ -2291,15 +2329,18 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             raise CheckFailed(f"cases copy {case_name}: exit {copied.returncode}: {copied.stderr[-600:]}")
         shutil.copy2(source, app.workspace / "deliverable" / f"{key}.json")
         # the Project by its absolute path (a user input the agent reads), the outputs relative and no workdir: the
-        # runtime binds the conversation to a design at this first design write and runs the call, once, in the
-        # design's working folder (the effective folder of a call without a workdir)
+        # call runs, once, in the working folder of the conversation's binding (the effective folder of a call without
+        # a workdir): the one ``choose`` made, else the one the runtime registers at the first write of a workspace
+        # without requirements
         project = json.dumps((app.workspace / "deliverable" / f"{key}.json").as_posix())
         command = (f"os-optics project run {project} --progress json --out-dir results/runs/{key}"
                    if ordinary else f"os-optics-kit live run {project} --out-dir results/{key} "
                    f"--case {key} --agent {seat}")
-        mock.script_tool(tag, AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command,
-                                                  "timeoutMs": 600_000})
+        shell = (AGENT_SHELL_TOOLS, {"description": f"Run the {key} design", "command": command, "timeoutMs": 600_000})
+        mock.script_tools(tag, [(REQUIREMENT_TOOLS, choose), shell] if choose is not None else [shell])
         s.observe(f"{key}_command", command)
+        if choose is not None:
+            s.observe(f"{key}_choice", choose)
         return tag
 
     def agent_run_dir(session: str, rel: Path) -> Path | None:
@@ -2310,18 +2351,27 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
 
     def agent_turn(s, tag: str, brief: str) -> dict:
         """Submit the brief of a scripted Live-run turn and wait for its answer: the Kit's documents of the agent's
-        tool result (tool_output_documents) and the result's tail."""
+        last tool result (tool_output_documents), the result's tail and, for a turn that chose its requirement first,
+        the ``requirement`` tool's answer (``choice``: its document, or None when it is not one)."""
+        steps = mock.steps_of(tag)
         wb.submit_timed(f"{brief} [os-optics-mock-tag:{tag}]", mock, tag, s, "enter_to_model_s")
-        call = wait_until(lambda: mock.requests(classification="tool-call", tag=tag), "the scripted tool call", 30)[-1]
-        s.observe(f"{tag}_tool", call.get("scripted_tool") or {"offered_tools": call.get("offered_tools")})
-        if not call.get("scripted_tool"):
-            raise CheckFailed(f"the runtime offers none of the shell tools {AGENT_SHELL_TOOLS}: "
-                              f"{call.get('offered_tools')}")
+        for step in range(steps):
+            call = wait_until(lambda: mock.requests(classification="tool-call", tag=tag, step=step),
+                              f"the scripted tool call (step {step + 1} of {steps})", 30 if step == 0 else 120)[-1]
+            s.observe(f"{tag}_tool" + ("" if step == steps - 1 else f"_{step}"),
+                      call.get("scripted_tool") or {"offered_tools": call.get("offered_tools")})
+            if not call.get("scripted_tool"):
+                wanted = AGENT_SHELL_TOOLS if step == steps - 1 else REQUIREMENT_TOOLS
+                raise CheckFailed(f"the runtime offers none of the tools {wanted}: {call.get('offered_tools')}")
         final = wait_until(lambda: mock.requests(classification="final", tag=tag),
                            "the agent's tool result back at the model", 600)[-1]
         result = final.get("tool_result") or ""
         docs = tool_output_documents(result)
-        s.observe(f"{tag}_tool_result", docs | {"tail": result[-1200:]})
+        if steps > 1:
+            results = final.get("step_results") or []
+            docs["choice"] = requirement_answer(results[0] if results else "")
+            s.observe(f"{tag}_choice_result", docs["choice"] or {"text": (results[0] if results else "")[-1200:]})
+        s.observe(f"{tag}_tool_result", {k: v for k, v in docs.items() if k != "choice"} | {"tail": result[-1200:]})
         wait_until(lambda: f"[task {tag}]" in wb.chat_text(), "the agent's answer in the conversation", 90)
         wait_until(lambda: wb.run_status() == "finished", "run status finished", 30)
         return docs
@@ -2344,7 +2394,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.check("OS_OPTICS_KIT_LIVE_CHANNEL" not in app.base_env(), "the check sets a Live channel for the app")
         # a second Project in the delivered Project's folder (a design other than the one on stage), run the ordinary
         # way: no live run, no case named, no publication by the agent or by this check
-        tag = script_live_run(s, AGENT_LIVE_CASE, AGENT_LIVE_KEY, "gui-agent", ordinary=True)
+        # In a workspace that has requirements (the project step's commit registered one), A runs read-only until it
+        # chooses: its turn continues that requirement, whose tree holds the committed node, then runs the Project.
+        wanted = state.get("requirement")
+        choose = None if wanted is None else {"action": "continue", "requirement": wanted}
+        tag = script_live_run(s, AGENT_LIVE_CASE, AGENT_LIVE_KEY, "gui-agent", ordinary=True, choose=choose)
         frame = wb.viewer_frame()
         frame.evaluate("() => { window.__osGuiMark = 'kept' }")
         frame_key = (wb.probe() or {}).get("frameKey")
@@ -2359,14 +2413,25 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         rel = Path("results") / "runs" / AGENT_LIVE_KEY
         run_dir = agent_run_dir(a, rel)
         calls = mock.requests(classification="tool-call", tag=tag)
-        # the runtime's user-role context after the tool result (the workspace instructions again, for the design's
-        # working folder the first design write moved the conversation to): the mock answers it as the turn's end
+        steps = mock.steps_of(tag)
+        # the runtime's user-role context after the tool result (the workspace instructions again, for the working
+        # folder the binding moved the conversation to): the mock answers it as the turn's end
         finals = mock.requests(classification="final", tag=tag)
+        binding = session_binding(app.data, a)
         s.observe("agent_run", {"run_dir": None if run_dir is None else str(run_dir), "tool_calls": len(calls),
-                                "context_after_tool": finals[-1].get("context_after_tool") if finals else None})
-        s.check(len(calls) == 1, f"the scripted turn made {len(calls)} tool calls, not one")
-        s.check(run_dir is not None, "the agent's first design write left the conversation without a design "
-                "binding (no working folder recorded for it)")
+                                "context_after_tool": finals[-1].get("context_after_tool") if finals else None,
+                                "binding": None if binding is None else {k: binding.get(k) for k in (
+                                    "design", "solution", "variant", "origin", "dir")}})
+        s.check(len(calls) == steps, f"the scripted turn made {len(calls)} tool calls, not {steps}")
+        if wanted is not None:
+            choice = docs.get("choice") or {}
+            s.check(choice.get("ok") is True and (choice.get("binding") or {}).get("requirement") == wanted,
+                    f"the requirement tool did not bind the conversation to the project's requirement {wanted}: "
+                    f"{_short(choice) if choice else 'no requirement-tool answer'}")
+            s.check((binding or {}).get("design") == wanted, f"conversation {a} is bound to "
+                    f"{(binding or {}).get('design')!r}, not the project's requirement {wanted}")
+        s.check(run_dir is not None, "the agent's turn left the conversation without a design binding (no working "
+                "folder recorded for it)")
         s.check(not (app.workspace / rel).exists(), f"the agent's run wrote into the workspace root ({rel})")
         ran = run_dir is not None and (run_dir / "manifest.json").is_file()
         s.check(ran, f"the agent's ordinary project run left no run directory ({run_dir})")
@@ -2414,8 +2479,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         for problem in problems:
             s.check(False, f"the agent's case is not shown as this conversation's own: {problem}")
     record.run("agent-live", "An ordinary project run by the agent reaches the open Viewer as this design's",
-               "the scripted model's tool call runs os-optics project run --progress json --out-dir (no live run, no "
-               "case named, no publication by the check) through the agent's own shell tool (its sandbox, the "
+               "the scripted turn first continues the project step's requirement with the runtime's requirement "
+               "tool (when that commit registered one: the workspace's requirements make an unbound conversation "
+               "read-only until it chooses), then its tool call runs os-optics project run --progress json "
+               "--out-dir (no live run, no case named, no publication by the check) through the agent's own shell "
+               "tool, in the bound solution's working folder (its sandbox, the "
                "launcher's environment, no Live channel set by the check) on a second Project in the delivered "
                "folder: the host publishes the finished run, and the open Viewer (not reloaded) learns of a new run "
                "of one case this conversation published, features it, and its 3D stage draws that bench (the "
@@ -2460,8 +2528,18 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 s.check(False, f"B before it published: {problem}")
             same_document("A -> B")
             # B publishes a design of its own
-            tag = script_live_run(s, ATTRIBUTION_CASE, ATTRIBUTION_KEY, "gui-agent-b")
+            # the workspace has requirements (the project's): B chooses a new one of its own before it writes
+            choose = None if state.get("requirement") is None else {"action": "new", **ATTRIBUTION_REQUIREMENT}
+            tag = script_live_run(s, ATTRIBUTION_CASE, ATTRIBUTION_KEY, "gui-agent-b", choose=choose)
             docs = agent_turn(s, tag, "Run this conversation's design live.")
+            if choose is not None:
+                choice, b_binding = docs.get("choice") or {}, session_binding(app.data, b) or {}
+                s.observe("b_binding", {k: b_binding.get(k) for k in ("design", "solution", "origin", "dir")})
+                s.check(choice.get("ok") is True and (choice.get("binding") or {}).get("requirement") not in
+                        (None, state["requirement"]), f"B's requirement tool did not start a requirement of its own: "
+                        f"{_short(choice) if choice else 'no requirement-tool answer'}")
+                s.check(b_binding.get("design") not in (None, state["requirement"]),
+                        f"B is bound to {b_binding.get('design')!r}, not a requirement of its own")
             s.check(docs["live"] is not None, f"B's live run published nothing: {docs['error'] or docs['warning']}")
             st_b, problems = scoped(wb, b, "own", ATTRIBUTION_KEY, others=(a_key,),
                                     extra=lambda x: stage_changed(st, x, ATTRIBUTION_KEY), what="B's own case",
@@ -2504,7 +2582,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         wb.wait_ready()
     record.run("attribution", "Each conversation's Live page shows its own design, never another's as its own",
                "a new Session B in the first workspace: the Live page waits (scope waiting, nothing featured, 'targets "
-               "met' —, A's case not featured); B's agent publishes a different case (its own shell tool, live run): "
+               "met' —, A's case not featured); B's agent starts a requirement of its own (the requirement tool, "
+               "action new, when the workspace has requirements) and publishes a different case (its own shell tool, "
+               "live run): "
                "B's case is featured with its own count and recorded for B only; back in A: A's case and A's count "
                "again, the same Viewer document (no reload); back in B: B's case", requires=("agent-live",),
                body=_step_attribution)
@@ -2514,6 +2594,17 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _step_4(s):
         s.page = page
         frame = wb.viewer_frame()
+        # A bound conversation's design tree is its requirement's: the committed node is in it when the conversation
+        # on screen is bound to the project step's requirement (agent-live chose it).
+        shown, wanted = wb.session_id(), state.get("requirement")
+        binding = session_binding(app.data, shown)
+        s.observe("conversation", {"session": shown, "is_a": shown == state.get("session_a"), "requirement": wanted,
+                                   "bound_to": (binding or {}).get("design"),
+                                   "solution": (binding or {}).get("solution")})
+        if wanted is not None and (binding or {}).get("design") != wanted:
+            raise CheckFailed(f"the conversation on screen ({shown}) is bound to {(binding or {}).get('design')!r}, not "
+                              f"the project's requirement {wanted}: its design tree is not the one that holds the "
+                              f"committed node {state.get('node_id')} (agent-live binds A to it)")
         frame.evaluate("() => { window.__osGuiMark = 'kept' }")
         treebtn = frame.locator("#treebtn")
         wait_until(lambda: treebtn.is_visible(), "the Live page's TREE button", 30)
@@ -2537,8 +2628,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.observe("camera", {"before": camera_before, "after": camera})
         s.observe("tree", frame.evaluate("() => window.OSOpticsTree.state()"))
     record.run("viewer-select", "Select a design-tree node and the wide camera in the Viewer",
-               "the Live page's TREE button opens the design tree with the committed node; selecting it and "
-               "switching the camera are reflected in the page's own state",
+               "the conversation on screen (A) is bound to the project step's requirement, and the Live page's TREE "
+               "button opens that requirement's design tree with the committed node; selecting it and switching the "
+               "camera are reflected in the page's own state",
                requires=("workbench", "project"), body=_step_4)
 
     # ---------------------------------------------------------------------------------------- 4 four looks

@@ -300,6 +300,61 @@ def test_a_scripted_turn_with_none_of_its_tools_offered_says_so(mock):
     assert entry["scripted_tool"] is None and entry["offered_tools"] == ["unrelated"]
 
 
+def test_a_scripted_turn_chooses_its_requirement_then_writes(mock):
+    """The requirement-choice gate: in a workspace that already has requirements an unbound conversation runs
+    read-only until its lead chooses, so a scripted turn that writes first calls the runtime's ``requirement`` tool
+    (its earlier name ``design`` when that is the one offered) and then its shell call, each once, each after the
+    previous result came back. User-role context the runtime adds after the choice (the workspace instructions for the
+    new working folder, the switch notice) does not count as a step; the request after the shell result is the final
+    one, and its log keeps every step's result."""
+    choose = {"action": "continue", "requirement": "d-0123456789ab"}
+    shell = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k"}
+    mock.script_tools("chosen", [(oso_gui_check.REQUIREMENT_TOOLS, choose), (("bash",), shell)])
+    assert mock.steps_of("chosen") == 2 and mock.steps_of("other") == 1
+    tools = ["design", "bash"]
+    brief = {"role": "user", "content": "Run the second design. [os-optics-mock-tag:chosen]"}
+    answer = json.dumps({"ok": True, "action": "continue", "binding": {"requirement": "d-0123456789ab",
+                                                                       "solution": "main"}})
+    step = [brief, {"role": "assistant", "content": None}, {"role": "tool", "content": answer}]
+    context = {"role": "user", "content": "# AGENTS.md instructions for the working folder"}
+    _, frames = chat_with_tools(mock.port, [brief], tools)
+    assert tool_call_of(frames) == ("design", choose)
+    _, frames = chat_with_tools(mock.port, [*step, context], tools)
+    assert tool_call_of(frames) == ("bash", shell)
+    _, frames = chat_with_tools(mock.port, [*step, context, {"role": "assistant", "content": None},
+                                            {"role": "tool", "content": "done"}, context], tools)
+    assert text_of(frames).endswith("[task chosen]")
+    assert not any(c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    first, second, final = mock.requests(tag="chosen")
+    assert [(r["classification"], r.get("step"), r.get("scripted_tool")) for r in (first, second, final)] == [
+        ("tool-call", 0, "design"), ("tool-call", 1, "bash"), ("final", None, None)]
+    assert (final["tool_result"], final["step_results"], final["context_after_tool"]) == ("done", [answer, "done"], 1)
+    assert oso_gui_check.requirement_answer(final["step_results"][0])["binding"]["requirement"] == "d-0123456789ab"
+    # the same history with one step scripted is answered after the first result (no second call)
+    c = oso_mock_model.classify({"messages": [*step, context]})
+    assert (c["classification"], c["context_after_tool"]) == ("final", 1)
+    with pytest.raises(ValueError):
+        mock.script_tools("empty", [])
+
+
+def test_requirement_answer_and_session_binding(tmp_path):
+    """The requirement tool's answer is its JSON document (a shell-like prefix allowed); the binding the runtime
+    recorded for a conversation is read from <data>/oso/designs/bindings.json."""
+    doc = {"ok": False, "action": "continue", "error": {"code": "REQUIREMENT_NOT_FOUND", "message": "no such"}}
+    assert oso_gui_check.requirement_answer("note {not json} " + json.dumps(doc)) == doc
+    assert oso_gui_check.requirement_answer('{"live": {"case": "c"}}') is None
+    assert oso_gui_check.requirement_answer("") is None
+    data = tmp_path / "data"
+    assert oso_gui_check.session_binding(data, "s-a") is None
+    bindings = data.joinpath(*oso_gui_check.BINDINGS_FILE)
+    bindings.parent.mkdir(parents=True)
+    bindings.write_text(json.dumps({"sessions": {"s-a": {"design": "d-0123456789ab", "solution": "main"},
+                                                 "s-x": {"solution": "main"}}}), encoding="utf-8")
+    assert oso_gui_check.session_binding(data, "s-a") == {"design": "d-0123456789ab", "solution": "main"}
+    assert oso_gui_check.session_binding(data, "s-x") is None  # no requirement named: not a binding
+    assert oso_gui_check.session_binding(data, None) is None
+
+
 def test_tool_output_documents_finds_the_kit_lines_behind_a_prefix():
     text = ('{"summary": 1}\n[stderr]\nprefix: {"warning": {"code": "W_ONE", "message": "m"}} trailing\n'
             '{"live": {"case": "a", "attempt": 2}}\n{"live": {"case": "later"}}\n')
