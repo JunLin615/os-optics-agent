@@ -378,6 +378,74 @@ def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
         jsonschema.validate(doc, json.loads((ws / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8")))
 
 
+def test_review_covers_the_design_while_no_commit_changed_the_project(tmp_path, monkeypatch, capsys):
+    """os-optics-harness#58 item 2: where the kit reports project_changes_since_start (the commits after a review
+    whose Project hash differs from its basis), records-only commits never make the review stale; without that count
+    (absent or null) every design commit does, as before."""
+    import jsonschema
+
+    monkeypatch.delenv("DSH_OSO_REVIEW_EXPECTED", raising=False)
+
+    def row(rid, kind, since, **changes):
+        return {**_review(rid, kind, since=since), **changes}
+
+    cases = [
+        # two records-only commits after the optical review: it still covers the delivered design
+        ([row("R1", "optical", 2, project_changes_since_start=0), _review("R2", "mission")], "REVIEWED", []),
+        ([row("R1", "optical", 2, project_changes_since_start=1), _review("R2", "mission")], "PARTIAL",
+         ["1 design commit(s) changing the Project after optical review R1"]),
+        # no count from the kit (null, absent, or not a count): every design commit makes it stale, as before
+        ([row("R1", "optical", 2, project_changes_since_start=None), _review("R2", "mission")], "PARTIAL",
+         ["2 design commit(s) after optical review R1"]),
+        ([_review("R1", "optical", since=2), _review("R2", "mission")], "PARTIAL",
+         ["2 design commit(s) after optical review R1"]),
+        ([row("R1", "optical", 2, project_changes_since_start=True), _review("R2", "mission")], "PARTIAL",
+         ["2 design commit(s) after optical review R1"]),
+        ([row("R1", "optical", 2, project_changes_since_start=-1), _review("R2", "mission")], "PARTIAL",
+         ["2 design commit(s) after optical review R1"]),
+        # a mandate change still makes it stale, whatever the Project did
+        ([row("R1", "optical", 2, project_changes_since_start=0, mandate_changes_since_start=1,
+              mandate_changes=["L7"]), _review("R2", "mission")], "PARTIAL",
+         ["the mandate changed after optical review R1 (1 requirement, user change, constraint or criterion: L7)"]),
+    ]
+    schema = None
+    for n, (reviews, expected, scope) in enumerate(cases):
+        ws = tmp_path / f"ws{n}"
+        mod = _outcome_module(ws, monkeypatch, MET)
+        _with_team(ws)
+        _fake_kit(mod, monkeypatch, reviews=reviews, branches=["main"])
+        assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 0, n
+        line, doc = _written(ws, capsys)
+        assert doc["status"] == "DELIVERED", n
+        assert (doc["review"]["status"], doc["review"]["unreviewed_scope"]) == (expected, scope), n
+        assert line["review"] == expected, n
+        optical = doc["review"]["reviews"][0]
+        given = reviews[0].get("project_changes_since_start", "absent")
+        # the row records the kit's count; anything but a count is recorded as unknown (null), absent stays absent
+        assert optical.get("project_changes_since_start", "absent") == (
+            given if given in ("absent", None) or (isinstance(given, int) and not isinstance(given, bool)
+                                                   and given >= 0) else None), n
+        assert mod.problems_of(doc) == [], n
+        schema = json.loads((ws / "schemas" / "outcome.v2.schema.json").read_text(encoding="utf-8"))
+        jsonschema.validate(doc, schema)
+
+    # 'check' applies the same rule to a REVIEWED block: records-only commits pass, a Project change does not
+    ws = tmp_path / "ws0"
+    doc = json.loads((ws / "deliverable" / "outcome.json").read_text(encoding="utf-8"))
+    assert doc["review"]["status"] == "REVIEWED"
+    for changes, ok in ((0, True), (1, False), (None, False)):
+        rows = [{**doc["review"]["reviews"][0], "commits_since_start": 2, "project_changes_since_start": changes},
+                doc["review"]["reviews"][1]]
+        found = mod.review_problems({**doc["review"], "reviews": rows}, run_hash="h")
+        assert (found == []) is ok, (changes, found)
+        if not ok:
+            assert any("final, independent optical review" in p for p in found), changes
+    absent = {k: v for k, v in doc["review"]["reviews"][0].items() if k != "project_changes_since_start"}
+    found = mod.review_problems({**doc["review"], "reviews": [{**absent, "commits_since_start": 2},
+                                                              doc["review"]["reviews"][1]]})
+    assert any("final, independent optical review" in p for p in found)
+
+
 def test_review_from_an_older_kit_is_never_counted_as_reviewed(tmp_path, monkeypatch, capsys):
     """A kit without observations.reviews reports only the last review of each kind: its writer is unknown."""
     ws = tmp_path / "ws"

@@ -403,6 +403,14 @@
                 ],
                 "description": "Requirements, user changes, constraints and criteria recorded or superseded after the review started (null: the kit did not report it, so the review cannot count)."
               },
+              "project_changes_since_start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "The design commits after the review started whose Project hash differs from its basis project_hash, as the kit reports it (absent or null: unknown, and every design commit counts). A review covers the design while this is 0, so records-only commits never make it stale."
+              },
               "mandate_changes": {
                 "type": [
                   "array",
