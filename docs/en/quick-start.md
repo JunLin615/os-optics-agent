@@ -19,6 +19,7 @@ before extracting it: `sha256sum -c` (Linux), `shasum -a 256 -c` (macOS) or `Get
 | `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28 (RHEL/Rocky/Alma 8, Debian 10, Ubuntu 20.04) or newer |
 | `OSO-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon | macOS 13.5 or newer |
 | `OSO-<version>-darwin-x64.tar.gz` | macOS, Intel | macOS 13.5 or newer |
+| `OSO-<version>-win-x64-setup.exe` | Windows x64, desktop app | Windows 10 or newer |
 
 Not available yet: Linux aarch64 (Kylin, UOS).
 <!-- oso-release:platforms end -->

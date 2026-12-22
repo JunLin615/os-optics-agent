@@ -19,10 +19,10 @@
 
 <!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 - 提供便携版压缩包的平台：Windows x64（Windows 10 或更新版本）；Linux x86_64（glibc 2.28 或更新版本）；macOS，Apple 芯片（macOS 13.5 或更新版本）；macOS，Intel（macOS 13.5 或更新版本）。暂不提供：Linux aarch64（麒麟、统信 UOS）。
-- OS Optics 以网页工作台的形式在浏览器中运行，没有单独的桌面窗口。
+- 桌面应用适用于：Windows x64。使用便携版压缩包时，OS Optics 以网页工作台的形式在浏览器中运行。
 <!-- oso-release:limitations end -->
 - 工作台和 3D 查看器需要 IPv4 回环地址 `127.0.0.1`；不支持仅有 IPv6 回环的环境。
-- macOS 版本未经过公证，Windows 启动器未签名：Gatekeeper 和 SmartScreen 会询问一次。
+- macOS 版本未经过公证，Windows 启动器和桌面应用安装程序未签名：Gatekeeper 和 SmartScreen 会询问一次。
 - Windows 上请解压到较短的文件夹，例如 `C:\OSO\`：每个版本都有文件夹路径长度上限（启动器的提示会给出），开启长路径也不能为 Windows 自带的“全部解压缩”放宽该上限（见 [故障排除](troubleshooting.md#windows-路径)）。
 - 当某个上级文件夹可被其他用户修改时，OS Optics 会在没有 3D 查看器的情况下启动（见 [故障排除](troubleshooting.md#3d-查看器已关闭)）。
 

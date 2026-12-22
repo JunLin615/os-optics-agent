@@ -22,10 +22,10 @@
 
 <!-- oso-release:limitations begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 - Portable archives for: Windows x64 (Windows 10 or newer); Linux x86_64 (glibc 2.28 or newer); macOS, Apple silicon (macOS 13.5 or newer); macOS, Intel (macOS 13.5 or newer). Not available yet: Linux aarch64 (Kylin, UOS).
-- OS Optics runs as a web workbench in your browser; there is no separate desktop window.
+- The desktop app is available for: Windows x64. With a portable archive, OS Optics runs as a web workbench in your browser.
 <!-- oso-release:limitations end -->
 - The workbench and the 3D viewer need the IPv4 loopback address `127.0.0.1`; an IPv6-only loopback is not supported.
-- The macOS build is not notarized and the Windows launcher is not signed: Gatekeeper and SmartScreen ask once.
+- The macOS build is not notarized and the Windows launcher and desktop installer are not signed: Gatekeeper and SmartScreen ask once.
 - On Windows, extract into a short folder such as `C:\OSO\`: each version has a folder-length limit (the launcher's
   message names it) that long paths do not lift for Windows' own Extract All ([Troubleshooting](troubleshooting.md#windows-paths)).
 - When a parent folder can be changed by other users, OS Optics starts without the 3D viewer

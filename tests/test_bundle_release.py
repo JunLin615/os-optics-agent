@@ -732,7 +732,8 @@ def test_the_desktop_record_must_name_the_expected_app(tmp_path):
     with pytest.raises(oso_bundle.BuildError, match="differs from the SHA-256"):
         oso_bundle.desktop_record(lock, target, out, tmp_path / "dest3", lock_file)
     with pytest.raises(oso_bundle.BuildError, match="not in release.desktop"):
-        oso_bundle.desktop_record(LOCK, target, out, tmp_path / "dest4", lock_file)
+        oso_bundle.desktop_record({**LOCK, "release": {**LOCK["release"], "desktop": []}}, target, out,
+                                  tmp_path / "dest4", lock_file)
     (out / "desktop-build-info.json").unlink()
     with pytest.raises(oso_bundle.BuildError, match="wrote no record"):
         oso_bundle.desktop_record(lock, target, out, tmp_path / "dest5", lock_file)

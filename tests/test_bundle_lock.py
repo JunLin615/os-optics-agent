@@ -106,7 +106,10 @@ def published_file(lock: dict, change) -> None:
     (lambda lock: lock["release"]["portable"].append("plan9-x64"), "which platforms does not list"),
     (lambda lock: lock["release"].__setitem__("portable", []), "selects no platform"),
     (lambda lock: lock["release"].__setitem__("installer", []), "release.installer is not an artifact kind"),
-    (lambda lock: lock["release"]["desktop"].append(LOCK["release"]["portable"][0]), "desktop build is"),
+    # a platform whose desktop app is not available (win-x64 ships one since 1.1.0)
+    (lambda lock: lock["release"]["desktop"].append(next(t for t in LOCK["release"]["portable"]
+                                                         if LOCK["platforms"][t]["desktop"]["status"] != "available")),
+     "desktop build is"),
     (lambda lock: lock["node"]["sha256"].pop(LOCK["release"]["portable"][0]), "is not pinned"),
     (lambda lock: lock["python"]["triples"].__setitem__("plan9-x64", "x"), "pins a platform that platforms does not"),
     (lambda lock: lock["platforms"][LOCK["release"]["portable"][0]].__setitem__("floor", {}), ".floor must be"),
@@ -274,10 +277,10 @@ def without_git_builds(lock: dict) -> dict:
     return lock
 
 
-def lock_refresh_main(tmp_path, monkeypatch, *args) -> dict:
-    """Run `lock-refresh ... --write` on a copy of the lock; returns the lock it wrote."""
+def lock_refresh_main(tmp_path, monkeypatch, *args, lock: dict | None = None) -> dict:
+    """Run `lock-refresh ... --write` on a copy of the lock (or of ``lock``); returns the lock it wrote."""
     lock_file = tmp_path / "versions.lock.json"
-    lock_file.write_text(json.dumps(LOCK), encoding="utf-8")
+    lock_file.write_text(json.dumps(LOCK if lock is None else lock), encoding="utf-8")
     monkeypatch.setattr(oso_bundle, "LOCK_FILE", lock_file)
     monkeypatch.setattr(oso_bundle, "load_lock", lambda path=None: json.loads(lock_file.read_text(encoding="utf-8")))
     assert oso_bundle.main(["lock-refresh", *map(str, args), "--write"]) == 0
@@ -288,17 +291,21 @@ def test_a_repin_never_marks_its_skill_released(tmp_path, monkeypatch):
     """lock-refresh --build-info pins the new skill digest as the candidate; it does not add it to the released list
     (it was: every repin claimed a release; owner, 2026-12-16). The candidate it replaces, shipped in dev bundles but
     never released, moves to the unreleased list so that the launcher still recognises an unchanged copy of it."""
+    # the lock as a candidate: on a release commit its skill is already marked released (that case is
+    # test_a_repin_of_a_released_skill_keeps_the_lists_as_they_are), so take it back to the state before
+    lock = copy.deepcopy(LOCK)
+    old = lock["skill"]["history_sha256"]
+    lock["skill"]["released_history_sha256"] = [d for d in lock["skill"]["released_history_sha256"] if d != old]
     info = tmp_path / "build-info.json"
-    info.write_text(json.dumps(build_info(LOCK)), encoding="utf-8")
-    old = LOCK["skill"]["history_sha256"]
-    assert old != "c" * 64 and old not in LOCK["skill"]["released_history_sha256"]
-    written = lock_refresh_main(tmp_path, monkeypatch, "--build-info", info, "--force")
+    info.write_text(json.dumps(build_info(lock)), encoding="utf-8")
+    assert old != "c" * 64 and old not in lock["skill"]["released_history_sha256"]
+    written = lock_refresh_main(tmp_path, monkeypatch, "--build-info", info, "--force", lock=lock)
     skill = written["skill"]
     assert skill["history_sha256"] == "c" * 64
-    assert skill["released_history_sha256"] == LOCK["skill"]["released_history_sha256"]
-    assert skill["unreleased_history_sha256"] == [*LOCK["skill"].get("unreleased_history_sha256", []), old]
-    recognised_before = {LOCK["skill"]["history_sha256"], *LOCK["skill"]["released_history_sha256"],
-                         *LOCK["skill"].get("unreleased_history_sha256", [])}
+    assert skill["released_history_sha256"] == lock["skill"]["released_history_sha256"]
+    assert skill["unreleased_history_sha256"] == [*lock["skill"].get("unreleased_history_sha256", []), old]
+    recognised_before = {lock["skill"]["history_sha256"], *lock["skill"]["released_history_sha256"],
+                         *lock["skill"].get("unreleased_history_sha256", [])}
     recognised_after = {skill["history_sha256"], *skill["released_history_sha256"], *skill["unreleased_history_sha256"]}
     assert recognised_before <= recognised_after  # a repin never drops a digest a bundle shipped
     assert not oso_bundle.skill_problems(written)

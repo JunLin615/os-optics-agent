@@ -16,6 +16,7 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
 | `OSO-<version>-linux-x64.tar.gz` | Linux x86_64 | glibc 2.28（RHEL/Rocky/Alma 8、Debian 10、Ubuntu 20.04）或更新版本 |
 | `OSO-<version>-darwin-arm64.tar.gz` | macOS，Apple 芯片 | macOS 13.5 或更新版本 |
 | `OSO-<version>-darwin-x64.tar.gz` | macOS，Intel | macOS 13.5 或更新版本 |
+| `OSO-<version>-win-x64-setup.exe` | Windows x64，桌面应用 | Windows 10 或更新版本 |
 
 暂不提供：Linux aarch64（麒麟、统信 UOS）。
 <!-- oso-release:platforms end -->

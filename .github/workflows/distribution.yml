@@ -57,13 +57,9 @@ on:
         default: none
         options:
           - none
-          - win-x64
           - darwin-arm64
           - darwin-x64
-          - win-x64,darwin-arm64
-          - win-x64,darwin-x64
           - darwin-arm64,darwin-x64
-          - win-x64,darwin-arm64,darwin-x64
 
 permissions:
   contents: read
