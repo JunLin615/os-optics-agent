@@ -103,7 +103,7 @@
       "desktop": {
         "status": "deferred",
         "artifact": "OSO-{version}-{target}-setup.exe",
-        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs); its first build on this platform's own OS (the desktop candidate of dev run 50906623458, at harness 87bd973) failed to compile the client (TS6307, fixed by os-optics-harness#65), so no desktop app has passed here yet; set available after a desktop build on this platform's own OS passes (the lead decides)"
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs); its first build on this platform's own OS (the desktop candidate of dev run 50906623458, at harness 87bd973) failed to compile the client (TS6307); os-optics-harness#65 fixed it at 4b88a7b, the commit this lock pins, and the candidate rebuilt there is not yet a released desktop app; set available after a desktop build on this platform's own OS passes (the lead decides)"
       }
     },
     "linux-x64": {
@@ -319,7 +319,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "87bd97370c65d3ff8ad2bcf1dcad2f651af3faae",
+    "commit": "4b88a7b6e74d59c49fb80f513a123d1eb8b58d1a",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
