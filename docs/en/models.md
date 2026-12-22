@@ -86,6 +86,7 @@ connection may leave the computer, enforce it with firewall rules or a network w
 | --- | --- |
 | `data/dsh/.credentials.yaml` | API keys entered in **Settings -> Models** |
 | `data/dsh/profiles/web/cordis.patch.yml` | your providers, custom endpoints and default model |
+| `data/dsh/profiles/headless/cordis.patch.yml` | provider routes and default model for the [CLI](farema.md) |
 | `data/dsh/.env` | optional `NAME=value` lines, for example keys for the headless profile (`launch --headless`) |
 | `data/oso/lan-model-hosts.txt` | extra hosts that bypass the proxy |
 

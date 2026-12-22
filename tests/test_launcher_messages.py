@@ -89,7 +89,7 @@ def test_windows_display_languages(langid, language):
 
 
 @pytest.mark.parametrize("language", ["en", "zh-CN"])
-def test_farema_headless_limit_is_explicit_only_during_trials(monkeypatch, capsys, language):
+def test_headless_trial_start_keeps_the_output_streams_clean(monkeypatch, capsys, language):
     # A pytest directory named after the test can exceed the launcher limit on Windows.
     with tempfile.TemporaryDirectory(prefix="fa") as root:
         monkeypatch.setenv("OSO_ROOT", root)
@@ -103,8 +103,7 @@ def test_farema_headless_limit_is_explicit_only_during_trials(monkeypatch, capsy
         assert oso_launcher.main(["--headless", "--json"]) == 0
         record = capsys.readouterr()
         assert not record.out
-        assert record.err == oso_launcher.message("farema.headless", language) + "\n"
-        assert "--no-browser" in record.err
+        assert not record.err
 
 
 def test_main_uses_the_override(monkeypatch, capsys):

@@ -47,9 +47,51 @@ You can also edit a [Kit example](https://github.com/JunLin615/os-optics-kit/tre
 In the session run `os-optics-kit mode` to inspect `mode`, `interaction`, `farema.effective` and `farema.sha256`.
 Leave the internal DSH environment to the host.
 
-**Keep the workbench for unattended runs.** Use `launch.cmd --no-browser` or `./launch.sh --no-browser`
-to start it without opening a browser. Submit the task through a session. The separate `--headless` profile
-does not load the workbench plugin and cannot test its host guards, presets or automatic interventions.
+## Run directly from the command line
+
+Use the portable launcher's `--headless` for batch comparisons. It runs one task inside
+the private OS Optics DSH runtime. It shares role assignments, delegation, handoffs,
+reviews, design binding, method inheritance and host controls with the workbench.
+Autonomous mode enables full FAREMA by default. The lead can handle simple requests alone.
+The driver waits for helpers and review follow-ups, prints the answer and exits without
+starting a workbench, HTTP server or Viewer.
+
+Run `launch.cmd` or `launch.sh` from the portable root. Configure the same provider and model
+in each trial's own data directory using `dsh/profiles/headless/cordis.patch.yml`.
+See the [provider examples](https://github.com/JunLin615/os-optics-harness/tree/main/dsh/examples/providers).
+Supply credentials through the provider's environment variable or that directory's `dsh/.env`.
+Web settings and stored keys are separate. The launcher runs the bundled Node and DSH
+and leaves the standalone `dsh` command, user directories and sessions untouched.
+
+This PowerShell example uses a prepared data directory for L2. Unset the variable for an ordinary run.
+
+```powershell
+$previous = $env:OS_OPTICS_FAREMA
+try {
+    $env:OS_OPTICS_FAREMA = '{}'
+    .\launch.cmd --data-dir .\trial-L2 --headless --json "Inspect the design and propose the next experiment"
+} finally {
+    $env:OS_OPTICS_FAREMA = $previous
+}
+```
+
+On Linux or macOS, a run can also read the task from stdin.
+
+```sh
+OS_OPTICS_FAREMA='{}' ./launch.sh --data-dir ./trial-L2 --headless --json - < task.txt
+```
+
+- Place `--data-dir`, `--workspace` and `--lan-only` before `--headless`. Output is the final answer by
+  default. With `--json` it is newline-delimited JSON. Save the opening `session` event's `sessionId`
+  and check the exit code and `final` event. A completed turn does not certify a review.
+- To continue use `--headless --json --session-id ID "Continue"` with the same data directory,
+  workspace, role and assignment. Start a new session when changing arms or adding or removing
+  an explicit assignment. Child sessions cannot be resumed as leads. Legacy CLI sessions without a
+  preset can resume outside trials.
+- The CLI has no interactive question UI. With `unattended=false`, a lead may return open questions
+  for a follow-up invocation. Use `--no-browser` to start a workbench and submit tasks through a session.
+
+## Assignments
 
 | Arm | Minimal JSON | Expected behaviour |
 | --- | --- | --- |
@@ -67,7 +109,7 @@ describes each control and the dependencies between them.
 
 - The workspace's `scripts/outcome.py write` records the assignment, interaction and design mode in
   `deliverable/farema-<digest>.json` and links it in the existing `evidence` list, even without a team in L0 or L1.
-  The `source` field distinguishes a shell assignment from the workbench (`DSH_OSO_FAREMA`) from a direct
+  The `source` field distinguishes a CLI or workbench shell assignment (`DSH_OSO_FAREMA`) from a direct
   process assignment (`OS_OPTICS_FAREMA`). It records transport only.
   The filename hashes the whole receipt. The embedded `farema.sha256` hashes the effective assignment only.
   Keep all evidence files with the outcome.

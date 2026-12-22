@@ -1079,6 +1079,11 @@ class StubModel:
                     names = [t.get("function", {}).get("name") for t in body["tools"]]
                     if "read" not in names:
                         owner.violations.append(f"no read tool offered: {names}")
+                    if not {"requirement", "subagent"}.issubset(names):
+                        owner.violations.append("OS Optics design or delegation tools unavailable")
+                    if not any("lead of an OS Optics optical design team" in json.dumps(m.get("content"))
+                               for m in body.get("messages", []) if m.get("role") in {"system", "developer"}):
+                        owner.violations.append("headless smoke expected the default autonomous lead")
                     return self._stream(body, call={"id": "call_oso_smoke", "name": "read",
                                                     "arguments": json.dumps({"file_path": "design-notes.txt"})})
                 tool = [m for m in body.get("messages", []) if m.get("role") == "tool"]

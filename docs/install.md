@@ -171,9 +171,13 @@ uninstall](en/upgrade-uninstall.md).
 ```
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
-launch.sh --headless [runtime arguments]
+launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
 launch.sh --import-data OLD_FOLDER
 ```
+
+Run `./launch.sh --headless "Task"` or `.\launch.cmd --headless "Task"` in the portable root for one task.
+Autonomous mode defaults to full [FAREMA with optional ablations](en/farema.md). Pass `-` to read stdin.
+OS Optics uses its bundled runtime and separate [CLI model settings](en/models.md).
 
 `--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.

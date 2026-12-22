@@ -1,6 +1,7 @@
 """The distribution layout, the relocatable wrappers and the reproducible archives (issue #1)."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -418,6 +419,39 @@ def load_launcher(path, name):
     return module
 
 
+def write_headless_sources(sources, *, broken=None):
+    (sources / "composition").mkdir(parents=True, exist_ok=True)
+    contract = {"overlays": {"headless": ["os-optics-headless.patch.yml"]}} if broken != "contract" else {}
+    (sources / "composition" / "launcher-environment.json").write_text(json.dumps(contract), encoding="utf-8")
+    (sources / "plugins").mkdir(exist_ok=True)
+    with tarfile.open(sources / "plugins" / LOCK["harness"]["plugin"]["tarball"], "w:gz") as archive:
+        for name in oso_bundle.HEADLESS_FILES:
+            if name.endswith(".mjs") and broken == "missing":
+                continue
+            member = tarfile.TarInfo(f"package/lib/{name}")
+            content = f"packaged {name}".encode()
+            member.size = len(content)
+            if name.endswith(".mjs"):
+                if broken == "link":
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = "index.js"
+                    member.size = 0
+                elif broken == "empty":
+                    member.size = 0
+                elif broken == "duplicate":
+                    archive.addfile(member, io.BytesIO(content))
+            archive.addfile(member, io.BytesIO(content))
+
+
+@pytest.mark.parametrize("broken", ["contract", "missing", "link", "empty", "duplicate"])
+def test_missing_or_ambiguous_headless_runtime_blocks_a_bundle(tmp_path, broken):
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.lock, builder.sources_dir = tmp_path / "app-test", LOCK, tmp_path / "sources"
+    write_headless_sources(builder.sources_dir, broken=broken)
+    with pytest.raises(oso_bundle.BuildError, match="headless"):
+        builder.composition_and_launchers()
+
+
 def test_a_built_payload_has_the_import_tools_the_launcher_resolves(tmp_path):
     """The build copies the launcher's files into app/launcher/, and the launcher shipped there finds its import tools
     (import_tools: the bundled Node.js, the helper beside itself, app/node_modules/yaml) in a bundle the layout check
@@ -436,11 +470,14 @@ def test_a_built_payload_has_the_import_tools_the_launcher_resolves(tmp_path):
             path.unlink() if path.is_file() else path.rmdir()
         (root / rel).rmdir()
     (tmp_path / "sources" / "composition").mkdir(parents=True)
-    (tmp_path / "sources" / "composition" / "launcher-environment.json").write_text("{}", encoding="utf-8")
+    write_headless_sources(tmp_path / "sources")
     builder = object.__new__(oso_bundle.BundleBuilder)
     builder.stage, builder.lock, builder.sources_dir = root, LOCK, tmp_path / "sources"
     builder.spec = oso_bundle.target_specs(LOCK)[target]
     builder.composition_and_launchers()
+    for name in oso_bundle.HEADLESS_FILES:
+        assert (root / "app" / "composition" / name).read_bytes() == f"packaged {name}".encode()
+        assert f"app/composition/{name}" in oso_bundle.LAYOUT_COMMON
     for name in os.listdir(REPO / "packaging" / "launcher"):
         if (root / "app" / "launcher" / name).exists():
             assert (root / "app" / "launcher" / name).read_bytes() == \

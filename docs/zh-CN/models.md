@@ -79,6 +79,7 @@ SGLang 需 `--tool-call-parser ...`，解析器要与模型系列匹配。部分
 | --- | --- |
 | `data/dsh/.credentials.yaml` | 在 **Settings -> Models** 中填写的 API 密钥 |
 | `data/dsh/profiles/web/cordis.patch.yml` | 你的服务商、自定义接口和默认模型 |
+| `data/dsh/profiles/headless/cordis.patch.yml` | [命令行](farema.md)专用的服务商、接口和默认模型 |
 | `data/dsh/.env` | 可选的 `NAME=value` 行，例如无界面模式（`launch --headless`）使用的密钥 |
 | `data/oso/lan-model-hosts.txt` | 需要绕过代理的额外主机 |
 

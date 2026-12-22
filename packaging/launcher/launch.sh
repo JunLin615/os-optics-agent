@@ -4,6 +4,7 @@
 # only; the calling shell and the system proxy settings are left as they are.
 #
 #   ./launch.sh [--workspace DIR] [--no-browser] [--lan-only] [--check] [--print-env] [--exit-after-ready]
+#   ./launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] TASK
 #
 # LAN model hosts that must bypass an HTTP(S) proxy: one per line in data/oso/lan-model-hosts.txt, or
 # OSO_LAN_MODEL_HOSTS=host1,host2. Set OSO_DATA_DIR to keep settings and sessions outside this folder.
@@ -73,7 +74,7 @@ case "$(uname -s)" in
                 printf -- '-> 正在清除 %s 的 macOS 下载隔离标记（仅首次启动）……\n' "$OSO_ROOT"
             else
                 printf -- '-> Clearing the macOS download quarantine of %s (first start only)...\n' "$OSO_ROOT"
-            fi
+            fi >&2  # keep stdout clean for --headless --json
             xattr -dr com.apple.quarantine "$OSO_ROOT" 2>/dev/null || true
         fi
         ;;

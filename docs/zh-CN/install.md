@@ -161,9 +161,13 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 ```
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
-launch.sh --headless [runtime arguments]
+launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
 launch.sh --import-data OLD_FOLDER
 ```
+
+在便携版根目录用 `./launch.sh --headless "任务"` 或 `.\launch.cmd --headless "任务"` 直接提交一次任务。
+自主模式默认支持完整 [FAREMA 和消融实验](farema.md)。传入 `-` 可读标准输入。
+OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)。
 
 `--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
 两者后退出；发布用的冒烟测试会使用它。
