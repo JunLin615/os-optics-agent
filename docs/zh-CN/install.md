@@ -223,8 +223,10 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
 - **改回发布的 wheel：**删除 `builds.<name>`（做法见 `builds.note`），然后运行
   `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write`（每个仍从 git 构建的包
   给出一个 wheel）、`python tools/oso_bundle.py notices --write` 和 `python tools/oso_bundle.py docs --write`：
-  `wheels.<name>` 的 PyPI 哈希行恢复，check-lock 通过，构建按固定哈希安装发布的 wheel。生成的限制说明随之改为经典页面的
-  3D 场景保持其自身背景：它们依据 `builds.os-optics.viewer_theme`，只有能为场景设置主题的引擎的 git 构建才声明该项。
+  `wheels.<name>` 的 PyPI 哈希行恢复，check-lock 通过，构建按固定哈希安装发布的 wheel。生成的限制说明依据锁定文件安装的
+  引擎：git 构建声明了 `builds.os-optics.viewer_theme` 时依据该项，否则依据发布版本 `wheels.os-optics`。os-optics 0.18.0
+  及以后的版本为经典页面的 3D 场景设置主题（`tools/oso_bundle.py` 中的 `ENGINE_VIEWER_THEME_SINCE`）；0.17.0 及更早的版本下，
+  限制说明写明该场景保持其自身背景。
 - **与发布的引擎有何不同**见 `builds.os-optics.note`。对固定的构建在全部 Kit 案例上实测：结果和指标相同（两者下
   `os-optics-kit cases verify --all` 均一致）；运行记录的差别在于引擎版本和构建标识，以及调制器元件上 git 构建给出的
   模型保真度。换一个提交需要重新比较。
