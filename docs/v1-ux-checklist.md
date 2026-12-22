@@ -92,7 +92,7 @@ theme/language controls on narrow Live pages:
 - PLAN agent: bump kit/harness pins after merges.
 
 ## 4. Identity
-- EXISTS: agent identity overlay renames DSH web title/manifest, swaps favicon, hides preview notice and brand row.
+- EXISTS: agent identity overlay renames DSH web title/manifest, swaps favicon and the install/home-screen PNG icons (harness brand files), hides preview notice and brand row.
 - PLAN kit: live page favicon + localized title; classic title localized.
 - PLAN harness: About / diagnostics panel in the workbench (versions, viewer status, copy redacted diagnostics).
 
