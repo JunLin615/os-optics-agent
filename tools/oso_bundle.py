@@ -1097,6 +1097,10 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
         overlay = json.loads((repo / identity["overlay"]).read_text(encoding="utf-8"))
         if overlay.get("dsh_version") != dsh.get("version"):
             problems.append(f"{identity['overlay']} is for dsh {overlay.get('dsh_version')}, the lock pins {dsh.get('version')}")
+        try:
+            identity_raster(lock, repo)
+        except BuildError as e:
+            problems.append(f"{identity['overlay']}: {e}")
     problems += [f"packaging/launcher/{name} is missing" for name in LAUNCHER_FILES
                  if not (repo / "packaging" / "launcher" / name).is_file()]
     problems += notices_problems(lock, repo)
@@ -1443,6 +1447,26 @@ def clean_env() -> dict:
 
 SOURCES_SCHEMA = "os-optics-agent.bundle-sources"
 
+#: The folder of a sources folder that holds the identity overlay's bitmap icons, copied from the pinned harness commit.
+IDENTITY_SOURCES = "identity"
+
+
+def identity_raster(lock: dict, repo: Path = REPO) -> tuple[str, list[str]]:
+    """(harness folder, [web-client paths]) of the identity overlay's bitmap icons (``icons.raster``): each web-client
+    file is replaced by the harness file of the same name in that folder. ("", []) when the overlay has none."""
+    overlay = json.loads((repo / lock["identity"]["overlay"]).read_text(encoding="utf-8"))
+    raster = (overlay.get("icons") or {}).get("raster") or {}
+    if not raster:
+        return "", []
+    source = str(raster.get("source", ""))
+    targets = [str(rel) for rel in raster.get("replace") or []]
+    if not source.startswith("harness:") or not targets:
+        raise BuildError("identity overlay: icons.raster needs a harness:<folder> source and the files it replaces")
+    names = [Path(rel).name for rel in targets]
+    if len(set(names)) != len(names):
+        raise BuildError("identity overlay: icons.raster replaces two files of the same name")
+    return source.split(":", 1)[1].strip("/"), targets
+
 
 def build_sources(lock: dict, out: Path, cache: Path, *, repos: dict[str, str | None] | None = None,
                   harness_repo: str | None, dev: bool) -> dict:
@@ -1492,6 +1516,19 @@ def build_sources(lock: dict, out: Path, cache: Path, *, repos: dict[str, str | 
         if (out / "composition").exists():
             shutil.rmtree(out / "composition")
         shutil.copytree(hsrc / harness["templates"], out / "composition")
+        folder, targets = identity_raster(lock)
+        identity = out / IDENTITY_SOURCES
+        if identity.exists():
+            shutil.rmtree(identity)
+        record["harness"]["identity_files"] = {}
+        for rel in targets:
+            name = Path(rel).name
+            if not (hsrc / folder / name).is_file():
+                raise BuildError(f"os-optics-harness @ {harness['commit'][:12]} has no {folder}/{name}, an icon of the "
+                                 f"identity overlay")
+            identity.mkdir(exist_ok=True)
+            shutil.copy2(hsrc / folder / name, identity / name)
+            record["harness"]["identity_files"][name] = sha256_file(identity / name)
         (out / "sources.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8", newline="\n")
         return record
     finally:
@@ -1696,6 +1733,14 @@ def load_sources(path: Path, lock: dict, dev: bool) -> dict:
     verify("harness.plugin_sha256", harness.get("plugin_sha256"),
            sha256_file(path / "plugins" / record["harness"]["plugin_tarball"]), dev)
     verify("harness.templates_sha256", harness.get("templates_sha256"), tree_digest(path / "composition"), dev)
+    icons = record["harness"].get("identity_files") or {}
+    for rel in identity_raster(lock)[1]:
+        name = Path(rel).name
+        icon = path / IDENTITY_SOURCES / name
+        if name not in icons or not icon.is_file():
+            raise BuildError(f"{path} has no {IDENTITY_SOURCES}/{name}, an icon of the identity overlay: run sources again")
+        if sha256_file(icon) != icons[name]:
+            raise BuildError(f"{path}: {IDENTITY_SOURCES}/{name} changed after the sources step: run sources again")
     return record
 
 
@@ -2160,6 +2205,14 @@ class BundleBuilder:
                 icon = tf.extractfile(f"package/{icon_source.split(':', 1)[1]}").read()
             for rel in overlay["icons"]["replace"]:
                 (app / rel).write_bytes(icon)
+        for rel in identity_raster(self.lock)[1]:
+            target = app / rel
+            if not target.is_file():
+                raise BuildError(f"identity overlay: the runtime's web client has no {rel} (the runtime changed)")
+            icon = (self.sources_dir / IDENTITY_SOURCES / Path(rel).name).read_bytes()
+            if rel.endswith(".png") and not icon.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise BuildError(f"identity overlay: the icon for {rel} is not a PNG")
+            target.write_bytes(icon)
 
     def plugin(self) -> None:
         harness = self.lock["harness"]
