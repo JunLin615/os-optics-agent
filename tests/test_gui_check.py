@@ -657,3 +657,12 @@ def test_the_workbench_is_expected_strictly_never_reached_through_a_sidebar_entr
         w.expect_session("session-x", 0.3, "after a click")
     assert page.clicks == []
     assert not hasattr(oso_gui_check.Workbench, "show_workbench")
+
+
+def test_in_language_tells_chinese_from_english_ui_text():
+    """The bounded waits for a re-render after a language switch (the Start view, the model menu's Agent teamwork
+    row) wait for text in the page's language: Chinese has CJK ideographs, English none."""
+    assert oso_gui_check.in_language("智能体团队协作\n开启", "zh")
+    assert not oso_gui_check.in_language("智能体团队协作\n开启", "en")
+    assert oso_gui_check.in_language("Agent teamwork\nOn", "en")
+    assert not oso_gui_check.in_language("Welcome to OS Optics", "zh")

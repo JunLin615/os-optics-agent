@@ -1723,6 +1723,12 @@ def replace_tree(source: Path, dest: Path, attempts: int = 5) -> None:
 MOCK_MODEL_NAME = "OS Optics Mock Model"
 
 
+def in_language(text: str, lang: str) -> bool:
+    """Whether a piece of UI text reads in ``lang`` as far as the check can tell: Chinese text has CJK ideographs,
+    English text has none."""
+    return bool(re.search(r"[\u4e00-\u9fff]", str(text))) == (lang == "zh")
+
+
 def team_menu_state(w: Workbench) -> dict:
     """The Agent teamwork row of the composer's model menu (dsh-client-ui-agent-team's summary: its label, then On or
     Off): {"text", "state"}; "state" None with an "error" when the menu or the row could not be read. Closes the
@@ -1735,6 +1741,11 @@ def team_menu_state(w: Workbench) -> dict:
         trigger.first.click()
         row = page.locator('[data-model-menu] [data-model-menu-pane="agent-team"]')
         wait_until(lambda: row.count() >= 1 and row.first.is_visible(), "the model menu's Agent teamwork row", 10)
+        # a row drawn before the last language switch reached it may still read the earlier language for a moment:
+        # wait for the page's language, bounded (the caller judges whatever it then reads)
+        with contextlib.suppress(CheckFailed):
+            wait_until(lambda: in_language(row.first.inner_text(), w.lang), "the Agent teamwork row in the page's "
+                       "language", 10)
         text = row.first.inner_text().strip()
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         return {"text": text, "state": lines[-1] if lines else None}
@@ -1945,6 +1956,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 host_dark = host.get("dark") not in (None, "false")  # the runtime's flag: present (empty) in Dark
                 looks[f"{lang}-{theme}"] = {"background": background, "pixels_mean_grey": round(grey, 1),
                                             "host_dark": host.get("dark"), "color_scheme": host.get("scheme")}
+                if lang == "zh" and lang not in texts:
+                    # the Start view re-renders in Chinese after the host's locale flag changed (on a slow runner the
+                    # first read could still be English): wait for it, bounded; the judgement below is unchanged
+                    with contextlib.suppress(CheckFailed):
+                        wait_until(lambda: in_language(start.inner_text(), lang), f"the Start view in {lang}", 15)
                 texts.setdefault(lang, _norm(start.inner_text())[:2000])
                 for problem in look_problems(theme, background, grey, host_dark):
                     s.check(False, f"{lang}/{theme}: the Start view does not follow the appearance: {problem}")
