@@ -9,6 +9,7 @@ import re
 import string
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -85,6 +86,25 @@ def test_a_failing_system_query_falls_back_to_english():
 ])
 def test_windows_display_languages(langid, language):
     assert oso_launcher.windows_language(langid) == language
+
+
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+def test_farema_headless_limit_is_explicit_only_during_trials(monkeypatch, capsys, language):
+    # A pytest directory named after the test can exceed the launcher limit on Windows.
+    with tempfile.TemporaryDirectory(prefix="fa") as root:
+        monkeypatch.setenv("OSO_ROOT", root)
+        monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+        monkeypatch.setenv("OSO_LANG", language)
+        monkeypatch.delenv("OS_OPTICS_FAREMA", raising=False)
+        monkeypatch.setattr(oso_launcher, "headless", lambda bundle, args, rest: 0)
+        assert oso_launcher.main(["--headless", "--json"]) == 0
+        assert not capsys.readouterr().err
+        monkeypatch.setenv("OS_OPTICS_FAREMA", "{}")
+        assert oso_launcher.main(["--headless", "--json"]) == 0
+        record = capsys.readouterr()
+        assert not record.out
+        assert record.err == oso_launcher.message("farema.headless", language) + "\n"
+        assert "--no-browser" in record.err
 
 
 def test_main_uses_the_override(monkeypatch, capsys):

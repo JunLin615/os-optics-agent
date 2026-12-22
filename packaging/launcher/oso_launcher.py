@@ -401,6 +401,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
+        "farema.headless": "The --headless profile runs without the OS Optics workbench plugin. "
+                           "For FAREMA host controls, start the workbench with --no-browser.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -624,6 +626,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
+        "farema.headless": "--headless 不加载 OS Optics 工作台插件。"
+                           "需要 FAREMA 宿主控制时请用 --no-browser 启动工作台。",
         "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
                           "确认本版本工作正常后可删除该文件夹。",
         "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 未能更新（{error}），保持原样；下次启动时会再次尝试更新。",
@@ -6528,6 +6532,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.import_data:
             return import_data(bundle, Path(args.import_data), desktop=args.desktop)
         if args.headless:
+            if "OS_OPTICS_FAREMA" in os.environ:
+                say("farema.headless", file=sys.stderr)
             return headless(bundle, args, rest)
         args.no_browser = args.no_browser or args.exit_after_ready
         return launch(bundle, args)

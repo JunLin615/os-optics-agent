@@ -1,7 +1,7 @@
-"""Claude Code PreToolUse hook: refuse AskUserQuestion while the OS Optics design mode is autonomous.
+"""Claude Code PreToolUse hook to refuse AskUserQuestion when the Kit reports unattended operation.
 
-In autonomous mode nobody waits to answer, so a question would stall the run. Exit code 2 refuses the call and
-gives the model the reason (stderr); exit 0 lets it through (user-directed). The mode is the Kit's
+By default in autonomous mode nobody waits to answer. Exit 2 refuses the call with a reason on stderr.
+A user-directed session or an explicitly interactive FAREMA assignment allows it. The mode is the Kit's
 (`os-optics-kit mode`: OS_OPTICS_DESIGN_MODE, else `design_mode` in the Kit settings file, else autonomous), read
 through the Kit in this Python, else the workspace's .venv, else the `os-optics-kit` command, else read here by the
 same rules, so an explicit User-Directed choice holds even where the Kit cannot be reached.
@@ -17,6 +17,7 @@ from pathlib import Path
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 PROBE = "from os_optics_kit import design_mode; print(design_mode.current())"
+TRIAL_PROBE = "import json; from os_optics_kit import design_mode; print(json.dumps(design_mode.describe()))"
 REASON = (
     "Design mode is Autonomous (os-optics-kit mode): nobody is waiting to answer, so AskUserQuestion is refused "
     "and no answer will come. Do not wait or ask in another form. Take the most reasonable reading, record it as an "
@@ -59,27 +60,48 @@ def _run(command: list[str]) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def mode() -> str:
+def permits(report: object) -> bool | None:
+    if not isinstance(report, dict):
+        return None
+    mode = normalize(report.get("mode"))
+    if mode != "autonomous":
+        return True if mode else None
+    receipt = report.get("farema")
+    return (report.get("interaction") == "interactive" and isinstance(receipt, dict)
+            and receipt.get("schema") == "os-optics.farema.v1"
+            and isinstance(receipt.get("effective"), dict) and receipt["effective"].get("unattended") is False)
+
+
+def from_json(raw: str | None) -> bool | None:
+    try:
+        return permits(json.loads(raw or ""))
+    except ValueError:
+        return None
+
+
+def may_ask() -> bool:
+    trial = "OS_OPTICS_FAREMA" in os.environ or "DSH_OSO_FAREMA" in os.environ
     try:
         from os_optics_kit import design_mode
-        return design_mode.current()  # a Kit without design_mode raises ImportError: next source
+        if not trial:
+            return design_mode.current() == "user-directed"
+        decision = permits(design_mode.describe())
+        if decision is not None:
+            return decision
     except Exception:  # noqa: BLE001 - no Kit (or an older one) here: try the workspace's environment
         pass
     for python in (WORKSPACE / ".venv" / "bin" / "python", WORKSPACE / ".venv" / "Scripts" / "python.exe"):
         if python.is_file():
-            found = normalize(_run([str(python), "-c", PROBE]))
-            if found:
-                return found
+            raw = _run([str(python), "-c", TRIAL_PROBE if trial else PROBE])
+            decision = from_json(raw) if trial else permits({"mode": raw})
+            if decision is not None:
+                return decision
     kit = shutil.which("os-optics-kit")
     if kit:
-        out = _run([kit, "mode"])
-        try:
-            found = normalize(json.loads(out or "")["mode"])
-        except (ValueError, KeyError, TypeError):
-            found = None
-        if found:
-            return found
-    return read_directly()
+        decision = from_json(_run([kit, "mode"]))
+        if decision is not None:
+            return decision
+    return read_directly() == "user-directed"
 
 
 def main() -> int:
@@ -89,7 +111,7 @@ def main() -> int:
         call = {}
     if isinstance(call, dict) and call.get("tool_name") not in (None, "AskUserQuestion"):
         return 0
-    if mode() != "autonomous":
+    if may_ask():
         return 0
     print(REASON, file=sys.stderr)
     return 2

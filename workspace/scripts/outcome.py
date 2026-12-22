@@ -60,8 +60,10 @@ line. Exit: 0 written/valid, 1 check found problems, 4 refused.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -103,6 +105,56 @@ def confined(path: Any) -> bool:
     """True for a relative path that stays inside the data root (the verifier reads nothing else)."""
     return isinstance(path, str) and bool(path) and not Path(path).is_absolute() and ".." not in Path(path).parts \
         and ":" not in path
+
+
+def trial_assignment() -> dict[str, Any] | None:
+    """Only the active Kit supplies a trial. Do not archive environment strings or the user's settings path."""
+    if "OS_OPTICS_FAREMA" not in os.environ and "DSH_OSO_FAREMA" not in os.environ:
+        return None
+    code, report, _ = kit("mode")
+    trial = report.get("farema") if isinstance(report, dict) else None
+    if (code or not isinstance(trial, dict) or report.get("status") != "COMPLETED"
+            or report.get("mode") not in ("autonomous", "user-directed")
+            or report.get("interaction") not in ("interactive", "unattended")
+            or trial.get("schema") != "os-optics.farema.v1"
+            or not isinstance(trial.get("requested"), dict) or not isinstance(trial.get("effective"), dict)
+            or trial.get("sha256") != hashlib.sha256(json.dumps(
+                trial["effective"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()):
+        raise ScriptError("FAREMA_UNCONFIRMED", "check the active assignment with os-optics-kit mode farema")
+    # Environment provenance is useful even without a team. It does not attest which tools actually ran.
+    source = "DSH_OSO_FAREMA" if "DSH_OSO_FAREMA" in os.environ else "OS_OPTICS_FAREMA"
+    return {"farema": trial, "mode": report["mode"], "interaction": report["interaction"], "source": source}
+
+
+def record_assignment(assignment: dict[str, Any]) -> str:
+    """Keep outcome v2 portable. Its evidence links to this exact record even when no team was created."""
+    data = (json.dumps(assignment, sort_keys=True, indent=1) + "\n").encode()
+    name = f"deliverable/farema-{hashlib.sha256(data).hexdigest()}.json"
+    path = resolve(name)
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(DATA_ROOT.resolve()):
+            raise ScriptError("FAREMA_EVIDENCE", "the experiment record must stay in the working folder")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("xb") as stream:
+                stream.write(data)
+        except FileExistsError:
+            if not path.is_file() or path.stat().st_size != len(data) or path.read_bytes() != data:
+                raise ScriptError("FAREMA_EVIDENCE", f"refusing to replace a different file at {name}") from None
+    except OSError as exc:
+        raise ScriptError("FAREMA_EVIDENCE", f"could not save {name}: {exc}") from exc
+    return name
+
+
+def intact_assignment(name: str) -> bool:
+    path = resolve(name)
+    try:
+        if (path.is_symlink() or not path.resolve().is_relative_to(DATA_ROOT.resolve())
+                or not path.is_file() or path.stat().st_size > 16384):
+            return False
+        return path.stem == "farema-" + hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return False
 
 
 def working_choice(target_id: Any) -> bool:
@@ -159,6 +211,8 @@ def problems_of(doc: dict[str, Any]) -> list[str]:
             found.append(f"evidence {path!r}: give a path inside {FOLDER}, relative to it")
         elif not resolve(path).exists():
             found.append(f"evidence {path} does not exist")
+        elif re.fullmatch(r"deliverable/farema-[0-9a-f]{64}\.json", path) and not intact_assignment(path):
+            found.append(f"FAREMA assignment {path} changed or cannot be read")
     runs = [r for r in doc["runs"] if isinstance(r, dict)] if isinstance(doc["runs"], list) else []
     if isinstance(doc["runs"], list) and len(runs) != len(doc["runs"]):
         found.append("each run must be an object")
@@ -306,7 +360,9 @@ def team_status(design: str | None = None) -> dict[str, Any] | None:
     """``os-optics-kit team status`` of this workspace, or None when there is no readable team record. Bound to
     ``design``, only the Kit's answer for that design's own record counts (a Kit that does not name the design it
     read may have read the workspace-wide record, which is never the design's)."""
-    code, out, _ = kit("team", "status", "--workspace", WORKSPACE)
+    code, out, err = kit("team", "status", "--workspace", WORKSPACE)
+    if code and re.search(r'"code"\s*:\s*"FAREMA_PROFILE_MISMATCH"', err or ""):
+        raise ScriptError("FAREMA_PROFILE_MISMATCH", "restore the trial that owns this team journal")
     if not (code == 0 and isinstance(out, dict) and out.get("status") == "COMPLETED"):
         return None
     return out if design is None or out.get("design") == design else None
@@ -405,7 +461,8 @@ def design_changes(review: dict[str, Any]) -> int:
 _FROM_ENV: Any = object()
 
 
-def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | None = None) -> dict[str, Any]:
+def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | None = None,
+                 *, assignment: dict[str, Any] | None = None) -> dict[str, Any]:
     """The review block of a new outcome (module docstring); ``bound``: the design binding (default: the
     environment's, ``require_binding``); ``run_hash``: the project hash of the delivered run (the first run), the
     project version a current review must have started on."""
@@ -414,6 +471,8 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
     path = team_journal(bound)
     journal = path.is_file()
     status = team_status((bound or {}).get("design")) if journal else None
+    if assignment and journal and (status or {}).get("farema") != assignment["farema"]:
+        raise ScriptError("FAREMA_UNCONFIRMED", "the team record did not confirm this assignment")
     because = []
     if journal:
         because.append(f"a design team record exists ({path.parent.relative_to(WORKSPACE).as_posix()})")
@@ -574,7 +633,8 @@ def write(args: argparse.Namespace) -> int:
         path = resolve(args.project)
         project = {"path": rel(path), "hash": project_hash(path) if path.is_file() else None}
     identity = (summaries[0].get("identity") or {}) if summaries else {}
-    review = review_block(args.review_waived, bound, runs[0]["project_hash"] if runs else None)
+    assignment = trial_assignment()
+    review = review_block(args.review_waived, bound, runs[0]["project_hash"] if runs else None, assignment=assignment)
     doc = {"schema": "os-optics-agent.outcome", "schema_version": SCHEMA_VERSION, "status": args.status,
            "summary": args.summary, "project": project, "runs": runs, "requirements": requirements,
            "assumptions": assumptions, "nodes": nodes,
@@ -589,11 +649,18 @@ def write(args: argparse.Namespace) -> int:
     if found:
         raise ScriptError("OUTCOME_INCONSISTENT", "the outcome does not hold together", problems=found)
     out = resolve(args.out)
+    if assignment:
+        name = record_assignment(assignment)
+        if out.resolve() == resolve(name).resolve():
+            raise ScriptError("FAREMA_EVIDENCE", "give the outcome and the assignment different paths")
+        if name not in doc["evidence"]:
+            doc["evidence"].append(name)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     emit({"status": "WRITTEN", "out": rel(out), "outcome": args.status,
           "requirements": {r["id"]: r["assessment"] for r in requirements}, "nodes": len(nodes),
-          "review": review["status"], "unreviewed_scope": review["unreviewed_scope"][:6]})
+          "review": review["status"], "unreviewed_scope": review["unreviewed_scope"][:6],
+          **({"farema_sha256": assignment["farema"]["sha256"]} if assignment else {})})
     return 0
 
 
