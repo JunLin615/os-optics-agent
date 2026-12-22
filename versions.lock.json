@@ -296,7 +296,7 @@
       "version": "0.18.0+git.dd23cc1",
       "version_file": "src/os_optics/_version.py",
       "wheel": "os_optics-0.18.0+git.dd23cc1-py3-none-any.whl",
-      "sha256": "cd610c58eedacd9ac22df479730140a31c4ec3fbbad6428a4e1ea506b0f1c2b7",
+      "sha256": "3da4dc2f20b4d8bd8dd00e2e8c167f38b247ba662344c28afa5d8ca3b4c5f08b",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd",
       "viewer_theme": true
@@ -309,7 +309,7 @@
       "version": "0.9.0+git.e003888",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.9.0+git.e003888-py3-none-any.whl",
-      "sha256": "71c91f537addca309aadf69748c71bbaf5de124ed2b22124d6c0f57d950fb926",
+      "sha256": "325ca455cd1fad63616c213bf0d0ca6683fb537806ecf04ba813ba162fea5463",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }

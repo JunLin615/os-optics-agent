@@ -327,6 +327,36 @@ def test_the_local_version_is_written_byte_for_byte(tmp_path, newline):
             oso_bundle.set_local_version(path, "0.17.0", "0.17.0+git.abc1234", "v")
 
 
+def test_git_wheel_host_matches_linux_without_recompressing(tmp_path):
+    """Two builds with different ZIP host markers must give one pin, including for non-ASCII paths."""
+    def wheel(system, content):
+        path = tmp_path / f"example-{system}.whl"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.comment = b"archive comment"
+            for name in ("example/光学.py", "example.dist-info/RECORD"):
+                entry = zipfile.ZipInfo(name, (2020, 2, 2, 0, 0, 0))
+                entry.create_system = system
+                entry.external_attr = 0o100644 << 16
+                entry.extra = b"\xff\xff\x02\x00ab"
+                entry.comment = b"PK\x01\x02"
+                archive.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+        return path
+
+    payload = b"test package data\r\n" * 1000
+    reference = wheel(3, payload)
+    expected = reference.read_bytes()
+    windows = wheel(0, payload)
+    assert windows.read_bytes() != expected
+    for path in (windows, reference, windows):
+        oso_bundle.normalize_git_wheel_host(path)
+        assert path.read_bytes() == expected
+    changed = wheel(0, payload + b"other")
+    oso_bundle.normalize_git_wheel_host(changed)
+    with pytest.raises(oso_bundle.BuildError, match="sha256"):
+        oso_bundle.verify("builds.example.sha256", oso_bundle.sha256_file(reference),
+                          oso_bundle.sha256_file(changed), False)
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_the_git_export_does_not_depend_on_the_hosts_git_settings(tmp_path, monkeypatch):
     """A host whose git converts line endings (core.autocrlf, core.eol, a global attributes file: what a Windows Git
