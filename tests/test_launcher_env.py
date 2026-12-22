@@ -53,6 +53,15 @@ def test_only_non_public_hosts_are_bypassed_automatically(host, lan):
     assert oso_launcher.is_lan_host(host) is lan
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+def test_farema_assignment_survives_launch_without_stale_host_values(platform):
+    profile = '{"mission_review":"full_history"}'
+    assert "OS_OPTICS_FAREMA" not in env_for({}, os_name=platform)
+    env = env_for({"OS_OPTICS_FAREMA": profile, "DSH_OSO_FAREMA": '{"team_arch":"off"}'}, os_name=platform)
+    assert env["OS_OPTICS_FAREMA"] == profile
+    assert "DSH_OSO_FAREMA" not in env
+
+
 def test_model_hosts_come_from_the_models_page_layer():
     layer = """- id: llm-pi-ai
   config:

@@ -26,7 +26,7 @@ BASE = ["--summary", "x", "--run", "results/runs/final"]
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for variable in (*BINDING, *HOST):
+    for variable in (*BINDING, *HOST, "OS_OPTICS_FAREMA", "DSH_OSO_FAREMA"):
         monkeypatch.delenv(variable, raising=False)
 
 
@@ -126,6 +126,102 @@ def _schema(ws):
 
     return jsonschema.Draft202012Validator(json.loads((ws / "schemas" / "outcome.v2.schema.json").read_text(
         encoding="utf-8")))
+
+
+@pytest.mark.parametrize("arch", ["off", "conventional_ma", "farema"])
+def test_farema_delivery_records_kit_assignment_without_inventing_reviews(tmp_path, monkeypatch, capsys, arch):
+    pytest.importorskip("os_optics_kit")
+    ws = tmp_path / "ws"
+    mod = _outcome(ws, monkeypatch)
+    monkeypatch.chdir(ws)
+    monkeypatch.setenv("OS_OPTICS_DESIGN_MODE", "autonomous")
+    monkeypatch.setenv("DSH_OSO_REVIEW_EXPECTED", "1")
+    monkeypatch.setenv("DSH_OSO_FAREMA", json.dumps({"team_arch": arch, "unattended": False,
+                                                     "mission_review": "off", "optical_review": False}))
+    doc = _write(mod, ws, capsys)
+    _schema(ws).validate(doc)
+    assert doc["status"] == "DELIVERED" and doc["review"]["status"] == "UNREVIEWED"
+    assert doc["review"]["waiver_source"] is None
+    assert not mod.TEAM_JOURNAL.exists()
+    [name] = [p for p in doc["evidence"] if p.startswith("deliverable/farema-")]
+    path = ws / name
+    data = json.loads(path.read_bytes())
+    assert set(data) == {"farema", "mode", "interaction", "source"}
+    assert data["source"] == "DSH_OSO_FAREMA"
+    assert data["mode"] == "autonomous" and data["interaction"] == "interactive"
+    assert data["farema"]["effective"]["team_arch"] == arch
+    assert data["farema"]["effective"]["mission_review"] == "off"
+    assert _write(mod, ws, capsys) == doc
+    # Verify archived evidence without relying on the current process assignment.
+    monkeypatch.delenv("DSH_OSO_FAREMA")
+    assert mod.main(["check"]) == 0
+    path.write_bytes(b"{}")
+    assert mod.main(["check"]) == 1
+    assert "FAREMA assignment" in capsys.readouterr().out
+    with pytest.raises(mod.ScriptError, match="refusing to replace"):
+        mod.record_assignment(data)
+    assert path.read_bytes() == b"{}"
+
+
+def test_farema_delivery_rejects_trial_drift_and_keeps_the_previous_outcome(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("os_optics_kit")
+    ws = tmp_path / "ws"
+    mod = _outcome(ws, monkeypatch)
+    monkeypatch.chdir(ws)
+    monkeypatch.setenv("OS_OPTICS_DESIGN_MODE", "autonomous")
+    monkeypatch.setenv("OS_OPTICS_FAREMA", '{"mission_review":"full_history"}')
+    code, _, err = mod.kit("team", "init", "--text", "a 5x expander", "--workspace", ws)
+    assert code == 0, err
+    doc = _write(mod, ws, capsys)
+    assert doc["review"]["status"] == "UNREVIEWED"
+    [saved] = [p for p in doc["evidence"] if p.startswith("deliverable/farema-")]
+    assert json.loads((ws / saved).read_bytes())["source"] == "OS_OPTICS_FAREMA"
+    path = ws / "deliverable" / "outcome.json"
+    for other in ("{}", None, "bad"):
+        if other is None:
+            monkeypatch.delenv("OS_OPTICS_FAREMA")
+        else:
+            monkeypatch.setenv("OS_OPTICS_FAREMA", other)
+        assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 4
+        assert "FAREMA_" in capsys.readouterr().out
+        assert json.loads(path.read_bytes()) == doc
+
+
+def test_farema_blocked_trial_stays_with_the_bound_working_copy(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("os_optics_kit.farema")
+    ws = tmp_path / "ws"
+    folder = ws / "designs" / A / "s1"
+    folder.mkdir(parents=True)
+    _bind(monkeypatch, ws, A)
+    monkeypatch.setenv("DSH_OSO_DESIGN_DIR", str(folder))
+    monkeypatch.setenv("DSH_OSO_FAREMA", '{"mission_review":"full_history"}')
+    mod = _outcome(ws, monkeypatch)
+    monkeypatch.chdir(ws)
+    assert mod.main(["write", "--status", "BLOCKED", "--summary", "No run", "--blocker", "Missing input"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    doc = json.loads((folder / "deliverable" / "outcome.json").read_bytes())
+    _schema(ws).validate(doc)
+    assert doc["status"] == "BLOCKED" and doc["design"] == A
+    assert doc["review"]["status"] not in ("REVIEWED", "WAIVED")
+    [name] = doc["evidence"]
+    receipt = json.loads((folder / name).read_bytes())
+    assert receipt["source"] == "DSH_OSO_FAREMA"
+    assert receipt["farema"]["sha256"] == report["farema_sha256"]
+    assert receipt["farema"]["effective"]["mission_review"] == "full_history"
+    assert not (ws / name).exists()
+    monkeypatch.delenv("DSH_OSO_FAREMA")
+    assert mod.main(["check"]) == 0
+
+
+def test_farema_no_receipt_for_default_and_no_fallback_to_legacy_kit(tmp_path, monkeypatch, capsys):
+    ws = tmp_path / "ws"
+    mod = _outcome(ws, monkeypatch)
+    calls = _fake_kit(mod, monkeypatch, [])
+    doc = _write(mod, ws, capsys)
+    assert not calls and doc["evidence"] == ["results/runs/final"]
+    monkeypatch.setenv("OS_OPTICS_FAREMA", "{}")
+    assert mod.main(["write", "--status", "DELIVERED", *BASE]) == 4
+    assert "FAREMA_UNCONFIRMED" in capsys.readouterr().out
 
 
 def test_bound_outcome_reads_the_designs_team_and_counts_any_conversation_of_the_design(tmp_path, monkeypatch, capsys):

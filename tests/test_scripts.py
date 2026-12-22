@@ -11,7 +11,7 @@ from conftest import REPO, script, write_project
 def _no_host_conversation(monkeypatch):
     """outcome.py judges reviews for the conversation the agent host names in the environment; a test runs with none
     unless it sets one (the suite may itself run in an agent host's shell)."""
-    for variable in ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID"):
+    for variable in ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID", "OS_OPTICS_FAREMA", "DSH_OSO_FAREMA"):
         monkeypatch.delenv(variable, raising=False)
 
 
@@ -674,6 +674,31 @@ def _block(mod, team, run_hash=None):
     block = mod.review_block(None, run_hash=run_hash)
     assert mod.review_problems(block, run_hash=run_hash) == [], block
     return block
+
+
+@pytest.mark.parametrize(("assignment", "timing", "expected"), [
+    ({}, {"optical": False, "mission": False}, "REVIEWED"),
+    ({"mission_review": "full_history"}, {"optical": False, "mission": True}, "REVIEWED"),
+    ({"role_isolation": False}, {"optical": True, "mission": False}, "REVIEWED"),
+    ({"mission_review": "off"}, {"optical": False}, "PARTIAL"),
+    ({"optical_review": False}, {"mission": False}, "PARTIAL"),
+    ({"optical_review": False, "mission_review": "off"}, {}, "UNREVIEWED"),
+])
+def test_farema_real_kit_coverage_requires_actual_completed_reviews(tmp_path, monkeypatch, assignment, timing, expected):
+    monkeypatch.delenv("DSH_OSO_FAREMA", raising=False)
+    monkeypatch.setenv("OS_OPTICS_FAREMA", json.dumps(assignment))
+    mod, team = _team_outcome(tmp_path, monkeypatch, "trial")
+    for kind in timing:
+        team.review(kind, _staff("st-" + kind))
+    team.act(None)
+    status = mod.team_status()
+    trial = mod.trial_assignment()
+    assert status["farema"] == trial["farema"]
+    assert {r["kind"]: r["history_at_start"] for r in status["observations"]["reviews"]} == timing
+    block = mod.review_block(None, assignment=trial)
+    assert not mod.review_problems(block)
+    assert block["status"] == expected
+    assert block["waiver_source"] is None
 
 
 def test_real_kit_two_fresh_staff_reviews_are_reviewed_and_self_review_is_not(tmp_path, monkeypatch):

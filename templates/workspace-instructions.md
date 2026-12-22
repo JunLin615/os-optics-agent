@@ -26,10 +26,15 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   and never override it. It wins over this file's working rules and every skill page and guide (methods, stages,
   defaults); the evidence rule (a target is met only when a current run assessed it `MET`), the engine-only rule
   and the permission and skill limits still hold.
-- `autonomous` (default): nobody waits to answer. Never ask a question, request approval, offer options, present a
-  plan for review or wait for confirmation. If the user asks to be consulted, tell them to switch to `user-directed`
+- When `mode` reports a FAREMA trial, follow `farema.effective` and `interaction` before the defaults below.
+  Never switch groups, replace a disabled component or count a skipped review as complete. For `team_arch: off`
+  work alone. For `conventional_ma` use ordinary helpers without the FAREMA team protocol. Keep numerical tools.
+  For `farema` use only enabled roles, handoffs, methods and reviews. Preserve both judgements in `full_history`.
+  If `method_inheritance` is false, skip private skills and inherited methods. Keep reporting evidence and limits.
+- `autonomous` (default) with `interaction: unattended`: nobody waits to answer. Never ask a question, request approval,
+  offer options, present a plan or wait for confirmation. For consultation, tell the user to switch to `user-directed`
   (`os-optics-kit mode set user-directed`) and go on meanwhile. `user-directed`: follow the user and ask when a
-  choice is theirs.
+  choice is theirs. In an `autonomous` trial with `interaction: interactive` the lead may also ask questions.
 - Decide the choices the user left open yourself: starting point (kit case, os-optics-lens, imported prescription or
   first-order layout), glasses and surface forms, merit function, optimization method and stages, and final candidate.
 - Where the brief leaves a choice open, take the most reasonable reading, record it as an assumption and go on;
@@ -37,8 +42,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
 - If a command fails or a capability is missing, try another route here. If none remains, finish as `BLOCKED` (below);
   in `autonomous` never wait for anyone to install or enable something.
 <!-- host: claude -->
-- Claude Code in `autonomous`: do not use AskUserQuestion (a hook refuses it) or plan mode; use the tools that
-  `.claude/settings.json` allows.
+- Claude Code in `autonomous` with `interaction: unattended`: do not use AskUserQuestion (a hook refuses it) or
+  plan mode. Use the tools that `.claude/settings.json` allows.
 <!-- /host -->
 
 ## Keep the context small
@@ -70,7 +75,7 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   `PARTIAL` are not passes. After any edit, rerun before you quote a value (`os-optics results freshness`).
 - Commit a node after every accepted result and cite its id: `python scripts/evaluate.py P.json --branch NAME -m MSG`
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
-- `autonomous`: organise as you judge; a long or hard brief works as a team (`os-optics-kit skills show design-team`),
+- `autonomous` with the default controls uses a team for hard briefs (`os-optics-kit skills show design-team`),
   route and criteria reviewed independently. `user-directed`: no team unless asked. Keep trying while a target is
   unmet, unless the user says to stop or changes course. Independent optical and mission reviews come from fresh
   staff (`os-optics-kit team review start`), never from you.

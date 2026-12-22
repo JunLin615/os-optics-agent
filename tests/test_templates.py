@@ -101,6 +101,33 @@ def test_claude_code_refuses_a_question_in_autonomous_mode(tmp_path):
     assert _ask_gate(tmp_path, "autonomous", tool="Bash").returncode == 0
 
 
+def test_question_gate_follows_explicit_farema_interaction(tmp_path, monkeypatch):
+    import pytest
+
+    pytest.importorskip("os_optics_kit.farema")
+    monkeypatch.delenv("DSH_OSO_FAREMA", raising=False)
+    monkeypatch.setenv("OS_OPTICS_FAREMA", '{"unattended":false}')
+    assert _ask_gate(tmp_path, "autonomous").returncode == 0
+    # No compatible Kit means the unverified request cannot relax the default.
+    assert _ask_gate(tmp_path, "autonomous", python_flags=("-S",), path="").returncode == 2
+    monkeypatch.setenv("OS_OPTICS_FAREMA", '{"unattended":true}')
+    assert _ask_gate(tmp_path, "autonomous").returncode == 2
+    assert _ask_gate(tmp_path, "user-directed").returncode == 0
+    monkeypatch.setenv("OS_OPTICS_FAREMA", '{"unattended":0}')
+    assert _ask_gate(tmp_path, "autonomous", path="").returncode == 2
+    monkeypatch.delenv("OS_OPTICS_FAREMA")
+    monkeypatch.setenv("DSH_OSO_FAREMA", '{"unattended":false}')
+    assert _ask_gate(tmp_path, "autonomous").returncode == 0
+
+
+def test_farema_assignment_precedes_default_team_instructions():
+    for name in OUTPUTS:
+        text = _rendered(name)
+        assert text.index("farema.effective") < text.index("os-optics-kit skills show design-team")
+        assert all(word in text for word in ("team_arch: off", "conventional_ma", "full_history",
+                                              "method_inheritance", "interaction: interactive"))
+
+
 def test_the_question_gate_reads_the_mode_without_the_kit(tmp_path):
     # -S: no site-packages, so no Kit; an empty PATH: no os-optics-kit command; no .venv beside the workspace
     bare = {"python_flags": ("-S",), "path": ""}

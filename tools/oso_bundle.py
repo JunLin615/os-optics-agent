@@ -47,7 +47,8 @@ Build each target on its own platform (natively): node_modules and site-packages
 never copied between platforms. Only the platform-independent sources (the git-built wheels, the plugin tarball and the
 harness composition) may be prepared once with ``sources`` and shared: that is also the supported way to get the
 pinned wheel bytes (CI's Linux ``sources`` job, or ``sources``/``build`` with ``--engine-repo``/``--kit-repo`` on any
-host: a git archive with fixed line-ending settings, version files rewritten with LF, the pinned build backend).
+host: a git archive with fixed line-ending settings, version files rewritten with LF, the pinned build backend
+and a consistent ZIP host marker for the git-built wheels).
 The ci workflow's test job runs the repository's tests on those same wheels when the lock has a git build: its own
 ``sources`` job builds them, the test job installs them with the bundle's runtime constraints, and
 ``check_tested_packages`` fails the job unless the engine and kit under test (and the lens, when installed) are the
@@ -70,6 +71,7 @@ import platform
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -1660,6 +1662,29 @@ def set_local_version(version_file: Path, base: str, local: str, where: str) -> 
     version_file.write_bytes(data.replace(old, new))
 
 
+def normalize_git_wheel_host(path: Path) -> None:
+    """Give the git-built pure Python wheels the same ZIP host marker as the Linux sources job.
+
+    Hatchling writes Unix permission bits on both platforms, but zipfile marks Windows builds as DOS.
+    Change only the host byte in each central directory entry (ZIP APPNOTE 4.3.12). Recompressing with
+    the build driver's zlib could change the pinned bytes even if every installed file stayed identical.
+    """
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if all(info.create_system == 3 for info in entries):
+            return
+        offset = archive.start_dir
+    data = bytearray(path.read_bytes())
+    for info in entries:
+        if (data[offset:offset + 4] != b"PK\x01\x02" or info.create_system not in (0, 3)
+                or data[offset + 5] != info.create_system):
+            raise BuildError(f"unexpected ZIP central directory in {path.name}")
+        data[offset + 5] = 3  # high byte of "version made by": Unix
+        # The fixed 46-byte header is followed by the raw file name, extra field and comment.
+        offset += 46 + sum(struct.unpack_from("<HHH", data, offset + 28))
+    path.write_bytes(data)
+
+
 def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, dest: Path, cache: Path,
                     repo: str | None, dev: bool) -> dict:
     """Build the wheel of ``name`` from its pinned commit (builds.<name>), with the local version naming the commit;
@@ -1674,6 +1699,7 @@ def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, d
     if [w.name for w in built] != [entry["wheel"]]:
         raise BuildError(f"the {name} build produced {[w.name for w in built]}, the lock names {entry['wheel']}")
     wheel = built[0]
+    normalize_git_wheel_host(wheel)
     record = {"commit": entry["commit"], "version": entry["version"], "wheel": wheel.name, "sha256": sha256_file(wheel)}
     verify(f"builds.{name}.sha256", entry.get("sha256"), record["sha256"], dev)
     shutil.copy2(wheel, dest / wheel.name)

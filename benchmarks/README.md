@@ -24,6 +24,10 @@ a User-Directed mode saved on the evaluation machine cannot let a question throu
 work is part of this protocol and of each brief ("Work unattended"); in the product it applies only in the
 Autonomous mode.
 
+Run the unchanged benchmark with `OS_OPTICS_FAREMA` and `DSH_OSO_FAREMA` unset. For a separate
+[FAREMA experiment](../docs/en/farema.md), record the assigned controls and actual calls for each fresh workspace.
+Keep `unattended` enabled for unattended comparisons. A run that needed human input fails that condition.
+
 ## Files of a C2 case
 
 - `brief.md`: the brief given to the agent. It ends with a machine-readable block (`## Requirements
