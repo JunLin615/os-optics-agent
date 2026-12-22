@@ -4,7 +4,7 @@
   "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`. `platforms` says what the code can build (status, floors, archive, launchers, wheel tags); `release` says what one release ships per artifact kind; the per-platform pins stay in their component (python, node, wheels.hashes). Where CI runs each check is workflow data (.github/distribution-hosts.json), not part of this file.",
   "product": {
     "name": "OS Optics",
-    "version": "1.2.0-rc.1",
+    "version": "1.1.1",
     "published": {
       "note": "The last published release: the README's download table links its files (python tools/oso_bundle.py docs --write), never the candidate's (product.version, whose files exist only once it is published). Copied from that release's release-manifest.json and SHA256SUMS (kind, target, file, sha256; floor: the minimum system it was released for). After publishing a release, its release commit's follow-up sets this to it.",
       "version": "1.1.0",
@@ -332,15 +332,15 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "4b88a7b6e74d59c49fb80f513a123d1eb8b58d1a",
+    "commit": "d992a7f94b6e8aa4e8424b9805081ed8d4f098d7",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "package_dir": "packages/dsh-plugin-os-optics",
-      "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
+      "tarball": "os-optics-dsh-plugin-os-optics-0.3.1.tgz"
     },
-    "plugin_sha256": "771c67df87ac372a2ff3d7bc241704799f9b16356c0aa02dc8962ccf4f809807",
+    "plugin_sha256": null,
     "templates": "dsh/composition",
     "templates_sha256": "fc2e3ff0b27f3dca1091b998eb74a29ac4cd4c18e90ccb8bf490ab4b1d23bb07",
     "runtime_overlay": {
