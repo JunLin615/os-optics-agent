@@ -329,12 +329,29 @@ def check_tested_packages(wheels: str | Path | None = None, lock: dict | None = 
     return 1 if problems else 0
 
 
+#: The first published os-optics whose viewer themes its own 3D scene: os-optics 0.18.0 ("Light and dark viewer page"
+#: in its CHANGELOG: window.__opensciViewer.themeSupport 1, <html data-os-optics-theme-applied>); 0.17.0 and earlier
+#: keep the scene's own backdrop.
+ENGINE_VIEWER_THEME_SINCE = (0, 18, 0)
+
+
+def release_tuple(version: str) -> tuple[int, ...]:
+    """The release segment of a version (0.18.0, 0.18.0+git.abc1234, 1.0 -> (1, 0, 0)), padded to three numbers;
+    (-1,) when it has none."""
+    parts = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", str(version or ""))
+    return tuple(int(x or 0) for x in parts.groups()) if parts else (-1,)
+
+
 def engine_viewer_theme(lock: dict) -> bool:
-    """Whether the engine a bundle of the lock installs themes its own 3D scene (Light/Dark on the classic page):
-    builds.os-optics.viewer_theme, which the git build of a commit that has it declares (the published os-optics
-    0.17.0 wheel has not; switching back to it drops builds.os-optics and with it this). The generated limitations say
-    what the classic page's scene does from this; the packaged-GUI check's engine-classic step proves it on a bundle."""
-    return (git_builds(lock).get("os-optics") or {}).get("viewer_theme") is True
+    """Whether the engine a bundle of the lock installs themes its own 3D scene (Light/Dark on the classic page). A git
+    build that declares builds.os-optics.viewer_theme says so itself; otherwise the published version the bundle
+    installs (or a git build is based on), wheels.os-optics, decides: at or above ENGINE_VIEWER_THEME_SINCE it themes.
+    The generated limitations say what the classic page's scene does from this; the packaged-GUI check's engine-classic
+    step proves it on a bundle."""
+    built = git_builds(lock).get("os-optics") or {}
+    if "viewer_theme" in built:
+        return built["viewer_theme"] is True
+    return release_tuple(lock.get("wheels", {}).get("os-optics")) >= ENGINE_VIEWER_THEME_SINCE
 
 
 def git_local_version(base: str, commit: str) -> str:

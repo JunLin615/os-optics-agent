@@ -103,7 +103,7 @@
       "desktop": {
         "status": "deferred",
         "artifact": "OSO-{version}-{target}-setup.exe",
-        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs), but no build of it has run on this platform yet (only a Linux build smoke, 2026-12-15); set available after a desktop build on this platform's own OS (the lead decides)"
+        "reason": "the pinned harness commit has the desktop app build (os-optics-harness desktop/scripts/build.mjs); its first build on this platform's own OS (the desktop candidate of dev run 50906623458, at harness 87bd973) failed to compile the client (TS6307); os-optics-harness#65 fixed it at 4b88a7b, the commit this lock pins, and the candidate rebuilt there is not yet a released desktop app; set available after a desktop build on this platform's own OS passes (the lead decides)"
       }
     },
     "linux-x64": {
@@ -261,8 +261,8 @@
     "lockfile_sha256": "30d3095a972eb3a397271568fef4ab427bba9c9747245f2ccafce47cf673171d"
   },
   "wheels": {
-    "os-optics": "0.17.0",
-    "os-optics-kit": "0.8.0",
+    "os-optics": "0.18.0",
+    "os-optics-kit": "0.9.0",
     "os-optics-lens": "0.3.0",
     "kit_extras": [
       "plot",
@@ -271,36 +271,11 @@
     "constraints": "packaging/constraints.txt",
     "constraints_sha256": "80f0751b0f41a2ca42599590133f985c14d2c40c0c35709a5722168dd39be7f7",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "3da15dde33b16b45cbb5d15bbd01aca32061d950ac822aaa6c1a067bddbb0662"
+    "hashes_sha256": "ece9b65317a0008efff17be6d058d45e0f4dd53514c7ad6b449da02f45547b13"
   },
-  "engine_range": "os-optics>=0.17,<0.18",
+  "engine_range": "os-optics>=0.18,<0.19",
   "builds": {
-    "note": "Packages built from a pinned git commit instead of the published wheel (wheels.<name>): the wheel gets the local version <wheels.<name>>+git.<commit> and is pinned by its SHA-256. Neither os-optics nor os-optics-kit is pinned in packaging/constraints.txt. To use the published wheel instead: delete builds.<name>, run `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (the wheel of each remaining git build; the published package's PyPI rows return to wheels.hashes) `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write` (the generated limitations follow builds.os-optics.viewer_theme); check-lock then passes and the build installs wheels.<name> from PyPI by its pinned hashes. CI's test job follows the lock: it installs each git build's wheel from the ci workflow's sources job (built from builds.<name>.commit, which must be pushed to builds.<name>.repo) and, with no git build, the published wheels; either way it checks that the engine and kit under test are the bundle's.",
-    "os-optics": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics.git",
-      "commit": "16b51cd52131cb0887fa7769b822dff4ca996989",
-      "note": "os-optics at 16b51cd, the merge of the earlier candidate 9509256 into main (PR #224; its tree is identical to 9509256's): the Viewer's interactive themes (the classic page's 3D scene follows Light and Dark: themeSupport, data-os-optics-theme-applied); saved figures keep the document look. The published os-optics 0.17.0 wheel lacks them. Its catalog code is that of 0.17.0; besides the Viewer assets and the version it differs from the 0.17.0 wheel in three modules of later main commits: assembly_plan/derive.py (a --beam-height-mm outside the mechanical policy range is refused), local/run.py (element model rows take their fidelity from model_fidelity) and interop/entries.py (scenario text). Measured against the 0.17.0 wheel (2026-12-16, every Kit case): the same results and targets (cases verify 21/21 MATCH under both); run records differ in the engine version and build id and, for a MODULATOR element, in element_models[].fidelity, which this build states. viewer_theme: this engine themes the classic page's 3D scene (the generated limitations say so; the packaged-GUI check's engine-classic step checks it). CI's test job tests this build (measured on 9509256, 2026-12-16): the ci workflow's sources job builds it from this commit as the distribution does (tools/oso_bundle.py sources) and the test job installs that wheel and refuses to run the Agent suite unless the engine under test is this build (builds.os-optics.version; oso_bundle.check_tested_packages). CI fetches the commit from repo; this one is on main, so the sources job can build it (the Kit and Harness pins still have to be pushed).",
-      "viewer_theme": true,
-      "version": "0.17.0+git.16b51cd",
-      "version_file": "src/os_optics/_version.py",
-      "wheel": "os_optics-0.17.0+git.16b51cd-py3-none-any.whl",
-      "sha256": "2a4b997528250ecbbc5c65fb31770b9a8eb884da291980f2529aa382365b22db",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
-    },
-    "os-optics-kit": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "f5266a76571668734f4f6a9a10fed1d18f996509",
-      "note": "os-optics-kit candidate at b87d34a (branch agent/claude/prd17-kit-identity, NOT pushed as of 2026-12-17), main 8c9a4ae (the earlier candidate b70f2c2, merged as PR #186) plus the December 17 repair round: Live records which conversation published each run (--session, else DSH_OSO_ROOT_SESSION_ID, then DSH_SESSION_ID) and a Live page with the scope capability shows the focused conversation's design (a waiting state, other conversations' cases marked, a held one labelled a reference); the team record attests who did each step (actor from the host's DSH_OSO_* identity), journals review-history reads, refuses a final judgement before the history is read (HISTORY_NOT_READ) and reports per-review independence (team status observations.reviews); review start is idempotent on a retry; team status counts a review as independent only when one attested fresh os-optics-staff helper of the starter's conversation (not the starter, never seen in the team record before the review, its context fresh) wrote every step and read the history before its final judgement (else independent false with not-staff-reviewer, other-conversation, context-not-fresh or reviewer-not-fresh, or null when unattested), and reports the mandate changes (requirement, user-change, criterion) recorded since the review started (mandate_changes_since_start), so a review of an older goal is not current; each review's started_by names the conversation (root) that opened it, and a pending review is reused only within that conversation; render keeps the document's own look (backdrop, beam colours) with an Engine page that follows the browser theme, as the Engine's Save PNG does; skill pages team 0.2.0 and design-team 0.2.0. CI's test job tests this build (the ci workflow's sources job builds it from this commit; see builds.os-optics.note), so CI cannot build it until this commit is pushed: push it or re-pin to the merge commit. Switching back to the published wheel is described in builds.note.",
-      "version": "0.8.0+git.f5266a7",
-      "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.8.0+git.f5266a7-py3-none-any.whl",
-      "sha256": "24725605b83b63592f7f256e1d93af29aed422b3c7846f8968adb11e157a728d",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
-    }
+    "note": "Packages built from a pinned git commit instead of the published wheel (wheels.<name>): the wheel gets the local version <wheels.<name>>+git.<commit> and is pinned by its SHA-256. Neither os-optics nor os-optics-kit is pinned in packaging/constraints.txt. To use the published wheel instead: delete builds.<name>, run `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (the wheel of each remaining git build; the published package's PyPI rows return to wheels.hashes) `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write` (the generated limitations follow the engine the lock installs: engine_viewer_theme); check-lock then passes and the build installs wheels.<name> from PyPI by its pinned hashes. CI's test job follows the lock: it installs each git build's wheel from the ci workflow's sources job (built from builds.<name>.commit, which must be pushed to builds.<name>.repo) and, with no git build, the published wheels; either way it checks that the engine and kit under test are the bundle's."
   },
   "catalog": {
     "release": "2026-10-28.1",
@@ -317,7 +292,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
+    "history_sha256": "8331e6a322487520859e7881ea2945f2028a1a721b079393d8f503ad52d0ac2e",
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073"
     ],
@@ -334,7 +309,9 @@
       "4fa77f3740bcedc1e5381ffb361d11a21e641806897bb2b497c641d173593071",
       "07aceee655ca335e337367ee994e55885c2213179c01eecfd78a39fe7b20e743",
       "47a2e187f15a3a010ac2dfb2a18f80161918f9c910add5d7b71da4d559c6042a",
-      "0ca21fc515121a54aadcfcc55a036e5394511dd7c3e1989cbcb8d8a4cc22c5a3"
+      "0ca21fc515121a54aadcfcc55a036e5394511dd7c3e1989cbcb8d8a4cc22c5a3",
+      "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
+      "f2e01692f49cb913ff9fceb08a2fe55a6a219c3b2e8e1f994f1af5fe0eb94049"
     ],
     "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
@@ -342,7 +319,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "267db7fc871d4bddee618d103c372c8a87c65728",
+    "commit": "4b88a7b6e74d59c49fb80f513a123d1eb8b58d1a",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -350,7 +327,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.3.0.tgz"
     },
-    "plugin_sha256": "279a0904dd1caf6c8d3ce3ab3a119ab47f9b5130fb50a04545440f607f0ac03e",
+    "plugin_sha256": "771c67df87ac372a2ff3d7bc241704799f9b16356c0aa02dc8962ccf4f809807",
     "templates": "dsh/composition",
     "templates_sha256": "fc2e3ff0b27f3dca1091b998eb74a29ac4cd4c18e90ccb8bf490ab4b1d23bb07",
     "runtime_overlay": {

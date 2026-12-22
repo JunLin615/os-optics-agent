@@ -1038,20 +1038,45 @@ def test_the_generated_documents_are_the_lock():
 
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
 def test_the_appearance_limitation_follows_the_engine_the_lock_installs(lang):
-    """Whether the classic page's 3D scene follows the theme is the installed engine's (builds.os-optics.viewer_theme);
-    switching back to the published wheel (builds.os-optics deleted) changes what the limitations say, and only that,
-    so a docs --write after the switch never leaves the theme-capable statement behind."""
-    published = published_wheel(LOCK, "os-optics")
+    """Whether the classic page's 3D scene follows the theme is the installed engine's: a git build's declaration
+    (builds.os-optics.viewer_theme), else the published version (os-optics 0.18.0 and later theme it, 0.17.0 does
+    not). Switching between them changes what the limitations say, and only that, so a docs --write after a switch
+    never leaves the wrong statement behind."""
+    def published_engine(version: str) -> dict:
+        lock = published_wheel(LOCK, "os-optics")
+        lock["wheels"]["os-optics"] = version
+        return lock
+
     theming = copy.deepcopy(LOCK)
     theming.setdefault("builds", {}).setdefault("os-optics", {})["viewer_theme"] = True
     not_theming = copy.deepcopy(theming)
     not_theming["builds"]["os-optics"]["viewer_theme"] = False
     assert oso_bundle.engine_viewer_theme(theming) and not oso_bundle.engine_viewer_theme(not_theming)
-    assert not oso_bundle.engine_viewer_theme(published)
     on, off = (oso_bundle.doc_block(lock, "appearance", lang) for lock in (theming, not_theming))
-    assert on != off and oso_bundle.doc_block(published, "appearance", lang) == off
+    assert on != off
+    for version in ("0.16.2", "0.17.0", "0.17.9"):
+        assert not oso_bundle.engine_viewer_theme(published_engine(version)), version
+        assert oso_bundle.doc_block(published_engine(version), "appearance", lang) == off
+    for version in ("0.18.0", "0.18.3", "0.19.0", "1.0.0"):
+        assert oso_bundle.engine_viewer_theme(published_engine(version)), version
+        assert oso_bundle.doc_block(published_engine(version), "appearance", lang) == on
+    # a git build that declares nothing follows the published version it is built on
+    undeclared = published_engine("0.17.0")
+    undeclared.setdefault("builds", {})["os-optics"] = {"version": "0.17.0+git.abc1234"}
+    assert not oso_bundle.engine_viewer_theme(undeclared)
+    undeclared["wheels"]["os-optics"] = "0.18.0"
+    assert oso_bundle.engine_viewer_theme(undeclared)
     for name in ("limitations", "platforms"):
         assert oso_bundle.doc_block(theming, name, lang) == oso_bundle.doc_block(not_theming, name, lang)
+
+
+def test_the_published_engine_the_lock_installs_themes_the_viewer_scene():
+    """OS Optics 1.1 ships the published os-optics 0.18.0, whose viewer themes its 3D scene (themeSupport 1, which the
+    packaged-GUI check's engine-classic step requires): the lock never says otherwise."""
+    if "os-optics" in oso_bundle.git_builds(LOCK):
+        pytest.skip("this lock builds the engine from git")
+    assert oso_bundle.engine_viewer_theme(LOCK)
+    assert oso_bundle.release_tuple(LOCK["wheels"]["os-optics"]) >= oso_bundle.ENGINE_VIEWER_THEME_SINCE
 
 
 @pytest.mark.parametrize("change", [lambda lock: lock["builds"]["os-optics"].__setitem__("viewer_theme", "yes"),
@@ -1059,8 +1084,12 @@ def test_the_appearance_limitation_follows_the_engine_the_lock_installs(lang):
                          ids=["not-a-bool", "not-the-engine"])
 def test_only_the_engine_build_declares_viewer_theme(change):
     lock = copy.deepcopy(LOCK)
-    if not {"os-optics", "os-optics-kit"} <= set(oso_bundle.git_builds(lock)):
-        pytest.skip("this lock builds neither package from git")
+    for name in ("os-optics", "os-optics-kit"):  # a lock on the published wheels: a git build of each, at some commit
+        if name not in oso_bundle.git_builds(lock):
+            commit = "ab" * 20
+            version = oso_bundle.git_local_version(str(lock["wheels"][name]), commit)
+            lock.setdefault("builds", {})[name] = {"source": "git", "commit": commit, "version": version}
+    assert not any("viewer_theme" in p for p in oso_bundle.check_lock(lock, strict=False))
     change(lock)
     assert any("viewer_theme" in p for p in oso_bundle.check_lock(lock, strict=False))
 

@@ -67,6 +67,37 @@ def test_a_later_turn_is_answered_by_its_own_markers():
     assert (c["classification"], c["tag"], c["hold"]) == ("final", "held", True)
 
 
+def test_context_the_runtime_adds_after_a_tool_result_ends_the_turn(mock):
+    """After a conversation's first design write the runtime sends the workspace instructions again (user-role
+    context, for the design's working folder) between the tool result and the turn's next request (Packaged GUI run
+    50165533827: roles ...atu). That request is the turn's final one: the scripted call is made once, not again."""
+    args = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k"}
+    mock.script_tool("bound", ("bash",), args)
+    brief = {"role": "user", "content": "Run the second design. [os-optics-mock-tag:bound]"}
+    call = {"role": "assistant", "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}
+    context = {"role": "user", "content": "# AGENTS.md instructions for the workspace\n\nWork in the design folder."}
+    _, frames = chat_with_tools(mock.port, [brief], ["bash"])
+    assert tool_call_of(frames) == ("bash", args)
+    _, frames = chat_with_tools(mock.port, [brief, call, {"role": "tool", "content": "done"}, context], ["bash"])
+    assert text_of(frames).endswith("[task bound]")
+    assert not any(c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    first, final = mock.requests(tag="bound")
+    assert (first["classification"], final["classification"]) == ("tool-call", "final")
+    assert (final["last_role"], final["context_after_tool"], final["tool_result"]) == ("user", 1, "done")
+    assert "context_after_tool" not in first
+    assert len(mock.requests(tag="bound", classification="tool-call")) == 1
+    # a later turn of the same conversation still gets its own tool call
+    later = {"role": "user", "content": "Again. [os-optics-mock-tag:later]"}
+    history = [brief, call, {"role": "tool", "content": "done"}, context, {"role": "assistant", "content": "ok"}]
+    c = oso_mock_model.classify({"messages": [*history, later]})
+    assert (c["classification"], c["tag"]) == ("tool-call", "later") and "context_after_tool" not in c
+    # a turn whose brief has no answer yet (a dropped connection, then the user's Continue) still calls its tool
+    flaky = {"role": "user", "content": "Re-check. [oso-gui-fail-once] [os-optics-mock-tag:flaky]"}
+    c = oso_mock_model.classify({"messages": [*history, flaky, {"role": "user", "content": "Continue"}]})
+    assert (c["classification"], c["tag"]) == ("tool-call", "flaky")
+
+
 def test_hold_waits_for_release(mock):
     brief = {"role": "user", "content": "Survey. [oso-gui-hold] [os-optics-mock-tag:held]"}
     result = {}
@@ -267,6 +298,61 @@ def test_a_scripted_turn_with_none_of_its_tools_offered_says_so(mock):
         c["delta"].get("tool_calls") for f in frames for c in f["choices"])
     entry = mock.requests(tag="shell")[0]
     assert entry["scripted_tool"] is None and entry["offered_tools"] == ["unrelated"]
+
+
+def test_a_scripted_turn_chooses_its_requirement_then_writes(mock):
+    """The requirement-choice gate: in a workspace that already has requirements an unbound conversation runs
+    read-only until its lead chooses, so a scripted turn that writes first calls the runtime's ``requirement`` tool
+    (its earlier name ``design`` when that is the one offered) and then its shell call, each once, each after the
+    previous result came back. User-role context the runtime adds after the choice (the workspace instructions for the
+    new working folder, the switch notice) does not count as a step; the request after the shell result is the final
+    one, and its log keeps every step's result."""
+    choose = {"action": "continue", "requirement": "d-0123456789ab"}
+    shell = {"description": "Run it", "command": "os-optics project run \"/w/p.json\" --out-dir results/runs/k"}
+    mock.script_tools("chosen", [(oso_gui_check.REQUIREMENT_TOOLS, choose), (("bash",), shell)])
+    assert mock.steps_of("chosen") == 2 and mock.steps_of("other") == 1
+    tools = ["design", "bash"]
+    brief = {"role": "user", "content": "Run the second design. [os-optics-mock-tag:chosen]"}
+    answer = json.dumps({"ok": True, "action": "continue", "binding": {"requirement": "d-0123456789ab",
+                                                                       "solution": "main"}})
+    step = [brief, {"role": "assistant", "content": None}, {"role": "tool", "content": answer}]
+    context = {"role": "user", "content": "# AGENTS.md instructions for the working folder"}
+    _, frames = chat_with_tools(mock.port, [brief], tools)
+    assert tool_call_of(frames) == ("design", choose)
+    _, frames = chat_with_tools(mock.port, [*step, context], tools)
+    assert tool_call_of(frames) == ("bash", shell)
+    _, frames = chat_with_tools(mock.port, [*step, context, {"role": "assistant", "content": None},
+                                            {"role": "tool", "content": "done"}, context], tools)
+    assert text_of(frames).endswith("[task chosen]")
+    assert not any(c["delta"].get("tool_calls") for f in frames for c in f["choices"])
+    first, second, final = mock.requests(tag="chosen")
+    assert [(r["classification"], r.get("step"), r.get("scripted_tool")) for r in (first, second, final)] == [
+        ("tool-call", 0, "design"), ("tool-call", 1, "bash"), ("final", None, None)]
+    assert (final["tool_result"], final["step_results"], final["context_after_tool"]) == ("done", [answer, "done"], 1)
+    assert oso_gui_check.requirement_answer(final["step_results"][0])["binding"]["requirement"] == "d-0123456789ab"
+    # the same history with one step scripted is answered after the first result (no second call)
+    c = oso_mock_model.classify({"messages": [*step, context]})
+    assert (c["classification"], c["context_after_tool"]) == ("final", 1)
+    with pytest.raises(ValueError):
+        mock.script_tools("empty", [])
+
+
+def test_requirement_answer_and_session_binding(tmp_path):
+    """The requirement tool's answer is its JSON document (a shell-like prefix allowed); the binding the runtime
+    recorded for a conversation is read from <data>/oso/designs/bindings.json."""
+    doc = {"ok": False, "action": "continue", "error": {"code": "REQUIREMENT_NOT_FOUND", "message": "no such"}}
+    assert oso_gui_check.requirement_answer("note {not json} " + json.dumps(doc)) == doc
+    assert oso_gui_check.requirement_answer('{"live": {"case": "c"}}') is None
+    assert oso_gui_check.requirement_answer("") is None
+    data = tmp_path / "data"
+    assert oso_gui_check.session_binding(data, "s-a") is None
+    bindings = data.joinpath(*oso_gui_check.BINDINGS_FILE)
+    bindings.parent.mkdir(parents=True)
+    bindings.write_text(json.dumps({"sessions": {"s-a": {"design": "d-0123456789ab", "solution": "main"},
+                                                 "s-x": {"solution": "main"}}}), encoding="utf-8")
+    assert oso_gui_check.session_binding(data, "s-a") == {"design": "d-0123456789ab", "solution": "main"}
+    assert oso_gui_check.session_binding(data, "s-x") is None  # no requirement named: not a binding
+    assert oso_gui_check.session_binding(data, None) is None
 
 
 def test_tool_output_documents_finds_the_kit_lines_behind_a_prefix():
@@ -571,3 +657,12 @@ def test_the_workbench_is_expected_strictly_never_reached_through_a_sidebar_entr
         w.expect_session("session-x", 0.3, "after a click")
     assert page.clicks == []
     assert not hasattr(oso_gui_check.Workbench, "show_workbench")
+
+
+def test_in_language_tells_chinese_from_english_ui_text():
+    """The bounded waits for a re-render after a language switch (the Start view, the model menu's Agent teamwork
+    row) wait for text in the page's language: Chinese has CJK ideographs, English none."""
+    assert oso_gui_check.in_language("智能体团队协作\n开启", "zh")
+    assert not oso_gui_check.in_language("智能体团队协作\n开启", "en")
+    assert oso_gui_check.in_language("Agent teamwork\nOn", "en")
+    assert not oso_gui_check.in_language("Welcome to OS Optics", "zh")

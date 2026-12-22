@@ -7,8 +7,19 @@ mock the workbench's own browser tests use, rewritten with the Python standard l
 Every request is classified from its own content, as in the harness mock:
 
   system prompt matches /concise title/i      a text-only title (TITLE_TEXT)
-  last message role "tool"                    the final text, finish_reason "stop"
-  otherwise                                   one ``todo_write`` tool call, finish_reason "tool_calls"
+  as many tool results follow the turn's      the final text, finish_reason "stop"
+  brief as the turn has steps (one, unless
+  scripted otherwise); without a brief: the
+  last message role "tool"
+  otherwise                                   the turn's next tool call (one ``todo_write`` call unless scripted),
+                                              finish_reason "tool_calls"
+
+Each step of a turn is made once. The runtime may add user-role context after a tool result and before the turn's next
+model request (the OS Optics runtime does after a conversation's binding to a requirement: its calls run in the
+solution's working folder, so the workspace instructions come again for that folder; a switch of requirement comes as a
+notice). Only tool results count, as in the harness mock, which counts a scripted turn's steps since its brief: the
+request after the last step's result is the turn's final one, and its log entry records ``context_after_tool`` (how
+many messages follow the newest tool result).
 
 Markers in the first user message that holds one (the brief):
 
@@ -23,10 +34,13 @@ Markers in the first user message that holds one (the brief):
 
 ``script_tool(tag, names, arguments)`` replaces the ``todo_write`` call of that tag's turn by a call of the first tool
 in ``names`` that the request itself offers (its ``tools``; e.g. the runtime's shell tool, ``bash`` on POSIX and
-``pwsh`` on Windows), with ``arguments``: the agent's own tool then runs it, once. The tool result that comes back with
-the turn's final request is logged (``tool_result``, truncated) for that tag only; the call is never repeated, whatever
-the result (the OS Optics runtime runs a call without a workdir in the conversation's design working folder, so a
-first design write needs no second attempt).
+``pwsh`` on Windows), with ``arguments``: the agent's own tool then runs it, once. ``script_tools(tag, steps)`` scripts
+a turn of several steps, ``[(names, arguments), ...]``, called in order, each once and each after the previous one's
+result came back (e.g. the runtime's ``requirement`` tool choosing the requirement, then the shell call that writes in
+it). A step's tool-call entry records ``step`` (its index) and ``scripted_tool``; the tool result that comes back with
+the turn's final request is logged (``tool_result``, truncated) for that tag only, and with every step's result
+(``step_results``, oldest first). No call is repeated, whatever the result (the OS Optics runtime runs a call without a
+workdir in the conversation's working folder, so a bound conversation's write needs no second attempt).
 
 Every chat request's log entry also records ``team_tools`` (the Agent Teams task tools the request offers: Team mode is
 on for the calling agent's tree) and ``progress_section`` (whether its system prompt carries the progress-updates
@@ -86,6 +100,12 @@ def offered_tools(body) -> list[str]:
     return names
 
 
+def tool_results_after(messages, index: int) -> list[str]:
+    """The texts of the ``tool`` messages after ``messages[index]`` (the step results of the turn of that brief)."""
+    return [content_text(m.get("content")) for m in (messages if isinstance(messages, list) else [])[index + 1:]
+            if isinstance(m, dict) and m.get("role") == "tool"]
+
+
 def last_tool_result(messages) -> str:
     """The text of the newest ``tool`` message (the tool result the turn's final request carries)."""
     for m in reversed(messages if isinstance(messages, list) else []):
@@ -106,8 +126,9 @@ def has_progress_section(body) -> bool:
                and PROGRESS_SECTION_START in content_text(m.get("content")) for m in messages or [])
 
 
-def classify(body) -> dict:
-    """The decision for one parsed chat-completions body (no side effects)."""
+def classify(body, steps=None) -> dict:
+    """The decision for one parsed chat-completions body (no side effects). ``steps``: the number of steps of the turn
+    of a tag (a function of the tag; default one step each)."""
     messages = body.get("messages") if isinstance(body, dict) else None
     if not isinstance(messages, list) or not messages:
         return {"classification": "unexpected", "tag": None, "hold": False, "fail_once": False, "progress": False,
@@ -120,21 +141,43 @@ def classify(body) -> dict:
         return {"classification": "title", "tag": None, "hold": False, "fail_once": False, "progress": False,
                 "last_role": last_role}
     tag, hold, fail_once, progress = None, False, False, False
-    for m in reversed(messages):  # the newest user message that carries a marker: the turn being answered
-        if not isinstance(m, dict) or m.get("role") != "user":
-            continue
-        text = content_text(m.get("content"))
+    brief = brief_index(messages)  # the newest user message that carries a marker: the turn answered
+    if brief < 0:
+        brief = None
+    else:
+        text = content_text(messages[brief].get("content"))
         found = TAG_MARKER.search(text)
-        if found or HOLD_MARKER in text or FAIL_ONCE_MARKER in text or PROGRESS_MARKER in text:
-            tag = found.group(1).lower() if found else None
-            hold, fail_once, progress = HOLD_MARKER in text, FAIL_ONCE_MARKER in text, PROGRESS_MARKER in text
-            break
-    kind = "final" if last_role == "tool" else "tool-call"
+        tag = found.group(1).lower() if found else None
+        hold, fail_once, progress = HOLD_MARKER in text, FAIL_ONCE_MARKER in text, PROGRESS_MARKER in text
+    # Each step of the turn is made once: the tool results that follow the brief are the steps made so far. Once there
+    # are as many as the turn has steps, the request is the turn's final one, even if user-role context the runtime
+    # adds mid-turn comes after the last result (``context_after_tool``).
+    made = 0 if brief is None else sum(1 for m in messages[brief + 1:] if isinstance(m, dict) and m.get("role") == "tool")
+    count = max(1, int(steps(tag) if callable(steps) else 1))
+    answered = brief is not None and made >= count
+    kind = "final" if answered or (brief is None and last_role == "tool") else "tool-call"
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
     tags = [f.group(1).lower() for m in messages if isinstance(m, dict) and m.get("role") == "user"
             for f in TAG_MARKER.finditer(content_text(m.get("content")))]
-    return {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "progress": progress,
-            "last_role": last_role, "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
+    trailing = len(roles) - 1 - max((i for i, r in enumerate(roles) if r == "tool"), default=len(roles) - 1)
+    out = {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "progress": progress,
+           "last_role": last_role, "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
+    if answered and last_role != "tool":
+        out["context_after_tool"] = trailing
+    if kind == "tool-call" and brief is not None:
+        out["step"] = made
+    return out
+
+
+def brief_index(messages) -> int:
+    """The index of the turn's brief: the newest user message that carries a marker (-1 when there is none)."""
+    for i in range(len(messages) - 1, -1, -1) if isinstance(messages, list) else ():
+        m = messages[i]
+        if isinstance(m, dict) and m.get("role") == "user":
+            text = content_text(m.get("content"))
+            if TAG_MARKER.search(text) or any(k in text for k in (HOLD_MARKER, FAIL_ONCE_MARKER, PROGRESS_MARKER)):
+                return i
+    return -1
 
 
 def final_text(tag: str | None) -> str:
@@ -188,7 +231,7 @@ class MockModel:
         self._seq = 0
         self._gates: dict[str | None, threading.Event] = {}
         self._failed: set[str | None] = set()
-        self._scripted: dict[str, tuple[tuple[str, ...], dict]] = {}
+        self._scripted: dict[str, tuple[tuple[tuple[str, ...], dict], ...]] = {}
         self._log_file = log_file
         owner = self
 
@@ -220,7 +263,7 @@ class MockModel:
                     body = json.loads(raw.decode("utf-8"))
                 except ValueError:
                     body = None
-                c = classify(body)
+                c = classify(body, owner.steps_of)
                 entry = {"method": "POST", "path": path, **c,
                          "stream": body.get("stream") if isinstance(body, dict) else None}
                 if c["classification"] in ("tool-call", "final"):
@@ -228,17 +271,21 @@ class MockModel:
                 scripted = owner._script_for(c["tag"]) if c["classification"] in ("tool-call", "final") else None
                 call = None
                 if scripted is not None and c["classification"] == "tool-call":
+                    names, arguments = scripted[min(c.get("step") or 0, len(scripted) - 1)]
                     offered = offered_tools(body)
-                    name = next((n for n in scripted[0] if n in offered), None)
+                    name = next((n for n in names if n in offered), None)
                     entry["scripted_tool"] = name
                     if name is None:
                         entry["offered_tools"] = offered[:80]
                     else:
-                        call = (name, scripted[1])
+                        call = (name, arguments)
                 elif scripted is not None:
-                    # the scripted call ran once (the runtime runs a bound conversation's call in its working
+                    # every scripted call ran once (the runtime runs a bound conversation's call in its working
                     # folder); whatever came back, a denial included, is the turn's result: no call is repeated
-                    entry["tool_result"] = last_tool_result(body.get("messages"))[-TOOL_RESULT_MAX:]
+                    messages = body.get("messages")
+                    entry["tool_result"] = last_tool_result(messages)[-TOOL_RESULT_MAX:]
+                    entry["step_results"] = [r[-TOOL_RESULT_MAX:] for r in tool_results_after(
+                        messages, brief_index(messages))]
                 if c["classification"] in ("tool-call", "final") and c["fail_once"] and owner._fail_now(c["tag"]):
                     owner._record(entry | {"answer": "connection-dropped"}, self)
                     # a recoverable connection error: the request is read, then the socket closes with no response
@@ -325,12 +372,26 @@ class MockModel:
     def script_tool(self, tag: str, names, arguments: dict) -> None:
         """The turn of ``tag`` calls the first of ``names`` its request offers, with ``arguments`` (instead of
         ``todo_write``); its final request's tool result is logged as ``tool_result``."""
+        self.script_tools(tag, [(names, arguments)])
+
+    def script_tools(self, tag: str, steps) -> None:
+        """The turn of ``tag`` makes the calls ``steps`` (``[(names, arguments), ...]``) in order, one per request, each
+        of the first of its ``names`` the request offers; then its final answer. Its final request logs the last
+        result (``tool_result``) and every step's (``step_results``)."""
+        script = tuple((tuple(names), dict(arguments)) for names, arguments in steps)
+        if not script:
+            raise ValueError("a scripted turn has at least one step")
         with self._lock:
-            self._scripted[tag.lower()] = (tuple(names), dict(arguments))
+            self._scripted[tag.lower()] = script
 
     def _script_for(self, tag: str | None):
         with self._lock:
             return self._scripted.get(tag) if tag else None
+
+    def steps_of(self, tag: str | None) -> int:
+        """How many steps the turn of ``tag`` has (one unless scripted otherwise)."""
+        script = self._script_for(tag)
+        return 1 if script is None else len(script)
 
     def release(self, tag: str | None) -> None:
         """Let the held final answer of ``tag`` go (and every later one of that tag)."""

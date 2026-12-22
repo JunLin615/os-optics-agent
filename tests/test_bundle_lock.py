@@ -230,21 +230,48 @@ def build_info(lock: dict, digest: str = "a") -> dict:
             "computed": {"skill_history_sha256": "c" * 64, "catalog_sha256": None}}
 
 
+def with_git_builds(lock: dict) -> dict:
+    """``lock`` with a git build of every GIT_BUILDABLE package: the lock's own entry, else a sample one at an
+    arbitrary commit on the published version (a lock that installs the published wheels has none)."""
+    lock = copy.deepcopy(lock)
+    builds = lock.setdefault("builds", {})
+    for name in oso_bundle.GIT_BUILDABLE:
+        if not isinstance(builds.get(name), dict):
+            commit = "ab" * 20
+            version = oso_bundle.git_local_version(str(lock["wheels"][name]), commit)
+            builds[name] = {"source": "git", "commit": commit, "version": version,
+                            "wheel": f"{oso_bundle.wheel_file_prefix(name, version)}py3-none-any.whl", "sha256": None}
+    return lock
+
+
 def test_lock_refresh_fills_computed_pins():
-    changes = oso_bundle.lock_refresh(LOCK, build_info(LOCK))
-    for name in oso_bundle.git_builds(LOCK):
+    lock = with_git_builds(LOCK)
+    changes = oso_bundle.lock_refresh(lock, build_info(lock))
+    assert set(oso_bundle.git_builds(lock)) == set(oso_bundle.GIT_BUILDABLE)
+    for name in oso_bundle.git_builds(lock):
         assert changes[f"builds.{name}.sha256"][1] == "a" * 64
     assert "catalog.sha256" not in changes  # a dev build without a catalog computes nothing for it
+    # a lock that builds nothing from git takes no wheel pin from a build record that has some
+    assert not any(key.startswith("builds.") for key in oso_bundle.lock_refresh(
+        without_git_builds(lock), build_info(lock)))
     # a wheel built from another commit than the lock names is not a pin of this lock
-    info = build_info(LOCK)
+    info = build_info(lock)
     for record in info["sources"]["builds"].values():
         record["commit"] = "0" * 40
-    assert all(oso_bundle.lock_refresh(LOCK, info).get(f"builds.{n}.sha256", (0, None))[1] is None
-               for n in oso_bundle.git_builds(LOCK))
+    assert all(oso_bundle.lock_refresh(lock, info).get(f"builds.{n}.sha256", (0, None))[1] is None
+               for n in oso_bundle.git_builds(lock))
     # a build record of the earlier sources schema (only the kit) still names its wheel
-    old = {"sources": {"kit": {"commit": LOCK["builds"]["os-optics-kit"]["commit"], "sha256": "d" * 64},
+    old = {"sources": {"kit": {"commit": lock["builds"]["os-optics-kit"]["commit"], "sha256": "d" * 64},
                        "harness": info["sources"]["harness"]}, "computed": info["computed"]}
-    assert oso_bundle.lock_refresh(LOCK, old)["builds.os-optics-kit.sha256"][1] == "d" * 64
+    assert oso_bundle.lock_refresh(lock, old)["builds.os-optics-kit.sha256"][1] == "d" * 64
+
+
+def without_git_builds(lock: dict) -> dict:
+    """``lock`` with every git build deleted (the published wheels)."""
+    lock = copy.deepcopy(lock)
+    for name in oso_bundle.GIT_BUILDABLE:
+        lock.get("builds", {}).pop(name, None)
+    return lock
 
 
 def lock_refresh_main(tmp_path, monkeypatch, *args) -> dict:

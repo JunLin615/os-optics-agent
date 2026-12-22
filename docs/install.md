@@ -240,8 +240,10 @@ pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve
   `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (one wheel for each
   remaining git build), `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write`:
   the PyPI rows of `wheels.<name>` come back, check-lock passes, and the build installs the published wheel by its
-  pinned hashes. The generated limitations then say that the classic page's 3D scene keeps its own backdrop: they
-  follow `builds.os-optics.viewer_theme`, which only a git build of an engine that themes its scene declares.
+  pinned hashes. The generated limitations follow the engine the lock installs: a git build's
+  `builds.os-optics.viewer_theme` when it declares one, else the published version, `wheels.os-optics`. os-optics
+  0.18.0 and later theme the classic page's 3D scene (`ENGINE_VIEWER_THEME_SINCE` in `tools/oso_bundle.py`); with
+  0.17.0 or earlier the limitations say that the scene keeps its own backdrop.
 - **What differs from the published engine** is what `builds.os-optics.note` names. Measured for the pinned build on
   every Kit case: the results and targets are the same (`os-optics-kit cases verify --all` matches under both); the
   run records differ in the engine version and build id and, for a modulator element, in the model fidelity the git
