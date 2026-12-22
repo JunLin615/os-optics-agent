@@ -8,7 +8,7 @@ os-optics-kit for the Viewer's instance check.
     launch.sh --check                                            verify the installation (SHA256SUMS, versions)
     launch.sh --print-env                                        print the child environment as JSON and exit
     launch.sh --exit-after-ready                                 start, verify the Viewer and workbench, stop, exit 0
-    launch.sh --headless [DSH ARGS...]                           run the headless profile in the workspace
+    launch.sh --headless [OPTIONS] TASK                          run one OS Optics task without a workbench
     launch.sh --import-data OLD [--desktop]                      import the user data of an older OS Optics, then exit
     python -I -B oso_launcher.py --desktop-supervisor            for the desktop app: OSO_DESKTOP_READY <json>, then
                     [--data-dir D] [--parent-origin dsh-app://app]   keep the Viewer until stdin closes
@@ -75,13 +75,16 @@ WORKBENCH_START_TIMEOUT_S = 90.0
 #: ``set``, ``unset`` and overlays but not its ``paths`` (HOME/.os-optics/runtime of an installer's per-user data
 #: directory): this portable distribution keeps the layout of os-optics-agent#1 (data/dsh, data/agents), where the
 #: build pre-installs the workbench plugin and the skill. See docs/install.md, "Folders".
+HEADLESS_PATCH = "os-optics-headless.patch.yml"
+HEADLESS_DRIVER = "os-optics-headless.mjs"
 DEFAULT_CONTRACT = {
     "set": {"DSH_TELEMETRY_DISABLED": "1", "DSH_TELEMETRY_MODE": "DISABLED"},
     "unset": ["DSH_PERMISSION_MODE", "DSH_TELEMETRY_OTLP_URL", "DSH_PRODUCT_ANALYTICS_OTLP_URL", "PI_CACHE_RETENTION",
               "XDG_RUNTIME_DIR"],
-    "overlays": {"common": ["os-optics.patch.yml"], "gui": ["os-optics-gui.patch.yml", "os-optics-team-gui.patch.yml"],
+    "overlays": {"common": ["os-optics.patch.yml"], "headless": [HEADLESS_PATCH],
+                 "gui": ["os-optics-gui.patch.yml", "os-optics-team-gui.patch.yml"],
                  "lanOnly": ["lan-only.patch.yml"], "lanOnlyGui": ["lan-only-gui.patch.yml"]},
-    "overlayOrder": ["common", "gui", "lanOnly", "lanOnlyGui"],
+    "overlayOrder": ["common", "headless", "gui", "lanOnly", "lanOnlyGui"],
 }
 #: Variables a caller's shell could use to redirect the bundled runtimes; never inherited by OS Optics children.
 SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE", "PYTHONPYCACHEPREFIX",
@@ -331,6 +334,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer_reused": "Viewer {url}, reused",
         "already_running": "{product} is already running from this folder.",
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
+        "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
+                         "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
         "viewer_restart": "The Viewer stopped; restarting it.",
         "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
         "open_manual": "Open this link in a browser: {url}",
@@ -401,8 +406,6 @@ MESSAGES: dict[str, dict[str, str]] = {
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
-        "farema.headless": "The --headless profile runs without the OS Optics workbench plugin. "
-                           "For FAREMA host controls, start the workbench with --no-browser.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -568,6 +571,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer_reused": "3D 查看器 {url}，沿用已在运行的实例",
         "already_running": "{product} 已经在从此文件夹运行。",
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
+        "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
+                         "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
         "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
         "open_manual": "请在浏览器中打开此链接：{url}",
@@ -626,8 +631,6 @@ MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
-        "farema.headless": "--headless 不加载 OS Optics 工作台插件。"
-                           "需要 FAREMA 宿主控制时请用 --no-browser 启动工作台。",
         "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
                           "确认本版本工作正常后可删除该文件夹。",
         "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 未能更新（{error}），保持原样；下次启动时会再次尝试更新。",
@@ -1013,7 +1016,7 @@ def overlay_files(composition: Path, contract: dict, *, profile: str, lan_only: 
     desktop profile is a GUI profile that also takes the contract's ``desktop`` group when it has one (a group missing
     from ``overlayOrder`` comes after the listed ones)."""
     gui = profile != "headless"
-    groups = ["common"] + (["gui"] if gui else []) + (["desktop"] if profile == DESKTOP_PROFILE else [])
+    groups = ["common", "gui" if gui else "headless"] + (["desktop"] if profile == DESKTOP_PROFILE else [])
     if lan_only:
         groups += ["lanOnly"] + (["lanOnlyGui"] if gui else [])
     order = list(contract.get("overlayOrder", []))
@@ -3546,6 +3549,19 @@ def announce_data(bundle: Bundle, report: dict, file=None) -> None:
         say("data.skill_user_copy", file=file, product=PRODUCT, names=names, paths=", ".join(str(p) for p in copies))
 
 
+def headless_overlays(bundle: Bundle, *, lan_only: bool) -> list[Path]:
+    # The generic DSH driver has no role composition. A missing OS Optics
+    # entry must fail before model access, including for an unassigned run.
+    folder = bundle.root / "app" / "composition"
+    patches = overlay_files(folder, bundle.contract, profile="headless", lan_only=lan_only)
+    if patches.count(folder / HEADLESS_PATCH) != 1:
+        raise LaunchError("MISSING_FILE", f"launcher-environment.json must select {HEADLESS_PATCH} exactly once")
+    for path in [*patches, folder / HEADLESS_DRIVER]:
+        if not path.is_file() or not path.stat().st_size:
+            raise LaunchError("MISSING_FILE", str(path))
+    return patches
+
+
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
     lock = DataLock(bundle.data)
@@ -3556,8 +3572,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         env = bundle.environment()
         workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
         lan_only = args.lan_only or env.get("OSO_LAN_ONLY") == "1"
-        patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile="headless",
-                                lan_only=lan_only)
+        patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
         # data_in_use: refreshes and imports wait while the record is fresh; the heartbeat keeps it so
@@ -3565,7 +3580,25 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     stop = threading.Event()
     _keep_touching(marker, stop)
     try:
-        return subprocess.run(argv, env=env, cwd=str(workspace), stdin=subprocess.DEVNULL).returncode
+        # Only format explicit help. Never transform a task or its JSON events,
+        # even if a literal "--help" appears in the prompt after "--".
+        if set(rest) <= {"--help", "-h", "--json"} and ("--help" in rest or "-h" in rest):
+            help_run = subprocess.run(argv, env=env, cwd=str(workspace), stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+            # Redirected help keeps the same UTF-8 stream as the Node CLI,
+            # including on Windows systems with an ANSI default code page.
+            if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            if help_run.returncode == 0:
+                say("headless.help")
+            command = (".\\" if sys.platform == "win32" else "./") + launcher_command()
+            sys.stdout.write(help_run.stdout.replace("dsh --profile headless", command + " --headless"))
+            return help_run.returncode
+        # Only this foreground CLI command can consume the caller's task stream.
+        # DSH decides when to read it (piped input or "-"). Desktop supervision
+        # uses a separate entry point and always keeps its own control pipe.
+        task_input = sys.stdin if sys.stdin is not None else subprocess.DEVNULL
+        return subprocess.run(argv, env=env, cwd=str(workspace), stdin=task_input).returncode
     finally:
         stop.set()
         with contextlib.suppress(OSError):
@@ -6492,7 +6525,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--print-env", action="store_true", help="print the child environment as JSON and exit")
     parser.add_argument("--check", action="store_true", help="verify the installation and exit")
     parser.add_argument("--exit-after-ready", action="store_true", help="start, verify, stop and exit (smoke test)")
-    parser.add_argument("--headless", action="store_true", help="run the headless profile with the remaining args")
+    parser.add_argument("--headless", action="store_true", help="run one OS Optics task without a workbench (options and task follow)")
     parser.add_argument("--import-data", metavar="PATH", help="import the user data of an older OS Optics (its folder, "
                         "its data folder or its OSO_DATA_DIR) into this one, then exit")
     parser.add_argument("--data-dir", metavar="DIR", help="the data folder to use (instead of OSO_DATA_DIR, the "
@@ -6532,8 +6565,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.import_data:
             return import_data(bundle, Path(args.import_data), desktop=args.desktop)
         if args.headless:
-            if "OS_OPTICS_FAREMA" in os.environ:
-                say("farema.headless", file=sys.stderr)
             return headless(bundle, args, rest)
         args.no_browser = args.no_browser or args.exit_after_ready
         return launch(bundle, args)

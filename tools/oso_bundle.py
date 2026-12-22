@@ -107,11 +107,11 @@ LAUNCHER_SOURCES = {"launch.cmd": "launch.cmd", "launch.sh": "launch.sh", "launc
 #: runs with the bundled Node.js for --import-data and the in-app import (oso_launcher.py IMPORT_HELPER, resolved
 #: beside the launcher). Without the helper every import falls back to entry-level settings ("helper-missing").
 LAUNCHER_FILES = ("oso_launcher.py", "oso_import_helper.cjs")
-#: npm packages of the app lockfile the launcher's import helper loads from app/node_modules/<name> (oso_launcher.py
-#: import_tools: the `yaml` package the runtime itself parses its settings with). The app does not depend on them
-#: directly, so check-lock requires the lockfile to install each at that path as a runtime (non-dev) package, and the
-#: build and the layout check require the installed package.
-LAUNCHER_NPM_PACKAGES = ("yaml",)
+#: The launcher helper and one-shot driver import these from app/node_modules.
+#: Verify the exact resolution location even for transitive DSH dependencies.
+LAUNCHER_NPM_PACKAGES = ("yaml", "@deepseek-ai/dsh-agent", "@deepseek-ai/dsh-llm",
+                         "@deepseek-ai/dsh-session-store", "@deepseek-ai/dsh-user-approval")
+HEADLESS_FILES = ("os-optics-headless.patch.yml", "os-optics-headless.mjs")
 #: The languages of the user documents (README, docs/en, docs/zh-CN) that show platform names.
 DOC_LANGUAGES = ("en", "zh-CN")
 #: Windows MAX_PATH is 260; with a bundle root of at most 60 characters a relative path may use the rest.
@@ -159,6 +159,7 @@ PBS_TRAMPOLINE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")/
 LAYOUT_COMMON = (
     "runtime/node", "runtime/python", SHORT_LIB, "app/package.json", "app/package-lock.json", "app/node_modules",
     "app/composition/launcher-environment.json", "app/composition/os-optics-identity.patch.yml",
+    *(f"app/composition/{name}" for name in HEADLESS_FILES),
     *(f"app/launcher/{name}" for name in LAUNCHER_FILES),
     *(f"app/node_modules/{name}/package.json" for name in LAUNCHER_NPM_PACKAGES),
     "data/dsh/.env", "data/dsh/profiles/web/cordis.patch.yml",
@@ -800,11 +801,9 @@ def launcher_npm_problems(lockfile: dict, where: str) -> list[str]:
     for name in LAUNCHER_NPM_PACKAGES:
         entry = lockfile.get("packages", {}).get(f"node_modules/{name}")
         if not isinstance(entry, dict) or not entry.get("version"):
-            problems.append(f"{where} does not install {name} at node_modules/{name}, where the launcher's import "
-                            f"helper loads it")
+            problems.append(f"{where} does not install {name} at node_modules/{name}, required by the launcher")
         elif entry.get("dev") or entry.get("devOptional") or entry.get("optional"):
-            problems.append(f"{where} installs {name} only as a dev or optional package; the launcher's import "
-                            f"helper needs it in the app")
+            problems.append(f"{where} installs {name} only for development or as optional, but the launcher requires it")
     return problems
 
 
@@ -2208,8 +2207,7 @@ class BundleBuilder:
         self.computed["pruned_app_paths"] = prune_app_paths(app)
         absent = [name for name in LAUNCHER_NPM_PACKAGES if not (app / "node_modules" / name / "package.json").is_file()]
         if absent:
-            raise BuildError(f"the app install has no node_modules/{', node_modules/'.join(absent)}, which the "
-                             f"launcher's import helper loads")
+            raise BuildError(f"the app install has no node_modules/{', node_modules/'.join(absent)} for the launcher")
         self.identity_overlay(app)
 
     def identity_overlay(self, app: Path) -> None:
@@ -2294,6 +2292,20 @@ class BundleBuilder:
     def composition_and_launchers(self) -> None:
         composition = self.stage / "app" / "composition"
         shutil.copytree(self.sources_dir / "composition", composition)
+        # Use the same verified plugin artifact as the workbench. The one-shot
+        # profile resolves its module beside its patch in the immutable app,
+        # independently of the user's web profile and of any system DSH.
+        contract = json.loads((composition / "launcher-environment.json").read_text(encoding="utf-8"))
+        if contract.get("overlays", {}).get("headless") != [HEADLESS_FILES[0]]:
+            raise BuildError("the harness launcher contract is missing the OS Optics headless overlay")
+        plugin = self.sources_dir / "plugins" / self.lock["harness"]["plugin"]["tarball"]
+        with tarfile.open(plugin, "r:gz") as archive:
+            for name in HEADLESS_FILES:
+                members = [m for m in archive if m.name == f"package/lib/{name}"]
+                if len(members) != 1 or not members[0].isfile() or not members[0].size:
+                    raise BuildError(f"the pinned harness plugin must contain one regular, nonempty lib/{name}")
+                with archive.extractfile(members[0]) as source:
+                    (composition / name).write_bytes(source.read())
         shutil.copy2(REPO / self.lock["identity"]["patch"], composition / "os-optics-identity.patch.yml")
         launcher = self.stage / "app" / "launcher"
         launcher.mkdir(parents=True)

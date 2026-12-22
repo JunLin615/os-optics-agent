@@ -372,7 +372,97 @@ def test_overlays_follow_the_harness_contract(tmp_path):
     assert [p.name for p in web] == ["os-optics.patch.yml", "os-optics-gui.patch.yml", "os-optics-team-gui.patch.yml",
                                      "lan-only.patch.yml", "lan-only-gui.patch.yml", "os-optics-identity.patch.yml"]
     headless = oso_launcher.overlay_files(tmp_path, contract, profile="headless", lan_only=False)
-    assert [p.name for p in headless] == ["os-optics.patch.yml"]
+    assert [p.name for p in headless] == ["os-optics.patch.yml", "os-optics-headless.patch.yml"]
+    lan = oso_launcher.overlay_files(tmp_path, contract, profile="headless", lan_only=True)
+    assert [p.name for p in lan] == ["os-optics.patch.yml", "os-optics-headless.patch.yml", "lan-only.patch.yml"]
+
+
+def test_headless_is_the_private_os_optics_driver_with_or_without_an_assignment(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+    from types import SimpleNamespace
+
+    root = tmp_path / "OS Optics"
+    composition = root / "app" / "composition"
+    composition.mkdir(parents=True)
+    bundle = oso_launcher.Bundle(root)
+    for name in ("os-optics.patch.yml", "os-optics-headless.patch.yml", "os-optics-headless.mjs", "lan-only.patch.yml"):
+        (composition / name).write_text("fixture", encoding="utf-8")
+    foreign = tmp_path / "other-dsh"
+    foreign.mkdir()
+    monkeypatch.setenv("DSH_HOME", str(foreign))
+    monkeypatch.setenv("DSH_AGENTS_HOME", str(foreign))
+    monkeypatch.setenv("DSH_PROFILE", "web")
+    monkeypatch.setenv("DSH_OSO_FAREMA", "stale")
+    monkeypatch.setenv("NODE_PATH", str(foreign))
+    monkeypatch.setenv("PATH", str(foreign) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(bundle, "prepare_data", lambda: {})
+    monkeypatch.setattr(oso_launcher, "_keep_touching", lambda *args: None)
+    calls = []
+
+    def invoke(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=17)
+
+    monkeypatch.setattr(subprocess, "run", invoke)
+    args, rest = Namespace(workspace=str(tmp_path), lan_only=True), ["--json", "--session-id", "s1", "-"]
+    for raw in (None, '{"team_arch":"off"}'):
+        if raw is None:
+            monkeypatch.delenv("OS_OPTICS_FAREMA", raising=False)
+        else:
+            monkeypatch.setenv("OS_OPTICS_FAREMA", raw)
+        assert oso_launcher.headless(bundle, args, rest) == 17
+        argv, kwargs = calls[-1]
+        assert argv[:4] == [str(bundle.node), str(bundle.dsh), "--profile", "headless"]
+        assert bundle.node.is_relative_to(root) and bundle.dsh.is_relative_to(root)
+        assert argv[4:-len(rest)] == [
+            "--patch", str(composition / "os-optics.patch.yml"),
+            "--patch", str(composition / "os-optics-headless.patch.yml"),
+            "--patch", str(composition / "lan-only.patch.yml"),
+        ]
+        assert argv[-len(rest):] == rest
+        assert kwargs["stdin"] is sys.stdin and kwargs["cwd"] == str(tmp_path.resolve())
+        env = kwargs["env"]
+        assert env["DSH_HOME"] == str(bundle.data / "dsh")
+        assert env["DSH_AGENTS_HOME"] == str(bundle.data / "agents")
+        assert not {"DSH_PROFILE", "DSH_OSO_FAREMA", "NODE_PATH"} & env.keys()
+        assert env.get("OS_OPTICS_FAREMA") == raw
+        assert not list((bundle.data / "oso" / "run").glob("headless-*.json"))
+    assert len(calls) == 2
+    assert oso_launcher.headless(bundle, args, ["--", "--help"]) == 17
+    assert calls[-1][1]["stdin"] is sys.stdin and "stdout" not in calls[-1][1]
+    monkeypatch.setattr(sys, "stdin", None)
+    assert oso_launcher.headless(bundle, args, ["inline task"]) == 17
+    assert calls[-1][1]["stdin"] == subprocess.DEVNULL
+
+    def help_run(argv, **kwargs):
+        assert argv[0] == str(bundle.node) and argv[-1] in ("-h", "--help")
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["stdout"] == subprocess.PIPE
+        return SimpleNamespace(returncode=0, stdout="Usage: dsh --profile headless\n  dsh --profile headless --json\n")
+
+    monkeypatch.setattr(subprocess, "run", help_run)
+    for flags in (["--help"], ["-h"], ["--json", "--help"]):
+        assert oso_launcher.headless(bundle, args, flags) == 0
+        text = capsys.readouterr().out
+        assert "OS_OPTICS_FAREMA" in text and "dsh --profile" not in text
+        assert text.count(oso_launcher.launcher_command() + " --headless") == 2
+    assert not list(foreign.iterdir())
+
+
+@pytest.mark.parametrize("missing", ["overlay", "driver", "contract"])
+def test_incomplete_headless_bundle_never_starts_the_generic_runner(tmp_path, missing):
+    folder = tmp_path / "app" / "composition"
+    folder.mkdir(parents=True)
+    bundle = oso_launcher.Bundle(tmp_path)
+    for name in ("os-optics.patch.yml", oso_launcher.HEADLESS_PATCH, oso_launcher.HEADLESS_DRIVER):
+        (folder / name).write_text("fixture", encoding="utf-8")
+    if missing == "contract":
+        bundle.contract = {"overlays": {"common": ["os-optics.patch.yml"]}}
+    elif missing == "overlay":
+        (folder / oso_launcher.HEADLESS_PATCH).write_bytes(b"")
+    else:
+        (folder / oso_launcher.HEADLESS_DRIVER).unlink()
+    with pytest.raises(oso_launcher.LaunchError, match="os-optics-headless"):
+        oso_launcher.headless_overlays(bundle, lan_only=False)
 
 
 def test_the_harness_contract_file_matches_the_defaults_when_present():
@@ -481,6 +571,31 @@ def fake_root(tmp_path, hosts="# comment\n10.9.8.7\ngpu-node # inline\n"):
 
 def dry_run_output(out: str) -> dict:
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_headless_json_keeps_first_launch_messages_on_stderr(tmp_path, locale):
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    tools = root / "runtime" / "python" / "bin"
+    tools.mkdir(parents=True)
+    # Simulate a macOS first launch without accessing any system attributes.
+    for name, command in {
+        "uname": "echo Darwin",
+        "sw_vers": "echo 14.0",
+        "xattr": "exit 0",
+        "python3": '[ "$3" = --headless ] && [ "$4" = --json ] && [ "$5" = - ] || exit 2\ncat',
+    }.items():
+        tool = tools / name
+        tool.write_text("#!/bin/sh\n" + command + "\n", encoding="utf-8")
+        tool.chmod(0o755)
+    env = {"PATH": str(tools) + os.pathsep + "/usr/bin:/bin", "OSO_LANG": locale}
+    task = '{"type":"final","text":"ok"}\n'
+    result = subprocess.run(["sh", str(root / "launch.sh"), "--headless", "--json", "-"], env=env, input=task,
+                            capture_output=True, encoding="utf-8", check=True)
+    assert result.stdout == task
+    assert "macOS" in result.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
