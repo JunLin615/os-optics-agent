@@ -2,12 +2,14 @@
 
     python tools/oso_bundle.py check-lock [--target T] [--strict] [--version V]
     python tools/oso_bundle.py sources --out DIR [--engine-repo URL|PATH] [--kit-repo URL|PATH]
-                                       [--harness-repo URL|PATH] [--dev]
+                                       [--lens-repo URL|PATH] [--harness-repo URL|PATH] [--dev]
     python tools/oso_bundle.py build --target T [--sources DIR] [--out DIR] [--dev]
-                                     [--engine-repo URL|PATH] [--kit-repo URL|PATH] [--harness-repo URL|PATH]
-                                     [--catalog-file FILE | --no-catalog]
+                                     [--engine-repo URL|PATH] [--kit-repo URL|PATH] [--lens-repo URL|PATH]
+                                     [--harness-repo URL|PATH]
+                                     [--catalog-file FILE | --no-catalog] [--no-archive]
     python tools/oso_bundle.py lock-refresh --build-info FILE [--write]
-    python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel WHEEL] [--kit-wheel WHEEL] [--write]
+    python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel WHEEL] [--kit-wheel WHEEL]
+                                               [--lens-wheel WHEEL] [--write]
     python tools/oso_bundle.py lock-refresh --mark-released --write
     python tools/oso_bundle.py notes [--build-info FILE]...
     python tools/oso_bundle.py plan [--hosts FILE] [--lock FILE] [--desktop-candidates T,T] [--github-output FILE]
@@ -77,6 +79,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -142,10 +145,13 @@ PRUNED_APP_PATHS = (
 TOOLS = {"os-optics": "os_optics", "os-optics-kit": "os_optics_kit", "os-optics-lens": "os_optics_lens"}
 #: The packages a lock may build from a pinned git commit (versions.lock.json "builds.<name>") instead of installing the
 #: published wheel (wheels.<name>), each with the option of sources/build that names another clone of its repository.
-#: Neither is pinned in the constraints file: wheels.<name> (published) or builds.<name> (git) pins it.
-GIT_BUILDABLE = {"os-optics": "--engine-repo", "os-optics-kit": "--kit-repo"}
+#: The constraints file never pins a git build, nor the published engine and kit: wheels.<name> (published) or
+#: builds.<name> (git) does. It pins the published lens (CONSTRAINED).
+GIT_BUILDABLE = {"os-optics": "--engine-repo", "os-optics-kit": "--kit-repo", "os-optics-lens": "--lens-repo"}
 #: The lock-refresh --wheels option that names the built wheel of each (its Requires-Dist joins the closure).
-GIT_WHEEL_OPTIONS = {"os-optics": "--engine-wheel", "os-optics-kit": "--kit-wheel"}
+GIT_WHEEL_OPTIONS = {"os-optics": "--engine-wheel", "os-optics-kit": "--kit-wheel", "os-optics-lens": "--lens-wheel"}
+#: The packages of TOOLS whose published version the constraints file pins, like any other dependency.
+CONSTRAINED = ("os-optics-lens",)
 #: File names a packager drops whatever its filter says. Measured limit, observed on builder-util 26.16.0 (the
 #: electron-builder copy the os-optics-harness desktop build uses for the payload; out/fs.js walk): a bundle file of
 #: one of these names is missing from the installed desktop app, which then fails its own SHA256SUMS check
@@ -276,9 +282,9 @@ def tool_versions(lock: dict) -> dict[str, str]:
 
 def tested_package_problems(lock: dict, installed: dict[str, str | None], wheels: Path | None = None) -> list[str]:
     """Why a Python environment does not test what a bundle of the lock ships (CI's test job, .github/workflows/
-    ci.yml): ``installed`` ({name: installed version or None}) must hold the engine and the kit (GIT_BUILDABLE, what
-    workspace/requirements.txt installs) at the bundle's exact version (tool_versions: a git build's local version,
-    else the published wheel's), and any other of TOOLS that is installed at its version. For a git build
+    ci.yml): ``installed`` ({name: installed version or None}) must hold the engine and the kit (what
+    workspace/requirements.txt installs) and every git build at the bundle's exact version (tool_versions: a git build's local version,
+    else the published wheel's), and the published lens, when it is installed, at its version. For a git build
     (builds.<name>) the wheel must also be the one the sources job built from the pinned commit: ``wheels`` holds it
     under the lock's file name, with the lock's SHA-256 when that is pinned. With no git build this is the
     published-wheel path (nothing to build; PyPI's wheels by version)."""
@@ -286,7 +292,7 @@ def tested_package_problems(lock: dict, installed: dict[str, str | None], wheels
     built = git_builds(lock)
     for name, version in tool_versions(lock).items():
         have = installed.get(name)
-        if have != version and (have is not None or name in GIT_BUILDABLE):
+        if have != version and (have is not None or name in built or name not in CONSTRAINED):
             source = (f"the git build of {name} at {str(built[name]['commit'])[:12]} (builds.{name})" if name in built
                       else f"the published {name} (wheels.{name})")
             problems.append(f"{name} {have or 'is not installed'}"
@@ -1014,11 +1020,12 @@ def check_lock(lock: dict, repo: Path = REPO, *, target: str | None = None, stri
     same_file(wheels.get("constraints"), wheels.get("constraints_sha256"), "wheels.constraints_sha256")
     with contextlib.suppress(OSError, KeyError):
         constraints = read_pins(repo / wheels["constraints"])
-        for name in sorted(set(TOOLS) - set(GIT_BUILDABLE)):
-            if constraints.get(name) != wheels.get(name):
-                problems.append(f"{wheels['constraints']} pins {name}=={constraints.get(name)}, the lock {wheels.get(name)}")
-        for name in GIT_BUILDABLE:
-            if name in constraints:
+        for name in TOOLS:
+            if name in CONSTRAINED and name not in built:
+                if constraints.get(name) != wheels.get(name):
+                    problems.append(f"{wheels['constraints']} pins {name}=={constraints.get(name)}, the lock "
+                                    f"{wheels.get(name)}")
+            elif name in constraints:
                 problems.append(f"{wheels['constraints']} must not pin {name} (wheels.{name}, or builds.{name} when it "
                                 "is built from git, does)")
     requirements = repo / "workspace" / "requirements.txt"
@@ -1338,7 +1345,7 @@ def unfetchable_commit(repo_url: str, commit: str, git_stderr: str = "") -> str:
         return (f"commit {commit} is not in {repo_url} (git: {said}): a pinned commit (builds.<name>.commit, "
                 "harness.commit) must be pushed to the repository the lock names before CI, or any host without a "
                 "clone that has it, can build it. Push the commit (or re-pin the lock to a pushed one); on a host "
-                "with such a clone, --engine-repo/--kit-repo/--harness-repo may name it.")
+                "with such a clone, --engine-repo/--kit-repo/--lens-repo/--harness-repo may name it.")
     return (f"commit {commit} could not be fetched from {repo_url}: git failed for another reason than a missing "
             f"commit (git: {said or 'no message'}). Check the network, proxy, access and the repository URL, then "
             "retry; this alone does not mean the pin is wrong.")
@@ -1351,9 +1358,8 @@ def git_mirror(repo_url: str, cache: Path) -> Path:
     return cache / "git" / re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-")
 
 
-def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
-    """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``: a git archive (no
-    checkout) with GIT_EXPORT_CONFIG, so the bytes do not depend on the host's git settings."""
+def git_fetch(repo_url: str, commit: str, cache: Path) -> Path:
+    """The cache's mirror of a git repository (a URL or a local path, only read), holding ``commit``."""
     mirror = git_mirror(repo_url, cache)
     if not (mirror / "HEAD").is_file():
         mirror.mkdir(parents=True, exist_ok=True)
@@ -1371,6 +1377,13 @@ def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
                 break
         else:
             raise BuildError(unfetchable_commit(repo_url, commit, said))
+    return mirror
+
+
+def git_export(repo_url: str, commit: str, dest: Path, cache: Path) -> None:
+    """Export ``commit`` of a git repository (a URL or a local path, only read) into ``dest``: a git archive (no
+    checkout) with GIT_EXPORT_CONFIG, so the bytes do not depend on the host's git settings."""
+    mirror = git_fetch(repo_url, commit, cache)
     dest.mkdir(parents=True, exist_ok=True)
     data = subprocess.run(["git", *GIT_EXPORT_CONFIG, "-C", str(mirror), "archive", "--format=tar", commit],
                           capture_output=True, check=True).stdout
@@ -1661,6 +1674,18 @@ def set_local_version(version_file: Path, base: str, local: str, where: str) -> 
     version_file.write_bytes(data.replace(old, new))
 
 
+def set_project_version(pyproject: Path, base: str, local: str, where: str) -> None:
+    """Give a project whose metadata states its version (``version = "<base>"`` in [project]: os-optics-lens) the
+    local version too, as bytes. A project that reads it from its version file (``dynamic``) is left as it is."""
+    data = pyproject.read_bytes()
+    if "version" not in tomllib.loads(data.decode("utf-8")).get("project", {}):
+        return
+    old, new = f'\nversion = "{base}"\n'.encode(), f'\nversion = "{local}"\n'.encode()
+    if data.count(old) != 1:
+        raise BuildError(f"{where} is not version {base} (it must have exactly one line version = \"{base}\")")
+    pyproject.write_bytes(data.replace(old, new))
+
+
 def normalize_git_wheel_host(path: Path) -> None:
     """Give the git-built pure Python wheels the same ZIP host marker as the Linux sources job.
 
@@ -1692,6 +1717,8 @@ def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, d
     git_export(repo or entry["repo"], entry["commit"], src, cache)
     set_local_version(src / entry["version_file"], lock["wheels"][name], entry["version"],
                       f"{entry['version_file']} at {entry['commit'][:12]}")
+    set_project_version(src / "pyproject.toml", lock["wheels"][name], entry["version"],
+                        f"pyproject.toml of {name} at {entry['commit'][:12]}")
     wheel_dir = work / f"wheel-{name}"
     run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=clean_env())
     built = sorted(wheel_dir.glob("*.whl"))
@@ -1927,7 +1954,11 @@ def portable_modules_yaml(text: str) -> str:
 
 
 class BundleBuilder:
-    def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str) -> None:
+    def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str,
+                 archived: bool = True) -> None:
+        if not archived and not dev:
+            raise BuildError("--no-archive is for dev builds only")
+        self.archived = archived
         self.lock, self.target, self.out, self.cache, self.dev = lock, target, out, cache, dev
         self.version = version
         self.spec = target_specs(lock)[target]
@@ -2405,6 +2436,12 @@ class BundleBuilder:
         self.info = info
 
     def archive(self) -> Path:
+        """Write the archive, its checksum and the build record; without an archive (dev only), the record alone."""
+        (self.out / f"{self.name}.build-info.json").write_text(json.dumps(self.info, indent=1, sort_keys=True) + "\n",
+                                                                 encoding="utf-8")
+        if not self.archived:
+            log(f"built {self.stage} (no archive: dev build)")
+            return self.stage
         epoch = source_date_epoch()
         if self.spec["archive"] == "zip":
             path = self.out / f"{self.name}.zip"
@@ -2414,8 +2451,6 @@ class BundleBuilder:
             write_tar_gz(self.stage, path, epoch)
         digest = sha256_file(path)
         (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8")
-        (self.out / f"{self.name}.build-info.json").write_text(json.dumps(self.info, indent=1, sort_keys=True) + "\n",
-                                                                 encoding="utf-8")
         log(f"wrote {path} ({path.stat().st_size / 1e6:.0f} MB, sha256 {digest})")
         return path
 
@@ -2760,7 +2795,7 @@ def release_notes(lock: dict, infos: list[dict], desktop_infos: list[dict] = ())
         ("OS Optics", lock["product"]["version"]),
         ("os-optics (engine)", component_row(lock, "os-optics")),
         ("os-optics-kit", component_row(lock, "os-optics-kit")),
-        ("os-optics-lens", lock["wheels"]["os-optics-lens"]),
+        ("os-optics-lens", component_row(lock, "os-optics-lens")),
         ("Catalog release", lock["catalog"]["release"]),
         ("Design tree schema", str(lock["tree_schema_version"])),
         ("Workbench plugin", f"{harness['plugin']['npm']} {harness['plugin']['version']} "
@@ -3321,6 +3356,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", type=Path, default=REPO / "build" / "cache")
     p.add_argument("--engine-repo", help="another clone of os-optics (URL or local path) holding builds.os-optics.commit")
     p.add_argument("--kit-repo", help="another clone of os-optics-kit holding builds.os-optics-kit.commit")
+    p.add_argument("--lens-repo", help="another clone of os-optics-lens holding builds.os-optics-lens.commit")
     p.add_argument("--harness-repo")
     p.add_argument("--dev", action="store_true")
     p = sub.add_parser("build", help="build the bundle of one target on that target")
@@ -3330,11 +3366,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sources", type=Path)
     p.add_argument("--engine-repo", help="another clone of os-optics (URL or local path) holding builds.os-optics.commit")
     p.add_argument("--kit-repo", help="another clone of os-optics-kit holding builds.os-optics-kit.commit")
+    p.add_argument("--lens-repo", help="another clone of os-optics-lens holding builds.os-optics-lens.commit")
     p.add_argument("--harness-repo")
     p.add_argument("--dev", action="store_true")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--catalog-file", type=Path, help="import the pinned catalog release from this file")
     group.add_argument("--no-catalog", action="store_true", help="dev only: ship no pre-synced catalog")
+    p.add_argument("--no-archive", action="store_true",
+                   help="dev only: leave the bundle folder in --out and write no archive (oso_smoke.py --bundle takes it)")
     p = sub.add_parser("lock-refresh", help="show (or --write) the pins a dev build computed")
     p.add_argument("--build-info", type=Path, help="build-info.json of a dev build")
     p.add_argument("--repo-files", action="store_true",
@@ -3343,6 +3382,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="regenerate the per-target wheel hashes (wheels.hashes) from PyPI's JSON API")
     p.add_argument("--engine-wheel", type=Path, help="with --wheels: the os-optics wheel of builds.os-optics")
     p.add_argument("--kit-wheel", type=Path, help="with --wheels: the os-optics-kit wheel of builds.os-optics-kit")
+    p.add_argument("--lens-wheel", type=Path, help="with --wheels: the os-optics-lens wheel of builds.os-optics-lens")
     p.add_argument("--mark-released", action="store_true",
                    help="the release commit only: add skill.history_sha256 to skill.released_history_sha256")
     p.add_argument("--write", action="store_true")
@@ -3456,7 +3496,8 @@ def main(argv: list[str] | None = None) -> int:
             changes = {}
             if args.wheels:
                 built_wheels = {name: path for name, path in (("os-optics", args.engine_wheel),
-                                                              ("os-optics-kit", args.kit_wheel)) if path is not None}
+                                                              ("os-optics-kit", args.kit_wheel),
+                                                              ("os-optics-lens", args.lens_wheel)) if path is not None}
                 refresh_wheel_hashes(lock, built_wheels, write=args.write)
             if args.build_info:
                 changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
@@ -3495,7 +3536,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"lock: {problem}", file=sys.stderr)
                 raise BuildError("versions.lock.json does not match; nothing was built")
             args.cache.mkdir(parents=True, exist_ok=True)
-            repos = {"os-optics": args.engine_repo, "os-optics-kit": args.kit_repo}
+            repos = {"os-optics": args.engine_repo, "os-optics-kit": args.kit_repo,
+                     "os-optics-lens": args.lens_repo}
             if args.command == "sources":
                 record = build_sources(lock, args.out, args.cache.resolve(), repos=repos,
                                        harness_repo=args.harness_repo, dev=args.dev)
@@ -3513,7 +3555,7 @@ def main(argv: list[str] | None = None) -> int:
                     log(f"note: glibc {libc[0]}.{libc[1]} host; release builds run in manylinux_{floor[0]}_{floor[1]}")
             args.out.mkdir(parents=True, exist_ok=True)
             builder = BundleBuilder(lock, target, args.out.resolve(), args.cache.resolve(), dev=args.dev,
-                                    version=lock["product"]["version"])
+                                    version=lock["product"]["version"], archived=not args.no_archive)
             builder.build(args.sources.resolve() if args.sources else None, catalog_file=args.catalog_file,
                           no_catalog=args.no_catalog, repos=repos, harness_repo=args.harness_repo)
             return 0

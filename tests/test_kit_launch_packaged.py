@@ -165,11 +165,14 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     assert resolved["root"] == str(root)
     assert sorted(resolved["unsetEnv"]) == cmd["cleared"]
     assert resolved["setEnv"] == cmd["set"]
-    assert resolved["defaultEnv"] == cmd["defaults"]
+    # The packaged Python itself defaults the BLAS threads (packaging/python/sitecustomize.py): a start without the
+    # wrapper has the wrapper's value, whether the plugin names it or not.
+    named = {oso_launcher.BLAS_THREADS: cmd["defaults"][oso_launcher.BLAS_THREADS], **resolved["defaultEnv"]}
+    assert named == cmd["defaults"]
     # The Kit's environment: PYTHONHOME and PYTHONPATH gone in any spelling, the wrapper's defaults in place.
     kit_env = out["kitEnv"]
     assert not [name for name in kit_env if name.upper() in ("PYTHONHOME", "PYTHONPATH")], kit_env
-    assert kit_env == {"DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data), **cmd["set"], **cmd["defaults"]}
+    assert kit_env == {"DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data), **cmd["set"], **resolved["defaultEnv"]}
     # Under the launcher the defaults change nothing: child_environment already sets each to the same value.
     assert {name: launched[name] for name in cmd["defaults"]} == cmd["defaults"]
     assert launched["PYTHONNOUSERSITE"] == "1"

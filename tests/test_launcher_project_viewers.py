@@ -511,10 +511,11 @@ def test_quitting_during_a_slow_real_kit_start_leaves_no_viewer_and_no_descripto
     root = kit_bundle(tmp_path)
     if root is None:
         pytest.skip("OSO_TEST_KIT_VENV is not a usable virtual environment")
-    real_wait_for = oso_launcher.Child.wait_for
+    real_wait_for, quitting = oso_launcher.Child.wait_for, threading.Event()
 
     def late(self, predicate, timeout):
-        time.sleep(8.0)
+        quitting.wait(60)  # however long the Kit takes to publish on a busy machine
+        time.sleep(3.0)  # longer than the quit's wait
         return real_wait_for(self, predicate, timeout)
 
     monkeypatch.setattr(oso_launcher.Child, "wait_for", late)
@@ -531,10 +532,12 @@ def test_quitting_during_a_slow_real_kit_start_leaves_no_viewer_and_no_descripto
         settle(pv, lambda: pv._spawned is not None and descriptor.exists(), timeout=60)
         proc = pv._spawned.proc
         assert proc.poll() is None  # the Kit runs and has published; the launcher has not seen it ready yet
+        quitting.set()
         pv.close(wait_s=0.5)  # the quit's short wait
         assert proc.poll() is not None  # stopped by close itself
         assert not descriptor.exists()
     finally:
+        quitting.set()
         pv.close(wait_s=0.5)
         if proc is not None and proc.poll() is None:
             proc.kill()

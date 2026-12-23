@@ -222,16 +222,37 @@ python tools/oso_bundle.py build --target linux-x64 [--dev] --sources sources [-
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```
 
+### Checking the current mains together
+
+```sh
+python tools/oso_mains.py --work <new folder>
+```
+
+This development check builds the distribution from the current `main` of the engine, Kit, Lens and Harness, runs the
+smoke test on it and runs this repository's tests on its packages. It works in a copy of this repository (local edits
+included) and never changes `versions.lock.json`, so its result is no input of a release.
+
+- The commits come from the repositories' live `main`. `--engine-commit`, `--kit-commit`, `--lens-commit` and
+  `--harness-commit` test other commits. `--engine-repo` and the like only name a local clone to copy the commits from.
+- `mains-report.json` in the folder records the commits, each step and its result, and where the bundle's Python
+  imports each package from. Every file of those packages is compared with the wheel built from the commit, and the
+  source files with the commit, because the version alone does not tell a `main` from the last release.
+- The wheel table is resolved for every platform, so an unmet Python requirement shows on any host. The build, the
+  smoke test and the tests cover the platform the check runs on. On Windows the tests that need a real Kit, Harness
+  plugin or bundle are skipped. No archive is packed.
+- A failure that asks for another runtime, Node.js, Python or dependency version is fixed in this repository first.
+
 ### Engine and Kit built from git
 
-A package under `builds` in `versions.lock.json` (`os-optics`, `os-optics-kit`) is installed from a wheel built from
-the pinned commit instead of the published PyPI wheel: its version is the published one with the local part
-`+git.<commit>` (for example `0.17.0+git.9509256`), and its SHA-256 is pinned in `builds.<name>.sha256`. Neither is
-pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve to the pinned versions.
+A package under `builds` in `versions.lock.json` (`os-optics`, `os-optics-kit`, `os-optics-lens`) is installed from a
+wheel built from the pinned commit instead of the published PyPI wheel: its version is the published one with the local
+part `+git.<commit>` (for example `0.17.0+git.9509256`), and its SHA-256 is pinned in `builds.<name>.sha256`. No git
+build is pinned in `packaging/constraints.txt` (delete the `os-optics-lens` line there to build Lens from git); the
+wheel's own requirements must resolve to the pinned versions.
 
 - **The supported way to make these wheels** is the `sources` command: on the Linux `sources` job of
-  `.github/workflows/distribution.yml`, or locally with `--engine-repo` and `--kit-repo` (clones that contain the
-  pinned commits). It exports the commit with `git archive` with `core.autocrlf`, `core.eol` and attributes overridden,
+  `.github/workflows/distribution.yml`, or locally with `--engine-repo`, `--kit-repo` and `--lens-repo` (clones that contain
+  the pinned commits). It exports the commit with `git archive` with `core.autocrlf`, `core.eol` and attributes overridden,
   writes the local version into the version file byte for byte, and builds with the pinned backend from
   `packaging/build-constraints.txt` without build isolation. The same commit gives the same wheel on any machine.
 - **A wheel built another way** (for example `pip wheel` in a Windows checkout, where Git may turn line endings into
@@ -242,8 +263,9 @@ pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve
   Lens and the `--version` of `bin/os-optics` and `bin/os-optics-kit` exactly with the lock, and compares the installed
   engine Viewer assets with the shipped engine wheel (`engine-assets`). `build-info.json` records the asset digest.
 - **Back to the published wheel:** delete `builds.<name>` (`builds.note` says how), then run
-  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (one wheel for each
-  remaining git build), `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write`:
+  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] [--lens-wheel W] --write` (one
+  wheel for each remaining git build; for Lens also restore its line in `packaging/constraints.txt` and run
+  `lock-refresh --repo-files --write`), `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write`:
   the PyPI rows of `wheels.<name>` come back, check-lock passes, and the build installs the published wheel by its
   pinned hashes. The generated limitations follow the engine the lock installs: a git build's
   `builds.os-optics.viewer_theme` when it declares one, else the published version, `wheels.os-optics`. os-optics
@@ -263,7 +285,7 @@ pinned in `packaging/constraints.txt`; the wheel's own requirements must resolve
 - **A pinned commit must be pushed:** every build fetches `builds.<name>.commit` (and `harness.commit`) from the
   repository the lock names. A commit that exists only in a local clone cannot be fetched there, so CI's `sources` and
   test jobs fail (the message says the commit must be pushed) until it is pushed or the lock is re-pinned to a pushed
-  commit. A local build can use a clone that has it (`--engine-repo`, `--kit-repo`, `--harness-repo`). Any other fetch
+  commit. A local build can use a clone that has it (`--engine-repo`, `--kit-repo`, `--lens-repo`, `--harness-repo`). Any other fetch
   failure (network, proxy, access) is reported with git's own message and does not mean the pin is wrong.
 
 ### Versions, skill history and desktop candidates

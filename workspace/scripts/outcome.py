@@ -38,6 +38,7 @@ mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed
                 user-change or constraint entry that records the decision)
 A review counts only when the kit reports the evidence for it: a kit that does not report both the design commits
 and the mandate changes since each review started never gives REVIEWED (unreviewed_scope says the record lacks it).
+A review whose brief, inputs or judgement the kit finds altered or missing (input_state: invalid) never counts either.
 A design commit changes the reviewed design only when it changes the Project: where the kit reports
 project_changes_since_start (the commits after the review whose Project hash differs from its basis project_hash), a
 review covers the design while that is 0, so records-only commits (notes, evidence, a re-commit of the same Project)
@@ -91,6 +92,8 @@ ACTOR_FIELDS = ("session", "root", "preset", "context", "name", "design", "varia
 BASIS_FIELDS = ("branch", "node", "project_hash")  # what a review started on (team review start, round 9)
 #: the design commits after a review whose Project hash differs from its basis project_hash (null: unknown)
 PROJECT_CHANGES = "project_changes_since_start"
+#: whether a review's brief, inputs and judgements are still the recorded ones ("invalid": they are not)
+INPUT_STATE = "input_state"
 #: how messages name the data root
 FOLDER = "the working folder" if DATA_ROOT != WORKSPACE else "the workspace"
 
@@ -285,7 +288,7 @@ def review_problems(review: Any, *, variant: Any = None, run_hash: Any = None) -
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
             if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
-                       and evidenced(r) and design_changes(r) == 0 and r["mandate_changes_since_start"] == 0
+                       and intact(r) and evidenced(r) and design_changes(r) == 0 and r["mandate_changes_since_start"] == 0
                        and applies(r, here, design) and scope_gap(r, design, variant, run_hash) is None
                        for r in reviews):
                 where = (", started for design " + design if isinstance(design, str) else
@@ -387,14 +390,16 @@ def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
     rows = observations.get("reviews")
     if isinstance(rows, list):
         keep = ("id", "kind", "stage", "independent", "started_by", "reviewer", "problems", "commits_since_start",
-                "mandate_changes_since_start", "mandate_changes", "basis", PROJECT_CHANGES)
-        optional = ("basis", PROJECT_CHANGES)  # kept only when the kit reports them (older kits do not)
+                "mandate_changes_since_start", "mandate_changes", "basis", PROJECT_CHANGES, INPUT_STATE)
+        optional = ("basis", PROJECT_CHANGES, INPUT_STATE)  # kept only when the kit reports them (older kits do not)
         out = [{k: r.get(k) for k in keep if k not in optional or k in r} for r in rows
                if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
         for row in out:
             # the commits after it that changed the Project (round 10 kit); anything but a count: unknown (null)
             if PROJECT_CHANGES in row and not counted(row[PROJECT_CHANGES]):
                 row[PROJECT_CHANGES] = None
+            if INPUT_STATE in row and not isinstance(row[INPUT_STATE], str):
+                row[INPUT_STATE] = None
             ids = row["mandate_changes"]
             row["mandate_changes"] = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else None
             # who started it and who wrote it, as the kit attested them: which conversation a review belongs to is
@@ -448,6 +453,12 @@ def evidenced(review: dict[str, Any]) -> bool:
     """Whether the kit reported how many design commits and mandate changes followed the start of ``review`` (a kit
     without these facts cannot show that the review covers the delivered design and the current mandate)."""
     return all(counted(review.get(k)) for k in ("commits_since_start", "mandate_changes_since_start"))
+
+
+def intact(review: dict[str, Any]) -> bool:
+    """Whether the kit still finds the brief, inputs and judgements of ``review`` as they were recorded. A kit that does
+    not report input_state is read as before; later changes of the source files ("changed") are no damage."""
+    return review.get(INPUT_STATE) != "invalid"
 
 
 def design_changes(review: dict[str, Any]) -> int:
@@ -505,7 +516,8 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
     for kind in REVIEW_KINDS:
         everyone = [r for r in reviews if r["kind"] == kind]
         mine = [r for r in everyone if applies(r, here, design)]
-        good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True and evidenced(r)]
+        good = [r for r in mine if r.get("stage") == "final" and r.get("independent") is True
+                and intact(r) and evidenced(r)]
         # of the delivered scope: this working copy's branch and the delivered run's project version
         gaps = {id(r): scope_gap(r, design, variant, run_hash) for r in good}
         current = [r for r in good if gaps[id(r)] is None]
@@ -547,7 +559,10 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
         for r in mine:
             if any(r is g for g in good):
                 continue  # named above with the scope it reviewed
-            if r.get("stage") != "final":
+            if not intact(r):
+                scope.append(f"{kind} review {r['id']}: its brief, inputs or a judgement changed after they were "
+                             f"recorded (os-optics-kit team review audit {r['id']}); not counted")
+            elif r.get("stage") != "final":
                 scope.append(f"{kind} review {r['id']} not finished ({r.get('stage')})")
             elif r.get("independent") is False:
                 scope.append(f"{kind} review {r['id']} not independent ({', '.join(r.get('problems') or [])})")

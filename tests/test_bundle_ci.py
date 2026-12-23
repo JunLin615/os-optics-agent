@@ -33,7 +33,7 @@ def published(lock: dict) -> dict:
 
 
 def git_built(lock: dict) -> dict:
-    """The lock with both packages built from git (the committed lock already is, or a consistent change of it)."""
+    """The lock with every GIT_BUILDABLE package built from git (the lock's own builds, else sample ones)."""
     lock = copy.deepcopy(lock)
     builds = lock.setdefault("builds", {})
     for name in oso_bundle.GIT_BUILDABLE:
@@ -88,8 +88,12 @@ def test_the_git_built_wheels_of_the_sources_job_pass(tmp_path):
     lock = with_wheels(git_built(LOCK), tmp_path / "wheels")
     installed = oso_bundle.tool_versions(lock)
     assert oso_bundle.tested_package_problems(lock, installed, tmp_path / "wheels") == []
-    # the lens is not part of the test install; when present it must be the bundle's too
-    lens = next(n for n in oso_bundle.TOOLS if n not in oso_bundle.GIT_BUILDABLE)
+    # a published lens is not part of the test install; when present it must be the bundle's too
+    lens = oso_bundle.CONSTRAINED[0]
+    missing = oso_bundle.tested_package_problems(lock, {**installed, lens: None}, tmp_path / "wheels")
+    assert len(missing) == 1 and missing[0].startswith(f"{lens} is not installed")  # built from git: required
+    del lock["builds"][lens]
+    installed = oso_bundle.tool_versions(lock)
     assert oso_bundle.tested_package_problems(lock, {**installed, lens: None}, tmp_path / "wheels") == []
     other = oso_bundle.tested_package_problems(lock, {**installed, lens: installed[lens] + ".post1"},
                                                tmp_path / "wheels")
@@ -126,7 +130,7 @@ def test_the_published_wheel_path_keeps_working():
     problems = oso_bundle.tested_package_problems(lock, {**installed, name: local}, None)
     assert len(problems) == 1 and f"wheels.{name}" in problems[0]
     # the engine and the kit must be installed at all
-    for name in oso_bundle.GIT_BUILDABLE:
+    for name in set(oso_bundle.TOOLS) - set(oso_bundle.CONSTRAINED):
         problems = oso_bundle.tested_package_problems(lock, {**installed, name: None}, None)
         assert len(problems) == 1 and problems[0].startswith(f"{name} is not installed")
 
