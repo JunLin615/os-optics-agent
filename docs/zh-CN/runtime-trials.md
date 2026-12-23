@@ -88,11 +88,73 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 墙钟上限、物理核数、在途调用数、模型和计量方式。支持它的宿主通过环境变量读取文件路径，变量名由 `--manifest-env` 指定。
 文件放在工作区之外，团队不会读到。
 
-**当前启动器不读取运行清单。** 此时报告把 `manifest_delivery`、`arm_policy`、`call_limit` 等控制项标为
-`unsupported`（不支持）。驱动程序改为传入最接近的 [FAREMA 分组](farema.md#实验分组)（`B0` 对应 L0，`B1` 对应 L1，
-`Full` 对应 L2），这并不等于落实了实验臂的规则。
-使用 `launch` 时，`--assignment` 会替换所有团队的分组。如果宿主的驱动程序提到该变量，结果为 `unknown`。
-写入补充证据的控制项只是声明，不改变这一结果。命令行宿主也没有提问工具，因此 `question_does_not_stop` 在那里保持 `unknown`。
+**如果启动器的命令行驱动程序没有提到该变量，它就不读取运行清单。** 此时报告把 `manifest_delivery`、`arm_policy`、
+`call_limit` 等控制项标为 `unsupported`（不支持），驱动程序传入最接近的 [FAREMA 分组](farema.md#实验分组)（`B0` 对应 L0，
+`B1` 对应 L1，`Full` 对应 L2），这并不等于落实了实验臂的规则。
+
+### 演练读取运行清单的宿主
+
+```sh
+python tools/runtime_trials rehearse --out trial-c --teams 2 --arm B1 --rounds 3 --bundle ./OSO-<version>-linux-x64 \
+  --manifest-env OS_OPTICS_RUN_MANIFEST --host-plugins rows.json
+```
+
+每一轮都是一次独立运行：新的启动器进程、会话、工作区、模型地址和 `run_id`，不恢复任何旧会话。其他运行或其他团队的事件流、
+报告和调用记录，不会被当作本次运行的证据。
+
+| 实验臂 | 脚本化团队的动作 |
+| --- | --- |
+| 全部 | 读取长历史，在其他工作尚未完成时向用户提问，并尝试宿主必须拒绝的操作 |
+| `B0` | 一名设计者，每次只发一路调用 |
+| `B1` | 负责人向三个固定岗位派发任务，给其中一个岗位派发第二项任务，并凭书面交接为另一个岗位换上继任者。新增岗位必须被拒绝 |
+| `Full` | 在此基础上新增并撤销一个岗位，另有一次评审：评审者在给出首次判断之前不得看到负责人的意见 |
+
+`rows.json` 列出宿主为本次试运行加载的插件。如果没有插件写出事件流，大多数控制项保持 `unknown`。花括号中的词代表每次运行的值：
+`{run_id}`、`{manifest}`、`{host}`（工作区旁的新目录）、`{events}`、`{observation}`、`{workspace}`、`{bundle}` 和
+`{bundle_uri}`。指向工作区内部的路径会被拒绝，因为团队可以改动那里的内容。
+
+```json
+[{"id": "os-optics-run-host", "name": "{bundle_uri}/app/composition/os-optics-run-host.mjs",
+  "config": {"observation": {"stream": "{events}", "local": "{host}/local.ndjson", "report": "{observation}"}}}]
+```
+
+加上 `--meter host --numerical-job '["程序", "参数"]'`，团队还会运行一项计量作业。这需要带有数值计算接口的插件。
+
+控制项取自本次运行的记录，而不是宿主的自述：
+
+| 控制项 | 判为 `observed` 的条件 |
+| --- | --- |
+| `manifest_delivery` | 第一个事件写明本次运行，且实验臂、模型和各项上限与清单一致 |
+| `arm_policy`、`fixed_posts` | 只有该实验臂的岗位产生了实例；每项禁止的操作都尝试过并被拒绝，且没有留下后果：没有助手调用模型，也没有生成文件 |
+| `call_limit`、`serial_inference` | 模型一侧看到在途调用达到上限且从未超出，收到的调用数与宿主放行的一致 |
+| `question_handling` | 后续请求带有宿主的中性答复，且工作继续进行 |
+| `reviewer_isolation` | 按顺序检查评审者的请求：封存首次判断之前没有任何应保留的内容，之后才出现 |
+| `run_observer` | 事件流完整，事件数与宿主报告的一致 |
+| `optical_cpu_meter` | 每项作业都有宿主计量的、已核实并对账的回执，且合计与宿主报告的总数一致 |
+
+缺少记录时为 `unknown`，记录相互矛盾时为 `violated`。`exclusive_cores` 始终为 `unsupported`，因为目前没有任何手段测量它，所以
+`required_controls` 暂时无法通过。报告的 `host.runs` 给出每次运行的判断理由，并分开列出三个数：清单要求的在途调用数、宿主实际采用的上限，
+以及观测到的并发数。模型也分开列出：要求的模型、每次调用的路由和实际应答的模型。压缩等辅助调用在其中按用途单独列出。
+
+`launch` 同样接受 `--host-plugins`，并报告相同的控制项。需要模型侧记录才能判断的项目，在导入该记录之前保持 `unknown`。
+对这类宿主的 `Full` 使用 `--assignment` 时，须把 `host_guard` 设为 `false`，否则宿主会拒绝运行。
+
+### 演练完整流程
+
+```sh
+cd tools
+python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --out trial-d
+```
+
+一支受管团队对公开镜头做两次修改，用计量的引擎作业测量每个设计，选入其中两个，移除起始镜头并关闭交付。运行时自带的宿主插件负责计量作业并维护
+Kit 的账本。通过清理的设计随后交给在独立目录中工作的评估者。在装有 bubblewrap 的 Linux 上，评估者使用独立的命名空间，看不到搜索过程的任何内容。
+最后一步把评估读数与 CPU 预算 0%、50% 和 100% 处的设计对应起来。
+
+`report.json` 的 `steps` 写明哪些环节是真实的：光学计算、CPU 时间、运行时和评估均为真实；模型是脚本，预算是本机一次测量用时的倍数。
+评估采用缩减的条件，**不能证明任何设计、采样或部署合格**。CPU 上限在 `local` 边界生效：由宿主测量并执行，但无法约束有意逃逸的作业。
+全程需要几分钟，且便携版的 `app/composition` 中须有 `os-optics-run-host.mjs`。
+
+`python -B -m runtime_trials.design_work` 不启动运行时，只走同一条数值流程，由固定计划代替团队。
 
 ## 为真实部署定标
 
@@ -189,7 +251,7 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 - 生成报告时的 `--run-limit-h` 不小于定标时限，光学 CPU 不来自合成计量；
 - 在该部署和该团队数下测得 W、C、T 三题的周期，且三个最慢周期不超过两项上限的 80%。选定预算则需要每个计划配置的周期。
 
-**仅靠当前启动器，任何档位都不能通过。** 它只落实了少数必需的控制项，在宿主自己的记录证明其余各项之前，真实试运行的结果是
+**仅靠启动器，任何档位都不能通过。** 没有运行清单时，它只落实少数必需的控制项；有清单时，`exclusive_cores` 仍未测量。在宿主自己的记录证明每一项之前，真实试运行的结果是
 `failed`。完整审计还需要宿主 CPU，而 Windows 不提供该值。
 
 `stable_teams` 是已通过的最大档位，前提是每个较小档位都已通过，或以完整规模（每队 4 路调用、4 个核）通过初筛。

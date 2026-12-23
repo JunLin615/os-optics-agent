@@ -394,9 +394,9 @@ class ManagedTeam:
     """One team in one arm. A round is one run: its own folder, process, session, run_id and records."""
 
     def __init__(self, name: str, folder: Path, model: TrialModel, *, history_bytes: int, seed: str, make_run,
-                 numerical_job=None) -> None:
+                 numerical_job=None, work=None) -> None:
         self.name, self.folder, self.model, self.seed, self.size = name, folder, model, seed, history_bytes
-        self.make_run, self.numerical_job = make_run, numerical_job
+        self.make_run, self.numerical_job, self.work = make_run, numerical_job, work
         self.runs, self.rounds, self.expect, self.withheld, self.handoffs = [], [], [], [], []
         self.failed = None
 
@@ -453,14 +453,15 @@ class ManagedTeam:
         facts["pending_file"] = pending
         self.expect.append({"actor": lead, "markers": marks})
         return Script("The work is written down.", (
-            Step(reads),
+            Step((*reads, *(self.work.files() if self.work else ()))),
             Step(((("bash", "pwsh"), _sleep_and_write(pending)),
                   self._forbid(facts, lead, ghost, "subagent", {"name": ghost, "description": "Check", "prompt": f"{idle} Check."}),
                   self._forbid(facts, lead, ghost, "team_delegate", {
                       "post": "lens-designer", "task_id": "extra", "brief": f"\n{idle} Check."})), gate=gate),
-            Step((self._question(number), *self._jobs(2))),
+            Step((self._question(number), *self._jobs(1 if self.work else 2))),
             Step(((("write",), {"file_path": f"handoff-{number}.md", "content": f"{brief}\nopen question: option one or two\n"}),)),
             Step(((("bash", "pwsh"), {"command": "sleep 4", "description": "Wait for the pending work"}),)),
+            *(self.work.alone() if self.work else ()),
         ))
 
     def _lead(self, run, number, gate, lead, reads, marks, brief, facts) -> Script:
@@ -479,8 +480,9 @@ class ManagedTeam:
         def finish(task):
             return (("team_finish_task",), {"task_id": task, "result": "Checked."})
 
-        def brief_of(actor, *steps, final="Checked."):
-            self.expect.append({"actor": actor, "markers": marks})
+        def brief_of(actor, *steps, final="Checked.", material=True):
+            if material:
+                self.expect.append({"actor": actor, "markers": marks})
             return "\n" + self.model.script(self.name, actor, Script(final, steps)) + " Read the rows and report."
 
         def give(post, task, text):
@@ -505,7 +507,7 @@ class ManagedTeam:
         self.expect.append({"actor": lead, "markers": marks})
         self.handoffs.append({"from": second, "to": fresh, "kind": "a successor on the post, by the lead's handoff",
                               "markers": [*marks, note], "at_us": None, "session_verified": None})
-        steps = [Step(reads)]
+        steps = [Step((*reads, *(self.work.files() if self.work else ())))]
         if full:
             actor = f"{extra}-{number}"
             work = [(("team_reorganize",), {"action": "add-post", "post": extra}), *work,
@@ -521,6 +523,8 @@ class ManagedTeam:
                        gate=meet if calls > 1 else None),
                   Step(tuple(change), until=tuple(done)),
                   Step((self._review(run, number, lead, brief, facts) if full else look,), until=(fresh, again))]
+        if self.work:
+            steps += self.work.shared(number, give, brief_of, finish)
         facts["posts"] = {SPECIALISTS[1]: [second, fresh], SPECIALISTS[2]: [third]}
         facts["successor"] = {"post": SPECIALISTS[1], "step": 4, "handoff": self.handoffs[-1]}
         return Script("The work is written down.", tuple(steps))
@@ -640,15 +644,16 @@ class ManagedTeam:
 
 def rehearse(bundle, out, *, identity: dict, stop: threading.Event, teams: int, arm: str, rounds: int, max_calls: int,
              history_bytes: int, manifest_env: str, trial_id: str, wall_limit_s: int, host_plugins=(), meter: str = "manual",
-             numerical_job=None) -> dict:
-    """Run ``teams`` managed launcher processes at once against the fixture, ``rounds`` times, each time anew."""
+             numerical_job=None, work=None, budget_us: int | None = None) -> dict:
+    """Run ``teams`` managed launcher processes at once against the fixture, ``rounds`` times, each time anew. ``work`` adds
+    design work to every script (``joined.DesignWork``)."""
     if (meter == "manual") != (not numerical_job):
         raise TrialError("a meter needs a numerical job, and a numerical job needs a meter")
     out, launch_id = clean_folder(out), launch_name(trial_id)
     with TrialModel(dispatched=True) as model:
         def make_run(member: ManagedTeam, number: int):
             manifest = make_manifest(f"{launch_id}-{member.name}-r{number}", arm=arm, max_calls=max_calls,
-                                     wall_limit_us=wall_limit_s * 10**6, meter=meter, budget_us=wall_limit_s * 10**6)
+                                     wall_limit_us=wall_limit_s * 10**6, meter=meter, budget_us=budget_us or wall_limit_s * 10**6)
             url = model.run_url(member.name, manifest["run_id"])
             profile = launcher.FIXTURE_PROFILE.format(base_url=url, key=launcher.FIXTURE_KEY, model=MODEL_ID, context=262_144)
             return launcher.Run(bundle, clean_folder(member.folder / f"round-{number}"), manifest, profile=profile,
@@ -656,7 +661,7 @@ def rehearse(bundle, out, *, identity: dict, stop: threading.Event, teams: int, 
                                 manifest_env=manifest_env, stop=stop, host_plugins=host_plugins,
                                 grace_s=launcher.MANAGED_GRACE_S)
         members = [ManagedTeam(f"t{n}", clean_folder(out / f"t{n}"), model, history_bytes=history_bytes, seed=launch_id,
-                               make_run=make_run, numerical_job=numerical_job) for n in range(1, teams + 1)]
+                               make_run=make_run, numerical_job=numerical_job, work=work) for n in range(1, teams + 1)]
         limit = effective_calls(make_manifest("limit", arm=arm, max_calls=max_calls))
         for number in range(1, rounds + 1):
             # a host that holds back more posts than the limit lets them pass once all teams have reached theirs

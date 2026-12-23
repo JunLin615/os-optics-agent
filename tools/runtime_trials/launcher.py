@@ -295,7 +295,7 @@ class Run:
         self.events, self.observation = self.host / "events.ndjson", self.host / "observation.json"
         places = {"run_id": manifest["run_id"], "manifest": str(folder / "manifest.json"), "host": str(self.host),
                   "events": str(self.events), "observation": str(self.observation), "workspace": str(self.workspace),
-                  "bundle": str(self.bundle)}
+                  "bundle": str(self.bundle), "bundle_uri": self.bundle.as_uri()}
         profile += plugin_rows(host_plugins, places, self.workspace)
         target = self.data / "dsh" / "profiles" / "headless"
         target.mkdir(parents=True)

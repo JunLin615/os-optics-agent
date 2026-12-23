@@ -47,7 +47,7 @@ class Refused(TrialError):
     def __init__(self, what: str, code: int, document):
         error = document.get("error") if isinstance(document, dict) else None
         self.exit, self.code = code, error.get("code") if isinstance(error, dict) else None
-        super().__init__(f"{what}: exit {code}, {json.dumps(error) if error else 'no reason given'}")
+        super().__init__(f"{what}: exit {code}, {json.dumps(error or document)[:2000]}")
 
 
 class Tools:
@@ -74,8 +74,8 @@ class Tools:
                "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
         if at := root or self.root:
             env["OPENSCI_CATALOG_DIR"] = f"{Path(at).as_posix()}/data/opensci/catalog"
-        elif "OPENSCI_CATALOG_DIR" in os.environ:
-            env["OPENSCI_CATALOG_DIR"] = os.environ["OPENSCI_CATALOG_DIR"]
+        else:  # stated, because the evaluator has a home of its own and must use the same release
+            env["OPENSCI_CATALOG_DIR"] = os.environ.get("OPENSCI_CATALOG_DIR") or str(Path.home() / ".opensci" / "catalog")
         return env
 
     def execute(self, label: str, argv, *, env: dict, cwd, exits=(0,)) -> tuple[int, dict]:
@@ -417,15 +417,9 @@ def rehearse(out, *, bundle=None, revision=None, wheel=None, isolate=True, **opt
     began, wall = children_cpu_s(), time.monotonic()
     work = design(tools, out, **options)
     searched = children_cpu_s()
-    evaluator = clean_folder(out / "evaluator")
-    identities = blind.identities(read_json(work["delivery"] / "ledger.json"),
-                                  paths=[out / name for name in ("team", "host", "analyst", "process")])
-    handed = blind.hand_over(work["delivery"], evaluator)
-    producer = blind.engine_producer(tools, out / "host", team_environment(tools, out / "process", work["arm"]), **engine)
-    evaluation = blind.evaluate(tools, evaluator, producer, isolate=isolate)
-    leaks = blind.scan(evaluator, identities, evaluation["isolation"])
-    analysis = blind.analyse(tools, work["delivery"], evaluator / "results", out / "analyst" / "analysis.json",
-                             env=team_environment(tools, out / "process", work["arm"]), head=work["head"])
+    after = blind.follow(tools, out, work["delivery"], env=team_environment(tools, out / "process", work["arm"]), engine=engine,
+                         head=work["head"], private=[out / n for n in ("team", "host", "analyst", "process")], isolate=isolate)
+    evaluation, leaks = after["evaluation"], after["leaks"]
     report = {
         "schema": "os-optics.trial-joined.v1", "engine_revision": engine["revision"],
         "steps": {"lens, edits and their identity": "real", "optical measurements and their CPU time": "real",
@@ -439,7 +433,7 @@ def rehearse(out, *, bundle=None, revision=None, wheel=None, isolate=True, **opt
                   "host and designer": "synthetic: a fixed plan in the place of an agent host",
                   "model calls, reviews, questions": "not run"},
         "work": {k: str(v) if isinstance(v, Path) else v for k, v in work.items()},
-        "handed_over": handed, "evaluation": evaluation, "leaks": leaks, "analysis": analysis,
+        **after,
         # The evaluator's own account. A process in another PID namespace does not add to the times of its parent.
         "cpu_s": {"search_side": round(searched - began, 2),
                   "evaluator": round((evaluation["cost"]["cpu_us"] + evaluation["cost"]["import"]["cpu_us"]) / 1e6, 2)},

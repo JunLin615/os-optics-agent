@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from .design_work import CUTS, DATA, Refused, Tools, sha256
-from .records import TrialError, read_json, write_json
+from .records import TrialError, clean_folder, read_json, write_json
 
 #: The evaluator's own conditions. This file is a reduced rehearsal and says so in its profile.
 PLAN = DATA / "reduced-evaluation.json"
@@ -373,3 +373,15 @@ def analyse(tools: Tools, delivery, results, out, *, env: dict, head=None, condi
                            "evaluation_manifest_sha256": read_json(summary)["manifest_sha256"] if summary.is_file() else None}}
     write_json(out, document)
     return document
+
+
+def follow(tools: Tools, out: Path, delivery, *, env: dict, engine: dict, private, head=None, isolate=True) -> dict:
+    """What happens to a finished delivery: hand over, evaluate apart, look for traces of the search, and join. ``private``
+    names the folders that the evaluator must not learn of."""
+    evaluator, analyst = clean_folder(out / "evaluator"), out / "analyst"
+    analyst.mkdir(exist_ok=True)
+    known = identities(read_json(Path(delivery) / "ledger.json"), paths=private)
+    handed = hand_over(delivery, evaluator)
+    evaluation = evaluate(tools, evaluator, engine_producer(tools, analyst, env, **engine), isolate=isolate)
+    return {"handed_over": handed, "evaluation": evaluation, "leaks": scan(evaluator, known, evaluation["isolation"]),
+            "analysis": analyse(tools, delivery, evaluator / "results", analyst / "analysis.json", env=env, head=head)}

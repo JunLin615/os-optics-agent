@@ -98,12 +98,80 @@ The file is an `os-optics.run.v1` document: run, task, arm (`B0`, `B1`, `Full`),
 through an environment variable that you name with `--manifest-env`. The file lies beside the workspace, where the team
 does not read it.
 
-**The current launcher reads no manifest.** The report then shows `manifest_delivery`, `arm_policy`, `call_limit` and the
-other controls as `unsupported`. The driver passes the nearest [FAREMA assignment](farema.md#assignments) instead (L0
-for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. With `launch`, `--assignment` replaces it for all
-teams. A driver that names the variable gives `unknown`.
-A control that you write into the extra evidence is a claim and does not change that. The headless host also offers no
-question tool, so `question_does_not_stop` stays `unknown` there.
+**A launcher whose headless driver does not name the variable reads no manifest.** The report then shows
+`manifest_delivery`, `arm_policy`, `call_limit` and the other controls as `unsupported`, and the driver passes the nearest
+[FAREMA assignment](farema.md#assignments) (L0 for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm.
+
+### Rehearse a host that reads the manifest
+
+```sh
+python tools/runtime_trials rehearse --out trial-c --teams 2 --arm B1 --rounds 3 --bundle ./OSO-<version>-linux-x64 \
+  --manifest-env OS_OPTICS_RUN_MANIFEST --host-plugins rows.json
+```
+
+Every round is a run of its own: a new launcher process, session, workspace, model address and `run_id`. Nothing is
+resumed. A stream, report or call of another run or team is never read as evidence of this one.
+
+| Arm | What the scripted team does |
+| --- | --- |
+| all | reads a long history, asks the user a question while other work is pending, and tries operations that the host must refuse |
+| `B0` | one designer makes one call at a time |
+| `B1` | the lead gives tasks to three fixed posts, gives one post a second task and puts a successor on another with a written handoff. A new post must be refused |
+| `Full` | the same with one post added and dissolved, and one review whose reader must not see the lead's view before its first judgement |
+
+`rows.json` holds the plugins that the host loads for this trial. Without one that writes the event stream, most controls
+stay `unknown`. The words in braces stand for the values of each run: `{run_id}`, `{manifest}`, `{host}` (a new folder
+beside the workspace), `{events}`, `{observation}`, `{workspace}`, `{bundle}` and `{bundle_uri}`. A path inside the workspace is
+refused, because the team could change what is there.
+
+```json
+[{"id": "os-optics-run-host", "name": "{bundle_uri}/app/composition/os-optics-run-host.mjs",
+  "config": {"observation": {"stream": "{events}", "local": "{host}/local.ndjson", "report": "{observation}"}}}]
+```
+
+`--meter host --numerical-job '["program", "argument"]'` also lets the team run a metered job. That needs a plugin with a
+numerical provider.
+
+The controls come from the records of the run, not from what the host claims:
+
+| Control | `observed` needs |
+| --- | --- |
+| `manifest_delivery` | the first event names this run with the arm, model and limits of the manifest |
+| `arm_policy`, `fixed_posts` | only the posts of the arm got instances, each forbidden operation was attempted and refused, and nothing came of it: no helper called the model and no file exists |
+| `call_limit`, `serial_inference` | the model saw the limit reached and never exceeded, and as many calls as passed the host |
+| `question_handling` | the requests carry the neutral reply of the host, and work went on |
+| `reviewer_isolation` | the reader's requests, in order: nothing withheld up to the sealed judgement, and the withheld part after it |
+| `run_observer` | a complete stream with as many events as the host reports |
+| `optical_cpu_meter` | verified and reconciled receipts of the host's meter for every job, with the host's own total |
+
+A missing record gives `unknown`, a contradiction `violated`. `exclusive_cores` stays `unsupported`, because nothing measures
+it, so `required_controls` cannot pass yet. `host.runs` in the report has the reasons for each run. It keeps three numbers apart: the
+calls in flight that the manifest requests, the limit that the host applies, and the overlap that was observed. It does
+the same for the requested model, the route of each call and the model that answered. Auxiliary calls, such as a
+compaction, have their own purpose there.
+
+`launch` takes `--host-plugins` too and reports the same controls. What needs the model's own record stays `unknown` until
+you import it. If you pass `--assignment` for `Full` to such a host, set `host_guard` to `false`, or it refuses the run.
+
+### Rehearse the whole path
+
+```sh
+cd tools
+python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --out trial-d
+```
+
+One managed team edits a public lens twice, measures each design with a metered Engine job, selects two of them, drops the start
+lens and closes its delivery. The runtime's own host plugin meters the jobs and keeps the Kit's ledger. The cleared designs
+then go to an evaluator in a folder of its own. On Linux with bubblewrap it has separate namespaces and sees nothing of the
+search. The last step joins its readings to the designs at 0, 50 and 100% of the CPU budget.
+
+`report.json` says under `steps` what was real. The optics, the CPU time, the runtime and the evaluation are. The model is a
+script, and the budget is a multiple of one measurement on your machine. The evaluation uses a reduced profile and
+**qualifies no design, sampling or deployment**. CPU limits hold at the `local` boundary: the host measures and applies them, and
+nothing contains a job that wants to escape. It takes a few minutes and needs a portable folder whose `app/composition`
+has `os-optics-run-host.mjs`.
+
+`python -B -m runtime_trials.design_work` runs the same numerical path without a runtime: a fixed plan takes the place of the team.
 
 ## Calibrate a real deployment
 
@@ -215,8 +283,8 @@ A tier passes when:
 - cycles of W, C and T were measured on this deployment with this number of teams, and three of the slowest fit in 80% of
   both limits. The budget needs them from every planned configuration.
 
-**No tier can pass on the current launcher by itself.** It establishes few of the required controls, so a real trial
-reads `failed` until the host's own records show the others. A complete audit also needs the host CPU, which Windows does not
+**No tier can pass on a launcher by itself.** Without the manifest it establishes few of the required controls. With it,
+`exclusive_cores` is still not measured. A real trial therefore reads `failed` until the host's own records show every control. A complete audit also needs the host CPU, which Windows does not
 give.
 
 `stable_teams` is the largest tier that passed, if every smaller one passed or was screened at full size (4 calls and 4 cores

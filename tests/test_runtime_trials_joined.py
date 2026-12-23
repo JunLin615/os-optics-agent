@@ -18,7 +18,7 @@ import pytest
 from conftest import REPO
 
 sys.path.insert(0, str(REPO / "tools"))
-from runtime_trials import blind, design_work  # noqa: E402
+from runtime_trials import blind, design_work, joined, launcher  # noqa: E402
 from runtime_trials.records import TrialError, read_json, write_json  # noqa: E402
 
 A, B, C = "a" * 64, "b" * 64, "c" * 64
@@ -309,6 +309,50 @@ def test_without_a_sound_ledger_no_cut_is_known(finished, tmp_path):
     assert blind.cut_records(still_open, None)[2]["reason"] == "CUT_NOT_PASSED"
 
 
+# ------------------------------------------------------------------------------------------------- a managed team's work
+
+@pytest.mark.parametrize("change", [{}, {"stop": "other_return"}, {"0": None}, {"50": [A]}, {"100": [A, B]}, {"100": [B]}, {"100": [C, A]}])
+def test_only_the_scripted_delivery_passes(change):
+    held = {"0": [A], "50": [A, B], "100": [B, C]} | change
+    why = joined.unplanned(held.pop("stop", "closed"), held)
+    assert (why is None) == (not change), why
+
+
+def test_the_lead_alone_selects_and_every_measurement_is_a_metered_job():
+    given = []
+
+    def brief_of(actor, *steps, **kept):
+        given.append((actor, steps))
+        return actor
+
+    def calls(steps):
+        return [(names, arguments if isinstance(arguments, dict) else arguments([])) for step in steps for names, arguments, *_ in step.calls]
+
+    work = joined.DesignWork()
+    shared = calls(work.shared(1, lambda *a: (("team_delegate",), {"brief": a[-1]}), brief_of, lambda task: (("team_finish_task",), {})))
+    for lead, others in ((calls(work.alone()), []), (shared, [c for _, steps in given for c in calls(steps)])):
+        edits = [a["command"] for n, a in lead if "bash" in n]
+        assert [c.split("--expect ")[1] for c in edits if "--expect" in c] == ["0", "1", "2", "3"]
+        assert not [n for n, _ in others if "bash" in n]
+        jobs = [a["command"] for n, a in lead + others if n == ("numerical_job",)]
+        assert [c[2] for c in jobs] == ["refocused.json", "rebent.json"]
+    assert len(given) == 2 and not [n for n, _ in shared if n == ("numerical_job",)]
+
+
+def test_the_run_host_keeps_its_records_out_of_the_teams_reach(tmp_path):
+    places = {"bundle": str(tmp_path / "b"), "bundle_uri": (tmp_path / "b").as_uri(), "events": str(tmp_path / "h/events.ndjson"),
+              "host": str(tmp_path / "h"), "observation": str(tmp_path / "h/observation.json")}
+    assert '"os-optics-run-host"' in launcher.plugin_rows(joined.host_rows(design_work.LENS), places, tmp_path / "workspace")
+    with pytest.raises(TrialError, match="the team's workspace"):
+        launcher.plugin_rows(joined.host_rows(design_work.LENS), places | {"host": str(tmp_path / "workspace/h")}, tmp_path / "workspace")
+
+
+def test_a_folder_without_the_run_host_is_refused(tmp_path):
+    (tmp_path / "b").mkdir()
+    with pytest.raises(TrialError, match="cannot meter a run"):
+        joined.rehearse(tmp_path / "out", bundle=tmp_path / "b")
+
+
 # ------------------------------------------------------------------------------------------------- the real commands
 
 def real_tools():
@@ -368,3 +412,17 @@ def test_the_joined_path_with_real_optics(tmp_path):
     # The team and the evaluator took different ways to the same Engine and must read the same nominal lens
     ours = sorted(j["min_mtf"] for j in work["jobs"] if j["min_mtf"] is not None)
     assert sorted(row["nominal"]["values"]["min_mtf"] for row in measured.values()) == pytest.approx(ours, abs=1e-9)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Kit runs numerical jobs on POSIX only")
+@pytest.mark.parametrize("arm", list(launcher.MANAGED_ASSIGNMENT))
+def test_a_managed_team_delivers_through_the_folders_own_runtime(tmp_path, arm):
+    """The real agent host, meter, ledger, optics and evaluator. Only the model is a script."""
+    root = os.environ.get("OSO_TRIAL_BUNDLE")
+    if not root or not (Path(root) / joined.HOST_FILE).is_file():
+        pytest.skip("needs a portable folder whose runtime has the run host: OSO_TRIAL_BUNDLE")
+    report = joined.rehearse(tmp_path / "out", bundle=root, arm=arm)
+    assert report["behaviour"] == "passed" and report["observation"]["first_stop"] == "closed"
+    assert {v["state"] for k, v in report["controls"].items() if k != "exclusive_cores"} == {"observed"}
+    assert report["check"]["agrees"] and report["leaks"]["found"] == []
+    assert report["evaluation"]["states"] == ["COMPLETE"] * 3 and report["evaluation"]["synthetic"] is False
