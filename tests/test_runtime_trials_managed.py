@@ -122,6 +122,16 @@ def test_the_question_of_a_run_is_judged_by_the_end_of_that_run(host, tmp_path, 
     assert [q["went_on"] for q in report.team_report(team, calls)["questions"]] == [True, went_on]
 
 
+def test_a_round_is_the_run_and_not_the_start_of_its_launcher(good):
+    """A host can take longer to start and to settle its ledger than the clocks may differ."""
+    record, _run, document = good["B1"]
+    team = document["teams"][0]
+    (row,) = team["rounds"]
+    first, last = min(c["arrived_us"] for c in record.calls), max(c["ended_us"] for c in record.calls)
+    assert row["started_us"] <= first and row["started_us"] + row["wall_us"] == last
+    assert row["wall_us"] < team["processes"][0]["wall_us"]
+
+
 def test_an_auxiliary_call_is_kept_apart_and_still_counts(host, tmp_path):
     row = {**OBSERVER, "config": {**OBSERVER["config"], "compaction": True}}
     run = rehearse(host, tmp_path / "out", "B0", rows=[row])["host"]["runs"]["t1"][0]
