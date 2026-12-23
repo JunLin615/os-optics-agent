@@ -286,6 +286,43 @@ def test_a_git_built_engine_is_not_hashed_and_its_wheel_gives_its_requirements(t
                                         release=fake_pypi({}, pins))
 
 
+def test_a_development_check_resolves_one_target_and_a_release_refuses_its_file(tmp_path):
+    """One host's table is resolved; the others stay the file's, without the packages now built from git."""
+    pins = {"os-optics-lens": "0.2.0", "numpy": "2.5.5", "hatchling": "1.0"}
+    lock, repo = mini_repo(tmp_path, "".join(f"{n}=={v}\n" for n, v in pins.items() if n != "hatchling"),
+                           built=("os-optics", "os-optics-kit"))
+    row = {"version": "1", "file": "x", "sha256": "0" * 64}
+    before = {"runtime": {t: {"os-optics": row, "scipy": row} for t in oso_bundle.TARGETS},
+              "build": {t: {"hatchling": row} for t in oso_bundle.TARGETS}}
+    (repo / lock["wheels"]["hashes"]).write_text(json.dumps(before), encoding="utf-8")
+    wheels = {"os-optics": fake_wheel(tmp_path, "os-optics", lock["builds"]["os-optics"]["version"], ["numpy>=2"]),
+              "os-optics-kit": kit_wheel(tmp_path, [])}
+    oso_bundle.refresh_wheel_hashes(lock, wheels, write=True, repo=repo, release=fake_pypi({}, pins),
+                                    only_target="linux-x64")
+    doc = json.loads((repo / lock["wheels"]["hashes"]).read_text(encoding="utf-8"))
+    assert set(doc["runtime"]["linux-x64"]) == {"numpy", "os-optics-lens"}
+    assert doc["runtime"]["win-x64"] == {"scipy": row} and doc["build"]["win-x64"] == {"hatchling": row}
+    assert any("linux-x64 only" in p for p in oso_bundle.development_problems(lock, repo))
+    oso_bundle.refresh_wheel_hashes(lock, wheels, write=True, repo=repo, release=fake_pypi({}, pins))
+    assert oso_bundle.development_problems(lock, repo) == []
+
+
+@pytest.mark.parametrize("version, wanted", [("0.18.2+git.abc1234", None), ("0.19.0+git.abc1234", "0.19.0+git.abc1234")])
+def test_only_a_range_that_leaves_the_engine_out_follows_it(tmp_path, version, wanted):
+    path = tmp_path / "pyproject.toml"
+    text = ('[project]\nname = "x"\ndependencies = ["os-optics>=0.18,<0.19", "ezdxf>=1.4,<2; python_version < \'4\'"]\n'
+            '[project.optional-dependencies]\nengine = [\'os-optics[protected]>=0.15,<0.19\']\n')
+    path.write_bytes(text.encode())
+    replaced = oso_bundle.pin_first_party(path, {"os-optics": version})
+    if wanted is None:
+        assert replaced == {} and path.read_bytes() == text.encode()
+        return
+    project = oso_bundle.tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+    assert project["dependencies"] == [f"os-optics=={wanted}", "ezdxf>=1.4,<2; python_version < '4'"]
+    assert project["optional-dependencies"] == {"engine": [f"os-optics[protected]=={wanted}"]}
+    assert "os-optics" in replaced
+
+
 def test_the_hash_file_refuses_a_row_for_a_git_built_package():
     doc = copy.deepcopy(HASHES)
     extra = {"version": "0.0.1", "file": "os_optics-0.0.1-py3-none-any.whl", "sha256": "0" * 64}

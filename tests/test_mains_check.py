@@ -49,7 +49,7 @@ def test_the_copy_builds_every_component_from_its_commit():
         assert lock[key] == LOCK[key], key
 
 
-def test_the_copys_lock_passes_check_lock_and_an_engine_outside_the_range_does_not(tmp_path):
+def test_the_copys_lock_passes_check_lock_also_with_an_engine_outside_the_range(tmp_path):
     def problems(**versions) -> list[str]:
         lock = moved_lock(**versions)
         repo = tmp_path / str(len(list(tmp_path.iterdir())))
@@ -69,8 +69,13 @@ def test_the_copys_lock_passes_check_lock_and_an_engine_outside_the_range_does_n
     def packages(found):
         return [p for p in found if any(name in p for name in oso_bundle.TOOLS)]
     assert packages(problems()) == []
-    outside = packages(problems(**{"os-optics": "99.0.0"}))
-    assert outside and all("engine_range" in p for p in outside)
+    # the version main states is release metadata: the copy's range follows it, and the lock's own does not
+    assert packages(problems(**{"os-optics": "99.3.0"})) == []
+    moved = moved_lock(**{"os-optics": "99.3.0"})
+    assert moved["engine_range"] == "os-optics>=99.3,<99.4" and LOCK["engine_range"] != moved["engine_range"]
+    # a release refuses what only a development check may leave behind
+    assert oso_bundle.development_problems(LOCK) == []
+    assert any("first_party" in p for p in oso_bundle.development_problems(moved))
 
 
 def test_constraints_and_requirements_follow():
@@ -273,3 +278,18 @@ def test_main_is_read_from_the_repository_of_the_lock_and_not_from_a_named_clone
     monkeypatch.chdir(tmp_path)  # a relative clone is the caller's, not one beside the cache
     commit, report = resolved("c", "--engine-repo", "stale", "--engine-commit", old)
     assert commit == old and report["commits"]["os-optics"]["from"] == "--commit"
+
+    # a selection made earlier, such as the report of that run, decides every commit; main is not read again
+    selection = tmp_path / "c" / "w" / "mains-report.json"
+    commit, again = resolved("d", "--sources", str(selection))
+    assert commit == old and {n: e["commit"] for n, e in again["commits"].items()} == \
+        {n: e["commit"] for n, e in report["commits"].items()}
+    document = json.loads(selection.read_text(encoding="utf-8"))
+    document["commits"]["os-optics-kit"]["local_edits"] = ["a.py"]
+    selection.write_text(json.dumps(document), encoding="utf-8")
+    commit, report = resolved("e", "--sources", str(selection))
+    assert commit is None and "os-optics-kit was selected with local edits" in report["error"]
+    del document["commits"]["os-optics-kit"]
+    selection.write_text(json.dumps(document), encoding="utf-8")
+    commit, report = resolved("f", "--sources", str(selection))
+    assert commit is None and "no commit of os-optics-kit" in report["error"]

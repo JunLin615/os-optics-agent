@@ -1,0 +1,186 @@
+"""tools/oso_sources.py: one selection of sibling sources, read by every later step, that says truthfully what was used
+and never turns into a published package. Building and installing need the network and are run by hand (docs/install.md);
+here the wheel build is replaced."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import REPO
+
+sys.path.insert(0, str(REPO / "tools"))
+import oso_bundle  # noqa: E402
+import oso_mains  # noqa: E402
+import oso_sources  # noqa: E402
+
+
+def run_git(folder: Path, *args) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                           *args], cwd=folder, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch) -> dict[str, Path]:
+    """A small repository for each component, taken for the real ones; this repository's stand-in included."""
+    found = {}
+    for name in (*oso_mains.COMPONENTS, "os-optics-agent"):
+        folder = found[name] = tmp_path / "repos" / name
+        folder.mkdir(parents=True)
+        run_git(folder, "init", "-q", "-b", "main")
+        path = folder / oso_sources.VERSION_FILES.get(name, "README.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('__version__ = "1.2.0"\n', encoding="utf-8", newline="\n")
+        run_git(folder, "add", ".")
+        run_git(folder, "commit", "-qm", "one")
+    monkeypatch.setattr(oso_sources, "repository", lambda name: str(found[name]))
+    real = oso_sources.select_one
+    agent = str(REPO)
+    monkeypatch.setattr(oso_sources, "select_one", lambda name, where: real(
+        name, str(found[name]) if where == agent else where))
+    return found
+
+
+def call(*args) -> int:
+    return oso_sources.main([str(a) for a in args])
+
+
+def selection(tmp_path: Path, *choices) -> tuple[Path, dict]:
+    path = tmp_path / f"selection-{len(list(tmp_path.glob('selection-*')))}.json"
+    assert call("select", "--out", path, *choices) == 0
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_main_is_resolved_once_and_edits_of_a_checkout_are_named(tmp_path, repos):
+    engine, kit = repos["os-optics"], repos["os-optics-kit"]
+    path, document = selection(tmp_path)
+    assert set(document["commits"]) == set(repos)
+    first = run_git(engine, "rev-parse", "HEAD")
+    run_git(engine, "commit", "-q", "--allow-empty", "-m", "two")
+    assert oso_sources.read_selection(path)["commits"]["os-optics"]["commit"] == first  # the moved main changes nothing
+
+    (kit / "new.txt").write_text("local\n", encoding="utf-8")
+    status = run_git(kit, "status", "--porcelain")
+    path, document = selection(tmp_path, "engine", f"kit={kit}")
+    entry = document["commits"]["os-optics-kit"]
+    assert (entry["from"], entry["local_edits"]) == ("checkout", ["new.txt"])
+    assert entry["tree"] != run_git(kit, "rev-parse", "HEAD^{tree}") and run_git(kit, "status", "--porcelain") == status
+
+    assert call("export", "--sources", path, "--dest", tmp_path / "files", "kit") == 0
+    assert (tmp_path / "files" / "os-optics-kit" / "new.txt").read_text(encoding="utf-8") == "local\n"
+    # what was selected is what is used: a checkout edited again is refused
+    (kit / "new.txt").write_text("again\n", encoding="utf-8")
+    assert call("export", "--sources", path, "--dest", tmp_path / "later", "kit") == 2
+
+
+@pytest.mark.parametrize("choice", ["engine=v1.2.0", "engine=abc123", "engine=/no/such/folder", "bench=main"])
+def test_a_source_that_cannot_be_named_exactly_is_refused(tmp_path, repos, choice, capsys):
+    assert call("select", "--out", tmp_path / "s.json", choice) == 2
+    assert not (tmp_path / "s.json").exists() and choice.split("=")[0] in capsys.readouterr().err.replace("os-optics", "engine")
+
+
+@pytest.fixture
+def built(tmp_path, repos, monkeypatch):
+    """`build` with the wheel build replaced by a file; its lock entries are kept."""
+    entries = {}
+    monkeypatch.setattr(oso_sources, "build_environment", lambda python, folder: folder)
+
+    def build_git_wheel(lock, name, entry, vpy, work, dest, cache, repo, dev):
+        entries[name] = entry
+        (dest / entry["wheel"]).write_text(f"{name} {entry['commit']}", encoding="utf-8")
+        return {"commit": entry["commit"], "version": entry["version"], "wheel": entry["wheel"],
+                "sha256": oso_bundle.sha256_file(dest / entry["wheel"])}
+    monkeypatch.setattr(oso_bundle, "build_git_wheel", build_git_wheel)
+    return entries
+
+
+def test_versions_name_the_source_and_only_an_explicit_one_replaces_them(tmp_path, repos, built, capsys):
+    engine = repos["os-optics"]
+    (engine / "edit.py").write_text("X = 1\n", encoding="utf-8")
+    path, document = selection(tmp_path, f"engine={engine}", "kit", "lens")
+    assert call("build", "--sources", path, "--out", tmp_path / "w", "--version", "lens=2.0.0rc1") == 0
+    builds = json.loads((tmp_path / "w" / "build.json").read_text(encoding="utf-8"))["builds"]
+    commits = {name: entry["commit"] for name, entry in document["commits"].items()}
+    tree = document["commits"]["os-optics"]["tree"]
+    engine_version = f"1.2.0+git.{commits['os-optics'][:7]}.d{tree[:7]}"
+    assert {name: row["version"] for name, row in builds.items()} == {
+        "os-optics": engine_version, "os-optics-kit": f"1.2.0+git.{commits['os-optics-kit'][:7]}",
+        "os-optics-lens": "2.0.0rc1"}
+    assert builds["os-optics"]["local_edits"] == ["edit.py"] and builds["os-optics"]["commit"] == commits["os-optics"]
+    assert built["os-optics-kit"]["first_party"] == {"os-optics": engine_version}
+    assert call("build", "--sources", path, "--out", tmp_path / "x", "--version", "lens=2.0.0-rc.1") == 2
+    assert "2.0.0rc1" in capsys.readouterr().err
+    assert call("build", "--sources", path, "--out", tmp_path / "y", "lc") == 2  # needed, not selected: never substituted
+
+
+def test_a_changed_wheel_is_refused(tmp_path, repos, built, capsys):
+    path, _ = selection(tmp_path, "engine")
+    call("build", "--sources", path, "--out", tmp_path / "w")
+    next((tmp_path / "w").glob("*.whl")).write_text("other", encoding="utf-8")
+    assert call("env", "--sources", tmp_path / "w" / "build.json", "--venv", tmp_path / "env") == 2
+    assert "os-optics" in capsys.readouterr().err and not (tmp_path / "env").exists()
+
+
+def test_a_preview_is_no_release_manifest_and_names_only_what_was_chosen(tmp_path, repos, built, capsys):
+    lens = repos["os-optics-lens"]
+    (lens / "edit").write_text("x", encoding="utf-8")
+    path, document = selection(tmp_path, "engine", f"lens={lens}", "harness")
+    call("build", "--sources", path, "--out", tmp_path / "w", "engine")
+    out = tmp_path / "preview.json"
+    host = {"commit": document["commits"]["os-optics-harness"]["commit"], "plugin": {"name": "p", "path": str(tmp_path)}}
+    (tmp_path / "host.json").write_text(json.dumps(host), encoding="utf-8")
+    base = ("preview", "--sources", tmp_path / "w" / "build.json", "--out", out, "--target", "linux-x64")
+    assert call(*base, "--host-inputs", tmp_path / "host.json") == 0
+    text = out.read_text(encoding="utf-8")
+    preview = json.loads(text)
+    assert preview["preview"] is True and preview["schema"] != "os-optics.release-manifest"
+    assert "version" not in preview and "version" in preview["omitted"]
+    assert "releases/download" not in text and str(tmp_path / "w") not in text and "path" not in preview["host"]["plugin"]
+    assert "os-optics-lens" not in preview["components"]  # selected but not built: no version is made up for it
+    assert any("os-optics-lens holds local edits" in item for item in preview["limitations"])
+    assert preview["sources"]["os-optics"]["commit"] == document["commits"]["os-optics"]["commit"]
+    assert call(*base, "--version", "9.9.9") == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["version"] == "9.9.9"
+
+    info = {"name": "OSO-9-dev-linux-x64", "version": "9", "target": "linux-x64", "release_grade": False,
+            "computed": {}, "agent_commit": document["commits"]["os-optics-agent"]["commit"],
+            "sources": {"builds": {"os-optics": {"commit": "f" * 40}}, "harness": {"commit": host["commit"]}}}
+    (tmp_path / "info.json").write_text(json.dumps(info), encoding="utf-8")
+    assert call(*base, "--build-info", tmp_path / "info.json") == 2
+    assert "other commits of os-optics " in capsys.readouterr().err
+
+
+def test_a_note_keeps_earlier_observations_apart(tmp_path, repos):
+    path, document = selection(tmp_path, "engine", "kit")
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    log = tmp_path / "log.txt"
+    log.write_text("seen\n", encoding="utf-8")
+    assert call("note", "--sources", path, "--out", first, "--basis", "ran", "--scenario", "one design") == 2  # no outcome
+    assert call("note", "--sources", path, "--out", first, "--basis", "ran", "--scenario", "one design",
+                "--outcome", "it ran", "--evidence", log, "--limitation", "one platform") == 0
+    run_git(repos["os-optics"], "commit", "-q", "--allow-empty", "-m", "two")
+    report = {"schema": oso_mains.REPORT_SCHEMA, "result": "FAIL", "steps": [{"step": "smoke", "ok": False}],
+              "agent": {"commit": "a" * 40, "local_edits": []},
+              "commits": selection(tmp_path, "engine", "kit")[1]["commits"]}
+    del report["commits"]["os-optics-agent"]
+    (tmp_path / "mains-report.json").write_text(json.dumps(report), encoding="utf-8")
+    assert call("note", "--sources", tmp_path / "mains-report.json", "--out", second, "--basis", "reported",
+                "--scenario", "mains check", "--prior", first) == 0
+    note = json.loads(second.read_text(encoding="utf-8"))
+    assert (note["outcome"], note["report"]["steps"]) == ("FAIL", {"smoke": False})
+    assert note["revisions"]["os-optics-agent"]["commit"] == "a" * 40
+    [prior] = note["prior"]
+    assert prior["outcome"] == "it ran" and prior["basis"] == "ran"
+    assert prior["moved_since"]["os-optics"] == {"then": document["commits"]["os-optics"]["commit"],
+                                                 "now": report["commits"]["os-optics"]["commit"]}
+    assert "os-optics-kit" not in prior["moved_since"]
+    assert all(set(entry) == {"repo", "commit"} for entry in note["revisions"].values())
+
+
+def test_private_files_stay_out_of_the_repository(tmp_path, repos, capsys):
+    target = REPO / "selection-test.json"
+    assert call("select", "--out", target, "engine") == 2
+    assert not target.exists() and "private" in capsys.readouterr().err
