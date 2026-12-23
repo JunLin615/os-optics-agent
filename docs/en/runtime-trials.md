@@ -242,7 +242,9 @@ A round under pressure is never a recorded cycle, and a cycle is no evidence for
    where N counts per environment. Numerical work belongs to the tool that meters it. This one only reads the results.
 
    Record them with the number of teams that you will really run, and name the `deployment` and `concurrent_teams` in each
-   row. `core_us` is all optical CPU of the cycle. `wall_us` is the end-to-end time of the slowest team, with model queueing,
+   row. `core_us` is all optical CPU of the cycle, taken from the meter of a managed run. The same command started by hand can
+   cost much less: in one test a measurement took 5.1 s of CPU as a team's job and 2.9 s outside, because Python had to
+   compile its modules on every start ([#57](https://github.com/JunLin615/os-optics-agent/issues/57)). `wall_us` is the end-to-end time of the slowest team, with model queueing,
    decisions, handoff and tool returns. If you measured the parts separately, add the upper bounds of the numerical work and
    of the model service under the same concurrency. Do not add up the seconds of requests that overlapped. The second model
    needs rows of its own: recorded again, or the same numerical work plus its own service time. Keep every normal slow cycle.

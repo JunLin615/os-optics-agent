@@ -215,7 +215,9 @@ Kit 的账本。通过清理的设计随后交给在独立目录中工作的评�
    仅作初筛（`schedule --cycles 2 --rehearsal`），不会选定预算，缺少的组合须在锁档前补齐。需要更多周期时使用 `schedule --cycles N` 和
    `calibrate --cycles-per-environment N`，N 按每个环境计。数值工作由负责计量的工具执行，本工具只读取结果。
 
-   请按实际要同时运行的团队数记录，并在每行写明 `deployment` 和 `concurrent_teams`。`core_us` 是该周期的全部光学 CPU 用时。
+   请按实际要同时运行的团队数记录，并在每行写明 `deployment` 和 `concurrent_teams`。`core_us` 是该周期的全部光学 CPU 用时，
+   取自托管运行的计量。手动执行同一命令可能便宜得多：在一次测试中，同一测量作为团队任务用去 5.1 秒 CPU，在外部只用 2.9 秒，因为 Python
+   每次启动都要重新编译模块（[#57](https://github.com/JunLin615/os-optics-agent/issues/57)）。
    `wall_us` 是最慢队的端到端时间，含模型排队、决策、交接和工具返回。分开测量时，取数值工作与同并发模型服务的墙钟上界之和，
    不累加并发请求的服务秒数。第二个模型需要自己的记录行：重新记录，或用相同的数值工作加上它自己的服务时间。
    保留所有正常的慢周期。预热周期和受外部中断的周期标为 `recorded: false`，并在 `not_recorded` 中列出。
