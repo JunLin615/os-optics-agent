@@ -4,14 +4,11 @@ The optics are the Engine's sensor imaging. A limit that is missed or a value th
 so only a report that cannot be read fails the job.
 """
 import json
-import os
 import subprocess
 import sys
 
-# One core is allotted to a job. More threads would only wait for each other and be charged for it.
-one = {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
 run = subprocess.run([sys.executable, "-s", "-P", "-m", "os_optics", "project", "sensor-imaging", sys.argv[1], "--request", sys.argv[2]],
-                     stdout=subprocess.PIPE, env={**os.environ, **one})
+                     stdout=subprocess.PIPE)
 report = json.loads(run.stdout)
 readings = []
 for number, field in enumerate(report["positions"][0]["fields"]):

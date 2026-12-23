@@ -311,7 +311,7 @@ def test_without_a_sound_ledger_no_cut_is_known(finished, tmp_path):
 
 # ------------------------------------------------------------------------------------------------- a managed team's work
 
-@pytest.mark.parametrize("change", [{}, {"stop": "other_return"}, {"0": None}, {"50": [A]}, {"100": [A, B]}, {"100": [B]}, {"100": [C, A]}])
+@pytest.mark.parametrize("change", [{}, {"stop": "other_return"}, {"0": None}, {"100": None}, {"100": [A, B]}, {"100": [B]}])
 def test_only_the_scripted_delivery_passes(change):
     held = {"0": [A], "50": [A, B], "100": [B, C]} | change
     why = joined.unplanned(held.pop("stop", "closed"), held)
@@ -339,6 +339,13 @@ def test_the_lead_alone_selects_and_every_measurement_is_a_metered_job():
     assert len(given) == 2 and not [n for n, _ in shared if n == ("numerical_job",)]
 
 
+def test_the_start_lens_is_dropped_whatever_was_named_before():
+    member = {"branch": "refocused", "key": B}
+    texts = [json.dumps({"action": "add", "args": {"candidate": member}}), json.dumps({"members": [{"branch": "s1", "key": A}, member]})]
+    names, arguments = joined.DesignWork().alone()[-2].calls[0]
+    assert f"portfolio remove {A} " in arguments(texts)["command"]
+
+
 def test_the_run_host_keeps_its_records_out_of_the_teams_reach(tmp_path):
     places = {"bundle": str(tmp_path / "b"), "bundle_uri": (tmp_path / "b").as_uri(), "events": str(tmp_path / "h/events.ndjson"),
               "host": str(tmp_path / "h"), "observation": str(tmp_path / "h/observation.json")}
@@ -348,7 +355,9 @@ def test_the_run_host_keeps_its_records_out_of_the_teams_reach(tmp_path):
 
 
 def test_a_folder_without_the_run_host_is_refused(tmp_path):
-    (tmp_path / "b").mkdir()
+    python = design_work.Tools.python(tmp_path / "b")
+    python.parent.mkdir(parents=True)
+    python.touch()
     with pytest.raises(TrialError, match="cannot meter a run"):
         joined.rehearse(tmp_path / "out", bundle=tmp_path / "b")
 

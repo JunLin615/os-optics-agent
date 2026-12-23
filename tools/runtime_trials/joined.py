@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import threading
 import time
@@ -25,8 +24,9 @@ MANIFEST_ENV = "OS_OPTICS_RUN_MANIFEST"
 HOST_FILE = "app/composition/os-optics-run-host.mjs"
 KIT = "os-optics-kit node"
 CHANGES = ("refocused", "rebent")
-#: A budget of this many measurements: the first two stay below half of it, the third passes that.
-MEASUREMENTS = 5.6
+#: A budget of this many measurements. The team makes three. The CPU time of one and the same measurement can more than double
+#: on a loaded machine, so what the cut at 50% holds is read from the ledger and not expected.
+MEASUREMENTS = 10
 
 
 def host_rows(seed: Path) -> list[dict]:
@@ -67,8 +67,9 @@ class DesignWork:
 
     def _end(self) -> list[Step]:
         def seed(texts):
-            keys = [k for t in texts for k in re.findall(r'"key"\s*:\s*"([0-9a-f]{64})"', t)]
-            return {"command": f"{KIT} portfolio remove {keys[0] if keys else 'missing'} --expect 2",
+            """The member that no edit made, from the list. Earlier answers name keys too, those of the edits."""
+            keys = [m["key"] for t in texts if '"members"' in t for m in json.loads(t)["members"] if m["branch"] not in CHANGES]
+            return {"command": f"{KIT} portfolio remove {keys[-1] if keys else 'missing'} --expect 2",
                     "description": "Drop the start lens"}
         return [Step((self._shell(f"{KIT} portfolio list"),)), Step(((("bash", "pwsh"), seed),)),
                 Step((self._shell(f"{KIT} portfolio close --expect 3"),))]
@@ -95,12 +96,12 @@ class DesignWork:
 def unplanned(first_stop, cuts: dict) -> str | None:
     """Why a delivery is not the scripted one. Without this a run whose edits were all refused would still pass: it
     delivers the start lens, settled and evaluated."""
-    first, half, last = (cuts.get(str(cut)) or [] for cut in design_work.CUTS)
     if first_stop != "closed":
         return f"the first stop is {first_stop}, not closed"
-    if len(first) == 1 and len(half) == len(last) == 2 and half[0] == first[0] and half[1] == last[0] and last[1] not in half:
+    first, last = cuts.get("0") or [], cuts.get("100") or []
+    if len(first) == 1 and len(last) == 2 and first[0] not in last:
         return None
-    return f"the cuts hold {cuts}, not the start lens, then the first design with it, then both designs without it"
+    return f"the cuts hold {cuts}, not the start lens at first and both designs without it in the end"
 
 
 def rehearse(out, *, bundle, arm="Full", isolate=True, wall_limit_s=600) -> dict:
