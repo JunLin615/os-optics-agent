@@ -51,7 +51,8 @@ FULL = _rule(
 
 # Everything else this repository holds; a path none of these names runs everything (FULL).
 KNOWN = _rule(
-    r"benchmarks/.*|workspace/.*|templates/.*|packaging/launcher/.*|tools/[\w-]+\.py|tests/test_\w+\.py"
+    r"benchmarks/.*|workspace/.*|templates/.*|packaging/launcher/.*|tools/[\w-]+\.py|tools/runtime_trials/.*|"
+    r"tests/test_\w+\.py"
 )
 
 # Long numerical tests: on Windows only when a file they exercise (or the test itself) changed. They run the

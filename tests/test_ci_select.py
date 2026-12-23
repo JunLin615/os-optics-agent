@@ -48,14 +48,15 @@ def test_shipped_shared_and_unknown_paths_run_everything_on_both_platforms(path)
 
 def test_a_narrow_change_runs_everything_on_linux_and_the_platform_tests_on_windows():
     for path in ("packaging/launcher/oso_launcher.py", "packaging/launcher/launch.cmd", "tools/oso_gui_check.py",
-                 "tools/oso_mains.py", "tests/test_launcher_env.py"):
+                 "tools/oso_mains.py", "tests/test_launcher_env.py", "tools/runtime_trials/launcher.py",
+                 "tools/runtime_trials/data/measure.py", "tests/test_runtime_trials_hosts.py"):
         p = of(path)
         assert p["scope"] == "normal" and p["oses"] == [ci_select.LINUX, ci_select.WINDOWS], path
         assert sorted(p["windows_skipped"]) == LONG, path
         # startup, paths, CRLF, packaging and clean-install tests always run on Windows
         for kept in ("tests/test_launcher_env.py", "tests/test_cmd_scripts.py", "tests/test_bundle_layout.py",
                      "tests/test_bundle_sitecustomize.py", "tests/test_smoke.py", "tests/test_kit_launch_packaged.py",
-                     "tests/test_scripts.py", "tests/test_templates.py"):
+                     "tests/test_scripts.py", "tests/test_templates.py", "tests/test_runtime_trials_hosts.py"):
             assert kept in p["windows_tests"], (path, kept)
         assert sorted(p["windows_tests"] + p["windows_skipped"]) == TESTS
 
