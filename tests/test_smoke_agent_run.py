@@ -20,12 +20,17 @@ REFUSED = '{"status": "ERROR", "problems": [{"code": "PROJECT_INVALID"}]}\n[exit
 
 
 def run_record() -> dict:
-    results = [CONFIRMED, "{}", REFUSED]
+    results = [CONFIRMED, '{\n "status": "PASS"\n}', REFUSED]
     return {"code": 0,
             "events": [{"type": "tool_result", "status": "completed", "result": r} for r in results]
             + [{"type": "final", "reason": {"kind": "completed"}}],
             "requests": [{"farema": DIGEST}, {"farema": DIGEST, "step_results": results}],
             "manifests": [{"engine_run": {"engine_version": ENGINE}, "status": {"simulation_status": "PASS"}}]}
+
+
+def fail_step(record: dict, step: int, marker: str) -> None:
+    record["events"][step]["result"] += f"\n{marker}"
+    record["requests"][-1]["step_results"][step] += f"\n{marker}"
 
 
 def test_a_complete_chain_passes():
@@ -42,6 +47,10 @@ def test_a_complete_chain_passes():
     (lambda r: r["manifests"][0]["engine_run"].update(engine_version="0.18.0"), "not one PASS run"),
     (lambda r: r["requests"][-1]["step_results"].__setitem__(2, REFUSED.replace("65", "0")), "did not reach the model"),
     (lambda r: r["requests"][-1].pop("step_results"), "0 at the model"),
+    # the work is done, but the command failed in the agent's shell
+    (lambda r: fail_step(r, 0, "[exit code: 1]"), "the Kit command reached the model as [exit code: 1]"),
+    (lambda r: fail_step(r, 1, "[exit code: 1]"), "the engine run reached the model as [exit code: 1]"),
+    (lambda r: fail_step(r, 1, "[killed by signal: SIGKILL]"), "the engine run reached the model as [killed"),
 ])
 def test_a_broken_link_is_named(break_it, message):
     record = copy.deepcopy(run_record())
@@ -56,7 +65,8 @@ def test_a_launcher_failure_needs_an_exit_code_and_its_reason():
     assert oso_smoke.launcher_failure_problems("x", 1, error, "OS_OPTICS_FAREMA") == []
     assert oso_smoke.launcher_failure_problems("x", 1, ended, "TRANSPORT") == []
     done = [{"type": "final", "reason": {"kind": "completed"}, "text": "TRANSPORT"}]
-    for code, events in ((0, error), (1, []), (1, done), (1, ended[:1])):
+    assert oso_smoke.launcher_failure_problems("x", 0, ended, "TRANSPORT")
+    for code, events in ((1, error), (1, []), (1, done), (1, ended[:1])):
         assert oso_smoke.launcher_failure_problems("x", code, events, "TRANSPORT")
 
 

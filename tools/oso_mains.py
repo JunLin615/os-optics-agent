@@ -17,12 +17,13 @@ and runs the copy's own tools:
             --wheels: a Kit or engine requirement that the pinned constraints no longer meet fails here for every
             platform, whatever this host is)
   build     ``build --dev`` for this host: every wheel, the plugin and the composition are checked against the copy's lock
-  origins   the packages the bundle's Python imports lie inside the bundle and are, file for file, the ones of the
-            commits under test
+  origins   the packages the bundle's Python imports lie inside the bundle, hold exactly the files of the wheels
+            built from the commits, and their source files are the commits' own (only the version line may differ)
   smoke     tools/oso_smoke.py on a copy of the bundle folder (no archive is packed: that takes minutes and depends on
             nothing under test here; the distribution workflow packs and smoke-tests the archives)
   tests     this repository's tests on the bundle's wheels and Python version (a fresh copy, as in CI: the bundle's own
-            sets defaults that the tests compare with)
+            sets defaults that the tests compare with), with the ones that need a real Kit, Harness plugin or
+            bundle (OSO_TEST_*) given those under test
 
 The smoke test and the tests run at the same time. ``DIR/mains-report.json`` records the commits, this repository's
 commit and local edits, every step with its time, and the result; ``DIR/logs`` holds the output. A version string never
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -45,6 +47,8 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -156,9 +160,45 @@ def copy_repository(dest: Path) -> dict:
     return {"commit": head, "local_edits": edited}
 
 
-def package_origins(python: Path, built: dict[str, dict], stage: Path, mirrors: dict[str, Path]) -> tuple[dict, list[str]]:
-    """Where the bundle's Python imports each built package from, compared file for file with the commit under test. Only
-    the version file differs (its local version), and a package may hold generated files (the Lens index)."""
+def installed_files(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts}
+
+
+def without_version(data: bytes) -> bytes:
+    return re.sub(rb'(?m)^__version__ = "[^"\r\n]*"', b'__version__ = ""', data, count=1)
+
+
+def package_problems(name: str, installed: dict[str, bytes], wheel: dict[str, bytes], blobs: dict[str, str],
+                     stated: bytes) -> list[str]:
+    """How ``installed`` ({file: bytes}) differs from the ``wheel`` built from the commit (every file: a package also
+    holds files generated or mapped by its build, such as the Lens index) and from the commit's own files in the
+    package folder (``blobs``: {file: git blob id}). Only the version line of the version file, which the commit
+    holds as ``stated``, may differ from the commit."""
+    version_file = VERSION_FILES[name].rsplit("/", 1)[1]
+
+    def differs(rel: str) -> bool:
+        data = installed[rel]
+        if rel == version_file:
+            return without_version(data) != without_version(stated)
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != blobs[rel]  # git's object id
+
+    both, sourced = set(installed) & set(wheel), set(installed) & set(blobs)
+    found = {
+        "are not in the wheel built from the commit": set(installed) - set(wheel),
+        "of the wheel built from the commit are missing": set(wheel) - set(installed),
+        "differ from the wheel built from the commit": {rel for rel in both if installed[rel] != wheel[rel]},
+        "of the commit are missing": set(blobs) - set(installed),
+        "differ from the commit": {rel for rel in sourced if differs(rel)},
+    }
+    problems = [f"{name}: {len(rels)} files {what}: {', '.join(sorted(rels)[:5])}" for what, rels in found.items() if rels]
+    return problems + ([] if sourced else [f"{name}: no installed file could be compared with the commit"])
+
+
+def package_origins(python: Path, built: dict[str, dict], stage: Path, mirrors: dict[str, Path],
+                    wheels: Path) -> tuple[dict, list[str]]:
+    """Where the bundle's Python imports each built package from, every file of it compared with the wheel that
+    ``sources`` built (``wheels``) and with the commit under test (package_problems)."""
     code = ("import importlib,json,sys\n"
             "print(json.dumps({n: importlib.import_module(n).__file__ for n in sys.argv[1:]}))")
     modules = {name: oso_bundle.TOOLS[name] for name in built}
@@ -173,30 +213,19 @@ def package_origins(python: Path, built: dict[str, dict], stage: Path, mirrors: 
             problems.append(f"{name} is imported from {folder}, not from the bundle")
             continue
         top = VERSION_FILES[name].rsplit("/", 1)[0] + "/"
-        listing = git("-C", mirrors[name], "ls-tree", "-r", "-z", entry["commit"], top)
         blobs = {}
-        for line in filter(None, listing.split("\0")):
+        for line in filter(None, git("-C", mirrors[name], "ls-tree", "-r", "-z", entry["commit"], top).split("\0")):
             meta, path = line.split("\t", 1)
             blobs[path[len(top):]] = meta.split()[2]
-        have = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*")
-                if p.is_file() and "__pycache__" not in p.parts}
-        differs = []
-        shared = sorted(set(blobs) & set(have))
-        hashes = git("hash-object", "--no-filters", *(have[rel] for rel in shared)).split() if shared else []
-        for rel, digest in zip(shared, hashes, strict=True):
-            if digest != blobs[rel] and top + rel != VERSION_FILES[name]:
-                differs.append(rel)
-        # build data (_data) is generated or mapped from elsewhere in the repository
-        code_only = sorted(rel for rel in set(have) - set(blobs) if not rel.startswith("_data/"))
-        missing = sorted(rel for rel in set(blobs) - set(have) if rel.endswith(".py"))
+        stated = git("-C", mirrors[name], "show", f"{entry['commit']}:{VERSION_FILES[name]}", text=False)
+        with zipfile.ZipFile(wheels / entry["wheel"]) as archive:
+            wheel = {info.filename[len(module) + 1:]: archive.read(info) for info in archive.infolist()
+                     if info.filename.startswith(f"{module}/") and not info.is_dir()}
+        installed = installed_files(folder)
+        problems += package_problems(name, installed, wheel, blobs, stated)
         record[name] = {"commit": entry["commit"], "version": entry["version"],
-                        "imported_from": folder.relative_to(stage.resolve()).as_posix(), "files_compared": len(shared)}
-        for what, found in (("differ from the commit", differs), ("are not in the commit", code_only),
-                            ("of the commit are missing", missing)):
-            if found:
-                problems.append(f"{name}: {len(found)} installed files {what}: {', '.join(found[:5])}")
-        if not shared:
-            problems.append(f"{name}: no installed file could be compared with the commit")
+                        "imported_from": folder.relative_to(stage.resolve()).as_posix(), "files": len(installed),
+                        "files_of_the_commit": len(set(blobs) & set(installed))}
     return record, problems
 
 
@@ -318,7 +347,8 @@ class Check:
         started = time.monotonic()
         lock = json.loads(self.lock_file.read_text(encoding="utf-8"))
         python = oso_bundle.Runtimes(lock, oso_bundle.host_target(lock), stage / "runtime", self.cache).python
-        self.report["origins"], problems = package_origins(python, oso_bundle.git_builds(lock), stage, self.mirrors)
+        self.report["origins"], problems = package_origins(python, oso_bundle.git_builds(lock), stage, self.mirrors,
+                                                          self.work / "sources" / "wheels")
         self.note("origins", not problems, started, **({"detail": problems} if problems else {}))
 
     def smoke(self, stage: Path) -> None:
@@ -332,12 +362,26 @@ class Check:
             results = json.loads((self.work / "smoke.json").read_text(encoding="utf-8"))["results"]
             self.report["smoke"] = {r["check"]: r["status"] for r in results}
 
-    def tests(self) -> None:
+    def component(self, name: str) -> Path:
+        """The files of a component's commit under test."""
+        dest = self.work / "components" / name
+        oso_bundle.git_export(str(self.repos[name] or self.report["commits"][name]["repo"]),
+                              self.report["commits"][name]["commit"], dest, self.cache)
+        return dest
+
+    def tests(self, stage: Path) -> None:
         venv, wheels = self.work / "venv", self.work / "sources" / "wheels"
         env = oso_bundle.clean_env() | {"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
         lock = json.loads(self.lock_file.read_text(encoding="utf-8"))
         runtimes = oso_bundle.Runtimes(lock, oso_bundle.host_target(lock), self.work / "test-runtime", self.cache)
         runtimes.install()
+        plugin = lock["harness"]["plugin"]["package_dir"]
+        node = oso_bundle.Runtimes(lock, runtimes.target, stage / "runtime", self.cache).node
+        env |= {"OSO_TEST_HARNESS_PLUGIN": str(self.component("os-optics-harness") / plugin),
+                "OSO_TEST_KIT_SRC": str(self.component("os-optics-kit") / "tools"),
+                "OSO_TEST_KIT_VENV": str(venv), "OSO_TEST_PAYLOAD": str(stage)}
+        path = next((key for key in env if key.upper() == "PATH"), "PATH")
+        env[path] = os.pathsep.join(filter(None, (str(node.parent), env.get(path))))
         python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         workers = ["-n", str(self.args.test_workers), "--dist", "loadfile"] if self.args.test_workers > 1 else []
         steps = (
@@ -359,12 +403,16 @@ class Check:
             self.origins(stage)
             jobs = [job for job in STEPS if job not in self.args.skip]
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                running = [pool.submit(self.smoke, stage) if job == "smoke" else pool.submit(self.tests) for job in jobs]
+                running = [pool.submit(self.smoke, stage) if job == "smoke" else pool.submit(self.tests, stage)
+                           for job in jobs]
                 for job in running:
                     job.result()
         except (CheckError, oso_bundle.BuildError) as exc:
             self.report["error"] = str(exc)
             print(f"oso_mains: {exc}", file=sys.stderr)
+        except Exception as exc:  # the report says FAIL whatever went wrong
+            self.report["error"] = f"{type(exc).__name__}: {exc}"
+            traceback.print_exc()
         ok = "error" not in self.report and all(step["ok"] for step in self.report["steps"])
         self.report["skipped"] = sorted(set(self.args.skip))
         self.report["result"] = "PASS" if ok else "FAIL"
@@ -392,7 +440,8 @@ def main(argv: list[str] | None = None) -> int:
     for folder in (check.logs, check.cache):
         folder.mkdir(parents=True, exist_ok=True)
     ok = check()
-    print(f"{check.report['result']}: {check.work / 'mains-report.json'}")
+    skipped = f" (skipped: {', '.join(check.report['skipped'])})" if check.report["skipped"] else ""
+    print(f"{check.report['result']}{skipped}: {check.work / 'mains-report.json'}")
     return 0 if ok else 1
 
 

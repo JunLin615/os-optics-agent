@@ -235,8 +235,8 @@ included) and never changes `versions.lock.json`, so its result is no input of a
 - The commits come from the repositories' live `main`. `--engine-commit`, `--kit-commit`, `--lens-commit` and
   `--harness-commit` test other commits. `--engine-repo` and the like only name a local clone to copy the commits from.
 - `mains-report.json` in the folder records the commits, each step and its result, and where the bundle's Python
-  imports each package from. Those files are compared with the commit, because the version alone does not tell a `main`
-  from the last release.
+  imports each package from. Every file of those packages is compared with the wheel built from the commit, and the
+  source files with the commit, because the version alone does not tell a `main` from the last release.
 - The wheel table is resolved for every platform, so an unmet Python requirement shows on any host. The build, the
   smoke test and the tests cover the platform the check runs on. No archive is packed.
 - A failure that asks for another runtime, Node.js, Python or dependency version is fixed in this repository first.

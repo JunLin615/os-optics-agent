@@ -944,8 +944,9 @@ class Smoke:
             with self.headless_model(mock.base_url):
                 ran = headless('{"mission_review":"full_history"}')
                 requests = [r for r in mock.requests() if r["classification"] in ("tool-call", "final")]
+                before = len(mock.requests())
                 malformed = headless('{"mission_review":"sometimes"}')
-                asked = len(mock.requests()) - len(requests)
+                asked = len(mock.requests()) - before
                 mock.close()
                 unreachable = headless("{}")
         finally:
@@ -1429,6 +1430,10 @@ def agent_run_problems(code: int, events: list[dict], requests: list[dict], mani
     if len(results) != 3 or len(back) != 3:
         return [*problems, f"{len(results)} tool results in the output, {len(back)} at the model, not 3: "
                            f"{str(results)[-600:]}"]
+    for what, text in (("the Kit command", back[0]), ("the engine run", back[1])):
+        last = (text.strip().splitlines() or [""])[-1]
+        if re.fullmatch(r"\[.*\]", last):  # [exit code: N], [killed by signal: S]: how the runtime marks a failure
+            problems.append(f"{what} reached the model as {last}: {text[-400:]}")
     confirmed = _last_json(results[0])
     digest = ((confirmed or {}).get("farema") or {}).get("sha256")
     if not digest or {r.get("farema") for r in requests} != {digest}:

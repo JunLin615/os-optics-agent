@@ -220,8 +220,8 @@ python tools/oso_mains.py --work <新文件夹>
 
 - 提交取自各仓库实时的 `main`。`--engine-commit`、`--kit-commit`、`--lens-commit` 和 `--harness-commit` 可改测其他
   提交；`--engine-repo` 等选项只指定用于复制提交的本地克隆。
-- 文件夹中的 `mains-report.json` 记录各提交、每个步骤及其结果，以及发行包的 Python 从何处导入每个包。这些文件会与提交
-  逐一比较，因为仅凭版本号无法区分 `main` 与上一个发布版本。
+- 文件夹中的 `mains-report.json` 记录各提交、每个步骤及其结果，以及发行包的 Python 从何处导入每个包。这些包的每个文件都会
+  与由提交构建的 wheel 比较，源文件还会与提交本身比较，因为仅凭版本号无法区分 `main` 与上一个发布版本。
 - wheel 表按所有平台解析，因此未满足的 Python 依赖在任何主机上都会暴露。构建、冒烟测试和测试只覆盖运行检查的平台。
   这项检查不打包归档文件。
 - 如果失败原因是需要其他版本的运行时、Node.js、Python 或依赖，请先在本仓库中修改。
