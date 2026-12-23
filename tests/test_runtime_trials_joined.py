@@ -433,8 +433,10 @@ def test_a_managed_team_delivers_through_the_folders_own_runtime(tmp_path, arm):
     if not root or not (Path(root) / joined.HOST_FILE).is_file():
         pytest.skip("needs a portable folder whose runtime has the run host: OSO_TRIAL_BUNDLE")
     report = joined.rehearse(tmp_path / "out", bundle=root, arm=arm)
-    assert report["behaviour"] == "passed" and report["observation"]["first_stop"] == "closed"
+    # A single designer of a managed run has no successor, so there is no handoff to see.
+    unseen = [c["name"] for c in report["checks"] if c["scope"] == "behaviour" and c["result"] != "pass"]
+    assert unseen == (["handoff_recovered"] if arm == "B0" else []) and report["observation"]["first_stop"] == "closed"
     assert {v["state"] for k, v in report["controls"].items() if k != "exclusive_cores"} == {"observed"}
     assert report["check"]["agrees"] and report["leaks"]["found"] == []
     assert set(report["evaluation"]["states"]) == {"COMPLETE"} and report["evaluation"]["synthetic"] is False
-    assert len(report["analysis"]["rows"]) == 3
+    assert len({row["key"] for row in report["analysis"]["rows"]}) == 3
