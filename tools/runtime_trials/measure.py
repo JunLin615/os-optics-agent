@@ -89,16 +89,38 @@ def busy(calls, start: int, end: int) -> int:
     return sum(max(0, min(b, end) - max(a, start)) for a, b in _merge(_span(calls, "arrived_us", "ended_us")))
 
 
+def together(calls, start: int = 0, end: int | None = None) -> dict:
+    """The most different work calls open at once between ``start`` and ``end``. Two attempts of one call are one call, and
+    the host's own auxiliary calls are none, although both take a place under the call limit. ``unsure`` counts the rows that
+    do not say which call or purpose they had, or when they ended: the true number may be higher."""
+    groups, unsure = defaultdict(list), 0
+    for c in calls:
+        if end is not None and c["arrived_us"] >= end or c.get("ended_us") is not None and c["ended_us"] <= start:
+            continue
+        if c.get("purpose") == "auxiliary":
+            continue
+        if None in (c.get("purpose"), c.get("logical_id"), c.get("ended_us")):
+            unsure += 1
+            continue
+        stop = c["ended_us"] if end is None else min(c["ended_us"], end)
+        groups[c.get("team"), c["logical_id"]].append((max(c["arrived_us"], start), stop))
+    return {"peak": peak([span for spans in groups.values() for span in _merge(spans)]), "unsure": unsure}
+
+
+def reached(seen: dict, want: int) -> bool | None:
+    """Whether ``together`` shows ``want`` calls at once."""
+    return True if seen["peak"] >= want else None if seen["unsure"] else False
+
+
 def peaks(calls, start: int, end: int, parts: int = 3) -> list[int]:
-    """The most calls open at once in each equal part of the time from ``start`` to ``end``."""
+    """The most different work calls open at once in each equal part of the time from ``start`` to ``end``."""
     edges = [start + (end - start) * n // parts for n in range(parts + 1)]
-    spans = _span(calls, "arrived_us", "ended_us")
-    return [peak([(max(s, low), min(e, high)) for s, e in spans if s < high and e > low])
-            for low, high in zip(edges, edges[1:])]
+    return [together(calls, low, high)["peak"] for low, high in zip(edges, edges[1:])]
 
 
 def retries(calls) -> dict:
-    """Attempts of one logical call. A repeat is allowed once, and only after an attempt that gave no result."""
+    """Attempts of one logical call. A repeat is allowed once, and only after an attempt that ended without a result. One that
+    the client had left may end later in the service's record: it is counted, and is no violation."""
     groups, unknown, failed = defaultdict(list), 0, 0
     for c in calls:
         if c.get("logical_id") is None:
@@ -106,17 +128,22 @@ def retries(calls) -> dict:
             failed += c["status"] != "ok"
         else:
             groups[c.get("team"), c["logical_id"]].append(c)
-    repeated, after_result, more_than_one, unresolved = 0, 0, 0, 0
+    repeated, after_result, more_than_one, unresolved, early, left = 0, 0, 0, 0, 0, 0
     for attempts in groups.values():
         attempts.sort(key=lambda c: c["arrived_us"])
         # a record may hold only the last attempt and say that it was the third
         number = max(len(attempts), *(c.get("attempt") or 1 for c in attempts))
         repeated += number - 1
         after_result += sum(1 for c in attempts[:-1] if c["status"] == "ok")
+        for before, after in zip(attempts, attempts[1:]):
+            if before.get("ended_us") is not None and after["arrived_us"] < before["ended_us"]:
+                early += before["status"] != "cancelled"
+                left += before["status"] == "cancelled"
         more_than_one += number > 2
         unresolved += all(c["status"] != "ok" for c in attempts)
     return {"logical_calls": len(groups), "repeated_attempts": repeated, "after_a_result": after_result,
-            "calls_with_more_than_one_retry": more_than_one, "calls_without_a_result": unresolved,
+            "calls_with_more_than_one_retry": more_than_one, "before_the_end_of_an_attempt": early,
+            "before_a_cancelled_attempt_ended": left, "calls_without_a_result": unresolved,
             "attempts_of_unknown_call": unknown, "failed_attempts_of_unknown_call": failed}
 
 

@@ -18,7 +18,8 @@ MAX_TEAMS = 3
 MIN_ROUNDS = 3
 #: How many teams a budget is sized for unless a plan says otherwise. Three are an option that may not lengthen the runs.
 ADOPTED_TEAMS = 2
-CYCLES_PER_ENVIRONMENT = 6
+#: W, C and T once in each of the two search environments: six recorded cycles in total, the protocol's first choice.
+CYCLES_PER_ENVIRONMENT = 3
 ROUND = ("long-history", "concurrent-requests", "tool-round-trip", "handoff-recovery")
 
 #: One reference cycle. Counts only: which prescriptions they apply to belongs to the study.
@@ -73,8 +74,9 @@ def tiers(deployments=DEPLOYMENTS, *, max_teams: int = 2, calls: int = TEAM_CALL
 
 
 def cycles(environments, *, per_environment: int = CYCLES_PER_ENVIRONMENT, rehearsal: bool = False) -> dict:
-    """The recorded cycles, tasks in turn. The protocol's floor is each task once in each environment. A rehearsal may
-    be shorter. It then lists what is still missing, and never selects a budget."""
+    """The recorded cycles, tasks in turn. The protocol prefers six in total, each task once in each of two environments. More
+    are possible. A rehearsal may be shorter, such as four cycles that touch all three tasks. That is a preliminary screening:
+    it lists what is still missing, and never selects a budget."""
     environments = list(environments)
     if not environments or len(set(environments)) != len(environments) or not all(map(is_token, environments)):
         raise TrialError("environments must be different short names")
@@ -88,8 +90,11 @@ def cycles(environments, *, per_environment: int = CYCLES_PER_ENVIRONMENT, rehea
         start = shift * per_environment if rehearsal else 0
         rows += [{"environment": environment, "cycle": n + 1, "task": TASKS[(start + n) % len(TASKS)], "recorded": True}
                  for n in range(per_environment)]
-    return {"per_environment": per_environment, "rehearsal": rehearsal, "rows": rows,
-            "missing": missing_cycles(rows, environments)}
+    missing = missing_cycles(rows, environments)
+    return {"per_environment": per_environment, "recorded_total": per_environment * len(environments),
+            "stage": "preliminary screening, selects no budget" if missing else "budget selection",
+            "counted_apart": "the rounds of the tiers put model calls under pressure and are no recorded cycles",
+            "rehearsal": rehearsal, "rows": rows, "missing": missing}
 
 
 def missing_cycles(rows, environments) -> list[str]:
@@ -100,6 +105,7 @@ def missing_cycles(rows, environments) -> list[str]:
 def schedule(*, deployments=DEPLOYMENTS, environments=ENVIRONMENTS, max_teams: int = 2,
              per_environment: int = CYCLES_PER_ENVIRONMENT, rehearsal: bool = False) -> dict:
     return {"schema": SCHEDULE_SCHEMA, "protocol": PROTOCOL, "executes": "nothing",
+            "operator_runs": [{"run": n, "deployment": d, "uses": "the whole node, alone"} for n, d in enumerate(deployments, 1)],
             "tiers": tiers(deployments, max_teams=max_teams), "workload": [dict(p) for p in WORKLOAD],
             "workload_totals": workload_totals(), "search_reading": dict(SEARCH_READING),
             "cycles": cycles(environments, per_environment=per_environment, rehearsal=rehearsal)}

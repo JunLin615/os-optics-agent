@@ -77,6 +77,7 @@ def select_budget(rows, configurations, *, per_environment: int = CYCLES_PER_ENV
         raise TrialError("name each planned configuration once")
     recorded = [r for r in check_cycles(rows) if r["recorded"]]
     name = {id(r): f"{r['environment']}#{r['cycle']}" for r in recorded}
+    warm_ups = [f"{r['environment']}#{r['cycle']}" for r in check_cycles(rows) if not r["recorded"]]
     adopted, missing, short, unbound = [], [], [], []
     for wanted, (environment, deployed) in zip(configurations, places):
         fit = [(r, _match(r, wanted)) for r in recorded]
@@ -97,10 +98,13 @@ def select_budget(rows, configurations, *, per_environment: int = CYCLES_PER_ENV
     settled = bool(first) and not (missing or unmeasured or short or synthetic or unbound)
     return {"slowest_core_us": core, "slowest_wall_us": wall, "options": options,
             "candidate": first and {k: first[k] for k in ("run_limit_h", "budget_core_h")},
-            "selected": settled, "configurations": configurations, "missing": missing, "unmeasured": unmeasured,
+            "selected": settled, "stage": "preliminary screening" if missing or short else "budget selection",
+            "recorded_cycles": len(adopted), "configurations": configurations, "missing": missing, "unmeasured": unmeasured,
             "fewer_cycles_than_planned": short, "synthetic": synthetic,
             # cycles that do not say where, on what or with how many teams they ran, and those of other configurations
             "configuration_unknown": sorted(set(unbound)),
+            # named, so that nobody leaves a slow cycle out unseen: warm-ups, and cycles that something outside interrupted
+            "not_recorded": warm_ups,
             "left_out": [n for r in recorded for n in [name[id(r)]] if r not in adopted and n not in unbound]}
 
 
@@ -141,7 +145,7 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
         if asked < full:
             reasons.append(f"the trial asked for {asked} calls at once, the tier needs {full}")
         if any(t["manifest"]["physical_cores"] < TEAM_CORES for t in report["teams"]):
-            reasons.append(f"a team had fewer than {TEAM_CORES} physical cores")
+            reasons.append(f"a team's manifest allowed fewer than {TEAM_CORES} physical cores")
         if any(t["manifest"]["meter"] == "synthetic" for t in report["teams"]):
             reasons.append("a team's optical CPU came from a synthetic meter")
         # a short screening at full size opens the next tier. Lasting the whole limit is asked of the tier to adopt
@@ -167,8 +171,17 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
         if not reasons:
             status = "passed"
     slowest = report["overall"]["slowest_team"]
+    cards = [v for d, v in ((report["resources"] or {}).get("devices") or {}).items() if d != "host"]
+
+    def highest(name):  # the worst card, and unknown while one card is
+        values = [c[name] for c in cards]
+        return None if None in values else max(values, default=None)
     return {"trial_id": report["trial_id"], "teams": teams, "status": status, "reasons": reasons, "covered_us": covered,
             "opens_next_tier": opens_next,
+            # what the record can be evidence of, whatever its status: pressure for a while, or the whole limit
+            "evidence": None if limit_us is None else "whole run limit" if (covered or 0) >= limit_us else "short pressure screening",
+            "concurrency": report["overall"]["concurrency"],
+            "highest_card_memory_bytes": highest("memory_peak_bytes"), "highest_card_kv_bytes": highest("kv_peak_bytes"),
             "slowest_round_us": slowest["wall_us"], "slowest_ratio": slowest["ratio_to_one_team"],
             "peak_open": report["overall"]["calls"]["overlap"]["peak_open"]}
 
@@ -211,15 +224,29 @@ def calibrate(deployment: str, reports, *, environment: str | None = None, run_l
         tiers.append({"teams": teams, "status": status, "trials": judged})
     if by_teams:
         raise TrialError(f"at most {MAX_TEAMS} teams at once")
-    stable = 0
+    stable = screened = 0
     for row in tiers:
         if row["status"] == "passed":
             stable = row["teams"]
         elif row["status"] != "screened" or not any(t["opens_next_tier"] for t in row["trials"]):
             break
+        screened = row["teams"]
     days = None
     if stable and run_limit_h and repeats:
         days = round(float(Fraction(math.ceil(Fraction(9 * repeats, stable)) * run_limit_h, 24)), 3)
     return {"schema": CALIBRATION_SCHEMA, "deployment": deployment, "environment": environment, "run_limit_h": run_limit_h,
-            "budget_core_h": budget_core_h, "tiers": tiers, "stable_teams": stable or None,
+            "budget_core_h": budget_core_h, "tiers": tiers,
+            # screened: carried the pressure of a short trial. stable: carried it for the whole run limit, with its cycles
+            "screened_teams": screened or None, "stable_teams": stable or None,
             "result": "qualified" if stable >= 2 else "limited" if stable == 1 else "not qualified", "net_days": days}
+
+
+def reconcile(tiers: dict, budget: dict) -> dict:
+    """The tiers of one deployment beside the uniform budget. The days are those of the limit that every environment shares:
+    there are none while no budget is selected, or when this deployment was judged for another limit or budget."""
+    judged = {k: tiers[k] for k in ("run_limit_h", "budget_core_h")}
+    if budget["selected"] and judged == budget["candidate"]:
+        return {"tiers": tiers, "budget": budget, "agree": True}
+    note = f"no net days: the tiers were judged for {judged}, and " + (
+        f"the uniform choice is {budget['candidate']}" if budget["selected"] else "no uniform budget is selected yet")
+    return {"tiers": {**tiers, "net_days": None}, "budget": budget, "agree": False, "note": note}
