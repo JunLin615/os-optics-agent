@@ -13,6 +13,10 @@ from .records import TrialError
 OK, NOT_MET, REFUSED = 0, 1, 2
 
 
+PLUGINS_HELP = ("a JSON list of profile rows {id, name, config} for plugins of the host. {run_id}, {manifest}, {host}, "
+                "{events}, {observation}, {workspace} and {bundle} stand for the values of each run")
+
+
 def _print(document) -> None:
     print(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False))
 
@@ -39,6 +43,13 @@ def _manifest(args) -> int:
     return OK
 
 
+def _command(text: str | None) -> list[str] | None:
+    command = None if text is None else records.parse(text, "--numerical-job")
+    if command is not None and not (isinstance(command, list) and command and all(records.is_name(w) for w in command)):
+        raise TrialError("--numerical-job is a JSON list: the program and its arguments")
+    return command
+
+
 def _rehearse(args) -> int:
     if args.bundle:
         if args.defect:
@@ -46,10 +57,12 @@ def _rehearse(args) -> int:
         document = launcher.rehearse(args.bundle, args.out, teams=args.teams, arm=args.arm, rounds=args.rounds or 1,
                                      max_calls=args.max_calls, history_bytes=args.history_bytes,
                                      manifest_env=args.manifest_env, trial_id=args.trial_id,
-                                     wall_limit_s=args.wall_limit_s)
+                                     wall_limit_s=args.wall_limit_s, meter=args.meter,
+                                     host_plugins=launcher.read_host_plugins(args.host_plugins) if args.host_plugins else (),
+                                     numerical_job=_command(args.numerical_job))
     else:
-        if args.manifest_env:
-            raise TrialError("--manifest-env needs --bundle")
+        if args.manifest_env or args.host_plugins or args.numerical_job or args.meter != "manual":
+            raise TrialError("--manifest-env, --host-plugins, --meter and --numerical-job need --bundle")
         document = rehearsal.rehearse(args.out, teams=args.teams, arm=args.arm, rounds=args.rounds or schedule.MIN_ROUNDS,
                                       max_calls=args.max_calls, history_bytes=args.history_bytes, defect=args.defect,
                                       trial_id=args.trial_id)
@@ -68,7 +81,8 @@ def _launch(args) -> int:
     done = launcher.launch(args.bundle, args.out, manifests, deployment=args.deployment,
                            provider_patch=args.provider_patch, task=Path(args.task).read_text(encoding="utf-8-sig"),
                            pass_env=args.pass_env, manifest_env=args.manifest_env, assignment=assignment,
-                           lan_only=not args.allow_web)
+                           lan_only=not args.allow_web,
+                           host_plugins=launcher.read_host_plugins(args.host_plugins) if args.host_plugins else ())
     _print({"deployment": args.deployment, "launcher_ran": done["host"]["launcher_ran"],
             "teams": [{"team": t["team"], "processes": t["processes"]} for t in done["teams"]],
             "errors": done["host"]["errors"],
@@ -226,6 +240,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--history-bytes", type=int, default=65_536)
     p.add_argument("--defect", choices=rehearsal.DEFECTS, help="plant one defect, to see it reported")
     p.add_argument("--manifest-env", help="the variable through which the host takes a manifest path")
+    p.add_argument("--host-plugins", metavar="FILE", help=PLUGINS_HELP)
+    p.add_argument("--meter", choices=records.METERS, default="manual", help="with a host that reads the manifest: who "
+                   "measures the optical CPU. Anything but manual needs a plugin that does, and --numerical-job")
+    p.add_argument("--numerical-job", metavar="JSON", help="the command that a team runs as a metered job, as a JSON list")
     p.add_argument("--wall-limit-s", type=int, default=300, help="with --bundle: the limit of each team")
     p.add_argument("--trial-id", default="rehearsal")
 
@@ -235,6 +253,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--manifest", action="append", required=True, help="one per team")
     p.add_argument("--pass-env", action="append", default=[], metavar="NAME", help="a variable the provider needs")
     p.add_argument("--manifest-env")
+    p.add_argument("--host-plugins", metavar="FILE", help=PLUGINS_HELP)
     p.add_argument("--assignment", help="JSON for OS_OPTICS_FAREMA (docs/en/farema.md) for all teams, instead of "
                    "the one nearest to each arm")
     p.add_argument("--allow-web", action="store_true", help="keep the web tools, which a trial leaves out")

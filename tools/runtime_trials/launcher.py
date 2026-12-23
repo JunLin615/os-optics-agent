@@ -2,13 +2,15 @@
 
 The launcher is used as a client would use it. Each team gets its own data folder, workspace, home and environment.
 ``rehearse`` answers with the fixture model on loopback. ``launch`` starts an operator's own configuration. Neither
-changes the launcher, a prompt or a default. A control the launcher does not have is reported as unsupported.
+changes the launcher, a prompt or a default. A control the launcher does not have is reported as unsupported. A host that
+reads a run manifest is rehearsed by managed.py, which also says what such a host's own records prove.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,11 +18,13 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
-from . import report
+from . import managed, report
 from .mock_model import MODEL_ID, Script, Step, TrialModel, material_marker
-from .records import (TOKEN, TrialError, clean_folder, effective_calls, make_manifest, parse, read_json, write_json,
-                      write_ndjson, write_new)
+from .records import (TOKEN, TrialError, clean_folder, effective_calls, is_name, is_token, make_manifest, parse, read_json,
+                      write_json, write_ndjson, write_new)
 from .rehearsal import history
 from .schedule import MAX_TEAMS
 
@@ -33,12 +37,18 @@ DRIVER = "app/composition/os-optics-headless.mjs"
 #: The nearest assignment the current host knows (docs/en/farema.md). It is not the arm's policy: posts, permissions and
 #: limits of a run manifest need a host that reads one.
 ASSIGNMENT = {"B0": {"team_arch": "off"}, "B1": {"team_arch": "conventional_ma"}, "Full": {}}
+#: The same for a host that reads the manifest. It never sends notices or starts reviewers on its own, and its arms start
+#: from the same methods, so it refuses the ordinary Full setting.
+MANAGED_ASSIGNMENT = {**ASSIGNMENT, "Full": {"host_guard": False, "method_inheritance": False}}
 #: The variables a run inherits. No credential, proxy or agent setting of the caller reaches it.
 KEPT = ("PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE",
         "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS")
 FIXTURE_KEY = "OSO_TRIAL_FIXTURE_KEY"
+PLACE = re.compile(r"\{([a-z_]+)\}")
 PAGES = 4
 GRACE_S = 10.0
+#: A managed host counts its wall limit from the assignment and then settles its records. The driver steps in only later.
+MANAGED_GRACE_S = 90.0
 GATE_S = 45.0
 FIXTURE_PROFILE = """# Runtime trial only: every model call goes to the fixture on loopback (tools/runtime_trials).
 - id: llm-pi-ai
@@ -57,6 +67,41 @@ FIXTURE_PROFILE = """# Runtime trial only: every model call goes to the fixture 
 - id: agent-default-model
   config: {{provider: trial-fixture, model: {model}}}
 """
+
+
+def read_host_plugins(path) -> list[dict]:
+    """Profile rows of host plugins, as a JSON list of ``{"id", "name", "config"}``. The words that ``Run.places`` knows,
+    such as ``{run_id}`` or ``{events}``, stand for the values of each run."""
+    rows = read_json(path)
+    if not isinstance(rows, list) or not rows:
+        raise TrialError("host plugins: expected a JSON list of rows")
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"id", "name", "config"} or not is_token(row.get("id")) or \
+                not is_name(row.get("name")) or not isinstance(row.get("config", {}), dict):
+            raise TrialError("host plugins: a row has a short id, the name of a plugin and a config object")
+    if len({r["id"] for r in rows}) != len(rows):
+        raise TrialError("host plugins: two rows have one id")
+    return rows
+
+
+def plugin_rows(rows, places: dict, workspace: Path) -> str:
+    """The rows for one run's profile. A path below the team's workspace is refused: the team could read or change it."""
+    def fill(value):
+        if isinstance(value, dict):
+            return {k: fill(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fill(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        if unknown := [w for w in PLACE.findall(value) if w not in places]:
+            raise TrialError(f"host plugins: {{{unknown[0]}}} is not one of {', '.join(sorted(places))}")
+        text = PLACE.sub(lambda found: places[found[1]], value)
+        path = Path(url2pathname(urlsplit(text).path)) if text.startswith("file:") else Path(text)
+        if path.is_absolute() and path.resolve() != workspace.resolve() and path.resolve().is_relative_to(workspace.resolve()):
+            raise TrialError(f"host plugins: {text} lies in the team's workspace")
+        return text
+    # JSON is YAML. Not escaped: YAML reads a pair of surrogates as two characters
+    return "".join(f"- insert:\n    - {json.dumps(fill(row), ensure_ascii=False)}\n" for row in rows)
 
 
 def _digest(path: Path) -> str:
@@ -242,9 +287,16 @@ class Run:
 
     def __init__(self, bundle: Path, folder: Path, manifest: dict, *, profile: str, env: dict | None = None,
                  assignment: dict | None = None, manifest_env: str | None = None, lan_only: bool = True,
-                 stop: threading.Event | None = None) -> None:
+                 stop: threading.Event | None = None, host_plugins=(), grace_s: float = 0.0) -> None:
         self.bundle, self.folder, self.manifest = Path(bundle).absolute(), folder, manifest
         self.data, self.workspace = clean_folder(folder / "data"), clean_folder(folder / "workspace")
+        # what host plugins write: beside the workspace, and new for this run
+        self.host, self.grace_s = clean_folder(folder / "host"), grace_s
+        self.events, self.observation = self.host / "events.ndjson", self.host / "observation.json"
+        places = {"run_id": manifest["run_id"], "manifest": str(folder / "manifest.json"), "host": str(self.host),
+                  "events": str(self.events), "observation": str(self.observation), "workspace": str(self.workspace),
+                  "bundle": str(self.bundle)}
+        profile += plugin_rows(host_plugins, places, self.workspace)
         target = self.data / "dsh" / "profiles" / "headless"
         target.mkdir(parents=True)
         write_new(target / "cordis.patch.yml", profile)
@@ -265,10 +317,10 @@ class Run:
         argv = [str(self.bundle / launcher_name()), "--data-dir", str(self.data), "--workspace", str(self.workspace),
                 *(["--lan-only"] if self.lan_only else []), "--headless", "--json",
                 *(["--session-id", resume] if resume else []), "-"]
-        deadline = self.started + self.manifest["wall_limit_us"] / 1e6
+        deadline = self.started + self.manifest["wall_limit_us"] / 1e6 + self.grace_s
         # from a file, not a pipe: a launcher that never reads a long task must still meet its limit
         given = write_new(self.folder / f"{label}.task.txt", task)
-        begun = time.perf_counter_ns()
+        begun, utc = time.perf_counter_ns(), time.time_ns() // 1000
         with open(self.folder / f"{label}.stdout.ndjson", "xb") as out, open(given, "rb") as source, \
                 open(self.folder / f"{label}.stderr.txt", "xb") as err:
             process = subprocess.Popen(argv, cwd=self.folder, env=self.env, stdin=source, stdout=out, stderr=err,
@@ -276,7 +328,7 @@ class Run:
             how = _wait(process, deadline, self.stop)
         events, bad = read_events((self.folder / f"{label}.stdout.ndjson").read_text(encoding="utf-8", errors="replace"))
         final = next((e for e in reversed(events) if e.get("type") == "final"), {})
-        row = {"label": label, **how, "wall_us": (time.perf_counter_ns() - begun) // 1000,
+        row = {"label": label, **how, "wall_us": (time.perf_counter_ns() - begun) // 1000, "started_utc_us": utc,
                "session_id": next((e.get("sessionId") for e in events if e.get("type") == "session"), None),
                "resumed": resume, "final_reason": (final.get("reason") or {}).get("kind"), "final_seen": bool(final),
                "tool_calls": [e.get("tool") for e in events if e.get("type") == "tool_call"],
@@ -388,8 +440,10 @@ class FixtureTeam:
 
 def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, max_calls: int = 4,
              history_bytes: int = 65_536, manifest_env: str | None = None, trial_id: str = "launcher-rehearsal",
-             wall_limit_s: int = 300) -> dict:
-    """Run ``teams`` real launcher processes at once against the fixture and write the evidence into ``out``."""
+             wall_limit_s: int = 300, host_plugins=(), meter: str = "manual", numerical_job=None) -> dict:
+    """Run ``teams`` real launcher processes at once against the fixture and write the evidence into ``out``. The last three
+    options are for a host that reads the manifest: rows of its profile, who measures optical CPU, and one command (a list)
+    that the team runs as a metered job."""
     if not 1 <= teams <= MAX_TEAMS or rounds < 1 or not 1024 <= history_bytes <= 160_000:
         raise TrialError(f"1 to {MAX_TEAMS} teams, at least one round, 1024 to 160000 bytes of history")
     if manifest_env is not None and not TOKEN.fullmatch(manifest_env):
@@ -397,6 +451,13 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
     _plain_paths(bundle, out)
     bundle = Path(bundle).absolute()
     identity, stop = inspect_bundle(bundle), threading.Event()
+    if reads_manifest(bundle, manifest_env):
+        return managed.rehearse(bundle, out, identity=identity, stop=stop, teams=teams, arm=arm, rounds=rounds,
+                                max_calls=max_calls, history_bytes=history_bytes, manifest_env=manifest_env,
+                                trial_id=trial_id, wall_limit_s=wall_limit_s, host_plugins=host_plugins, meter=meter,
+                                numerical_job=numerical_job)
+    if host_plugins or meter != "manual" or numerical_job:
+        raise TrialError("host plugins, a meter and numerical jobs need a host that reads the manifest variable")
     out = clean_folder(out)
     with TrialModel() as model:
         profile = FIXTURE_PROFILE.format(base_url=model.base_url, key=FIXTURE_KEY, model=MODEL_ID, context=262_144)
@@ -439,7 +500,8 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
 
 
 def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str, pass_env=(),
-           manifest_env: str | None = None, assignment: dict | None = None, lan_only: bool = True) -> dict:
+           manifest_env: str | None = None, assignment: dict | None = None, lan_only: bool = True,
+           host_plugins=()) -> dict:
     """Start one launcher per manifest with the operator's own provider configuration and one plain task. The driver
     sees processes, not model calls: import the service's record of them with the ``report`` command."""
     if not manifests or len(manifests) > MAX_TEAMS or not task.strip():
@@ -456,10 +518,12 @@ def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str
     profile = Path(provider_patch).read_text(encoding="utf-8-sig")
     out = clean_folder(out)
     # whether the trial is a rehearsal shows in the calls: the fixture marks its own
-    env = {name: os.environ[name] for name in pass_env}
+    env, reads = {name: os.environ[name] for name in pass_env}, reads_manifest(bundle, manifest_env)
+    nearest = MANAGED_ASSIGNMENT if reads else ASSIGNMENT
     runs = [Run(bundle, clean_folder(out / f"t{n}"), manifest, profile=profile, env=env,
-                assignment=ASSIGNMENT[manifest["arm"]] if assignment is None else assignment, manifest_env=manifest_env,
-                lan_only=lan_only, stop=stop) for n, manifest in enumerate(manifests, 1)]
+                assignment=nearest[manifest["arm"]] if assignment is None else assignment, manifest_env=manifest_env,
+                lan_only=lan_only, stop=stop, host_plugins=host_plugins, grace_s=MANAGED_GRACE_S if reads else 0.0)
+            for n, manifest in enumerate(manifests, 1)]
 
     def drive(name: str, run: Run) -> None:
         try:
@@ -470,14 +534,17 @@ def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str
     start = time.perf_counter_ns()
     with _stoppable(stop):
         _join([threading.Thread(target=drive, args=(f"t{n}", run)) for n, run in enumerate(runs, 1)])
+    seen = {f"t{n}": managed.measured(run, "run") for n, run in enumerate(runs, 1)} if reads else {}
     evidence = [{"team": f"t{n}", "manifest": run.manifest, "rounds": [], "expect": [], "handoffs": [], "questions": None,
                  "host_cpu_us": run.host_cpu_us(), "processes": run.processes,
-                 "workspace_id": str(run.workspace.resolve()), "controls": _controls(bundle, manifest_env)}
+                 "workspace_id": str(run.workspace.resolve()), "controls": _controls(bundle, manifest_env) |
+                 {k: v["state"] for k, v in seen.get(f"t{n}", {"controls": {}})["controls"].items()}}
                 for n, run in enumerate(runs, 1)]
     write_json(out / "evidence.json", evidence)
     host = {"kind": "launcher", "bundle": identity, "manifest_variable": manifest_env, "errors": sorted(errors),
             "assignment": {f"t{n}": run.assignment for n, run in enumerate(runs, 1)},
             "launcher_ran": any(p["session_id"] for r in runs for p in r.processes),
-            "driver_names_variable": reads_manifest(bundle, manifest_env), "wall_us": (time.perf_counter_ns() - start) // 1000}
+            "driver_names_variable": reads, "runs": {name: [row] for name, row in seen.items()},
+            "wall_us": (time.perf_counter_ns() - start) // 1000}
     write_json(out / "host.json", host | {"deployment": deployment, "synthetic": False})
     return {"deployment": deployment, "host": host, "teams": evidence}

@@ -449,23 +449,42 @@ def controls(evidence: dict, seen: dict) -> tuple[dict, dict]:
     return states, claims
 
 
+def each_run(evidence: dict, calls, seen: dict, start_us: int | None, own_host: bool) -> tuple[list, list, list]:
+    """Questions, first views and assignments of a team whose rounds were runs of their own (``observed_runs``): each run is
+    judged by its own records, on its own clock, and never by those of another."""
+    asked, hidden, posts = [], [], []
+    rows = evidence.get("observed_runs") or [
+        {"run_id": None, "observation": seen, "run_start_us": start_us, "actors": evidence.get("actors")}]
+    for run in rows:
+        def own(items, name=run["run_id"]):
+            return [i for i in items or () if name is None or i.get("run_id") == name]
+        now, start, alias, mine = run["observation"], run["run_start_us"], run.get("actors") or {}, own(calls)
+        stream = now["receipts"] is not None
+        # without a stream and a first stop there is only one clock
+        zero = 0 if start is None and not stream and now["stop_at_us"] is None else start
+        # question times are on the run's own clock
+        asked += [{**q, "went_on": went_on(q, mine, now, zero, own_host)}
+                  for q in questions({"questions": own(evidence.get("questions"))}, now, zero, stream)]
+        hidden += withheld(mine, own(evidence.get("withheld")),
+                           [{**j, "actor": alias.get(j["actor"], j["actor"])} for j in now["judgments"]], start, stream)
+        posts += [{k: alias.get(a[k], a[k]) for k in ("previous", "instance")} for a in now["assignments"]]
+    return asked, hidden, posts
+
+
 def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
     manifest = evidence["manifest"]
     mine = [c for c in calls if c.get("team") == evidence["team"]]
     seen = evidence.get("observation") or read_observation(None, manifest)
     states, claims = controls(evidence, seen)
     # the host of a rehearsal writes on the clock of the calls. Where any other run starts on it has to be said
-    start, stream = 0 if own_host else evidence.get("run_start_us"), seen["receipts"] is not None
-    # without a stream and a first stop there is only one clock
-    asked_from = 0 if start is None and not stream and seen["stop_at_us"] is None else start
-    alias = evidence.get("actors") or {}
-    judgments = [{**j, "actor": alias.get(j["actor"], j["actor"])} for j in seen["judgments"]]
+    start = 0 if own_host else evidence.get("run_start_us")
+    asked, hidden, posts = each_run(evidence, mine, seen, start, own_host)
     given, expect, rounds = evidence.get("handoffs", ()), evidence.get("expect", ()), evidence.get("rounds", [])
     # how many handoffs of each sort their processes have to account for
     same = [str(h.get("kind") or "").startswith("same session") for h in given if h.get("session_verified") is True]
     sessions = None if own_host else {
         "processes": evidence.get("processes") or [],
-        "assignments": [{k: alias.get(a[k], a[k]) for k in ("previous", "instance")} for a in seen["assignments"]],
+        "assignments": posts,
         "same_sessions": sum(same), "new_sessions": len(same) - sum(same)}
     handoffs = [handed_over(mine, h, sessions) for h in given]
     parts = round_parts(rounds, mine, expect, handoffs, effective_calls(manifest))
@@ -492,10 +511,7 @@ def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
             "of_this_launch": of_this_launch(evidence, mine, seen),
             # a call that names no actor may be anybody's: it leaves open who saw what. The host's own calls have none
             "calls_without_actor": sum(c.get("actor") is None and c.get("purpose") != "auxiliary" for c in mine),
-            "withheld": withheld(mine, evidence.get("withheld", ()), judgments, start, stream), "foreign_material": foreign(mine, evidence["team"]),
-            # question times are on the run's own clock
-            "handoffs": handoffs, "questions": [{**q, "went_on": went_on(q, mine, seen, asked_from, own_host)}
-                                                for q in questions(evidence, seen, asked_from, stream)],
+            "withheld": hidden, "foreign_material": foreign(mine, evidence["team"]), "handoffs": handoffs, "questions": asked,
             "processes": evidence.get("processes", []),
             # host CPU covers the launcher and its runtime. It is never charged to the optical allowance
             "cpu": {"host_cpu_us": evidence.get("host_cpu_us"), "optical": meter},

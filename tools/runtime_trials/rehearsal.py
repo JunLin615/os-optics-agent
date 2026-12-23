@@ -26,9 +26,10 @@ DEFECTS = ("one-retry", "lost-call", "answer-cut", "input-cut", "other-model", "
 GATE_S = 20.0
 
 
-def history(team: str, seed: str, size: int) -> tuple[str, list[str]]:
-    """Neutral rows with a marker at the head, in the middle and at the tail, at least ``size`` bytes long."""
-    marks = [material_marker(team, what, seed) for what in ("head", "middle", "tail")]
+def history(team: str, seed: str, size: int, part: str = "") -> tuple[str, list[str]]:
+    """Neutral rows with a marker at the head, in the middle and at the tail, at least ``size`` bytes long. ``part`` ends
+    the markers' names, for a team that has several histories."""
+    marks = [material_marker(team, what + part, seed) for what in ("head", "middle", "tail")]
     rows, length, number = [], 0, 0
     while length < size:
         rows.append(f"row {number:06d} reading {number * 7919 % 100003:06d}")

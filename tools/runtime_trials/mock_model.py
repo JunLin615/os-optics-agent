@@ -8,6 +8,10 @@ A request finds its script by the newest user message that starts with ``[trial-
 assistant replies with tool calls after that marker is the number of steps made. A script step is one or more tool
 calls in a single reply. After its last step the script's final text ends the turn.
 
+A managed host hands out work in messages of its own: the assignment, a task and a handoff can stand in one message. With
+``dispatched`` a marker counts at the start of any line, once per conversation, and of several new ones in a message the
+script that was registered last is meant. A reviewer gets the brief as data, so its script is found by its only tool.
+
 The record of a call (``os-optics.model-calls.v1``, records.py) holds counts, names, times and the material markers found in the
 request. It never holds message text, reasoning, headers or credentials. Every row says ``synthetic``, and the model that
 answers gives its own name whatever name was asked for: the record still tells what it is after an import.
@@ -33,6 +37,10 @@ SCRIPT_MARKER = re.compile(r"\[trial-script:([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9
 # A brief carries its marker in the first line. A host may put a sender's name before it ("Agent lead sent a message: ").
 # Where a host only quotes an earlier brief in its own context, the marker is in quotation marks or further down.
 BRIEF = re.compile(r'\A\s*[^\n"\u201c]*?' + SCRIPT_MARKER.pattern)
+DISPATCH = re.compile(r"(?m)^" + SCRIPT_MARKER.pattern)
+RUN_PATH = re.compile(r"/run/([A-Za-z0-9][A-Za-z0-9._-]*)/")
+#: What a scripted team waits with. A reply that only waits is no step of its script.
+WAIT = "wait_agent"
 #: A piece of rehearsal material that a request carries when the model can see it: mk:<owner>:<what>:<8 hex digits>.
 MATERIAL_MARKER = re.compile(r"mk:[a-z0-9-]+:[a-z0-9-]+:[0-9a-f]{8}")
 FAULTS = ("drop", "unavailable", "length", "cut-input")
@@ -56,9 +64,13 @@ def material_marker(owner: str, what: str, seed: str) -> str:
 
 @dataclass(frozen=True)
 class Step:
-    """One reply that calls tools: ``calls`` is ``((names, arguments), ...)``; the first offered name is called."""
+    """One reply that calls tools: ``calls`` is ``((names, arguments), ...)``; the first offered name is called. With a third
+    item, true, the first name is called although it is not offered: an attempt the host has to refuse. ``arguments`` may be
+    a function of the texts of the request."""
     calls: tuple
     gate: str | None = None
+    #: Actors of the same team whose scripts must have ended. Until then the reply is a call of the host's wait tool.
+    until: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -73,17 +85,22 @@ class Script:
 
 
 class Rendezvous:
-    """Replies held until ``parties`` requests are in flight at this gate at once, or ``timeout_s`` has passed."""
+    """Replies held until ``parties`` requests are in flight at this gate at once, or ``timeout_s`` has passed. With
+    ``stays_open`` whoever comes after that passes: a host's own limit can hold back more callers than the gate needs.
+    ``hold_s`` keeps the full gate shut a little longer, so that a caller beyond the limit has the time to show."""
 
-    def __init__(self, parties: int, timeout_s: float) -> None:
-        self.parties, self.timeout_s = parties, timeout_s
+    def __init__(self, parties: int, timeout_s: float, stays_open: bool = False, hold_s: float = 0.0) -> None:
+        self.parties, self.timeout_s, self.stays_open, self.hold_s = parties, timeout_s, stays_open, hold_s
         self._barrier = threading.Barrier(parties)
         self.filled = 0
 
     def wait(self) -> bool:
+        if self.stays_open and self.filled:
+            return True
         try:
             if self._barrier.wait(self.timeout_s) == 0:
                 self.filled += 1
+            time.sleep(self.hold_s)
             return True
         except threading.BrokenBarrierError:
             return False
@@ -100,15 +117,20 @@ class TrialModel:
     recorded. ``first_output_s`` and ``finish_s`` shape a reply's time; both are zero unless a test needs them."""
 
     def __init__(self, *, capacity: int | None = None, first_output_s: float = 0.0, finish_s: float = 0.0,
-                 model_id: str = MODEL_ID, origin_ns: int | None = None) -> None:
-        self.model_id, self.capacity = model_id, capacity
+                 model_id: str = MODEL_ID, origin_ns: int | None = None, dispatched: bool = False) -> None:
+        self.model_id, self.capacity, self.dispatched = model_id, capacity, dispatched
         self.first_output_s, self.finish_s = first_output_s, finish_s
         # not time.monotonic: on Windows it ticks every 16 ms, and a shorter call would have no length
         self.origin_ns = time.perf_counter_ns() if origin_ns is None else origin_ns
+        #: The wall clock at time 0 of the record, to place a host's own clock on it.
+        self.origin_utc_us = time.time_ns() // 1000 - (time.perf_counter_ns() - self.origin_ns) // 1000
         self._slots = threading.Semaphore(capacity) if capacity else None
         self._lock = threading.Lock()
         self._scripts: dict[tuple[str, str], Script] = {}
         self._gates: dict[str, Rendezvous] = {}
+        self._runs: dict[str, str] = {}  # run -> team, by the address that only this run was given
+        self._readers: dict[tuple[str, str], tuple[str, tuple[str, str]]] = {}
+        self._ended: set[tuple[str, str]] = set()
         self._served: dict[tuple[str, str], int] = {}
         self._open_logical: dict[str, tuple[str, int]] = {}  # content digest -> (logical id, attempts), failed so far
         self._calls: list[dict] = []
@@ -136,7 +158,7 @@ class TrialModel:
                         raise ValueError("no messages")
                 except ValueError:
                     return self._json(400, {"error": {"message": "not a chat request", "type": "invalid_request"}})
-                owner._answer(self, body)
+                owner._answer(self, body, (RUN_PATH.match(self.path) or [None, None])[1])
 
             def _json(self, status: int, payload: dict) -> None:
                 data = json.dumps(payload).encode()
@@ -162,8 +184,19 @@ class TrialModel:
             self._scripts[team, actor] = script
         return script_marker(team, actor)
 
-    def gate(self, name: str, parties: int, timeout_s: float = 20.0) -> Rendezvous:
-        gate = Rendezvous(parties, timeout_s)
+    def reader(self, team: str, lead: str, actor: str, tool: str, script: Script) -> None:
+        """The script of a reviewer: whoever is offered nothing but ``tool`` and holds the brief of ``lead`` as data."""
+        self.script(team, actor, script)
+        self._readers[team, lead] = (tool, (team, actor))
+
+    def run_url(self, team: str, run_id: str) -> str:
+        """An address of its own for one run. Each call that comes by it is this run's, also one without a script."""
+        self._runs[run_id] = team
+        return f"http://127.0.0.1:{self.port}/run/{run_id}/v1"
+
+    def gate(self, name: str, parties: int, timeout_s: float = 20.0, stays_open: bool = False,
+             hold_s: float = 0.0) -> Rendezvous:
+        gate = Rendezvous(parties, timeout_s, stays_open, hold_s)
         with self._lock:
             self._gates[name] = gate
         return gate
@@ -173,16 +206,35 @@ class TrialModel:
     def now_us(self) -> int:
         return (time.perf_counter_ns() - self.origin_ns) // 1000
 
-    def _begin(self, body: dict) -> tuple[dict, Script | None, Step | None, str | None]:
+    def _brief(self, messages, offered) -> tuple[tuple[str, str] | None, int]:
+        """The script that this conversation is in, and the message that started it."""
+        key, at, seen = None, -1, set()
+        order = {k: n for n, k in enumerate(list(self._scripts))}
+        users = [(i, content_text(m.get("content"))) for i, m in enumerate(messages) if m.get("role") == "user"]
+        for i, text in users:
+            if not self.dispatched:
+                if found := BRIEF.match(text):
+                    key, at = found.groups(), i
+            elif new := [k for k in DISPATCH.findall(text) if k in order and k not in seen]:
+                seen.update(new)
+                key, at = max(new, key=order.get), i
+        if key is None and self.dispatched:
+            for i, text in users:
+                for lead in SCRIPT_MARKER.findall(text):
+                    tool, reader = self._readers.get(lead, (None, None))
+                    if tool is not None and offered == [tool]:
+                        return reader, i
+        return key, at
+
+    def _begin(self, body: dict, run: str | None = None) -> tuple[dict, Script | None, Step | None, str | None]:
         messages = [m for m in body["messages"] if isinstance(m, dict)]
-        key, at = None, -1
-        for i, message in enumerate(messages):
-            if message.get("role") == "user" and (found := BRIEF.match(content_text(message.get("content")))):
-                key, at = found.groups(), i
-        made = sum(1 for m in messages[at + 1:] if m.get("role") == "assistant" and m.get("tool_calls")) if key else 0
+        offered = sorted(set(offered_tools(body)))
+        key, at = self._brief(messages, offered)
+        replies = [{c["function"]["name"] for c in m["tool_calls"]} for m in messages[at + 1:]
+                   if m.get("role") == "assistant" and m.get("tool_calls")] if key else []
+        made = sum(not (self.dispatched and names == {WAIT}) for names in replies)
         texts = [content_text(m.get("content")) for m in messages]
         digest = hashlib.sha256(json.dumps([key, body["messages"]], sort_keys=True).encode()).hexdigest()
-        offered = sorted(set(offered_tools(body)))
         results = [m["tool_call_id"] for m in messages if m.get("role") == "tool" and isinstance(m.get("tool_call_id"), str)]
         with self._lock:
             script = self._scripts.get(key) if key else None
@@ -196,22 +248,32 @@ class TrialModel:
         step = script.steps[made] if script and made < len(script.steps) else None
         fault = script.faults.get(number) if script else None
         call = {"schema": CALLS_SCHEMA, "synthetic": True, "call_id": f"attempt-{seq}", "logical_id": logical, "attempt": attempts + 1,
-                "team": key[0] if key else None, "actor": key[1] if key else None,
+                # who sent it, by its address, and not whose script it carries: material can end up in the wrong team
+                "team": self._runs.get(run) or (key[0] if key else None), "actor": key[1] if key else None, "run_id": run,
                 # a request without a script is the host's own: a title, a compaction, a check
                 "purpose": "work" if script else "auxiliary",
                 "requested_model": body.get("model") if isinstance(body.get("model"), str) else None,
                 "served_model": None, "arrived_us": self.now_us(), "admitted_us": None, "first_output_us": None,
                 "ended_us": None, "status": "open", "finish_reason": None,
                 "input_bytes": sum(len(t.encode("utf-8", "replace")) for t in texts), "messages": len(messages),
-                "tools_offered": offered, "tools_missing": [], "tool_calls": [], "tool_results": results,
+                "tools_offered": offered, "tools_missing": [], "tool_calls": [], "tools_called": [],
+                "tool_results": results,
+                # digests of what the tools answered, so that a host's fixed reply can be recognized without its text
+                "tool_result_sha256": {m["tool_call_id"]: hashlib.sha256(t.encode("utf-8", "replace")).hexdigest()
+                                       for m, t in zip(messages, texts) if m.get("tool_call_id") in results},
                 "markers_visible": sorted(set(MATERIAL_MARKER.findall("\n".join(texts)))),
-                "input_cut": False, "step": made if script else None, "gate_filled": None, "_digest": digest}
+                "input_cut": False, "step": made if script else None, "gate_filled": None, "_digest": digest, "_key": key}
         with self._lock:
             self._calls.append(call)
         return call, script, step, fault
 
-    def _answer(self, handler, body: dict) -> None:
-        call, script, step, fault = self._begin(body)
+    def _answer(self, handler, body: dict, run: str | None = None) -> None:
+        call, script, step, fault = self._begin(body, run)
+        if step is not None and step.until:
+            with self._lock:
+                early = not {(call["_key"][0], actor) for actor in step.until} <= self._ended
+            if early:
+                step = Step((((WAIT,), {"timeout_ms": 10_000}),))
         gate_name = None if script is None else step.gate if step else script.final_gate
         slots = self._slots
         if slots is not None:
@@ -250,9 +312,11 @@ class TrialModel:
             text, calls = script.final, []
         else:
             calls, missing = [], []
-            for names, arguments in step.calls:
-                name = next((n for n in names if n in call["tools_offered"]), None)
-                (missing.append("/".join(names)) if name is None else calls.append((name, arguments)))
+            texts = [content_text(m.get("content")) for m in body["messages"] if isinstance(m, dict)]
+            for names, arguments, *anyway in step.calls:
+                name = names[0] if any(anyway) else next((n for n in names if n in call["tools_offered"]), None)
+                (missing.append("/".join(names)) if name is None else
+                 calls.append((name, arguments(texts) if callable(arguments) else arguments)))
             text = f"TOOL-NOT-OFFERED: {', '.join(missing)}" if missing else ""
             if missing:
                 calls = []
@@ -261,6 +325,7 @@ class TrialModel:
         finish = "length" if fault == "length" else "tool_calls" if calls else "stop"
         call["served_model"], call["finish_reason"] = served, finish
         call["tool_calls"] = [f"{call['call_id']}-{i}" for i in range(len(calls))]
+        call["tools_called"] = [name for name, _arguments in calls]
         head = {"id": call["call_id"], "object": "chat.completion.chunk", "created": 1, "model": served}
 
         def chunk(delta: dict, reason=None) -> bytes:
@@ -299,6 +364,8 @@ class TrialModel:
             call["ended_us"], call["status"] = self.now_us(), status
             if status == "ok":  # an equal request after an answer is a new call, not another attempt
                 self._open_logical.pop(call["_digest"], None)
+                if call["_key"] and not call["tool_calls"]:
+                    self._ended.add(call["_key"])
 
     # ------------------------------------------------------------------------------------------------- record
 

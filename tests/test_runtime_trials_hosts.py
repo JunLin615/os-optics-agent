@@ -107,13 +107,11 @@ def test_the_rehearsal_client_refuses_any_other_address():
 
 # ------------------------------------------------------------------------------------------------- launcher client
 
-@pytest.fixture
-def bundle(tmp_path):
-    root = tmp_path / "portable folder"
+def stand_in_bundle(root, driver="// a driver that reads no manifest\n"):
     (root / "app/launcher").mkdir(parents=True)
     (root / "app/composition").mkdir()
     (root / "app/launcher/oso_launcher.py").write_text("# stand-in\n", encoding="utf-8")
-    (root / launcher.DRIVER).write_text("// a driver that reads no manifest\n", encoding="utf-8")
+    (root / launcher.DRIVER).write_text(driver, encoding="utf-8")
     (root / "build-info.json").write_text(json.dumps({"name": "stand-in", "version": "0", "agent_commit": None,
                                                       "computed": {"python_packages": {"os-optics": "0", "numpy": "1"}}}),
                                           encoding="utf-8")
@@ -124,6 +122,11 @@ def bundle(tmp_path):
         script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STAND_IN}" "$@"\n', encoding="utf-8")
         script.chmod(0o755)
     return root
+
+
+@pytest.fixture
+def bundle(tmp_path):
+    return stand_in_bundle(tmp_path / "portable folder")
 
 
 def single(bundle, folder, *, wall_us=60_000_000, **options):
