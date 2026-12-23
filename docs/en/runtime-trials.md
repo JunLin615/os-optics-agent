@@ -57,8 +57,8 @@ Some checks compare records with each other:
 
 | Check | Passes when |
 | --- | --- |
-| `durations_agree` | the observed run is no shorter than its own requests and rounds, and no longer than its one process (5 seconds of tolerance) |
-| `rounds_complete` | at least three rounds, one after the other, each with requests in it |
+| `durations_agree` | every request and round of the run lies between its start (`run_start_us`) and its first stop, and the run is no longer than its one process (5 seconds of tolerance) |
+| `rounds_complete` | at least three rounds, one after the other, each with an answer that began and ended in it and a tool result that came back in it. Without a tool result the check stays `unknown` |
 | `handoff_recovered` | after the handoff (`at_us`) the recipient has every marker and keeps it, at least one of them is new to it, and the giver had answered before. The launcher rehearsal also checks that a resumed session is the same one and a successor's is new |
 | `tool_returned` | a tool call that an answer asked for came back as a result in a later request of the same actor. An offered tool is not enough |
 | `reviewer_first_view` | the reader answered before its judgement was sealed, and saw none of the withheld markers until then. The seal is `sealed_us`, or the reader's first `judgment` with `stage: initial` in the event stream. If both exist they must agree |
@@ -184,7 +184,7 @@ give.
 per team). A short screening of one team and a full run of two therefore give two. `limited` means one team only. A failed
 trial is not replaced by a better one of the same tier.
 
-KV cache growth is projected only from the last sample to the run limit. What was measured until then is known to have fitted. After you change a deployment, start a new calibration under a new name.
+KV cache growth is projected only from the last sample to the run limit. What was measured until then is known to have fitted. Growth is what the lowest use gained since the middle third of the record, so a cache that fills once at the start does not count as growing. If it grew until the last third and then stood still, and that growth would not fit a longer run, the result stays `unknown`. After you change a deployment, start a new calibration under a new name.
 
 ## Files
 

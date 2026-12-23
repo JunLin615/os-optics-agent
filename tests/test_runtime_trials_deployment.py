@@ -40,15 +40,16 @@ def stream(t, hours):
 
 def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
     """A complete record of ``teams`` teams that covers ``hours``; ``change(evidence, calls)`` spoils it."""
-    evidence, calls, end = [], [], hours * HOUR
+    evidence, calls, end, block = [], [], hours * HOUR, hours * BLOCK // 3
     for t in range(1, teams + 1):
         manifest = make_manifest(f"run-{t}", model_ref="m", budget_us=8 * HOUR, wall_limit_us=3 * HOUR, meter="host",
                                  physical_cores=4)
         name = f"t{t}"
-        # four at once, half an hour each with a minute between them. From the second block on a1 has the handoff note
-        for n in range(8 * hours):
-            start = n // 4 * BLOCK
-            calls.append(call(name, n, start, start + BLOCK - (MIN if start + BLOCK < end else 0),
+        # four at once, six times (half an hour each in three hours) with a minute between them, so that each round holds
+        # answers and tool results. From the second block on a1 has the handoff note
+        for n in range(24):
+            start = n // 4 * block
+            calls.append(call(name, n, start, start + block - (MIN if start + block < end else 0),
                               f"{name}-{n - 4}-read" if n > 3 else None, MARK.format(t),
                               *([NOTE.format(t)] if n > 3 and n % 4 == 1 else [])))
         spent = HOUR // 2 + HOUR // 10
@@ -60,7 +61,7 @@ def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
                                     for r in range(3)],
                          "expect": [{"actor": f"a{n}", "markers": [MARK.format(t)]} for n in range(4)],
                          "handoffs": [{"from": "a0", "to": "a1", "markers": [MARK.format(t), NOTE.format(t)],
-                                       "at_us": BLOCK - MIN // 2}],
+                                       "at_us": block - MIN // 2}],
                          "processes": [{"ended": "exited", "exit_code": 0, "wall_us": end + MIN}], "observation": seen,
                          "controls": dict.fromkeys(report.required_controls("B1"), "enforced")})
     samples = [{"at_us": at * HOUR // 2, "device": d, "memory_used_bytes": 60, "memory_total_bytes": 80,
@@ -172,7 +173,9 @@ def light_load(evidence, calls, samples):
 
 
 def one_long_pause(evidence, calls, samples):
-    calls[:] = [c for c in calls if c["arrived_us"] != 3 * BLOCK]
+    for c in calls:
+        if c["arrived_us"] == 3 * BLOCK:
+            c.update(dict.fromkeys(("arrived_us", "admitted_us", "first_output_us"), 3 * BLOCK + 10 * MIN))
 
 
 def monitor_shifted(by):
@@ -443,17 +446,22 @@ def test_durations_that_contradict_each_other_never_qualify():
     (lambda e: e["observation"].update(wall_us=2 * HOUR), "fail"),  # shorter than its own requests
     (lambda e: e["processes"][0].update(wall_us=2 * HOUR), "fail"),  # longer than the process that ran it
     (lambda e: e["observation"].update(wall_us=3 * HOUR - 10**6), "pass"),  # two recorders, one second
-    (lambda e: e["processes"][0].pop("wall_us"), "pass")])
+    (lambda e: e["processes"][0].pop("wall_us"), "pass"),
+    (lambda e: e.update(run_start_us=-HOUR), "fail"),  # it had ended before its last requests
+    (lambda e: e.update(run_start_us=2 * 10**6), "pass")])
 def test_the_observed_run_fits_its_process_and_its_requests(change, result):
     document = trial(1, change=lambda e, c, s: change(e[0]))
     assert {c["name"]: c["result"] for c in document["checks"]}["durations_agree"] == result
 
 
 @pytest.mark.parametrize("rounds, result", [
-    ([(0, 60), (60, 60), (120, 60)], "pass"), ([(0, 61), (60, 60), (120, 60)], "fail"), ([(0, 60), (60, 60), (200, 10)], "fail")])
-def test_rounds_follow_each_other_and_hold_requests(rounds, result):
+    ([(0, 60), (60, 60), (120, 60)], "pass"), ([(0, 61), (60, 60), (120, 60)], "fail"),
+    ([(0, 60), (60, 60), (121, 20)], "fail"),  # nothing begins and ends in the third
+    ([(0, 60), (60, 60), (120, 29)], "unknown"),  # answers, and no tool result
+    ([(0, 57 / 1e6), (60, 57 / 1e6), (120, 57 / 1e6)], "fail")])  # seconds written as microseconds
+def test_rounds_follow_each_other_and_hold_finished_work(rounds, result):
     document = trial(1, change=lambda e, c, s: e[0].update(
-        rounds=[{"round": n, "started_us": a * MIN, "wall_us": w * MIN} for n, (a, w) in enumerate(rounds)]))
+        rounds=[{"round": n, "started_us": a * MIN, "wall_us": int(w * MIN)} for n, (a, w) in enumerate(rounds)]))
     assert {c["name"]: c["result"] for c in document["checks"]}["rounds_complete"] == result
 
 
@@ -466,6 +474,10 @@ def test_a_recipient_that_knew_everything_before_shows_no_handoff():
     assert document["teams"][0]["handoffs"][0]["new"] == []
     assert {c["name"]: c["result"] for c in document["checks"]}["handoff_recovered"] == "unknown"
     assert judge([document], cycles(1))["tiers"][0]["status"] == "incomplete"
+    def cancelled(evidence, calls, samples):  # it had read the note, and got no answer
+        calls.append({**calls[1], **between(), "call_id": "x", "logical_id": "x", "status": "cancelled",
+                      "markers_visible": [MARK.format(1), NOTE.format(1)]})
+    assert trial(1, change=cancelled)["teams"][0]["handoffs"][0]["recovered"] is None
     lost = trial(1, change=lambda e, c, s: [r["markers_visible"].remove(NOTE.format(1)) for r in c if r["call_id"] == "t1-9"])
     assert {c["name"]: c["result"] for c in lost["checks"]}["handoff_recovered"] == "fail"
 
@@ -508,6 +520,14 @@ def test_a_short_screening_opens_the_tier_that_runs_for_the_whole_limit():
     assert judge([trial(2)], cycles(2))["stable_teams"] is None
     assert judge([altered(1, max_calls=1), trial(2)], cycles(2))["stable_teams"] is None
     assert judge([trial(1, hours=1), trial(2, hours=1), trial(3)], cycles(3))["stable_teams"] == 3
+
+
+def test_a_cache_that_fills_once_does_not_fail_a_short_screening():
+    def cold(evidence, calls, samples):
+        samples[:] = [{**samples[0], "at_us": m * MIN, "device": d, "kv_used_bytes": m and 14 + m % 8}
+                      for m in range(61) for d in ("gpu-0", "gpu-1")]
+    done = judge([trial(1, hours=1, change=cold), trial(2)], cycles(2))
+    assert done["tiers"][0]["status"] == "screened" and done["stable_teams"] == 2, done["tiers"][0]
 
 
 @pytest.mark.parametrize("change, reason", [

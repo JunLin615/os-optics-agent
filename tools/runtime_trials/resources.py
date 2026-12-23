@@ -104,37 +104,36 @@ def read_samples(path, start_us: int | None = None) -> list[dict]:
 
 
 def kv_trend(samples, limit_us: int | None) -> dict:
-    """Whether the KV cache is given back. The lowest use in each third of the record is its floor. A floor that only
-    rises, and would pass the capacity before ``limit_us``, disqualifies. One that fell and then rose above its start
-    is projected from its lowest point, and is unknown if that would pass the capacity. So are too few samples.
+    """Whether the KV cache is given back. The lowest use in each third of the record is its floor. Growth is what the
+    floor gained since the middle third: a cache that fills once at the start and then stays level does not grow. Only the
+    time after the last sample is projected, because what was measured until then is known to have fitted.
 
-    Only the time after the last sample is projected: what was measured until then is known to have fitted."""
+    A floor that only rises, and would pass the capacity before ``limit_us``, disqualifies. The answer is unknown if the
+    floor fell before it rose, or stood still during the last third, and would still pass it, or with too few samples."""
     points = sorted((s["at_us"], s["kv_used_bytes"]) for s in samples if s.get("kv_used_bytes") is not None)
     totals = {s["kv_total_bytes"] for s in samples if s.get("kv_total_bytes")}
     unknown = {"reclaimed": None, "exhausts_before_limit": None, "floors_bytes": None}
     if len(points) < WINDOWS or points[-1][0] == points[0][0]:
         return unknown
-    start, span = points[0][0], points[-1][0] - points[0][0]
+    start, end = points[0][0], points[-1][0]
     windows = [[] for _ in range(WINDOWS)]
     for at, used in points:
-        windows[min(WINDOWS - 1, (at - start) * WINDOWS // span)].append((used, at))
+        windows[min(WINDOWS - 1, (at - start) * WINDOWS // (end - start))].append((used, at))
     if not all(windows):
         return unknown
-    low = [min(w) for w in windows]  # the lowest use of each third, and when it was
+    low = [min(w) for w in windows]  # the lowest use of each third, and when it was first reached
     floors = [used for used, _at in low]
-    if floors[-1] <= floors[0]:
-        return {"reclaimed": True, "exhausts_before_limit": False, "floors_bytes": floors}
-    rising = floors == sorted(floors)
-    since = 0 if rising else floors.index(min(floors))
-    exhausts = None
+    if floors[-1] <= floors[0] or floors[-1] <= floors[-2]:
+        return {"reclaimed": True if floors[-1] <= floors[0] else None, "exhausts_before_limit": False, "floors_bytes": floors}
+    rising, exhausts = floors == sorted(floors), None
     if totals and limit_us is not None:
-        end = points[-1][0]
-        rate = (floors[-1] - floors[since]) / (low[-1][1] - low[since][1])
-        # where the floor stands at the last sample: the growth so far would put it there, unless a later sample was lower
-        level = min(used + rate * (end - at) for used, at in windows[-1])
-        rate = (level - floors[since]) / (end - low[since][1])
+        (before, since), (floor, at) = low[-2:]
+        rate = (floor - before) / (at - since)
+        # where the floor stands at the last sample: this growth would put it there, unless a later sample was lower
+        level = min(used + rate * (end - then) for used, then in windows[-1])
+        rate = (level - before) / (end - since)
         exhausts = level + rate * max(0, start + limit_us - end) > min(totals)
-        if exhausts and not rising:
+        if exhausts and (not rising or any(used <= floor and then > at for used, then in windows[-1])):
             exhausts = None
     return {"reclaimed": False if rising else None, "exhausts_before_limit": exhausts, "floors_bytes": floors}
 

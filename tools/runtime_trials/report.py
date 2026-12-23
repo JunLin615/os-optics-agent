@@ -198,7 +198,8 @@ def handed_over(calls, handoff: dict) -> dict:
     was not there before. A recipient that knew everything already shows no transfer. A session that had to be the same
     one, or a new one, and was not, fails whatever the model saw."""
     at, want = handoff.get("at_us"), set(handoff["markers"])
-    mine = [c for c in calls if c.get("actor") == handoff["to"] and c["status"] == "ok"]
+    # a request that got no answer was read as well
+    mine = [c for c in calls if c.get("actor") == handoff["to"]]
     out = {**handoff, "recovered": None, "lost": None, "new": None}
     if at is not None and all(c.get("markers_visible") is not None for c in mine):
         held = material([c for c in calls if c["arrived_us"] >= at], [{"actor": handoff["to"], "markers": handoff["markers"]}])[0]
@@ -258,27 +259,34 @@ def went_on(question: dict, calls, seen: dict, start_us: int = 0) -> bool | None
 
 
 def in_turn(rounds, calls) -> bool | None:
-    """Whether the rounds came one after the other, each with requests of this team in it."""
+    """Whether the rounds came one after the other, each with an answer that began and ended in it and a tool result that
+    came back in it. A round without a finished answer is none, whatever its times say. Without a tool result it is open."""
     if any(r.get("started_us") is None or r["wall_us"] is None for r in rounds):
         return None
-    spans = sorted((r["started_us"], r["started_us"] + r["wall_us"]) for r in rounds)
-    return all(a[1] <= b[0] for a, b in zip(spans, spans[1:])) and all(
-        any(c["arrived_us"] <= end and (c.get("ended_us") or c["arrived_us"]) >= start for c in calls) for start, end in spans)
+    spans, seen = sorted((r["started_us"], r["started_us"] + r["wall_us"]) for r in rounds), []
+    for start, end in spans:
+        inside = [c for c in calls if start <= c["arrived_us"] <= end]
+        done = any(c["status"] == "ok" and c["ended_us"] <= end and c.get("purpose") != "auxiliary" for c in inside)
+        seen.append(False if not done else True if measure.tool_returns(inside)["returned"] else None)
+    if False in seen or any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        return False
+    return None if None in seen else True
 
 
-def durations(evidence: dict, calls, seen: dict) -> dict:
-    """The observed run against its process and against its own requests and rounds. A run cannot be shorter than what
-    happened in it, nor longer than the one process that ran it."""
+def durations(evidence: dict, calls, seen: dict, start_us: int = 0) -> dict:
+    """The observed run against its process and against its own requests and rounds. All of them happened between its start
+    and its first stop, and it was not longer than the one process that ran it."""
     edges = [t for c in calls for t in (c["arrived_us"], c.get("ended_us")) if t is not None]
     edges += [t for r in evidence.get("rounds") or () if None not in (r.get("started_us"), r["wall_us"])
               for t in (r["started_us"], r["started_us"] + r["wall_us"])]
-    active, wall = max(edges) - min(edges) if edges else None, seen["wall_us"]
+    wall, active = seen["wall_us"], [min(edges), max(edges)] if edges else None
     ran = [p.get("wall_us") for p in evidence.get("processes") or ()]
     process = ran[0] if len(ran) == 1 and is_count(ran[0]) else None
-    short = None not in (wall, active) and active > wall + CLOCK_SLACK_US
+    outside = None not in (wall, active) and (active[0] < start_us - CLOCK_SLACK_US or
+                                              active[1] > start_us + wall + CLOCK_SLACK_US)
     long = None not in (wall, process) and wall > process + CLOCK_SLACK_US
-    return {"active_us": active, "observed_us": wall, "process_us": process,
-            "agree": False if short or long else None if None in (wall, active) else True}
+    return {"active_us": active, "observed_us": None if wall is None else [start_us, start_us + wall], "process_us": process,
+            "agree": False if outside or long else None if None in (wall, active) else True}
 
 
 def team_report(evidence: dict, calls) -> dict:
@@ -310,7 +318,7 @@ def team_report(evidence: dict, calls) -> dict:
     return {"team": evidence["team"], "run_id": manifest["run_id"], "manifest": manifest,
             "effective_calls": effective_calls(manifest), "calls": measure.summarize(mine, manifest["model_ref"]),
             "rounds": evidence.get("rounds", []), "rounds_in_turn": in_turn(evidence.get("rounds", []), mine),
-            "durations": durations(evidence, mine, seen), "material": material(mine, evidence.get("expect", ())),
+            "durations": durations(evidence, mine, seen, start), "material": material(mine, evidence.get("expect", ())),
             # a call that names no actor may be anybody's: it leaves open who saw what. The host's own calls have none
             "calls_without_actor": sum(c.get("actor") is None and c.get("purpose") != "auxiliary" for c in mine),
             "withheld": withheld(mine, evidence.get("withheld", ()), seen["judgments"], start), "foreign_material": foreign(mine, evidence["team"]),
@@ -427,10 +435,11 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list
         False if len(t["rounds"]) < MIN_ROUNDS else t["rounds_in_turn"] for t in teams],
         f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, "
         f"{sum(None in (r.get('started_us'), r['wall_us']) for t in teams for r in t['rounds'])} without a time, not one after "
-        f"the other with requests in each: {[t['team'] for t in teams if t['rounds_in_turn'] is False]}")
+        f"the other with a finished answer in each: {[t['team'] for t in teams if t['rounds_in_turn'] is False]}, without a "
+        f"tool result in each: {[t['team'] for t in teams if t['rounds'] and t['rounds_in_turn'] is None]}")
     add("durations_agree", "deployment", [t["durations"]["agree"] for t in teams], "; ".join(
         f"{t['team']}: active {t['durations']['active_us']}, observed {t['durations']['observed_us']}, "
-        f"process {t['durations']['process_us']} us" for t in teams))
+        f"process {t['durations']['process_us']} us" for t in teams) + " (run_start_us places the run on the clock of the calls)")
     absent = {t["team"]: sorted(n for n, s in t["controls"].items() if s not in ("enforced", "observed")) for t in teams}
     states = [s for t in teams for s in t["controls"].values()]
     add("required_controls", "deployment", [False if s in ("violated", "unsupported") else None if s == "unknown" else True

@@ -272,7 +272,11 @@ def test_each_device_and_quantity_is_known_on_its_own():
     ([4 * n for n in range(7)], 9, False, False),
     ([20, 25, 5, 10, 25, 30], 60, None, None),    # fell, then rose above its start: past the capacity if it goes on
     ([5, 12, 20, 27, 35, 35, 35], 6, False, False),  # seen until the limit, and it fitted
-    ([5, 12, 20, 27, 35, 35, 35], 60, False, True),  # the rest of a longer run is still a projection
+    ([5, 12, 20, 27, 35, 35, 35], 60, False, None),  # level at the end: a longer run needs more than this record
+    ([0, 14, 22, 14, 22, 14, 22], 60, None, False),  # filled once, and level since
+    ([0, 14, 22, 15, 22, 16, 22], 18, False, False),  # rises, and would still fit
+    ([5, 10, 15, 20, 25, 30, 35], 12, False, True),
+    ([0, 1, 2, 4, 8, 16, 30], 20, False, True),  # faster and faster
     ([5, 12, 20, 27, 35, 39, 35], 6, False, False),
     ([10, 30, 9, 30, 11, 30], 12, None, False),   # noise around a level that leaves room until the limit
 ])

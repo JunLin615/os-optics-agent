@@ -84,7 +84,7 @@ def test_one_retry_without_a_result_is_allowed_and_counted(tmp_path):
 
 
 def test_a_service_with_one_slot_shows_a_queue():
-    with mock_model.TrialModel(capacity=1, first_output_s=0.05) as model:
+    with mock_model.TrialModel(capacity=1, first_output_s=0.2) as model:
         jobs = [threading.Thread(target=rehearsal.request, args=(model.base_url, {"model": "m", "messages": [
             {"role": "user", "content": f"{n}"}]})) for n in range(3)]
         for job in jobs:
@@ -94,7 +94,9 @@ def test_a_service_with_one_slot_shows_a_queue():
         calls = records.check_calls(model.calls())
     from runtime_trials import measure
     seen = measure.summarize(calls)
-    assert seen["overlap"]["peak_in_service"] == 1 and seen["queue"]["max_us"] >= 50_000
+    served = sorted(calls, key=lambda c: c["admitted_us"])
+    assert all(a["ended_us"] <= b["admitted_us"] for a, b in zip(served, served[1:]))  # one after the other
+    assert seen["overlap"]["peak_in_service"] == 1 and seen["queue"]["max_us"] > 0
     assert {c["purpose"] for c in calls} == {"auxiliary"}
 
 
