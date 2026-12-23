@@ -1,0 +1,328 @@
+{
+  "system_aperture": {
+    "kind": "ENTRANCE_PUPIL_DIAMETER",
+    "value": 2.0,
+    "object_conjugate": "INFINITE",
+    "entrance_pupil_z_mm": 0.0,
+    "primary_wavelength_nm": 587.56
+  },
+  "schema": "opensci.project",
+  "project_schema_version": "2.0",
+  "components": [
+    {
+      "instance_id": "SRC1",
+      "optical_role": "source",
+      "custom_part": {
+        "custom_part_key": "field-probe",
+        "description": "Gaussian alignment probe for field 1. Base incoming angle (0, 0) deg. Object at infinity. Primary wavelength 587.560000 nm in vacuum. Primary-wavelength paraxial aim at stop 1, on axis. The prescription specifies entrance pupil diameter 2.0 mm. Narrow Gaussian sampling with 1 mW per field and local-X linear polarization."
+      },
+      "nominal_pose": {
+        "position_mm": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "quaternion_wxyz": [
+          1.0,
+          -0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "selected_parameters": [],
+      "retained_dofs": [],
+      "source_model": {
+        "model_kind": "GAUSSIAN_BEAM",
+        "spectral_lines": [
+          {
+            "wavelength_nm": 486.13,
+            "power_w": 0.00025
+          },
+          {
+            "wavelength_nm": 587.56,
+            "power_w": 0.0005
+          },
+          {
+            "wavelength_nm": 656.27,
+            "power_w": 0.00025
+          }
+        ],
+        "waist_radius_mm": 0.04,
+        "waist_position_mm": 0.0,
+        "m2": 1.0,
+        "polarization": {
+          "kind": "LINEAR",
+          "angle_deg": 0.0
+        }
+      }
+    },
+    {
+      "instance_id": "STOP",
+      "optical_role": "aperture",
+      "custom_part": {
+        "custom_part_key": "prescription-STOP",
+        "description": ".seq surfaces 1. Aperture stop at surface 1."
+      },
+      "nominal_pose": {
+        "position_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quaternion_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "selected_parameters": [],
+      "retained_dofs": [],
+      "optical_model_id": "prescription-STOP"
+    },
+    {
+      "instance_id": "L1",
+      "optical_role": "lens",
+      "custom_part": {
+        "custom_part_key": "prescription-L1",
+        "description": ".seq surfaces 2, 3, 4."
+      },
+      "nominal_pose": {
+        "position_mm": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "quaternion_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "selected_parameters": [],
+      "retained_dofs": [],
+      "optical_model_id": "prescription-L1"
+    },
+    {
+      "instance_id": "L2",
+      "optical_role": "lens",
+      "custom_part": {
+        "custom_part_key": "prescription-L2",
+        "description": ".seq surfaces 5, 6."
+      },
+      "nominal_pose": {
+        "position_mm": [
+          0.0,
+          0.0,
+          6.5
+        ],
+        "quaternion_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "selected_parameters": [],
+      "retained_dofs": [],
+      "optical_model_id": "prescription-L2"
+    }
+  ],
+  "observations": [
+    {
+      "observation_id": "image",
+      "pose": {
+        "position_mm": [
+          0.0,
+          0.0,
+          26.5
+        ],
+        "quaternion_wxyz": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "absorbing": false,
+      "medium": "air"
+    }
+  ],
+  "targets": [],
+  "materials": [],
+  "design_intent": "OPTICAL_SYSTEM",
+  "optical_models": [
+    {
+      "model_id": "prescription-STOP",
+      "display_name": "Imported prescription: aperture stop STOP, surface 1 (row 11, .seq)",
+      "model": {
+        "model_kind": "APERTURE_STOP",
+        "model_version": "1",
+        "opening_radius_mm": "1",
+        "edge_radius_mm": "1.5",
+        "plane_z_mm": "0",
+        "status": "SPECIFIED"
+      }
+    },
+    {
+      "model_id": "prescription-L1",
+      "display_name": "Imported prescription: cemented element L1, surfaces 2-4 (rows 15-30, .seq)",
+      "model": {
+        "model_kind": "SURFACE_SEQUENCE",
+        "model_version": "2",
+        "fidelity": "SURFACE_PRESCRIPTION",
+        "surfaces": [
+          {
+            "surface_id": "S1",
+            "vertex_z_mm": "0",
+            "radius_mm": "20",
+            "conic": "-0.5",
+            "aspheric_coefficients": [
+              "0.000001",
+              "-0.000000001",
+              "0.000000000001",
+              "-0.000000000000001",
+              "0.000000000000000001",
+              "-0.000000000000000000001",
+              "0.000000000000000000000001"
+            ],
+            "clear_radius_mm": "2",
+            "traced": "TRANSMITTED",
+            "status": "SPECIFIED"
+          },
+          {
+            "surface_id": "S2",
+            "vertex_z_mm": "2",
+            "radius_mm": "-25",
+            "clear_radius_mm": "2",
+            "traced": "TRANSMITTED",
+            "status": "SPECIFIED"
+          },
+          {
+            "surface_id": "S3",
+            "vertex_z_mm": "3.5",
+            "radius_mm": "-50",
+            "clear_radius_mm": "2",
+            "traced": "TRANSMITTED",
+            "status": "SPECIFIED"
+          }
+        ],
+        "media": [
+          "N-BK7",
+          "F2"
+        ],
+        "edge_radius_mm": "2.4",
+        "valid_band_nm": {
+          "min_nm": "320",
+          "max_nm": "2500",
+          "status": "DERIVED"
+        },
+        "approximations": [
+          "CATALOG_MATERIAL_DISPERSION",
+          "EDGE_AS_OPAQUE_RIM",
+          "GHOST_REFLECTIONS_NOT_TRACED",
+          "IDEAL_SURFACE_FIGURE",
+          "NOMINAL_PRESCRIPTION"
+        ],
+        "status": "SPECIFIED"
+      }
+    },
+    {
+      "model_id": "prescription-L2",
+      "display_name": "Imported prescription: element L2, surfaces 5-6 (rows 33-36, .seq)",
+      "model": {
+        "model_kind": "SURFACE_SEQUENCE",
+        "model_version": "2",
+        "fidelity": "SURFACE_PRESCRIPTION",
+        "surfaces": [
+          {
+            "surface_id": "S1",
+            "vertex_z_mm": "0",
+            "radius_mm": "40",
+            "clear_radius_mm": "2",
+            "traced": "TRANSMITTED",
+            "status": "SPECIFIED"
+          },
+          {
+            "surface_id": "S2",
+            "vertex_z_mm": "2",
+            "clear_radius_mm": "2",
+            "traced": "TRANSMITTED",
+            "status": "SPECIFIED"
+          }
+        ],
+        "media": [
+          "N-BK7"
+        ],
+        "edge_radius_mm": "2.4",
+        "valid_band_nm": {
+          "min_nm": "320",
+          "max_nm": "2500",
+          "status": "DERIVED"
+        },
+        "approximations": [
+          "CATALOG_MATERIAL_DISPERSION",
+          "EDGE_AS_OPAQUE_RIM",
+          "GHOST_REFLECTIONS_NOT_TRACED",
+          "IDEAL_SURFACE_FIGURE",
+          "NOMINAL_PRESCRIPTION"
+        ],
+        "status": "SPECIFIED"
+      }
+    }
+  ],
+  "model_materials": [
+    {
+      "material_id": "F2",
+      "display_name": "F2",
+      "dispersion": {
+        "kind": "SELLMEIER",
+        "b": [
+          "1.34533359",
+          "0.209073176",
+          "0.937357162"
+        ],
+        "c_um2": [
+          "0.00997743871",
+          "0.0470450767",
+          "111.886764"
+        ]
+      },
+      "valid_band_nm": {
+        "min_nm": "320",
+        "max_nm": "2500",
+        "status": "SPECIFIED"
+      },
+      "basis": "Sellmeier dispersion formula of F2 (SCHOTT); copied from public optical catalog 2026-10-28.1"
+    },
+    {
+      "material_id": "N-BK7",
+      "display_name": "N-BK7",
+      "dispersion": {
+        "kind": "SELLMEIER",
+        "b": [
+          "1.03961212",
+          "0.231792344",
+          "1.01046945"
+        ],
+        "c_um2": [
+          "0.00600069867",
+          "0.0200179144",
+          "103.560653"
+        ]
+      },
+      "valid_band_nm": {
+        "min_nm": "300",
+        "max_nm": "2500",
+        "status": "SPECIFIED"
+      },
+      "basis": "Sellmeier dispersion formula of N-BK7 (SCHOTT); copied from public optical catalog 2026-10-28.1"
+    }
+  ],
+  "environment": {
+    "temperature_c": "20",
+    "pressure_pa": "101325",
+    "air_model": "EDLEN_1953_OPTICSTUDIO"
+  }
+}

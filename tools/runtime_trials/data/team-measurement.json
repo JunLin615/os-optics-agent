@@ -1,0 +1,54 @@
+{
+ "schema_version": "1.0",
+ "observation_id": "image",
+ "spectrum": [
+  {
+   "wavelength_nm": 486.13,
+   "weight": 0.25
+  },
+  {
+   "wavelength_nm": 587.56,
+   "weight": 0.5
+  },
+  {
+   "wavelength_nm": 656.27,
+   "weight": 0.25
+  }
+ ],
+ "reference_wavelength_nm": 587.56,
+ "optical_axis": [
+  0,
+  0,
+  1
+ ],
+ "azimuth_axis": [
+  1,
+  0,
+  0
+ ],
+ "fields": [
+  {
+   "field_id": "axis",
+   "angle_deg": 0,
+   "azimuth_deg": 0
+  },
+  {
+   "field_id": "edge-x",
+   "angle_deg": 5.131790310717497,
+   "azimuth_deg": 0
+  },
+  {
+   "field_id": "edge-y",
+   "angle_deg": 5.131790310717497,
+   "azimuth_deg": 90
+  }
+ ],
+ "frequencies_cyc_per_mm": [
+  50
+ ],
+ "pupil_samples": [
+  64
+ ],
+ "interface_loss": false,
+ "bulk_loss": false
+}

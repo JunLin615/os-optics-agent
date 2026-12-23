@@ -1,0 +1,76 @@
+{
+ "schema": "os-optics.trial-evaluation.v1",
+ "note": "A reduced rehearsal: three directions, one pupil density, three focus positions and two development units. It checks that the parts fit together. It qualifies no sampling and no design.",
+ "condition": "neutral-reduced",
+ "task": {
+  "id": "neutral",
+  "revision": "reduced-rehearsal-1"
+ },
+ "profile": {
+  "schema": "os-optics-kit.imaging-task.v1",
+  "task": "neutral",
+  "revision": "reduced-rehearsal-1",
+  "status": "reduced rehearsal, no qualification",
+  "temperature_c": 20,
+  "wavelengths_nm": [
+   486.13,
+   587.56,
+   656.27
+  ],
+  "incident_weights": [
+   0.25,
+   0.5,
+   0.25
+  ],
+  "chief_nm": 587.56,
+  "field_radii": [
+   0,
+   1
+  ],
+  "azimuths_deg": [
+   0,
+   90
+  ],
+  "image_sign": 1,
+  "pupil_samples": [
+   64
+  ],
+  "f0_mm": 22.27,
+  "height_mm": 2.0,
+  "frequency_cyc_per_mm": 50,
+  "losses": {
+   "interfaces": false,
+   "bulk": false
+  },
+  "first_order": "centered",
+  "stop_position": "proportional",
+  "efl_relative_tolerance": 0.03,
+  "f_number": [
+   10,
+   12
+  ],
+  "base_min_mtf": 0.3,
+  "target_min_mtf": 0.4,
+  "base_max_ttl_mm": 27,
+  "target_max_ttl_mm": 26,
+  "min_illumination": 0.5,
+  "max_distortion": 0.04,
+  "half_stroke_um": 150,
+  "sigma": {
+   "radius_fraction": 0.002,
+   "thickness_fraction": 0.002,
+   "air_mm": 0.02,
+   "decenter_mm": 0.02,
+   "tilt_rad": 0.0005,
+   "sensor_mm": 0.15
+  }
+ },
+ "batch": {
+  "namespace": "development",
+  "name": "reduced-rehearsal",
+  "seed": 7,
+  "count": 2
+ },
+ "steps_per_side": 1,
+ "min_passes": 1
+}
