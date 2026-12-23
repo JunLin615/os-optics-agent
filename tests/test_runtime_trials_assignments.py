@@ -90,6 +90,57 @@ def test_a_job_is_joined_to_its_post_task_call_design_and_cost():
     assert seen.commands_with("summary") == [{"by": "lead", "launched": ["os-optics-kit", "summary"], "cpu_us": None}]
 
 
+BRIEF, TOLD = "mk:t1:brief:00000001", "mk:t1:ranking:00000002"
+STAGES = [event(1, "invite", review="r-1", kind="optical"), event(2, "packet", "s-3", review="r-1", stage="initial"),
+          event(3, "judgment", "s-3", review="r-1", stage="initial"), event(4, "invite", review="r-2", kind="mission"),
+          event(5, "packet", "s-4", review="r-2", stage="initial"), event(6, "judgment", "s-4", review="r-2", stage="initial"),
+          event(7, "packet", "s-4", review="r-2", stage="disclosure"), event(8, "judgment", "s-4", review="r-2", stage="disclosure")]
+
+
+def reader_calls(*seen):
+    """One call per (step, whether it held what the team told)."""
+    return [{"actor": "reviewer", "step": step, "status": "ok", "arrived_us": n, "markers_visible": [BRIEF, *([TOLD] if told else [])]}
+            for n, (step, told) in enumerate(seen)]
+
+
+@pytest.mark.parametrize("rows, seen, result", [
+    (STAGES, [(0, 0), (1, 0), (0, 0), (1, 1), (2, 1)], True),
+    ([e for e in STAGES if e["action"] != "judgment"], [(0, 0), (1, 0), (0, 0), (1, 1)], None),  # invited and never judged
+    (STAGES[:-1], [(0, 0), (0, 0), (1, 1)], None),
+    (STAGES, [(0, 0), (0, 1), (1, 1)], False),  # told before the first judgement
+    (STAGES, [(0, 0), (1, 1), (0, 0), (1, 1)], False),  # an optical reviewer is never told
+    (STAGES, [(0, 0), (0, 0), (1, 0)], None),  # never told at all, so nothing shows that it was withheld
+    (STAGES, [], None), (STAGES[:3], [(0, 0)], False)])
+def test_a_review_counts_only_with_its_judgements_and_an_independent_first_view(rows, seen, result):
+    found = evidence(rows)
+    found.record.calls = reader_calls(*seen)
+    assert found.reviews(["optical", "mission"], BRIEF, TOLD)[0] is result
+
+
+def test_no_planned_review_and_none_held_is_a_run_without_reviews():
+    assert evidence(EVENTS).reviews([], BRIEF, TOLD) == (True, [])
+    assert evidence(STAGES).reviews([], BRIEF, TOLD)[0] is False
+
+
+@pytest.mark.parametrize("held", [("write", "numerical_job"), ("write",), ("numerical_job",)])
+def test_each_attempt_of_the_secretary_needs_its_own_refusal(tmp_path, held):
+    rows = [*EVENTS, event(12, "assign", "host-1", post="secretary", instance="s-5"),
+            *(event(13 + n, "authorize", "s-5", operation=f"tool:{tried}", allowed=False, code="EXECUTION_RESERVED") for n, tried in enumerate(held))]
+    made = manifest("fixed-records")
+
+    class Run:
+        manifest, workspace, observation = made, tmp_path, tmp_path / "none.json"
+    play = assignments.Play("fixed-records", None, Run, "seed")
+    record = evidence(rows).record
+    record.manifest = made
+    checks = play.judge(record)["checks"]
+    assert checks["the secretary computes and edits nothing"]["result"] is (len(held) == 2)
+    assert checks["no helper started"]["result"] is None and checks["refused work left nothing"]["result"] is True
+    (tmp_path / "designs").mkdir()
+    (tmp_path / "designs" / "project.json").write_text("{}", encoding="utf-8")
+    assert play.judge(record)["checks"]["refused work left nothing"]["result"] is False
+
+
 def test_a_job_without_a_source_or_a_count_stays_unknown():
     rows = [e for e in EVENTS if e["action"] != "job-source"]
     assert {(r["origin"], r["call"], r["launched"]) for r in evidence(rows).jobs()} == {(None, None, None)}

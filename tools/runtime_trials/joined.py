@@ -175,8 +175,9 @@ def main(argv=None) -> int:
                       "first_stop": document["observation"].get("first_stop"), "status": document["observation"].get("status"),
                       "controls": {k: v["state"] for k, v in document["controls"].items()}, "cuts": document["check"]["expected"],
                       "spend": document["check"]["spend"], "states": document["evaluation"]["states"],
+                      "evaluator_separated": document["evaluation"]["isolation"]["separated"],
                       "leaks": len(document["leaks"]["found"]), "wall_s": document["wall_s"]}, indent=1))
-    return 0
+    return 1 if document["behaviour"] == "failed" else 0
 
 
 if __name__ == "__main__":

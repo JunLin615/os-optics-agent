@@ -198,6 +198,8 @@ python -B -m runtime_trials.assignments --bundle ../OSO-<version>-linux-x64 --pl
 `report.json` lists every check with what was seen: `true`, `false`, or `null` when no record shows it. Each job has the post and
 task that asked, the tool call, the words of the command that started, the digests of its design files, its status and
 its CPU time. The sum must equal the receipts, the host's total and the observer's.
+A review counts when each of its stages was delivered and judged, and the mission reviewer got the team's ranking only after
+its first judgement.
 
 What the records do not show stays open:
 

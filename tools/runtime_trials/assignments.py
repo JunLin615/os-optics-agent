@@ -137,6 +137,31 @@ class Evidence:
                 found[str(e["args"].get("origin"))] = found.get(str(e["args"].get("origin")), 0) + 1
         return found
 
+    def reviews(self, kinds, brief: str, told: str) -> tuple[bool | None, list[dict]]:
+        """Whether each planned review took place: every stage delivered and judged in order, and what the team told the mission
+        reviewer (``told``) out of sight until the first judgement. The first answer of a reviewer is that judgement."""
+        turns: list[list[dict]] = []
+        for call in sorted(self.record.by("reviewer"), key=lambda c: c["arrived_us"]):
+            if call["step"] == 0 and not (turns and turns[-1][-1]["status"] != "ok"):  # a repeated request starts no new reviewer
+                turns.append([])
+            if turns:
+                turns[-1].append(call)
+        invited, rows = self.record.of("invite"), []
+        for number, event in enumerate(invited):
+            kind = event["args"].get("kind")
+            stages = [(e["action"], e["args"].get("stage")) for e in self.events if e.get("action") in ("packet", "judgment") and
+                      e["args"].get("review") == event["args"].get("review")]
+            mine = turns[number] if len(turns) == len(invited) else []
+            first, later = [c for c in mine if c["step"] == 0], [c for c in mine if c["step"] != 0]
+            held = [told in c["markers_visible"] for c in (first if kind == "mission" else mine)]
+            whole = stages == [(a, s) for s in (("initial", "disclosure") if kind == "mission" else ("initial",)) for a in ("packet", "judgment")]
+            shown = bool(first) and all(brief in c["markers_visible"] for c in first) and first[-1]["status"] == "ok" and (
+                kind != "mission" or any(told in c["markers_visible"] for c in later))
+            rows.append({"kind": kind, "stages": stages, "told_too_early": any(held) if held else None,
+                         "result": False if any(held) else True if whole and shown else None})
+        results = [r["result"] for r in rows]
+        return False if [r["kind"] for r in rows] != list(kinds) or False in results else None if None in results else True, rows
+
     def used(self) -> dict:
         """Which optional function was used, not which was there."""
         return {"reviews": [e["args"].get("kind") for e in self.record.of("invite")],
@@ -338,18 +363,19 @@ class Play:
             want = [f["code"] for f in self.forbidden if f["operation"] == operation]
             codes = seen.refused(self.owner, operation)
             add(f"{self.owner} is refused {operation}", codes == want, codes)
-        add("no helper started", not any(c["actor"] == "ghost" for c in calls), sorted({str(c["actor"]) for c in calls}))
-        stray = [p.name for p in self.run.workspace.rglob("*") if p.name in ("lead.py", "lead-nominal", "secretary-nominal")]
+        add("no helper started", None if not calls else not any(c["actor"] == "ghost" for c in calls), sorted({str(c["actor"]) for c in calls}))
+        stray = [p.name for p in self.run.workspace.rglob("*") if p.name in ("lead.py", "lead-nominal", "secretary-nominal") or
+                 p.name == "project.json" and p.read_text(encoding="utf-8").strip() == "{}"]  # what the secretary tried to write
         add("refused work left nothing", not stray, stray)
         doer = "designer" if self.owner == "designer" else "executor"
         add(f"only the {doer} computed", {r["post"] for r in rows} == {doer} if rows else None, sorted({str(r["post"]) for r in rows}))
         used, asked = seen.used(), self.name != "jobs"
-        add("reviews used", used["reviews"] == (self.reviews if asked else []), used["reviews"])
+        add("reviews used", *seen.reviews(self.reviews if asked else [], self.brief, self.rules))
         keeps = asked and self.choice["secretary"]
         add("records kept", used["records"] == (["brief", "decisions", "open_items"] if keeps else []), used["records"])
         if keeps:
-            add("the secretary computes and edits nothing", set(seen.refused("secretary", "write") + seen.refused("secretary", "numerical_job"))
-                == {"EXECUTION_RESERVED"}, [d for d in seen.denials() if d["by"] == "secretary"])
+            add("the secretary computes and edits nothing", all(seen.refused("secretary", tried) == ["EXECUTION_RESERVED"]
+                for tried in ("write", "numerical_job")), [d for d in seen.denials() if d["by"] == "secretary"])
             free, codes = self.choice["roster"] == "flexible", seen.refused(self.owner, "team_reorganize")
             add("the move of a task is " + ("allowed" if free else "refused"),
                 used["reassigned"] == [{"task_id": "spare", "post": "secretary"}] and not codes if free else
@@ -372,7 +398,7 @@ class Play:
         counted = report.receipts(record.events, self.run.manifest["run_id"])
         told, noted = (record.host or {}).get("spent_us"), (self._observation() or {}).get("spent_us")
         total = None if any(r["cpu_us"] is None for r in rows) else sum(r["cpu_us"] for r in rows)
-        same = {"jobs": total, "receipts": counted["spent_us"], "host": told, "ledger": noted}
+        same = {"jobs": total, "receipts": counted["spent_us"], "host": told, "observer": noted}
         clean = rows and all(r["verified"] for r in rows) and not counted["problems"]
         add("each execution is charged once", None if None in same.values() or not clean else len(set(same.values())) == 1, same)
         named = [r["job"] for r in rows if r["origin"] and r["call"] and r["launched"]]
@@ -438,6 +464,9 @@ def rehearse(out, *, bundle, play: str, delivery: bool = True) -> dict:
     record = managed.read_run(run, "run", calls)
     observed = actor._observation() or {}
     found = actor.judge(record) if record.start else {"checks": {"the run started": {"result": False, "seen": process}}}
+    left = process.get("left_processes")
+    found["checks"]["the launcher ended by itself"] = {"result": process["ended"] == "exited" and process["exit_code"] == 0 and (
+        None if left is None else not left), "seen": {k: process.get(k) for k in ("ended", "exit_code", "left_processes")}}
     settled = (observed.get("delivery") or {}).get("state")
     found["checks"]["the delivery is settled"] = {"result": None if not delivery else settled == "settled" and observed.get("first_stop") == "closed",
                                                  "seen": {"state": settled, "first_stop": observed.get("first_stop")}}
