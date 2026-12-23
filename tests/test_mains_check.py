@@ -270,5 +270,6 @@ def test_main_is_read_from_the_repository_of_the_lock_and_not_from_a_named_clone
     assert resolved("a")[0] == live != old
     commit, report = resolved("b", "--engine-repo", str(stale))
     assert commit is None and report["result"] == "FAIL" and live in report["error"]
-    commit, report = resolved("c", "--engine-repo", str(stale), "--engine-commit", old)
+    monkeypatch.chdir(tmp_path)  # a relative clone is the caller's, not one beside the cache
+    commit, report = resolved("c", "--engine-repo", "stale", "--engine-commit", old)
     assert commit == old and report["commits"]["os-optics"]["from"] == "--commit"

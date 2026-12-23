@@ -238,15 +238,17 @@ included) and never changes `versions.lock.json`, so its result is no input of a
   imports each package from. Every file of those packages is compared with the wheel built from the commit, and the
   source files with the commit, because the version alone does not tell a `main` from the last release.
 - The wheel table is resolved for every platform, so an unmet Python requirement shows on any host. The build, the
-  smoke test and the tests cover the platform the check runs on. No archive is packed.
+  smoke test and the tests cover the platform the check runs on. On Windows the tests that need a real Kit, Harness
+  plugin or bundle are skipped. No archive is packed.
 - A failure that asks for another runtime, Node.js, Python or dependency version is fixed in this repository first.
 
 ### Engine and Kit built from git
 
-A package under `builds` in `versions.lock.json` (`os-optics`, `os-optics-kit`, `os-optics-lens`) is installed from a wheel built from
-the pinned commit instead of the published PyPI wheel: its version is the published one with the local part
-`+git.<commit>` (for example `0.17.0+git.9509256`), and its SHA-256 is pinned in `builds.<name>.sha256`. No git
-build is pinned in `packaging/constraints.txt` (delete the `os-optics-lens` line there to build Lens from git); the wheel's own requirements must resolve to the pinned versions.
+A package under `builds` in `versions.lock.json` (`os-optics`, `os-optics-kit`, `os-optics-lens`) is installed from a
+wheel built from the pinned commit instead of the published PyPI wheel: its version is the published one with the local
+part `+git.<commit>` (for example `0.17.0+git.9509256`), and its SHA-256 is pinned in `builds.<name>.sha256`. No git
+build is pinned in `packaging/constraints.txt` (delete the `os-optics-lens` line there to build Lens from git); the
+wheel's own requirements must resolve to the pinned versions.
 
 - **The supported way to make these wheels** is the `sources` command: on the Linux `sources` job of
   `.github/workflows/distribution.yml`, or locally with `--engine-repo`, `--kit-repo` and `--lens-repo` (clones that contain

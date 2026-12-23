@@ -167,7 +167,7 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     assert resolved["setEnv"] == cmd["set"]
     # The packaged Python itself defaults the BLAS threads (packaging/python/sitecustomize.py): a start without the
     # wrapper has the wrapper's value, whether the plugin names it or not.
-    named = {**resolved["defaultEnv"], oso_launcher.BLAS_THREADS: cmd["defaults"][oso_launcher.BLAS_THREADS]}
+    named = {oso_launcher.BLAS_THREADS: cmd["defaults"][oso_launcher.BLAS_THREADS], **resolved["defaultEnv"]}
     assert named == cmd["defaults"]
     # The Kit's environment: PYTHONHOME and PYTHONPATH gone in any spelling, the wrapper's defaults in place.
     kit_env = out["kitEnv"]

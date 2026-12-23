@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 import json
+import shlex
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -57,6 +59,14 @@ def test_a_broken_link_is_named(break_it, message):
     break_it(record)
     problems = oso_smoke.agent_run_problems(**record, engine=ENGINE)
     assert len(problems) == 1 and message in problems[0], problems
+
+
+def test_the_commands_name_the_paths_as_they_are():
+    """A shell does not decode JSON escapes: a workspace under a non-ASCII or spaced folder stays readable."""
+    folder = Path("/tmp/工作 bench é")
+    commands = oso_smoke.agent_run_commands(folder / "project.json", folder / "refused.json")
+    assert [shlex.split(c)[3:4] for c in commands[1:]] == [["/tmp/工作 bench é/project.json"],
+                                                           ["/tmp/工作 bench é/refused.json"]]
 
 
 def test_a_launcher_failure_needs_an_exit_code_and_its_reason():

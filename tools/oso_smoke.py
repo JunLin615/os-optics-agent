@@ -926,9 +926,7 @@ class Smoke:
             return
         refused = workspace / "refused.json"
         refused.write_text("{}\n", encoding="utf-8")
-        commands = ["os-optics-kit mode farema",
-                    f"os-optics project run {json.dumps(project.as_posix())} --out-dir results/agent-run",
-                    f"os-optics project check {json.dumps(refused.as_posix())}"]
+        commands = agent_run_commands(project, refused)
         mock = oso_mock_model.MockModel()
         mock.script_tools("agentrun", [(("bash", "pwsh"), {"description": "OS Optics smoke", "command": command,
                                                            "timeoutMs": 300_000}) for command in commands])
@@ -1415,6 +1413,13 @@ def wheel_listing(wheel: Path, prefix: str) -> dict[str, str]:
     with zipfile.ZipFile(wheel) as zf:
         return {i.filename[len(prefix):]: hashlib.sha256(zf.read(i)).hexdigest() for i in zf.infolist()
                 if i.filename.startswith(prefix) and not i.is_dir()}
+
+
+def agent_run_commands(project: Path, refused: Path) -> list[str]:
+    """The agent-run task's shell commands, for bash and PowerShell: the paths are quoted and otherwise as they are."""
+    return ["os-optics-kit mode farema",
+            f'os-optics project run "{project.as_posix()}" --out-dir results/agent-run',
+            f'os-optics project check "{refused.as_posix()}"']
 
 
 def agent_run_problems(code: int, events: list[dict], requests: list[dict], manifests: list[dict],

@@ -22,8 +22,8 @@ and runs the copy's own tools:
   smoke     tools/oso_smoke.py on a copy of the bundle folder (no archive is packed: that takes minutes and depends on
             nothing under test here; the distribution workflow packs and smoke-tests the archives)
   tests     this repository's tests on the bundle's wheels and Python version (a fresh copy, as in CI: the bundle's own
-            sets defaults that the tests compare with), with the ones that need a real Kit, Harness plugin or
-            bundle (OSO_TEST_*) given those under test
+            sets defaults that the tests compare with). On Linux and macOS the tests that need a real Kit, Harness
+            plugin or bundle (OSO_TEST_*) get those under test; they do not run on Windows yet
 
 The smoke test and the tests run at the same time. ``DIR/mains-report.json`` records the commits, this repository's
 commit and local edits, every step with its time, and the result; ``DIR/logs`` holds the output. A version string never
@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import zipfile
@@ -236,18 +237,24 @@ class Check:
         self.agent, self.logs = self.work / "agent", self.work / "logs"
         self.cache = (args.cache or self.work / "cache").resolve()
         self.lock_file = self.agent / "versions.lock.json"
-        self.repos = {name: getattr(args, f"{OPTION[name]}_repo") for name in COMPONENTS}
+        named = {name: getattr(args, f"{OPTION[name]}_repo") for name in COMPONENTS}
+        self.repos = {name: str(Path(repo).resolve()) if repo and Path(repo).is_dir() else repo
+                      for name, repo in named.items()}
+        self.lock = threading.RLock()  # the smoke test and the tests report from two threads
         self.report: dict = {"schema": REPORT_SCHEMA, "schema_version": 1, "result": "INCOMPLETE", "steps": []}
         self.mirrors: dict[str, Path] = {}
 
     # -- plumbing
 
     def write_report(self) -> None:
-        text = json.dumps(self.report, indent=1, ensure_ascii=False) + "\n"
-        (self.work / "mains-report.json").write_text(text, encoding="utf-8", newline="\n")
+        with self.lock:
+            text = json.dumps(self.report, indent=1, ensure_ascii=False) + "\n"
+            (self.work / "mains-report.json").write_text(text, encoding="utf-8", newline="\n")
 
     def note(self, name: str, ok: bool, started: float, **extra) -> None:
-        self.report["steps"].append({"step": name, "ok": ok, "seconds": round(time.monotonic() - started, 1), **extra})
+        with self.lock:
+            self.report["steps"].append({"step": name, "ok": ok, "seconds": round(time.monotonic() - started, 1),
+                                         **extra})
         print(f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - started:.0f} s)"
               f"{': ' + str(extra['detail'])[:1500] if extra.get('detail') and not ok else ''}", flush=True)
         self.write_report()
@@ -360,7 +367,8 @@ class Check:
                            folder, "--report", self.work / "smoke.json", *skip], env=env, required=False)
         if (self.work / "smoke.json").is_file():
             results = json.loads((self.work / "smoke.json").read_text(encoding="utf-8"))["results"]
-            self.report["smoke"] = {r["check"]: r["status"] for r in results}
+            with self.lock:
+                self.report["smoke"] = {r["check"]: r["status"] for r in results}
 
     def component(self, name: str) -> Path:
         """The files of a component's commit under test."""
@@ -369,19 +377,25 @@ class Check:
                               self.report["commits"][name]["commit"], dest, self.cache)
         return dest
 
+    def real_components(self, lock: dict, stage: Path, venv: Path, env: dict) -> dict:
+        """The environment of the tests that need a real Kit, Harness plugin or bundle. The bundle is a copy of its own
+        (hard links): what a test starts there may write bytecode, and the smoke test copies ``stage`` meanwhile."""
+        payload = self.work / "test-payload"
+        shutil.copytree(stage, payload, symlinks=True, copy_function=os.link)
+        node = oso_bundle.Runtimes(lock, oso_bundle.host_target(lock), payload / "runtime", self.cache).node
+        plugin = self.component("os-optics-harness") / lock["harness"]["plugin"]["package_dir"]
+        return {"OSO_TEST_HARNESS_PLUGIN": str(plugin), "OSO_TEST_KIT_VENV": str(venv), "OSO_TEST_PAYLOAD": str(payload),
+                "OSO_TEST_KIT_SRC": str(self.component("os-optics-kit") / "tools"),
+                "PATH": os.pathsep.join(filter(None, (str(node.parent), env.get("PATH"))))}
+
     def tests(self, stage: Path) -> None:
         venv, wheels = self.work / "venv", self.work / "sources" / "wheels"
         env = oso_bundle.clean_env() | {"PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
         lock = json.loads(self.lock_file.read_text(encoding="utf-8"))
         runtimes = oso_bundle.Runtimes(lock, oso_bundle.host_target(lock), self.work / "test-runtime", self.cache)
         runtimes.install()
-        plugin = lock["harness"]["plugin"]["package_dir"]
-        node = oso_bundle.Runtimes(lock, runtimes.target, stage / "runtime", self.cache).node
-        env |= {"OSO_TEST_HARNESS_PLUGIN": str(self.component("os-optics-harness") / plugin),
-                "OSO_TEST_KIT_SRC": str(self.component("os-optics-kit") / "tools"),
-                "OSO_TEST_KIT_VENV": str(venv), "OSO_TEST_PAYLOAD": str(stage)}
-        path = next((key for key in env if key.upper() == "PATH"), "PATH")
-        env[path] = os.pathsep.join(filter(None, (str(node.parent), env.get(path))))
+        if sys.platform != "win32":  # these tests use POSIX paths and symbolic links
+            env |= self.real_components(lock, stage, venv, env)
         python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         workers = ["-n", str(self.args.test_workers), "--dist", "loadfile"] if self.args.test_workers > 1 else []
         steps = (
@@ -394,7 +408,8 @@ class Check:
             ("tests", [python, "-m", "pytest", "-q", "-p", "no:cacheprovider", *workers]))
         if all(self.run(name, argv, env=env, required=False) for name, argv in steps):
             lines = (self.logs / "tests.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()
-            self.report["tests"] = lines[-1] if lines else ""
+            with self.lock:
+                self.report["tests"] = lines[-1] if lines else ""
 
     def __call__(self) -> bool:
         try:
