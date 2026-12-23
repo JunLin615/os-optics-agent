@@ -659,6 +659,12 @@ def test_the_hosts_stream_decides_who_replied(change, result):
     assert outcome(trial(1, change=lambda e, c, s: change(e[0])), "question_does_not_stop") == result
 
 
+def test_what_the_driver_saw_at_a_question_stays_with_it():
+    row = {"asked_us": 40 * MIN + 5, "reply_sender": "host", "pending_work": True}
+    asked = trial(1, change=lambda e, c, s: e[0].update(questions=[row]))["teams"][0]["questions"]
+    assert [(q["asked_us"], q["pending_work"], q["went_on"]) for q in asked] == [(40 * MIN, True, True)]
+
+
 def test_a_recipient_that_knew_everything_before_shows_no_handoff():
     def unchanged(evidence, calls, samples):
         for c in calls:

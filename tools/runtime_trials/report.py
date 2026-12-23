@@ -352,9 +352,13 @@ def questions(evidence: dict, seen: dict, start_us: int | None, stream: bool) ->
         at = None if None in (start, row.get("asked_us")) else row["asked_us"] - start
         if not stream:
             out.append({**row, "asked_us": at, "in_stream": not row.get("by_hand")})
-        elif not any(q["reply_sender"] == row["reply_sender"] and None not in (at, q["asked_us"]) and
-                   abs(q["asked_us"] - at) <= CLOCK_SLACK_US for q in seen["questions"]):
+            continue
+        same = next((n for n, q in enumerate(out) if q.get("in_stream") is None and q["reply_sender"] == row["reply_sender"] and
+                     None not in (at, q["asked_us"]) and abs(q["asked_us"] - at) <= CLOCK_SLACK_US), None)
+        if same is None:
             out.append({**row, "asked_us": at, "in_stream": False})
+        else:  # what else the driver saw at that question stays beside the stream's own words
+            out[same] = {**row, **out[same], "in_stream": True}
     return out
 
 
