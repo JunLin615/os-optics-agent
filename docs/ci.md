@@ -8,21 +8,21 @@ This page is the CI policy of this repository, for people and for coding agents.
 
 | Scope | Changed paths | Linux | Windows |
 | --- | --- | --- | --- |
-| docs | Only `docs/**/*.md`, `README.md`, `THIRD_PARTY_NOTICES.md`, `LICENSE` | The docs job: `check-lock`, `docs --check`, `render_instructions.py --check`, and the tests that read the README and the guides, without the engine | Nothing |
-| full | Anything the distribution ships or builds from, or every test shares: `versions.lock.json`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `packaging/` (except the launcher), `.github/`, `.gitattributes`, `.gitignore`, `workspace/requirements.txt`, `tests/conftest.py`, `tests/fixtures/`, the selector itself; a path no rule names; a change that cannot be read | Every test | Every test |
+| docs | Only `docs/**/*.md` and `README.md` | The docs job: `check-lock`, `docs --check`, `render_instructions.py --check`, and the tests that read the README and the guides, without the engine | Nothing |
+| full | Anything the distribution ships or builds from, or every test shares: `versions.lock.json`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `packaging/` (except the launcher), `.github/`, `.gitattributes`, `.gitignore`, `workspace/requirements.txt`, `tests/conftest.py`, `tests/fixtures/`, `LICENSE` and `THIRD_PARTY_NOTICES.md` (every archive ships them), the selector itself; a path no rule names; a change that cannot be read | Every test | Every test |
 | normal | Anything else: `workspace/`, `benchmarks/`, `templates/`, the launcher, the other tools, test files | Every test | Every test except the long numerical ones (`test_c2_scorer`, `test_c2_contracts`, `test_verify`, `test_design_binding_scripts`, `test_schemas`), which run there too when a file they exercise (`benchmarks/`, `workspace/`, the scoring tools) or the test itself changed |
 
-Prose that ships or that a generated file comes from (`workspace/*.md`, `benchmarks/README.md`, `templates/`) is not docs. Deleted files and both names of a renamed file count as changed. A push to `main` runs the full scope. To see the choice for your branch before pushing:
+Prose that ships or that a generated file comes from (`workspace/*.md`, `benchmarks/README.md`, `templates/`, `LICENSE`, `THIRD_PARTY_NOTICES.md`) is not docs. The docs job's checks cover the README and the guides; nothing under `docs/` ships. Deleted files and both names of a renamed file count as changed. A push to `main` runs the full scope, and so does a checkout that is not a merge commit (its base is unknown). To see the choice for your branch before pushing:
 
 ```sh
 git fetch origin && python tools/ci_select.py      # committed changes against origin/main
 ```
 
-Windows always runs, outside the docs scope, the tests of what differs there: line endings (`launch.cmd`, generated files), paths, the launcher's start, packaging, the bundle layout and `sitecustomize`, the offline smoke of a clean install, the starter scripts and the templates. Locks and distribution changes always run both platforms in full.
+Windows always runs, outside the docs scope, the tests of what differs there: line endings (`launch.cmd`, generated files), paths, the launcher's start, packaging, the bundle layout and `sitecustomize`, the offline smoke of a clean install, the starter scripts (`test_scripts`) and the templates. Locks and distribution changes always run both platforms in full.
 
 Tests run in parallel, one worker per CPU (`pytest -n auto`, pytest-xdist). A test that shares state between test functions through anything but its own `tmp_path` breaks that; give it its own folder or port.
 
-The job **ci result** is the result. It fails when the plan failed, and when a chosen job failed, was cancelled, was skipped or is missing, or a job ran that the plan did not choose. If branch protection is ever turned on, require that job.
+The docs scope still waits for the sources job while the lock builds a package from git (its condition is the lock's alone), about a minute. The job **ci result** is the result. It fails when the plan failed, and when a chosen job failed, was cancelled, was skipped or is missing, or a job ran that the plan did not choose. If branch protection is ever turned on, require that job.
 
 `distribution` does not run on pull requests. It builds, smoke-tests and packages on a version tag or when started by hand ([install](install.md)).
 

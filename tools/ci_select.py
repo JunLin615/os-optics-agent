@@ -37,14 +37,16 @@ def _rule(pattern: str) -> re.Pattern:
 
 
 # Prose nothing ships or is generated from. The tests that read some of it run in the docs scope (DOCS_TESTS).
-DOCS = _rule(r"docs/.*\.md|README\.md|THIRD_PARTY_NOTICES\.md|LICENSE")
+DOCS = _rule(r"docs/.*\.md|README\.md")
 DOCS_TESTS = ["tests/test_bundle_release.py", "tests/test_launcher_children.py", "tests/test_bundle_lock.py"]
 
 # What the distribution ships or builds from, and what every test shares: Linux and Windows run everything.
 FULL = _rule(
     r"versions\.lock\.json|tools/oso_bundle\.py|tools/oso_smoke\.py|packaging/(?!launcher/).*|"
     r"\.github/.*|\.gitattributes|\.gitignore|workspace/requirements\.txt|tests/conftest\.py|tests/fixtures/.*|"
-    r"tools/ci_select\.py|tests/test_ci_select\.py"
+    r"tools/ci_select\.py|tests/test_ci_select\.py|"
+    # every archive ships these two (oso_bundle.py copies them into the build)
+    r"LICENSE|THIRD_PARTY_NOTICES\.md"
 )
 
 # Everything else this repository holds; a path none of these names runs everything (FULL).
@@ -122,9 +124,15 @@ def plan(files: list[str] | None, tests: list[str], *, event: str = "pull_reques
     }
 
 
-def changed_files(base: str, root: Path = REPO) -> tuple[list[str] | None, str | None]:
-    """The paths of base...HEAD (renames as both names), or why they are unknown."""
+def changed_files(base: str, root: Path = REPO, merge: bool = False) -> tuple[list[str] | None, str | None]:
+    """The paths of base...HEAD (renames as both names), or why they are unknown. ``merge``: HEAD must be a merge
+    commit (CI's pull request checkout), so that its first parent is the base."""
     try:
+        if merge:
+            parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], cwd=root, capture_output=True,
+                                     check=True).stdout.split()
+            if len(parents) != 3:
+                return None, "HEAD is not a merge commit, so its base is unknown"
         out = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"], cwd=root,
                              capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
@@ -194,7 +202,8 @@ def main(argv: list[str]) -> int:
             print("every job the plan chose passed, and only the others were skipped")
         return 1 if problems else 0
     tests = existing_tests()
-    files, problem = (None, None) if args.event != "pull_request" else changed_files(args.base)
+    files, problem = (None, None) if args.event != "pull_request" else changed_files(
+        args.base, merge=bool(args.github_output))
     if problem:
         print(f"::warning title=ci plan::{problem}; everything runs")
     p = plan(files, tests, event=args.event, problem=problem)

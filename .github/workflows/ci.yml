@@ -84,7 +84,7 @@ jobs:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     needs: [plan, sources]
     # also when the sources job is skipped (no git build); a failed sources job fails this job's first step instead
-    # of skipping it (a skipped job would pass as a required check)
+    # of skipping it. In the docs scope this job is skipped on purpose: "ci result" is the job to require.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.scope != 'docs' }}
     runs-on: ${{ matrix.os }}
     defaults:
@@ -151,8 +151,8 @@ jobs:
           PYTHONIOENCODING: utf-8
           # empty: every test; otherwise the plan's Windows list (names of tests/test_*.py only)
           TESTS: ${{ runner.os == 'Windows' && needs.plan.outputs.windows_tests || '' }}
-        # one worker per CPU; $TESTS unquoted on purpose: one argument per file
-        run: python -m pytest -q -p no:cacheprovider -n auto $TESTS
+        # one worker per CPU; the slowest tests are listed for docs/ci.md; $TESTS unquoted on purpose: one argument per file
+        run: python -m pytest -q -p no:cacheprovider -n auto --durations=25 $TESTS
 
   docs:
     # Prose only: the checks that read the README and the guides, and the tests that do, without the engine.

@@ -24,12 +24,13 @@ def of(*files, **kwargs):
 
 
 def test_prose_runs_the_docs_job_only():
-    for files in (["README.md"], ["docs/install.md", "docs/zh-CN/install.md", "THIRD_PARTY_NOTICES.md"], ["LICENSE"]):
+    for files in (["README.md"], ["docs/install.md", "docs/zh-CN/install.md", "docs/en/quick-start.md"]):
         p = of(*files)
         assert (p["scope"], p["oses"], p["windows_tests"]) == ("docs", [], [])
         assert set(p["docs_tests"]) <= set(TESTS)
     # prose that ships, or that a test or a generated file reads, is not "docs"
-    for shipped in ("workspace/README.md", "workspace/CLAUDE.md", "benchmarks/README.md", "templates/workspace-instructions.md"):
+    for shipped in ("workspace/README.md", "workspace/CLAUDE.md", "benchmarks/README.md", "templates/workspace-instructions.md",
+                    "LICENSE", "THIRD_PARTY_NOTICES.md"):
         assert of(shipped)["scope"] != "docs", shipped
 
 
@@ -38,7 +39,7 @@ def test_prose_runs_the_docs_job_only():
                                   "packaging/app/package.json", ".github/workflows/ci.yml",
                                   ".github/distribution-hosts.json", ".gitattributes", "workspace/requirements.txt",
                                   "tests/conftest.py", "tests/fixtures/designs.py", "tools/ci_select.py",
-                                  "a/path/no/rule/names.txt", "tests/helper.py"])
+                                  "a/path/no/rule/names.txt", "tests/helper.py", "LICENSE", "THIRD_PARTY_NOTICES.md"])
 def test_shipped_shared_and_unknown_paths_run_everything_on_both_platforms(path):
     p = of(path, "docs/install.md")
     assert p["scope"] == "full" and p["oses"] == [ci_select.LINUX, ci_select.WINDOWS]
@@ -93,6 +94,17 @@ def test_the_change_is_read_with_deletions_and_both_names_of_a_rename(tmp_path):
     assert problem is None and sorted(files) == ["docs/a.md", "gone.py", "tools_moved.md"]
     files, problem = ci_select.changed_files("no-such-ref", tmp_path)
     assert files is None and "no-such-ref" in problem
+    # in CI the checkout is the pull request's merge commit; anything else has no known base
+    files, problem = ci_select.changed_files("HEAD~1", tmp_path, merge=True)
+    assert files is None and "merge commit" in problem
+    git("checkout", "-q", "-b", "side", "HEAD~1")
+    (tmp_path / "side.txt").write_text("s\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "side")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "merge", "side")
+    files, problem = ci_select.changed_files("HEAD^1", tmp_path, merge=True)
+    assert problem is None and files == ["side.txt"]
 
 
 def needs(scope="normal", git_builds='["os-optics"]', plan="success", sources="success", test="success", docs="skipped"):
