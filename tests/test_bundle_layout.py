@@ -454,6 +454,33 @@ def test_missing_or_ambiguous_headless_runtime_blocks_a_bundle(tmp_path, broken)
         builder.composition_and_launchers()
 
 
+@pytest.mark.parametrize("members", [0, 1, 2])
+def test_the_run_host_ships_beside_the_driver_only_when_the_harness_has_it(tmp_path, members):
+    """An older pinned harness has no run host and still builds; one that has it puts it beside the driver, where no
+    overlay of the bundle names it; two copies are ambiguous."""
+    name = oso_bundle.OPTIONAL_HEADLESS_FILES[0]
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.lock, builder.sources_dir = tmp_path / "app-test", LOCK, tmp_path / "sources"
+    builder.spec = next(iter(oso_bundle.target_specs(LOCK).values()))
+    write_headless_sources(builder.sources_dir)
+    packed = builder.sources_dir / "plugins" / LOCK["harness"]["plugin"]["tarball"]
+    with tarfile.open(packed, "w:gz") as archive:
+        for file in (*oso_bundle.HEADLESS_FILES, *[name] * members):
+            content = f"packaged {file}".encode()
+            member = tarfile.TarInfo(f"package/lib/{file}")
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    if members == 2:
+        with pytest.raises(oso_bundle.BuildError, match="os-optics-run-host"):
+            builder.composition_and_launchers()
+        return
+    builder.composition_and_launchers()
+    composition = builder.stage / "app" / "composition"
+    assert (composition / name).is_file() == bool(members)
+    assert f"app/composition/{name}" not in oso_bundle.LAYOUT_COMMON
+    assert name not in (composition / "launcher-environment.json").read_text(encoding="utf-8")
+
+
 def test_a_built_payload_has_the_import_tools_the_launcher_resolves(tmp_path):
     """The build copies the launcher's files into app/launcher/, and the launcher shipped there finds its import tools
     (import_tools: the bundled Node.js, the helper beside itself, app/node_modules/yaml) in a bundle the layout check

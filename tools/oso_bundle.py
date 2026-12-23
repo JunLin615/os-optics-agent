@@ -115,6 +115,9 @@ LAUNCHER_FILES = ("oso_launcher.py", "oso_import_helper.cjs")
 LAUNCHER_NPM_PACKAGES = ("yaml", "@deepseek-ai/dsh-agent", "@deepseek-ai/dsh-llm",
                          "@deepseek-ai/dsh-session-store", "@deepseek-ai/dsh-user-approval")
 HEADLESS_FILES = ("os-optics-headless.patch.yml", "os-optics-headless.mjs")
+#: Host plugins for a one-shot run, copied beside the driver when the pinned harness ships them. No overlay of the
+#: bundle loads one: an operator names it in a patch of their own (docs/en/runtime-trials.md).
+OPTIONAL_HEADLESS_FILES = ("os-optics-run-host.mjs",)
 #: The languages of the user documents (README, docs/en, docs/zh-CN) that show platform names.
 DOC_LANGUAGES = ("en", "zh-CN")
 #: Windows MAX_PATH is 260; with a bundle root of at most 60 characters a relative path may use the rest.
@@ -2331,8 +2334,10 @@ class BundleBuilder:
             raise BuildError("the harness launcher contract is missing the OS Optics headless overlay")
         plugin = self.sources_dir / "plugins" / self.lock["harness"]["plugin"]["tarball"]
         with tarfile.open(plugin, "r:gz") as archive:
-            for name in HEADLESS_FILES:
+            for name in (*HEADLESS_FILES, *OPTIONAL_HEADLESS_FILES):
                 members = [m for m in archive if m.name == f"package/lib/{name}"]
+                if not members and name in OPTIONAL_HEADLESS_FILES:
+                    continue
                 if len(members) != 1 or not members[0].isfile() or not members[0].size:
                     raise BuildError(f"the pinned harness plugin must contain one regular, nonempty lib/{name}")
                 with archive.extractfile(members[0]) as source:
