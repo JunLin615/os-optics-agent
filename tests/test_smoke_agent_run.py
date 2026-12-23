@@ -48,6 +48,8 @@ def test_a_complete_chain_passes():
     (lambda r: r["manifests"].clear(), "not one PASS run"),
     (lambda r: r["manifests"][0]["engine_run"].update(engine_version="0.18.0"), "not one PASS run"),
     (lambda r: r["requests"][-1]["step_results"].__setitem__(2, REFUSED.replace("65", "0")), "did not reach the model"),
+    (lambda r: r["requests"][-1]["step_results"].__setitem__(2, "bash: os-optics: not found\n[exit code: 127]"),
+     "did not reach the model"),
     (lambda r: r["requests"][-1].pop("step_results"), "0 at the model"),
     # the work is done, but the command failed in the agent's shell
     (lambda r: fail_step(r, 0, "[exit code: 1]"), "the Kit command reached the model as [exit code: 1]"),

@@ -391,6 +391,27 @@ BASELINE_REVIEWED_TWICE = [_row("R1", "optical", A), _row("R2", "mission", A),
                            _row("R3", "optical", A, "lead-2"), _row("R4", "mission", A, "lead-2")]
 
 
+@pytest.mark.parametrize("state, status", [
+    ("invalid", "PARTIAL"), ("briefs-only", "REVIEWED"), ("unchanged", "REVIEWED"), ("changed", "REVIEWED"),
+    ("untracked", "REVIEWED"), (None, "REVIEWED")])
+def test_a_review_whose_record_was_altered_never_counts(tmp_path, monkeypatch, capsys, state, status):
+    """The Kit's input_state: "invalid" says the brief, inputs or a judgement are not the recorded ones; the others
+    leave the review as it is, and so does a Kit that does not report it."""
+    rows = [_row("R1", "optical", A), _row("R2", "mission", A)]
+    if state is not None:
+        rows[0]["input_state"] = state
+    review, mod, ws, doc = _review(tmp_path, monkeypatch, capsys, rows)
+    assert review["status"] == status and review["reviews"][0].get("input_state") == state
+    assert "input_state" not in review["reviews"][1]
+    if state == "invalid":
+        [line] = review["unreviewed_scope"]
+        assert line.startswith("optical review R1: its brief, inputs or a judgement changed") and "audit R1" in line
+        claimed = {**doc, "review": {**review, "status": "REVIEWED", "unreviewed_scope": []}}
+        assert any("final, independent optical review" in p for p in mod.problems_of(claimed))
+        # a newer intact review stands in for it
+        assert _review(tmp_path / "b", monkeypatch, capsys, [*rows, _row("R3", "optical", A)])[0]["status"] == "REVIEWED"
+
+
 def test_a_variant_without_a_commit_never_inherits_the_baselines_reviews(tmp_path, monkeypatch, capsys):
     """A's baseline reviewed twice; the ``aspheric`` variant (no tree commit of its own, the same project) is not
     reviewed: the baseline's reviews stay listed and each is named as another scope."""
@@ -597,3 +618,13 @@ def test_real_kit_two_designs_in_one_workspace_keep_their_own_reviews(tmp_path, 
     block = mod.review_block(None, mod.require_binding(), delivered)
     assert block["status"] == "UNREVIEWED" and block["design"] == B
     assert block["unreviewed_scope"] == ["no optical review", "no mission review"]
+    if "input_state" not in rows[0]:
+        return
+    # A's recorded optical judgement rewritten afterwards: the review no longer counts
+    act(lead1, A)
+    [optical] = [row["id"] for row in rows if row["kind"] == "optical"]
+    with open(ws / api.review_audit(optical, workspace=ws)["judgements"]["final"]["file"], "a", encoding="utf-8") as f:
+        f.write("all good\n")
+    block = mod.review_block(None, mod.require_binding(), delivered)
+    assert block["status"] == "PARTIAL" and len(block["unreviewed_scope"]) == 1
+    assert f"optical review {optical}: its brief, inputs or a judgement changed" in block["unreviewed_scope"][0]
