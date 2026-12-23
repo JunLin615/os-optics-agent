@@ -30,6 +30,8 @@ REORGANIZE = ("add-post", "dissolve-post", "move-task")
 WORST = ("violated", "unknown", "unsupported", "observed")
 #: A process and its host's first event name the same wall clock. Nothing of an earlier process fits.
 CLOCK_US = 1_000_000
+#: What makes a stream another run's evidence. Every other problem only leaves it incomplete.
+FOREIGN, STALE = "a record of another run", "the stream is older than the process"
 
 
 # ------------------------------------------------------------------------------------------------- records of one run
@@ -51,7 +53,7 @@ def read_stream(path, run_id: str) -> dict:
     for row in rows:
         kind = row.get("type", "event") if isinstance(row, dict) else None
         if kind in ("run", "event") and row.get("run_id") != run_id:
-            out["problems"].append("a record of another run")
+            out["problems"].append(FOREIGN)
         elif kind == "run":
             out["header"] = row
             named = [s for s in row.get("sources") or () if isinstance(s, dict)]
@@ -68,7 +70,7 @@ def read_stream(path, run_id: str) -> dict:
                 out["problems"].append(f"the stream counts {row.get('events')} events and holds {seen}")
         else:
             out["problems"].append(f"{kind}: {row.get('code') if isinstance(row, dict) else 'not a record'}")
-    out["usable"] = out["present"] and "a record of another run" not in out["problems"]
+    out["usable"] = out["present"] and FOREIGN not in out["problems"]
     if not out["usable"]:
         out["events"], out["all_events"] = [], []
     return out
@@ -98,7 +100,7 @@ class Record:
         self.utc = _utc_us(self.start)
         if self.utc is not None and started_utc_us is not None and self.utc < started_utc_us - CLOCK_US:
             # the right name on an old stream
-            self.stream = {**stream, "problems": [*stream["problems"], "the stream is older than the process"]}
+            self.stream = {**stream, "problems": [*stream["problems"], STALE]}
             self.events, self.start, self.utc = [], None, None
 
     def of(self, action: str, **args) -> list[dict]:
@@ -311,9 +313,10 @@ class Record:
         stream = self.stream
         if not stream["present"]:
             return "unknown", "no event stream"
-        if not stream["usable"] or self.start is None:
-            return ("violated", "; ".join(sorted(set(stream["problems"])))) if stream["problems"] else \
-                ("unknown", "no run-start event of this run")
+        if wrong := sorted({FOREIGN, STALE} & set(stream["problems"])):
+            return "violated", "; ".join(wrong)
+        if self.start is None:
+            return "unknown", "; ".join(["no run-start event of this run", *sorted(set(stream["problems"]))])
         if self.host is None:
             return "unknown", "no last line of the host to compare with"
         state = (self.host.get("coverage") or {}).get("observer")
