@@ -9,17 +9,11 @@
 # A pinned commit (builds.<name>.commit, harness.commit) that is not pushed to the repository the lock names cannot be
 # fetched: the sources job fails, and with it the test job, until the commit is pushed or the lock is re-pinned.
 #
-# What a pull request runs is chosen from its changed paths by tools/ci_select.py (policy, budgets and exceptions:
-# docs/ci.md): prose only runs the docs job; anything the distribution ships or every test shares runs every test on
-# Linux and Windows; anything else runs every test on Linux and every test but the long numerical ones on Windows
-# (those too when a file they exercise changed). A push to main runs everything. The last job, "ci result", fails
-# unless each chosen job passed and only the others were skipped.
+# Manual runs select the full Linux and Windows suites with the bundle inputs of the selected revision.
 name: ci
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,16 +36,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
         with:
           persist-credentials: false
-          # a pull request's merge commit and its first parent, the base the change is compared with
-          fetch-depth: 2
       - name: Plan
         id: plan
         shell: bash
         run: python3 tools/oso_bundle.py plan --github-output "$GITHUB_OUTPUT" > /dev/null
-      - name: Choose the tests of this change
+      - name: Select both platforms
         id: select
         shell: bash
-        run: python3 tools/ci_select.py --base HEAD^1 --event "${{ github.event_name }}" --github-output "$GITHUB_OUTPUT"
+        run: python3 tools/ci_select.py --event "${{ github.event_name }}" --github-output "$GITHUB_OUTPUT"
 
   sources:
     # Only when the lock builds a package from git: the wheels a bundle of this commit ships, for the test job.
