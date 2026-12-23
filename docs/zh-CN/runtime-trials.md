@@ -83,7 +83,8 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
    `nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv -l 5 > gpu.csv`。
    KV cache 占用、换出、重启和显存耗尽事件取自你的模型服务。
 4. **运行一个档位。** 准备[服务商配置文件](farema.md#命令行运行)、中性任务和每队一份清单。清单使用
-   `--physical-cores 4`，每队独占这些核。`--model-ref` 必须与调用记录中的模型名完全一致，且不能含斜杠。
+   `--physical-cores 4`，每队独占这些核。`--wall-limit-us` 须大于运行时限加启动时间：默认值为 300 秒，到时驱动程序会终止该团队。
+   `--model-ref` 必须与调用记录中的模型名完全一致，且不能含斜杠。
    凭据留在环境变量中，用 `--pass-env` 指明变量名。
 
    ```sh
@@ -95,9 +96,11 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
    先测单角色，再测单队（4 路）、双队（8 路），双队通过后可测三队（12 路）。预热后每队至少记录三轮，既有同步也有错开。
    不得为了通过而缩短历史、降低并发或删去慢样本。
 5. **导入记录。** 驱动程序只能看到进程，看不到模型调用。请列出部署的每一个设备。
+   所有记录使用同一时钟，即模型调用的时钟。每个 `nvidia-smi` CSV 都用 `--csv-start-us` 给出首个样本在该时钟上的时间，
+   监控先启动时为负值。
 
    ```sh
-   python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv \
+   python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv --csv-start-us 0 \
      --resources service.ndjson --device gpu-0 --device gpu-1 --observation run-1.json --events run-1.ndjson \
      --extra-evidence evidence.json --run-limit-h 3
    ```
@@ -126,9 +129,12 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
 - 每队都要求 4 路同时在途，并有 4 个物理核；
 - 所有团队共同工作的时间覆盖整个运行时限，且其中每个三分之一都再次达到要求的重叠；
-- 每个设备的资源记录都覆盖该时限，最多短一分钟，且每个三分之一都有样本；
+- 每个设备的资源记录都覆盖这段时间，首尾最多各缺一分钟，且每个三分之一都有样本；
 - 生成报告时的 `--run-limit-h` 不小于定标时限，光学 CPU 不来自合成计量；
 - 在该团队数下测得 W、C、T 三题的周期，且三个最慢周期不超过两项上限的 80%。
+
+**仅靠当前启动器，任何档位都不能通过。** 它只落实了少数必需的控制项，在你用自己的证据补足其余各项之前，真实试运行的结果是
+`failed`。完整审计还需要宿主 CPU，而 Windows 不提供该值。
 
 `stable_teams` 从单队起连续计数，中间有缺口即停止。`limited` 表示只能运行一队。同一档位的失败记录不会被较好的记录替换。
 调整部署后，请用新名称重新定标。

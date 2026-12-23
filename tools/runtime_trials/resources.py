@@ -51,9 +51,10 @@ def check_samples(rows) -> list[dict]:
     return out
 
 
-def read_nvidia_smi(text: str) -> list[dict]:
-    """``nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv``. The first sample is time zero.
-    The tool knows nothing of a KV cache, so those fields stay absent."""
+def read_nvidia_smi(text: str, start_us: int) -> list[dict]:
+    """``nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv``. ``start_us`` is the
+    time of the first sample on the clock of the model calls, negative if the monitor started first. Samples before that
+    clock's zero are left out. The tool knows nothing of a KV cache, so those fields stay absent."""
     rows = list(csv.reader(io.StringIO(text), skipinitialspace=True))
     if not rows:
         raise TrialError("nvidia-smi: the file is empty")
@@ -80,15 +81,23 @@ def read_nvidia_smi(text: str) -> list[dict]:
         elapsed = at - origin
         if elapsed.total_seconds() < 0:
             raise TrialError(f"nvidia-smi: line {line} is earlier than the first sample")
-        out.append({"at_us": (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds, **sample})
+        at_us = start_us + (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+        if at_us >= 0:
+            out.append({"at_us": at_us, **sample})
     return check_samples(out)
 
 
-def read_samples(path) -> list[dict]:
+def is_csv(path) -> bool:
+    return Path(path).suffix.lower() == ".csv"
+
+
+def read_samples(path, start_us: int | None = None) -> list[dict]:
     path = Path(path)
-    if path.suffix.lower() == ".csv":
+    if is_csv(path):
+        if start_us is None:
+            raise TrialError(f"{path.name}: say when its first sample was taken, on the clock of the model calls")
         try:
-            return read_nvidia_smi(path.read_text(encoding="utf-8-sig"))
+            return read_nvidia_smi(path.read_text(encoding="utf-8-sig"), start_us)
         except (OSError, UnicodeDecodeError) as error:
             raise TrialError(f"{path.name}: cannot be read ({type(error).__name__})") from None
     return check_samples(read_ndjson(path))
@@ -124,42 +133,49 @@ def kv_trend(samples, limit_us: int | None) -> dict:
     return {"reclaimed": False if rising else None, "exhausts_before_limit": exhausts, "floors_bytes": floors}
 
 
-def _cover(times) -> int | None:
-    """First to last sample, if each third of that time has one. Two samples hours apart observed nothing between."""
-    times = sorted(times)
-    span = times[-1] - times[0] if times else 0
-    if not span or len({min(WINDOWS - 1, (t - times[0]) * WINDOWS // span) for t in times}) < WINDOWS:
+def _missed(times, window) -> int | None:
+    """How much of the start or the end of ``window`` the samples leave unobserved, whichever is more. Null unless each
+    third of it has a sample: two samples hours apart observed nothing between, and a record of another time nothing."""
+    if window is None:
         return None
-    return span
+    start, end = window
+    inside = [t for t in times if start <= t <= end]
+    if len({min(WINDOWS - 1, (t - start) * WINDOWS // (end - start)) for t in inside}) < WINDOWS:
+        return None
+    # a sample just outside observed the edge as well
+    return max(0 if any(t < start for t in times) else min(inside) - start,
+               0 if any(t > end for t in times) else end - max(inside))
 
 
-def summarize(samples, *, devices=(), limit_us: int | None = None) -> dict:
+def summarize(samples, *, devices=(), limit_us: int | None = None, window=None) -> dict:
     """``devices``: every device the deployment has. One without a sample is unknown, not left out, and so is the
-    whole list when nobody gave it."""
+    whole list when nobody gave it. ``window``: when every team was at work, on the same clock."""
     by_device: dict[str, list] = {d: [] for d in devices}
     for sample in samples:
         by_device.setdefault(sample["device"], []).append(sample)
     out, events = {}, dict.fromkeys(EVENTS)
     for device, rows in sorted(by_device.items()):
-        at = {q: _cover([r["at_us"] for r in rows if r.get(q) is not None]) for q in ("memory_used_bytes", "kv_used_bytes")}
+        missed = [_missed([r["at_us"] for r in rows if r.get(q) is not None], window)
+                  for q in ("memory_used_bytes", "kv_used_bytes")]
         used = [r["memory_used_bytes"] for r in rows if r.get("memory_used_bytes") is not None]
         free = [r["memory_total_bytes"] - r["memory_used_bytes"] for r in rows
                 if None not in (r.get("memory_used_bytes"), r.get("memory_total_bytes"))]
         kv = [r["kv_used_bytes"] for r in rows if r.get("kv_used_bytes") is not None]
         out[device] = {"samples": len(rows), "memory_peak_bytes": max(used, default=None),
                        "memory_least_free_bytes": min(free, default=None), "kv_peak_bytes": max(kv, default=None),
-                       "kv": kv_trend(rows, limit_us),
-                       "covered_us": None if None in at.values() else min(at.values())}
+                       # from the trial's start, not the monitor's: loading the model is no growth of the trial
+                       "kv": kv_trend([r for r in rows if window is None or window[0] <= r["at_us"] <= window[1]], limit_us),
+                       "missed_us": None if None in missed else max(missed)}
         for name in EVENTS:
             counts = [r["events"][name] for r in rows if (r.get("events") or {}).get(name) is not None]
             if counts:
                 events[name] = min(MAX_INT, (events[name] or 0) + max(counts))
     cards = {d: v for d, v in out.items() if d != "host"}
-    covers = [v["covered_us"] for v in cards.values()] + [
-        _cover([s["at_us"] for s in samples if (s.get("events") or {}).get(name) is not None]) for name in FATAL]
+    missed = [v["missed_us"] for v in cards.values()] + [
+        _missed([s["at_us"] for s in samples if (s.get("events") or {}).get(name) is not None], window) for name in FATAL]
     return {"devices": out, "events": events,
             "unknown": sorted([f"{d}.{q}" for d, v in cards.items() for q in ("memory_peak_bytes", "kv_peak_bytes")
                                if v[q] is None] + [f"events.{n}" for n, v in events.items() if v is None] +
-                              ([] if devices else ["device list"])),
-            # the shortest record of any card or fatal event: a long log of one card does not cover another
-            "covered_us": None if None in covers else min(covers)}
+                              ([] if set(devices) - {"host"} else ["device list"])),
+            # the worst record of any card or fatal event: a long log of one card does not cover another
+            "missed_us": None if None in missed else max(missed)}

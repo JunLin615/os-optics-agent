@@ -117,7 +117,11 @@ def _report(args) -> int:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")
             teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v for k, v in fields.items()})
     _observations(args.observation, args.events, evidence)
-    samples = [s for path in args.resources for s in resources.read_samples(path)] if args.resources else None
+    tables = [path for path in args.resources if resources.is_csv(path)]
+    if len(tables) != len(args.csv_start_us):
+        raise TrialError("give --csv-start-us once for each CSV, in the same order")
+    starts = dict(zip(tables, args.csv_start_us))
+    samples = [s for p in args.resources for s in resources.read_samples(p, starts.get(p))] if args.resources else None
     try:
         document = report.build(args.trial_id or (before["trial_id"] if before else folder.name),
                                 synthetic=before["synthetic"] if before else host["synthetic"],
@@ -149,9 +153,13 @@ def _schedule(args) -> int:
 
 def _calibrate(args) -> int:
     rows = records.read_ndjson(args.cycles) if args.cycles else []
-    result = {"tiers": deployment.calibrate(args.deployment, [records.read_json(p) for p in args.trial],
-                                            run_limit_h=args.run_limit_h, budget_core_h=args.budget_core_h, cycles=rows,
-                                            repeats=args.repeats)}
+    trials = [records.read_json(p) for p in args.trial]
+    try:
+        tiers = deployment.calibrate(args.deployment, trials, run_limit_h=args.run_limit_h,
+                                     budget_core_h=args.budget_core_h, cycles=rows, repeats=args.repeats)
+    except (AttributeError, IndexError, KeyError, TypeError) as error:  # a report that was cut or edited
+        raise TrialError(f"a trial report cannot be used: {type(error).__name__}: {error}") from error
+    result = {"tiers": tiers}
     if rows:
         # an environment without any cycle must be missed, so the planned ones are not read off the rows alone
         found = {r["environment"] for r in deployment.check_cycles(rows)}
@@ -211,6 +219,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True, help="a new file")
     p.add_argument("--calls", help="os-optics.model-calls.v1 NDJSON of the service")
     p.add_argument("--resources", action="append", default=[], help="os-optics.resource-samples.v1 NDJSON or nvidia-smi CSV")
+    p.add_argument("--csv-start-us", type=int, action="append", default=[], help="for each CSV: the time of its first "
+                   "sample on the clock of the model calls (negative if the monitor started first)")
     p.add_argument("--device", action="append", default=[], help="every device the deployment has, for example gpu-0. "
                    "Without the full list the resource check stays unknown")
     p.add_argument("--observation", action="append", default=[], help="the observer's report of one run")

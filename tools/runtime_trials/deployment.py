@@ -19,7 +19,7 @@ HOUR_US = 3_600_000_000
 OPTIONS = ((2, (4, 6)), (3, (6, 8)), (4, (8,)))
 CYCLES = 3
 TEAM_CORES = 4
-#: A monitor samples at intervals, so its record may be this much shorter than the run limit.
+#: A monitor samples at intervals, so its record may leave this much of the trial's start or end out.
 MONITOR_SLACK_US = 60_000_000
 
 
@@ -87,6 +87,9 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
         if not slow and (gaps or len(measured) < len(mine)):  # one slow cycle is enough to fail, not one fast to pass
             slow = None
             short.append(f"reference cycles not measured with {teams} teams at once: {gaps or 'some values are null'}")
+        if not slow and any(r.get("concurrent_teams") is None for r in rows if r["recorded"] and not r["synthetic"]):
+            slow = None  # it may be the slow one of this tier
+            short.append("a reference cycle does not say how many teams ran")
     if report["synthetic"]:
         status = "rehearsed"
         reasons.append("synthetic: it exercises the method and says nothing about a deployment")
@@ -108,8 +111,9 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
                 reasons.append("the time with every team at work does not cover the run limit")
             if any(p < asked for p in overall["peaks_over_time"] or [0]):
                 reasons.append(f"the overlap did not recur in each third of the trial: {overall['peaks_over_time']}")
-            if (report["resources"]["covered_us"] or 0) + MONITOR_SLACK_US < limit_us:
-                reasons.append("the resource record does not cover the run limit on every device")
+            missed = report["resources"]["missed_us"]
+            if missed is None or missed > MONITOR_SLACK_US:
+                reasons.append("the resource record does not cover the trial on every device")
             if (report.get("limit_us") or 0) < limit_us:
                 reasons.append("the report judged memory growth for a shorter run limit: rebuild it with --run-limit-h")
         if any(t["manifest"]["physical_cores"] < TEAM_CORES for t in report["teams"]):

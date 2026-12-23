@@ -92,7 +92,8 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    `nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv -l 5 > gpu.csv`. Take KV cache use,
    evictions, restarts and out-of-memory events from your service.
 4. **Run a tier.** Prepare a [provider file](farema.md#run-directly-from-the-command-line), a neutral task and one
-   manifest per team with `--physical-cores 4`, on cores of its own. `--model-ref` must equal the model name in the call
+   manifest per team with `--physical-cores 4`, on cores of its own. Set `--wall-limit-us` above the run limit plus the
+   start-up time: its default is 300 seconds, and the driver ends a team there. `--model-ref` must equal the model name in the call
    records exactly, and cannot contain a slash. Keep credentials in the environment and name them with
    `--pass-env`.
 
@@ -106,9 +107,11 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    least three rounds per team, together and staggered. Do not shorten the history, lower the overlap or drop a slow
    record to make a tier pass.
 5. **Import the records.** The driver sees processes, not model calls. Name every device of the deployment.
+   All records use one clock, that of the model calls. For each `nvidia-smi` CSV, `--csv-start-us` gives the time of its
+   first sample on that clock, negative if the monitor started first.
 
    ```sh
-   python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv \
+   python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv --csv-start-us 0 \
      --resources service.ndjson --device gpu-0 --device gpu-1 --observation run-1.json --events run-1.ndjson \
      --extra-evidence evidence.json --run-limit-h 3
    ```
@@ -138,9 +141,14 @@ A tier passes when:
 
 - every team asked for 4 calls at once and had 4 physical cores;
 - all teams were at work together for the whole run limit, and the full overlap came back in each third of that time;
-- the resource record covers the limit on every device, at most one minute short, with samples in each third;
+- the resource record covers that time on every device, except at most one minute at its start or end, with samples in
+  each third;
 - the report was built with at least the same `--run-limit-h`, and no optical CPU came from a synthetic meter;
 - cycles of W, C and T were measured with this number of teams, and three of the slowest fit in 80% of both limits.
+
+**No tier can pass on the current launcher by itself.** It establishes few of the required controls, so a real trial
+reads `failed` until your own evidence shows the others. A complete audit also needs the host CPU, which Windows does not
+give.
 
 `stable_teams` counts passed tiers from one team upwards without a gap. `limited` means one team only. A failed trial is
 not replaced by a better one of the same tier. After you change a deployment, start a new calibration under a new name.

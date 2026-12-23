@@ -160,7 +160,8 @@ def _stoppable(stop: threading.Event):
     names = [getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
     before = {}
     if threading.current_thread() is threading.main_thread():
-        before = {n: signal.signal(n, lambda *_: stop.set()) for n in names}
+        # one that the caller chose to ignore stays ignored: that is how nohup works
+        before = {n: signal.signal(n, lambda *_: stop.set()) for n in names if signal.getsignal(n) != signal.SIG_IGN}
     try:
         yield
     finally:

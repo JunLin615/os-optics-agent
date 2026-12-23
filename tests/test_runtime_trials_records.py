@@ -196,8 +196,9 @@ def test_each_device_and_quantity_is_known_on_its_own():
     csv = ("timestamp, index, memory.used [MiB], memory.total [MiB]\n"
            "2026/12/23 10:00:00.000, 0, 100 MiB, 81920 MiB\n2026/12/23 10:00:01.500, 0, 300 MiB, 81920 MiB\n"
            "2026/12/23 10:00:01.500, 1, [N/A], 81920 MiB\n")
-    rows = resources.read_nvidia_smi(csv)
-    assert rows[1]["at_us"] == 1_500_000
+    rows = resources.read_nvidia_smi(csv, 500_000)
+    assert rows[1]["at_us"] == 2_000_000
+    assert [r["at_us"] for r in resources.read_nvidia_smi(csv, -1_000_000)] == [500_000, 500_000]  # before zero: left out
     seen = resources.summarize(rows, devices=["gpu-0", "gpu-1", "gpu-2"])
     assert seen["devices"]["gpu-0"]["memory_peak_bytes"] == 300 * 2**20
     assert seen["devices"]["gpu-0"]["kv_peak_bytes"] is None and seen["devices"]["gpu-2"]["samples"] == 0

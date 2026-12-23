@@ -336,6 +336,32 @@ def test_a_text_file_that_is_not_utf_8_is_refused(bundle, tmp_path):
     assert code == 2 and err.startswith("refused: ") and not (tmp_path / "out").exists()
 
 
+def test_a_cut_report_and_a_csv_without_its_start_are_refused(bundle, tmp_path):
+    records.write_json(tmp_path / "cut.json", {"schema": "os-optics.trial.v1", "trial_id": "x"})
+    code, _out, err = cli("calibrate", "--deployment", "d", "--trial", tmp_path / "cut.json")
+    assert code == 2 and err.startswith("refused: ") and "Traceback" not in err
+    rehearsal.rehearse(tmp_path / "trial", rounds=1, history_bytes=2000)
+    (tmp_path / "gpu.csv").write_text("timestamp, index, memory.used [MiB], memory.total [MiB]\n", encoding="utf-8")
+    code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--resources", tmp_path / "gpu.csv")
+    assert code == 2 and "--csv-start-us" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_signal_that_the_caller_ignores_stays_ignored():
+    import signal
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        stop = threading.Event()
+        with launcher._stoppable(stop):
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.05)
+            assert not stop.is_set()
+            os.kill(os.getpid(), signal.SIGTERM)
+            assert stop.wait(5)
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
 def test_refused_input_has_its_own_exit_code(tmp_path):
     code, out, err = cli("rehearse", "--out", tmp_path, "--teams", "1")
     assert code == 2 and out == "" and err.startswith("refused: ")

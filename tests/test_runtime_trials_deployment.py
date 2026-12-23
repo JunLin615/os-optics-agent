@@ -124,6 +124,17 @@ def idle_middle(evidence, calls, samples):
     calls[:] = [c for c in calls if c["arrived_us"] != 3 * HOUR // 2]
 
 
+def monitor_shifted(by):
+    def change(evidence, calls, samples):
+        for s in samples:
+            s["at_us"] += by
+    return change
+
+
+def monitor_ends_early(evidence, calls, samples):
+    samples[:] = [s for s in samples if s["at_us"] <= 5 * HOUR // 2]
+
+
 def short_monitor(evidence, calls, samples):
     for n, s in enumerate(samples):
         if s["device"] == "gpu-1":
@@ -135,15 +146,24 @@ def short_monitor(evidence, calls, samples):
     (altered(2, max_calls=1), "asked for 2 calls at once, the tier needs 8"),
     (altered(2, physical_cores=1), "fewer than 4 physical cores"),
     (altered(2, meter="synthetic"), "synthetic meter"),
-    (trial(2, change=early_end), "every team at work"),
     (trial(2, change=idle_middle), "each third"),
     (trial(2, change=short_monitor), "every device"),
+    (trial(2, change=monitor_shifted(HOUR)), "every device"),
+    (trial(2, change=monitor_ends_early), "every device"),
     ({**trial(2), "limit_us": HOUR}, "--run-limit-h"),
 ])
 def test_a_trial_that_is_smaller_than_its_tier_is_only_screened(document, reason):
     tier = judge([trial(1), document], cycles(2))["tiers"][1]
     assert tier["status"] == "screened", tier
     assert any(reason in r for r in tier["trials"][0]["reasons"]), tier
+
+
+@pytest.mark.parametrize("change", [early_end, monitor_shifted(5 * HOUR)])
+def test_without_samples_while_all_teams_worked_memory_growth_is_unknown(change):
+    document = trial(2, change=change)
+    tier = judge([trial(1), document], cycles(2))["tiers"][1]
+    assert tier["status"] == "incomplete" and "gpu-0.kv growth" in tier["trials"][0]["reasons"][0]
+    assert change is not early_end or document["covered_us"] < 100  # one team alone does not extend the trial
 
 
 def spoil(name):
@@ -195,6 +215,11 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
     (lambda e, c, s: e[0]["observation"].update(spent_us=None), "audit_complete"),
     (lambda e, c, s: e[0].update(expect=[]), "long_history_visible"),
     (lambda e, c, s: e[0].update(handoffs=[]), "handoff_recovered"),
+    (lambda e, c, s: e[0].update(questions=[]), "question_does_not_stop"),
+    (lambda e, c, s: [m.update(markers=[]) for m in e[0]["expect"]], "long_history_visible"),
+    (lambda e, c, s: [h.update(markers=[]) for h in e[0]["handoffs"]], "handoff_recovered"),
+    (lambda e, c, s: (e[0]["manifest"].update(arm="Full"), e[0]["controls"].update(reviewer_isolation="enforced")),
+     "reviewer_first_view"),
     (lambda e, c, s: c[0].update(markers_visible=None), "teams_isolated"),
     (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": None}), "call_limit"),
     (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": "t7"}), "teams_isolated"),
@@ -217,7 +242,35 @@ def test_without_model_calls_nothing_about_them_passes():
     assert {c["name"]: c["result"] for c in half["checks"]}["one_model"] == "unknown" and half["covered_us"] is None
 
 
+def test_one_team_with_a_question_does_not_answer_for_the_other():
+    document = trial(2, change=lambda e, c, s: e[1].update(questions=[]))
+    assert {c["name"]: c["result"] for c in document["checks"]}["question_does_not_stop"] == "unknown"
+
+
+def test_a_monitor_that_started_before_the_calls_covers_them():
+    window, rows = (100, 400), [{"at_us": at} for at in (50, 150, 250, 350, 450)]
+    assert report.resources._missed([r["at_us"] for r in rows], window) == 0
+    assert report.resources._missed([150, 250, 350], window) == 50
+    assert report.resources._missed([150, 160, 350], window) is None and report.resources._missed([], window) is None
+
+
+def test_memory_growth_is_projected_from_the_trial_and_not_from_the_monitor():
+    rows = [{"at_us": n, "device": "gpu-0", "kv_used_bytes": k, "kv_total_bytes": 40} for n, k in
+            enumerate([0, 0, 0, 0, 0, 0, 10, 12, 14, 16, 18, 20])]
+    assert report.resources.summarize(rows, devices=["gpu-0"], limit_us=30, window=(6, 11))["devices"]["gpu-0"]["kv"][
+        "exhausts_before_limit"] is True
+    assert report.resources.summarize(rows, devices=["gpu-0"], limit_us=8, window=(6, 11))["devices"]["gpu-0"]["kv"][
+        "exhausts_before_limit"] is False
+
+
+def test_a_cycle_that_does_not_say_how_many_teams_ran_leaves_the_tier_open():
+    tier = judge([trial(1)], [*cycles(1), {**cycles(1, wall=2)[0], "cycle": 99, "concurrent_teams": None}])["tiers"][0]
+    assert tier["status"] == "screened" and any("how many teams" in r for r in tier["trials"][0]["reasons"])
+
+
 def test_the_full_device_list_is_required():
+    host = report.resources.summarize([{"at_us": 1, "device": "host", "memory_used_bytes": 1}], devices=["host"])
+    assert "device list" in host["unknown"]
     telemetry = report.resources.summarize([{"at_us": 1, "device": "gpu-0", "memory_used_bytes": 1}])
     assert "device list" in telemetry["unknown"]
 

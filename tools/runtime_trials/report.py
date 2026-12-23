@@ -93,7 +93,7 @@ def material(calls, expect) -> list[dict]:
     for item in expect:
         rows = [c for c in calls if c.get("actor") == item["actor"] and c["status"] == "ok"]
         want = set(item["markers"])
-        if not rows or any(c.get("markers_visible") is None for c in rows):
+        if not want or not rows or any(c.get("markers_visible") is None for c in rows):
             out.append({**item, "visible": None, "lost": None})
             continue
         first = next((i for i, c in enumerate(rows) if want <= set(c["markers_visible"])), None)
@@ -116,7 +116,7 @@ def withheld(calls, rules) -> list[dict]:
     for rule in rules:
         rows = [c for c in calls if c.get("actor") == rule["actor"]]
         seen = sorted(set(rule["markers"]) & {m for c in rows for m in c.get("markers_visible") or ()})
-        unsure = not rows or any(c.get("markers_visible") is None for c in rows)
+        unsure = not rule["markers"] or not rows or any(c.get("markers_visible") is None for c in rows)
         out.append({**rule, "seen": seen or (None if unsure else [])})
     return out
 
@@ -195,18 +195,20 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
                                                             not t["foreign_material"] for t in teams] + gap,
         f"foreign material {alien}" if alien else f"separate folders: {workspaces_apart}{note}")
     hidden = [w for t in teams for w in t["withheld"]]
-    if hidden:
-        add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden],
+    open_ = [t["team"] for t in teams if t["manifest"]["arm"] == "Full" and not t["withheld"]]
+    if hidden or open_:
+        add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden] +
+            [None] * len(open_), f"no first view recorded for {open_}" if open_ else
             f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}")
     alone = [t["team"] for t in teams if not t["handoffs"]]
     add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone),
         f"{sum(h['recovered'] is True for t in teams for h in t['handoffs'])} of "
         f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}")
     asked = [q for t in teams for q in t["questions"] or ()]
-    unsupported = [t["team"] for t in teams if t["questions"] is None]
+    unsupported = [t["team"] for t in teams if not t["questions"]]
     add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [
         q["reply_sender"] == "host" and q["calls_after"] > 0 for q in asked],
-        f"no question could be asked by {unsupported}" if unsupported else f"{len(asked)} questions, neutral host replies")
+        f"no question recorded for {unsupported}" if unsupported else f"{len(asked)} questions, neutral host replies")
     cut = overall["calls"]["truncation"]
     add("no_truncation", "behaviour", [not (cut["answers_at_limit"] or cut["inputs_cut"]),
                                        None if cut["finish_unknown"] or cut["input_unknown"] else True, *gap],
@@ -230,8 +232,9 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         f"{again['failed_attempts_of_unknown_call']} failed attempts of an unknown call{note}")
     ended = [p["ended"] for t in teams for p in t["processes"]]
     if ended:
-        add("host_processes_ended", "behaviour", [e == "exited" and p["exit_code"] == 0 for t in teams for p in
-                                                  t["processes"] for e in [p["ended"]]], f"{ended}")
+        add("host_processes_ended", "behaviour", [
+            p["ended"] == "exited" and p["exit_code"] == 0 and not p.get("left_processes") for t in teams for p in
+            t["processes"]], f"{ended}, {sum(bool(p.get('left_processes')) for t in teams for p in t['processes'])} left others running")
     add("rounds_complete", "deployment", [len(t["rounds"]) >= MIN_ROUNDS and all(r["wall_us"] is not None for r in t["rounds"])
                                           for t in teams],
         f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team")
@@ -247,11 +250,14 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         add("deployment_resources", "deployment", [None], "no resource record")
     else:
         events = telemetry["events"]
-        growth = [v["kv"]["exhausts_before_limit"] for d, v in telemetry["devices"].items() if d != "host"]
+        cards = {d: v["kv"]["exhausts_before_limit"] for d, v in telemetry["devices"].items() if d != "host"}
+        growth = list(cards.values())
+        unsure = [f"{d}.kv growth during the trial" for d, g in cards.items() if g is None]
         fatal = [None if events[n] is None else events[n] == 0 for n in resources.FATAL]
         add("deployment_resources", "deployment", fatal + [None if g is None else not g for g in growth] +
             ([None] if telemetry["unknown"] else []),
-            f"events {({k: v for k, v in events.items() if v})}, unknown {telemetry['unknown']}")
+            f"events {({k: v for k, v in events.items() if v})}, unknown {telemetry['unknown'] + unsure}, "
+            f"KV cache full before the limit {[d for d, g in cards.items() if g]}")
     return rows
 
 
@@ -270,7 +276,8 @@ def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deploymen
     names = [t["team"] for t in rows]
     own = [c for c in calls if c.get("team") in names]
     together = measure.window(own, names)
-    telemetry = None if samples is None else resources.summarize(samples, devices=devices, limit_us=limit_us)
+    telemetry = None if samples is None else resources.summarize(samples, devices=devices, limit_us=limit_us,
+                                                                    window=together)
     models = {t["manifest"]["model_ref"] for t in rows}
     overall = {"calls": measure.summarize(calls, models.pop() if len(models) == 1 else None),
                "requested_overlap": sum(t["effective_calls"] for t in rows),
