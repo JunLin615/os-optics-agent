@@ -558,6 +558,11 @@ class ManagedTeam:
             record = read_run(run, label, calls, facts)
             mine = record.calls
             offset = self._offset(record, facts, mine)
+            ended = [c["ended_us"] for c in mine if c["ended_us"] is not None]
+            if offset is not None and ended:
+                # the run, without the time that the launcher takes to start and a ledger to settle: that is the process's
+                for row in (r for r in self.rounds if r["round"] == number):
+                    row.update(started_us=offset, wall_us=max(ended) - offset)
             stale = sorted({m for c in mine for m in c["markers_visible"] if not m.split(":")[2].endswith(f"-r{number}")})
             self._place(record, facts, offset, mine, lead)
             questions += [{**q, "run_id": run.manifest["run_id"]} for q in self._questions(record, facts, mine, lead)]
