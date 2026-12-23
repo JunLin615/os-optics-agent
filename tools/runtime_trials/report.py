@@ -235,9 +235,10 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         add("host_processes_ended", "behaviour", [
             p["ended"] == "exited" and p["exit_code"] == 0 and not p.get("left_processes") for t in teams for p in
             t["processes"]], f"{ended}, {sum(bool(p.get('left_processes')) for t in teams for p in t['processes'])} left others running")
-    add("rounds_complete", "deployment", [len(t["rounds"]) >= MIN_ROUNDS and all(r["wall_us"] is not None for r in t["rounds"])
-                                          for t in teams],
-        f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team")
+    add("rounds_complete", "deployment", [
+        False if len(t["rounds"]) < MIN_ROUNDS else None if any(r["wall_us"] is None for r in t["rounds"]) else True
+        for t in teams], f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, "
+        f"{sum(r['wall_us'] is None for t in teams for r in t['rounds'])} without a time")
     absent = {t["team"]: sorted(n for n, s in t["controls"].items() if s not in ("enforced", "observed")) for t in teams}
     states = [s for t in teams for s in t["controls"].values()]
     add("required_controls", "deployment", [False if s in ("violated", "unsupported") else None if s == "unknown" else True

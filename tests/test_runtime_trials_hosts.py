@@ -344,6 +344,10 @@ def test_a_cut_report_and_a_csv_without_its_start_are_refused(bundle, tmp_path):
     (tmp_path / "gpu.csv").write_text("timestamp, index, memory.used [MiB], memory.total [MiB]\n", encoding="utf-8")
     code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--resources", tmp_path / "gpu.csv")
     assert code == 2 and "--csv-start-us" in err
+    records.write_json(tmp_path / "extra.json", [{"team": "t1"}])
+    code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence",
+                          tmp_path / "extra.json")
+    assert code == 2 and "one entry per team" in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")

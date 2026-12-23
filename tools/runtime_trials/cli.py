@@ -110,8 +110,10 @@ def _report(args) -> int:
     calls = records.check_calls(records.read_ndjson(source)) if source else []
     if args.extra_evidence:
         additions = records.read_json(args.extra_evidence)
+        if not isinstance(additions, dict):
+            raise TrialError("extra evidence is a JSON object with one entry per team")
         teams = {t["team"]: t for t in evidence}
-        for name, fields in additions.items() if isinstance(additions, dict) else ():
+        for name, fields in additions.items():
             if name not in teams or not isinstance(fields, dict) or \
                     set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls"}:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")

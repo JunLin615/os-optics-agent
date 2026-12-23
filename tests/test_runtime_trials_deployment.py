@@ -216,6 +216,7 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
     (lambda e, c, s: e[0].update(expect=[]), "long_history_visible"),
     (lambda e, c, s: e[0].update(handoffs=[]), "handoff_recovered"),
     (lambda e, c, s: e[0].update(questions=[]), "question_does_not_stop"),
+    (lambda e, c, s: e[0]["rounds"][1].update(wall_us=None), "rounds_complete"),
     (lambda e, c, s: [m.update(markers=[]) for m in e[0]["expect"]], "long_history_visible"),
     (lambda e, c, s: [h.update(markers=[]) for h in e[0]["handoffs"]], "handoff_recovered"),
     (lambda e, c, s: (e[0]["manifest"].update(arm="Full"), e[0]["controls"].update(reviewer_isolation="enforced")),

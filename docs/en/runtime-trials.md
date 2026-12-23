@@ -54,7 +54,7 @@ auxiliary calls included.
 only verified receipts can spend. It is null on Windows and for a run that the driver ended.
 
 At the wall limit, or when you stop the driver, it asks each launcher and its process group to end and kills what is left
-after 10 seconds. The evidence so far is still written.
+after 10 seconds. On Windows it ends the process tree at once. The evidence so far is still written.
 
 An exit code proves nothing about a run. Its status and first stop come from the host's observation record. Without one
 they stay `unknown`. The audit is complete only for a `settled` run whose observer reports a total and
@@ -93,7 +93,8 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    evictions, restarts and out-of-memory events from your service.
 4. **Run a tier.** Prepare a [provider file](farema.md#run-directly-from-the-command-line), a neutral task and one
    manifest per team with `--physical-cores 4`, on cores of its own. Set `--wall-limit-us` above the run limit plus the
-   start-up time: its default is 300 seconds, and the driver ends a team there. `--model-ref` must equal the model name in the call
+   start-up time: its default is 300 seconds, and the driver ends a team there. Set `--budget-us` to the optical
+   budget: its default is one core-second. Spend above it is shown, not judged. `--model-ref` must equal the model name in the call
    records exactly, and cannot contain a slash. Keep credentials in the environment and name them with
    `--pass-env`.
 
