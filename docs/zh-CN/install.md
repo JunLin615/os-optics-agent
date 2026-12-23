@@ -209,14 +209,33 @@ python tools/oso_bundle.py build --target linux-x64 [--dev] --sources sources [-
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```
 
+### 一起检查各仓库当前的 main
+
+```sh
+python tools/oso_mains.py --work <新文件夹>
+```
+
+这项开发检查用引擎、Kit、Lens 和 Harness 当前的 `main` 构建发行包，对它运行冒烟测试，并在其中的包上运行本仓库的测试。
+它在本仓库的副本（包括本地改动）中工作，从不修改 `versions.lock.json`，因此其结果不是发布的输入。
+
+- 提交取自各仓库实时的 `main`。`--engine-commit`、`--kit-commit`、`--lens-commit` 和 `--harness-commit` 可改测其他
+  提交；`--engine-repo` 等选项只指定用于复制提交的本地克隆。
+- 文件夹中的 `mains-report.json` 记录各提交、每个步骤及其结果，以及发行包的 Python 从何处导入每个包。这些包的每个文件都会
+  与由提交构建的 wheel 比较，源文件还会与提交本身比较，因为仅凭版本号无法区分 `main` 与上一个发布版本。
+- wheel 表按所有平台解析，因此未满足的 Python 依赖在任何主机上都会暴露。构建、冒烟测试和测试只覆盖运行检查的平台。
+  在 Windows 上，需要真实 Kit、Harness 插件或发行包的测试会被跳过。
+  这项检查不打包归档文件。
+- 如果失败原因是需要其他版本的运行时、Node.js、Python 或依赖，请先在本仓库中修改。
+
 ### 从 git 构建的引擎和 Kit
 
-`versions.lock.json` 中 `builds` 下的包（`os-optics`、`os-optics-kit`）不使用 PyPI 上发布的 wheel，而是安装由固定提交构建的
+`versions.lock.json` 中 `builds` 下的包（`os-optics`、`os-optics-kit`、`os-optics-lens`）不使用 PyPI 上发布的 wheel，而是安装由固定提交构建的
 wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.17.0+git.9509256`），其 SHA-256 固定在
-`builds.<name>.sha256` 中。二者都不在 `packaging/constraints.txt` 中固定；wheel 自身的依赖必须解析到固定的版本。
+`builds.<name>.sha256` 中。从 git 构建的包都不在 `packaging/constraints.txt` 中固定（从 git 构建 Lens 时，请删除其中的
+`os-optics-lens` 行）；wheel 自身的依赖必须解析到固定的版本。
 
 - **生成这些 wheel 的受支持方式**是 `sources` 命令：在 `.github/workflows/distribution.yml` 的 Linux `sources` 作业中运行，
-  或在本地用 `--engine-repo` 和 `--kit-repo`（包含固定提交的克隆）运行。它用 `git archive` 导出该提交，并覆盖
+  或在本地用 `--engine-repo`、`--kit-repo` 和 `--lens-repo`（包含固定提交的克隆）运行。它用 `git archive` 导出该提交，并覆盖
   `core.autocrlf`、`core.eol` 和属性设置；按字节写入版本文件中的本地版本；并在不隔离构建环境的情况下，用
   `packaging/build-constraints.txt` 中固定的构建后端构建。同一提交在任何机器上都得到同一个 wheel。
 - **用其他方式构建的 wheel**（例如在 Windows 检出中用 `pip wheel` 构建，Git 可能把行尾改为 CRLF）字节不同，因而
@@ -226,8 +245,9 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
   冒烟测试把已安装的引擎、Kit 和 Lens 版本以及 `bin/os-optics`、`bin/os-optics-kit` 的 `--version` 与锁定文件逐字比较，
   并把已安装的引擎查看器资源与随附的引擎 wheel 比较（`engine-assets`）。`build-info.json` 记录资源摘要。
 - **改回发布的 wheel：**删除 `builds.<name>`（做法见 `builds.note`），然后运行
-  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write`（每个仍从 git 构建的包
-  给出一个 wheel）、`python tools/oso_bundle.py notices --write` 和 `python tools/oso_bundle.py docs --write`：
+  `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] [--lens-wheel W] --write`（每个
+  仍从 git 构建的包给出一个 wheel；对于 Lens，还要恢复它在 `packaging/constraints.txt` 中的行并运行
+  `lock-refresh --repo-files --write`）、`python tools/oso_bundle.py notices --write` 和 `python tools/oso_bundle.py docs --write`：
   `wheels.<name>` 的 PyPI 哈希行恢复，check-lock 通过，构建按固定哈希安装发布的 wheel。生成的限制说明依据锁定文件安装的
   引擎：git 构建声明了 `builds.os-optics.viewer_theme` 时依据该项，否则依据发布版本 `wheels.os-optics`。os-optics 0.18.0
   及以后的版本为经典页面的 3D 场景设置主题（`tools/oso_bundle.py` 中的 `ENGINE_VIEWER_THEME_SINCE`）；0.17.0 及更早的版本下，
@@ -243,7 +263,7 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
 - **固定的提交必须已推送：**每次构建都从锁定文件指定的仓库获取 `builds.<name>.commit`（以及 `harness.commit`）。只存在于
   本地克隆中的提交无法从那里获取，因此在它被推送、或锁定文件重新固定到已推送的提交之前，CI 的 `sources` 作业和测试作业
   都会失败（消息会说明该提交必须推送）。本地构建可以使用包含该提交的克隆（`--engine-repo`、`--kit-repo`、
-  `--harness-repo`）。其他获取失败（网络、代理、访问权限）会附上 git 自身的消息报告，并不表示固定的提交有误。
+  `--lens-repo`、`--harness-repo`）。其他获取失败（网络、代理、访问权限）会附上 git 自身的消息报告，并不表示固定的提交有误。
 
 ### 版本、技能历史与桌面候选版
 

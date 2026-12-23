@@ -411,6 +411,13 @@
                 "minimum": 0,
                 "description": "The design commits after the review started whose Project hash differs from its basis project_hash, as the kit reports it (absent or null: unknown, and every design commit counts). A review covers the design while this is 0, so records-only commits never make it stale."
               },
+              "input_state": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Whether the review's brief, inputs and judgements are still the recorded ones, as the kit reports it (absent: a kit that does not). invalid: they are not, and the review never counts."
+              },
               "mandate_changes": {
                 "type": [
                   "array",

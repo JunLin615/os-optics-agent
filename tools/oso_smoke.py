@@ -39,6 +39,12 @@ also proves that the distribution is relocatable. Checks, each PASS, FAIL or SKI
                  instances; the tree API answers; a stop signal retracts the descriptor (SKIP when the Viewer is
                  off as the launch check accepts it; FAIL with --require-viewer)
   tool-roundtrip the headless profile, with a loopback stub model, calls a tool and returns its result to the model
+  agent-run      one headless task of an explicit FAREMA assignment through every layer: the launcher, the runtime with
+                 the workbench plugin, the agent's shell tool, the bundled Kit and engine. The Kit confirms the
+                 assignment the model was given (one digest on both sides), an engine run leaves its run directory in
+                 the conversation's design folder, written by the lock's engine, and a refused Project comes back to the
+                 model as a failed command while the task still ends well. A malformed assignment, and a model that
+                 cannot be reached, end the launcher with a non-zero exit code and an error in its JSON output
 
 Linux: the network is disabled with a network namespace. As root that is ``unshare -n``; otherwise ``unshare -rn``
 (a user namespace), which shows every root-owned folder (``/`` included) as another user's, so the Viewer refuses to
@@ -888,12 +894,9 @@ class Smoke:
                     "refusals": refusals, "tree_state": status}
         return evidence, problems
 
-    def check_tool_roundtrip(self) -> None:
-        nonce = uuid.uuid4().hex
-        workspace = self.scratch / "round trip workspace"
-        workspace.mkdir()
-        (workspace / "design-notes.txt").write_text(f"smoke nonce {nonce}\n", encoding="utf-8")
-        stub = StubModel(nonce)
+    @contextlib.contextmanager
+    def headless_model(self, base_url: str):
+        """The headless profile answers from the loopback model at ``base_url`` while the block runs."""
         data = self.root / "data"
         profile = data / "dsh" / "profiles" / "headless"
         profile.mkdir(parents=True, exist_ok=True)
@@ -901,19 +904,81 @@ class Smoke:
         previous = layer.read_text(encoding="utf-8") if layer.is_file() else None
         dotenv = data / "dsh" / ".env"
         previous_env = dotenv.read_text(encoding="utf-8") if dotenv.is_file() else ""
-        layer.write_text(STUB_PROVIDER.format(base_url=stub.base_url), encoding="utf-8")
+        layer.write_text(STUB_PROVIDER.format(base_url=base_url), encoding="utf-8")
         dotenv.write_text(previous_env + "OSO_SMOKE_STUB_KEY=smoke-key\n", encoding="utf-8")
         try:
-            out = self.run(self.launch("--workspace", workspace, "--headless", "--json",
-                                       "Read design-notes.txt and report the nonce it holds."), timeout=300)
+            yield
         finally:
-            stub.close()
             if previous is None:
                 layer.unlink()
             else:
                 layer.write_text(previous, encoding="utf-8")
             dotenv.write_text(previous_env, encoding="utf-8")
-        events = [json.loads(line) for line in out.stdout.splitlines() if line.startswith("{")]
+
+    def check_agent_run(self) -> None:
+        import oso_mock_model  # noqa: PLC0415 - beside this file, also in a tools-only checkout
+
+        workspace = self.scratch / "agent run workspace"
+        out = self.run(self.bin("os-optics-kit") + ["cases", "copy", "ideal-lens-focus", "--dest", workspace])
+        project = workspace / "ideal-lens-focus" / "project.json"
+        if out.returncode != 0:
+            self.record("agent-run", "FAIL", detail=(out.stdout + out.stderr)[-800:])
+            return
+        refused = workspace / "refused.json"
+        refused.write_text("{}\n", encoding="utf-8")
+        commands = agent_run_commands(project, refused)
+        mock = oso_mock_model.MockModel()
+        mock.script_tools("agentrun", [(("bash", "pwsh"), {"description": "OS Optics smoke", "command": command,
+                                                           "timeoutMs": 300_000}) for command in commands])
+        task = "Run the design and check the second Project. [os-optics-mock-tag:agentrun]"
+
+        def headless(assignment: str):
+            started = time.monotonic()
+            done = self.run(self.launch("--workspace", workspace, "--headless", "--json", task), timeout=600,
+                            env=self.env({"OS_OPTICS_FAREMA": assignment}))
+            return done, _json_events(done.stdout), round(time.monotonic() - started, 1)
+
+        try:
+            with self.headless_model(mock.base_url):
+                ran = headless('{"mission_review":"full_history"}')
+                requests = [r for r in mock.requests() if r["classification"] in ("tool-call", "final")]
+                before = len(mock.requests())
+                malformed = headless('{"mission_review":"sometimes"}')
+                asked = len(mock.requests()) - before
+                mock.close()
+                unreachable = headless("{}")
+        finally:
+            with contextlib.suppress(Exception):
+                mock.close()
+        manifests = [json.loads(p.read_text(encoding="utf-8"))
+                     for p in workspace.glob("designs/*/*/results/agent-run/manifest.json")]
+        expect = tool_versions(self.lock)["os-optics"]
+        problems = agent_run_problems(ran[0].returncode, ran[1], requests, manifests, expect)
+        problems += launcher_failure_problems("a malformed assignment", malformed[0].returncode, malformed[1],
+                                              "OS_OPTICS_FAREMA")
+        if asked:
+            problems.append(f"a malformed assignment still made {asked} model requests")
+        problems += launcher_failure_problems("an unreachable model", unreachable[0].returncode, unreachable[1],
+                                              "TRANSPORT")
+        self.record("agent-run", "FAIL" if problems else "PASS", detail=problems or {
+            "assignment": requests[0]["farema"], "tool": requests[0]["scripted_tool"], "engine": expect,
+            "exit_codes": [out.returncode for out, _, _ in (ran, malformed, unreachable)],
+            "seconds": [seconds for *_, seconds in (ran, malformed, unreachable)]},
+            **({"stderr": [out.stderr[-600:] for out, _, _ in (ran, malformed, unreachable)]} if problems else {}))
+
+    def check_tool_roundtrip(self) -> None:
+        nonce = uuid.uuid4().hex
+        workspace = self.scratch / "round trip workspace"
+        workspace.mkdir()
+        (workspace / "design-notes.txt").write_text(f"smoke nonce {nonce}\n", encoding="utf-8")
+        stub = StubModel(nonce)
+        try:
+            with self.headless_model(stub.base_url):
+                out = self.run(self.launch("--workspace", workspace, "--headless", "--json",
+                                           "Read design-notes.txt and report the nonce it holds."), timeout=300)
+        finally:
+            stub.close()
+        events = _json_events(out.stdout)
         kinds = [e.get("type") for e in events]
         call = next((e for e in events if e.get("type") == "tool_call"), {})
         result = next((e for e in events if e.get("type") == "tool_result"), {})
@@ -1350,6 +1415,59 @@ def wheel_listing(wheel: Path, prefix: str) -> dict[str, str]:
                 if i.filename.startswith(prefix) and not i.is_dir()}
 
 
+def agent_run_commands(project: Path, refused: Path) -> list[str]:
+    """The agent-run task's shell commands, for bash and PowerShell: the paths are quoted and otherwise as they are."""
+    return ["os-optics-kit mode farema",
+            f'os-optics project run "{project.as_posix()}" --out-dir results/agent-run',
+            f'os-optics project check "{refused.as_posix()}"']
+
+
+def agent_run_problems(code: int, events: list[dict], requests: list[dict], manifests: list[dict],
+                       engine: str) -> list[str]:
+    """What the agent-run task shows of a broken chain: ``events`` are the launcher's JSON output, ``requests`` the
+    model's log (oso_mock_model), ``manifests`` the run directories in the conversation's design folder."""
+    problems = []
+    final = next((e for e in events if e.get("type") == "final"), {})
+    if code != 0 or (final.get("reason") or {}).get("kind") != "completed":
+        problems.append(f"the task ended with exit {code}: {str(final or events[-1:])[:400]}")
+    results = [str(e.get("result")) for e in events if e.get("type") == "tool_result"]
+    back = requests[-1].get("step_results") or [] if requests else []
+    if len(results) != 3 or len(back) != 3:
+        return [*problems, f"{len(results)} tool results in the output, {len(back)} at the model, not 3: "
+                           f"{str(results)[-600:]}"]
+    for what, text in (("the Kit command", back[0]), ("the engine run", back[1])):
+        last = (text.strip().splitlines() or [""])[-1]
+        if re.fullmatch(r"\[.*\]", last):  # [exit code: N], [killed by signal: S]: how the runtime marks a failure
+            problems.append(f"{what} reached the model as {last}: {text[-400:]}")
+    confirmed = _last_json(results[0])
+    digest = ((confirmed or {}).get("farema") or {}).get("sha256")
+    if not digest or {r.get("farema") for r in requests} != {digest}:
+        problems.append(f"the Kit confirms the assignment {digest}, the model was given "
+                        f"{sorted({str(r.get('farema')) for r in requests})}: {results[0][:300]}")
+    built = [((m.get("engine_run") or {}).get("engine_version"), (m.get("status") or {}).get("simulation_status"))
+             for m in manifests]
+    if built != [(engine, "PASS")]:
+        problems.append(f"the engine run left {built} in the design folder, not one PASS run of {engine}: "
+                        f"{results[1][-400:]}")
+    if "PROJECT_INVALID" not in back[2] or not re.search(r"exit code: [1-9]", back[2]):
+        problems.append(f"the refused Project did not reach the model as a failed command: {back[2][-400:]}")
+    return problems
+
+
+def launcher_failure_problems(what: str, code: int, events: list[dict], named: str) -> list[str]:
+    """``--headless --json`` reports ``what`` as a failure: a non-zero exit code and a last event that names it."""
+    last = events[-1] if events else {}
+    failed = last.get("type") == "error" or (last.get("reason") or {}).get("kind") == "error"
+    if code != 0 and failed and named in json.dumps(last):
+        return []
+    return [f"{what} ended with exit {code} and {str(last)[:400]}"]
+
+
+def _json_events(text: str) -> list[dict]:
+    """The events of a ``--headless --json`` run."""
+    return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+
+
 def _last_json(text: str):
     """The last JSON document of a program's output (a single line, or the whole text)."""
     with_braces = text.strip()
@@ -1400,7 +1518,7 @@ print(json.dumps({"wrote": True, "inherit": bool(getattr(tempfile.mkdtemp, "__os
 """
 
 CHECKS = ("integrity", "versions", "engine-assets", "python-stack", "python-tempdir", "node-native", "import-helper", "catalog", "kit-case",
-          "lens", "environment", "launch", "viewer-embed", "tool-roundtrip")
+          "lens", "environment", "launch", "viewer-embed", "tool-roundtrip", "agent-run")
 
 
 def main(argv: list[str] | None = None) -> int:
