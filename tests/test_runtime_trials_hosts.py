@@ -166,7 +166,7 @@ def seeded(bundle, **more):
              "data/dsh/profiles/web/package.json": "{}", "data/dsh/profiles/web/node_modules/p/index.js": "1"}
     for name, text in {**files, **more}.items():
         (bundle / name).parent.mkdir(parents=True, exist_ok=True)
-        (bundle / name).write_text(text, encoding="utf-8")
+        (bundle / name).write_bytes(text.encode())  # the same bytes on every system, as the digests below
     (bundle / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(t.encode()).hexdigest()}  {n}\n" for n, t in files.items()),
                                        encoding="utf-8")
 
