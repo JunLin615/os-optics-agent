@@ -521,7 +521,9 @@ def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str
     env, reads = {name: os.environ[name] for name in pass_env}, reads_manifest(bundle, manifest_env)
     nearest = MANAGED_ASSIGNMENT if reads else ASSIGNMENT
     runs = [Run(bundle, clean_folder(out / f"t{n}"), manifest, profile=profile, env=env,
-                assignment=nearest[manifest["arm"]] if assignment is None else assignment, manifest_env=manifest_env,
+                # with an assignment of its own the host derives the team policy from it
+                assignment=assignment if assignment is not None or "assignment" in manifest else nearest[manifest["arm"]],
+                manifest_env=manifest_env,
                 lan_only=lan_only, stop=stop, host_plugins=host_plugins, grace_s=MANAGED_GRACE_S if reads else 0.0)
             for n, manifest in enumerate(manifests, 1)]
 

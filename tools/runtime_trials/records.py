@@ -14,6 +14,11 @@ from pathlib import Path
 RUN_SCHEMA = "os-optics.run.v1"
 CALLS_SCHEMA = "os-optics.model-calls.v1"
 ARMS = ("B0", "B1", "Full")
+#: An optional part of the manifest that puts a team together choice by choice. ``arm`` then only has to fit the roster.
+ASSIGNMENT_SCHEMA = "os-optics.assignment.v1"
+ASSIGNMENT_KEYS = ("schema", "roster", "execution", "reviews", "secretary")
+ROSTERS = {"single": "B0", "fixed": "B1", "flexible": "Full"}
+SPECIALISTS = ("lens-designer", "imaging-optimizer", "assembly-verifier")
 METERS = ("manual", "host", "synthetic")
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MAX_INT = 2**53 - 1
@@ -127,7 +132,7 @@ def check_manifest(document) -> dict:
         raise TrialError("run manifest: expected a JSON object")
     if document.get("schema") != RUN_SCHEMA:
         raise TrialError(f"run manifest: expected schema {RUN_SCHEMA}, not {document.get('schema')!r}")
-    if unknown := sorted(set(document) - set(MANIFEST_KEYS)):
+    if unknown := sorted(set(document) - {*MANIFEST_KEYS, "assignment"}):
         raise TrialError(f"run manifest: unknown fields {unknown}")
     if missing := [k for k in MANIFEST_KEYS if k not in document]:
         raise TrialError(f"run manifest: missing fields {missing}")
@@ -143,15 +148,42 @@ def check_manifest(document) -> dict:
         raise TrialError(f"run manifest: meter must be one of {', '.join(METERS)}")
     if document["max_calls"] > TEAM_CALLS:
         raise TrialError(f"run manifest: max_calls is at most {TEAM_CALLS} for one team")
+    if "assignment" in document:
+        _check_assignment(document["assignment"], document["arm"])
     return dict(document)
+
+
+def _check_assignment(value, arm: str) -> None:
+    if not isinstance(value, dict) or set(value) != set(ASSIGNMENT_KEYS) or value["schema"] != ASSIGNMENT_SCHEMA:
+        raise TrialError(f"assignment: expected schema {ASSIGNMENT_SCHEMA} with exactly the fields {', '.join(ASSIGNMENT_KEYS)}")
+    roster, execution, reviews = value["roster"], value["execution"], value["reviews"]
+    if not isinstance(roster, str) or roster not in ROSTERS or execution not in ("owner", "posts") or type(value["secretary"]) is not bool:
+        raise TrialError(f"assignment: roster is one of {', '.join(ROSTERS)}, execution owner or posts, secretary true or false")
+    if not isinstance(reviews, list) or reviews not in ([], ["optical"], ["mission"], ["optical", "mission"], ["mission", "optical"]):
+        raise TrialError("assignment: reviews lists optical, mission, both or neither")
+    if arm != ROSTERS[roster]:
+        raise TrialError(f"assignment: roster {roster} needs arm {ROSTERS[roster]}, not {arm}")
+    if roster == "single" and (execution != "owner" or reviews or value["secretary"]):
+        raise TrialError("assignment: a single designer executes alone, without reviews and secretary")
+
+
+def first_posts(manifest: dict) -> tuple:
+    """The posts that a run of this manifest begins with. The first one owns the design."""
+    if manifest["arm"] == "B0":
+        return ("designer",)
+    if chosen := manifest.get("assignment"):
+        return ("lead", "executor", *(("secretary",) if chosen["secretary"] else ()))
+    return ("lead", *SPECIALISTS)
 
 
 def make_manifest(run_id: str, *, arm: str = "B1", task: str = "neutral", capacity: int = 10,
                   budget_us: int = 1_000_000, wall_limit_us: int = 300_000_000, physical_cores: int = 1,
-                  max_calls: int = TEAM_CALLS, model_ref: str = FIXTURE_MODEL, meter: str = "manual") -> dict:
+                  max_calls: int = TEAM_CALLS, model_ref: str = FIXTURE_MODEL, meter: str = "manual",
+                  assignment: dict | None = None) -> dict:
     return check_manifest({"schema": RUN_SCHEMA, "run_id": run_id, "task": task, "arm": arm, "capacity": capacity,
                            "budget_us": budget_us, "wall_limit_us": wall_limit_us, "physical_cores": physical_cores,
-                           "max_calls": max_calls, "model_ref": model_ref, "meter": meter})
+                           "max_calls": max_calls, "model_ref": model_ref, "meter": meter,
+                           **({} if assignment is None else {"assignment": assignment})})
 
 
 def launch_name(trial_id: str) -> str:

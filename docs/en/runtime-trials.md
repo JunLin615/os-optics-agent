@@ -162,8 +162,8 @@ python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Ful
 
 One managed team edits a public lens twice, measures each design with a metered Engine job, selects two of them, drops the start
 lens and closes its delivery. The runtime's own host plugin meters the jobs and keeps the Kit's ledger. The cleared designs
-then go to an evaluator in a folder of its own. On Linux with bubblewrap it has separate namespaces and sees nothing of the
-search. The last step joins its readings to the designs at 0, 50 and 100% of the CPU budget.
+then go to an evaluator in a folder of its own, outside the trial's folder, so that no path names the arm. On Linux with
+bubblewrap it has separate namespaces and sees nothing of the search. The last step joins its readings to the designs at 0, 50 and 100% of the CPU budget.
 
 `report.json` says under `steps` what was real. The optics, the CPU time, the runtime and the evaluation are. The model is a
 script, and the budget is a multiple of one measurement on your machine. The evaluation uses a reduced profile and
@@ -172,6 +172,37 @@ nothing contains a job that wants to escape. It takes a few minutes and needs a 
 has `os-optics-run-host.mjs`.
 
 `python -B -m runtime_trials.design_work` runs the same numerical path without a runtime: a fixed plan takes the place of the team.
+
+### Check a division of work and the cost of each job
+
+A run manifest can put a team together choice by choice. Its optional `assignment` states the roster (`single`, `fixed` or
+`flexible`), who executes (`owner` or `posts`), the independent `reviews` that may be asked for, and whether there is a
+`secretary` who keeps the record. `arm` then only has to fit the roster: `B0`, `B1` or `Full`. Manifests without it work as before.
+
+```sh
+cd tools
+python -B -m runtime_trials.assignments --bundle ../OSO-<version>-linux-x64 --play fixed-both --out trial-e
+```
+
+| `--play` | What the scripted run shows |
+| --- | --- |
+| `single` | one designer edits and measures, and nothing optional runs |
+| `fixed` | the lead is refused a script, a design edit, a computation and a helper. The executor does the work, and the lead selects its design |
+| `fixed-reviews`, `fixed-records`, `fixed-both` | the same with both reviews, with the secretary, and with both |
+| `flexible` | as `fixed-both`, but the same move of a task is allowed there and refused in the others |
+| `jobs` | a nominal measurement overlaps a tolerance evaluation with two workers. The design changes under the same file name and is evaluated again. A stored result is read, one program mixes two kinds of work, and one job is cancelled |
+
+`report.json` lists every check with what was seen: `true`, `false`, or `null` when no record shows it. Each job has the post and
+task that asked, the tool call, the words of the command that started, the digests of its design files, its status and
+its CPU time. The sum must equal the receipts, the host's total and the observer's.
+
+What the records do not show stays open:
+
+- The CPU time of a job includes its children. Nobody measures the parts inside a job, so a program that mixes two kinds of
+  work keeps its whole time under `unattributed_us`. That includes the nominal check that a tolerance study makes by itself.
+- `launched` says which command started, not why. Whether work was optional is for you to decide.
+- The Kit's ledger does not know the assignment and allows more than it. The runtime enforces the assignment before a tool starts.
+  Its rules read commands and are no sandbox.
 
 ## Calibrate a real deployment
 

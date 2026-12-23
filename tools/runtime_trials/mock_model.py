@@ -256,6 +256,8 @@ class TrialModel:
                 "served_model": None, "arrived_us": self.now_us(), "admitted_us": None, "first_output_us": None,
                 "ended_us": None, "status": "open", "finish_reason": None,
                 "input_bytes": sum(len(t.encode("utf-8", "replace")) for t in texts), "messages": len(messages),
+                # those that somebody sent, so that a prompt added by the host itself shows
+                "user_messages": sum(m.get("role") in ("user", "system", "developer") for m in messages),
                 "tools_offered": offered, "tools_missing": [], "tool_calls": [], "tools_called": [],
                 "tool_results": results,
                 # digests of what the tools answered, so that a host's fixed reply can be recognized without its text

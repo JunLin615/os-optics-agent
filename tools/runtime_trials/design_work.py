@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from .launcher import ASSIGNMENT, environment
-from .records import FIXTURE_MODEL, TrialError, clean_folder, make_manifest, parse, read_json, write_json
+from .records import TrialError, clean_folder, make_manifest, parse, read_json, write_json
 
 DATA = Path(__file__).with_name("data")
 #: An original example lens of the Kit with its source and licence. Every design made from it carries the notice.

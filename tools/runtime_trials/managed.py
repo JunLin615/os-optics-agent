@@ -15,13 +15,11 @@ from pathlib import Path
 
 from . import launcher, measure, report
 from .mock_model import MODEL_ID, Script, Step, TrialModel, material_marker, script_marker
-from .records import (TrialError, clean_folder, effective_calls, is_count, launch_name, make_manifest, parse, read_json, write_json,
-                      write_ndjson, write_new)
+from .records import (SPECIALISTS, TrialError, clean_folder, effective_calls, first_posts, is_count, launch_name, make_manifest,
+                      parse, read_json, write_json, write_ndjson, write_new)
 from .rehearsal import NEUTRAL_REPLY, history
 
 REPORT_LINE = "OS Optics managed run: "
-SPECIALISTS = ("lens-designer", "imaging-optimizer", "assembly-verifier")
-POSTS = {"B0": ("designer",), "B1": ("lead", *SPECIALISTS), "Full": ("lead", *SPECIALISTS)}
 #: The channel that only the controller of a run can report. Its source is the one whose events count here.
 CONTROL_CHANNEL = "authorization"
 REVIEW_TOOL = "review_submit"
@@ -172,6 +170,12 @@ class Record:
                  "max_calls effective": (limits.get("effective"), effective_calls(want))}
         if self.host is not None:
             pairs["arm of the last line"] = (self.host.get("arm"), want["arm"])
+        if chosen := want.get("assignment"):
+            told = said.get("assignment") if isinstance(said.get("assignment"), dict) else {}
+            applied = told.get("effective") if isinstance(told.get("effective"), dict) else {}
+            pairs["assignment requested"] = (told.get("requested"), chosen)
+            pairs["assignment effective"] = (applied, {**{k: v for k, v in chosen.items() if k != "schema"},
+                                                       "reorganize": chosen["roster"] == "flexible"})
         # the observer reads these from the file itself, so they can only contradict
         pairs |= {k: (self.stream["header"][k], want[k]) for k in ("budget_us", "wall_limit_us", "meter")
                   if (self.stream["header"] or {}).get(k) is not None}
@@ -180,7 +184,7 @@ class Record:
 
     def _posts(self) -> tuple[str | None, str]:
         """What is wrong with the posts that the host opened and filled, and what is missing to say so."""
-        named, first = self.start["args"].get("posts"), POSTS[self.arm]
+        named, first = self.start["args"].get("posts"), first_posts(self.manifest)
         if not isinstance(named, list) or sorted(map(str, named)) != sorted(first):
             return "violated", f"the run began with the posts {named}"
         added = {e["args"].get("target") for e in self.of("authorize", operation="add-post", allowed=True)}

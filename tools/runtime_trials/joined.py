@@ -25,7 +25,8 @@ HOST_FILE = "app/composition/os-optics-run-host.mjs"
 KIT = "os-optics-kit node"
 CHANGES = ("refocused", "rebent")
 #: A budget of this many measurements. The team makes three. A measurement costs a team about 1.8 times the probe, because
-#: Python compiles its modules anew in the sandbox, and more on a loaded machine. So what the cut at 50% holds is read from the ledger and not expected.
+#: Python compiles its modules anew in the sandbox, and up to 3 times on a loaded machine. So what the cut at 50% holds is
+#: read from the ledger and not expected.
 MEASUREMENTS = 10
 
 

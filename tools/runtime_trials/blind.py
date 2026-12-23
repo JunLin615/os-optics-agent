@@ -17,10 +17,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .design_work import CUTS, DATA, Refused, Tools, sha256
-from .records import TrialError, clean_folder, read_json, write_json
+from .records import TrialError, read_json, write_json
 
 #: The evaluator's own conditions. This file is a reduced rehearsal and says so in its profile.
 PLAN = DATA / "reduced-evaluation.json"
@@ -111,11 +112,19 @@ def identities(ledger: dict, *, paths=()) -> list[str]:
     return sorted(found - {""})
 
 
-def scan(folder, values, seen=None) -> dict:
-    """Look for the values, as whole words, and for the private fields in every file the evaluator had or made, and for the
-    values in ``seen``: its variables and what the probe saw, which includes the names of its mounts."""
-    pattern = re.compile("|".join(rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in sorted(values, key=len, reverse=True)))
-    found, files = [], 0
+def visible_identities(ledger: dict, run_folder) -> list[str]:
+    """What would tell the evaluator the arm or the run when it stands in a path or a variable. In a file such a short word
+    may mean something else. A mount can be named from the root of its own file system, so the end of the path counts."""
+    parts = Path(run_folder).resolve().parts
+    return sorted({e["args"]["config"]["arm"] for e in ledger["events"] if e["action"] == "init"} | {"/".join(parts[-2:])})
+
+
+def scan(folder, values, seen=None, visible=()) -> dict:
+    """Look for the values, as whole words, and for the private fields in every file the evaluator had or made. In ``seen``,
+    its variables and what the probe saw with the names of its mounts, look for the values and for ``visible``."""
+    def words(wanted):
+        return re.compile("|".join(rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in sorted(wanted, key=len, reverse=True)))
+    pattern, everywhere, found, files = words(values), words({*values, *visible}), [], 0
 
     def fields(value, where):
         if isinstance(value, dict):
@@ -126,9 +135,9 @@ def scan(folder, values, seen=None) -> dict:
             for item in value:
                 fields(item, where)
 
-    def text(content, where):
-        if values:
-            found.extend(f"{where}: {hit}" for hit in sorted(set(pattern.findall(content))))
+    def text(content, where, wanted=pattern):
+        if wanted.pattern:
+            found.extend(f"{where}: {hit}" for hit in sorted(set(wanted.findall(content))))
 
     for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
         name, content = path.relative_to(folder).as_posix(), path.read_bytes().decode("utf-8", "replace")
@@ -137,9 +146,9 @@ def scan(folder, values, seen=None) -> dict:
         text(content, name)
         if path.suffix == ".json":
             fields(json.loads(content), name)
-    text(json.dumps(seen or {}, ensure_ascii=False), "what the evaluator could see")
+    text(json.dumps(seen or {}, ensure_ascii=False), "what the evaluator could see", everywhere)
     digest = hashlib.sha256("\n".join(values).encode()).hexdigest()
-    return {"files": files, "values_searched": len(values), "values_sha256": digest, "found": found}
+    return {"files": files, "values_searched": len({*values, *visible}), "values_sha256": digest, "found": found}
 
 
 # ------------------------------------------------------------------------------------------------- evaluator
@@ -377,11 +386,19 @@ def analyse(tools: Tools, delivery, results, out, *, env: dict, head=None, condi
 
 def follow(tools: Tools, out: Path, delivery, *, env: dict, engine: dict, private, head=None, isolate=True) -> dict:
     """What happens to a finished delivery: hand over, evaluate apart, look for traces of the search, and join. ``private``
-    names the folders that the evaluator must not learn of."""
-    evaluator, analyst = clean_folder(out / "evaluator"), out / "analyst"
+    names the folders that the evaluator must not learn of. The evaluator works in a folder with a neutral name and place,
+    because a process can read where its mounts come from. Afterwards the folder joins the other evidence."""
+    evaluator, analyst = out / "evaluator", out / "analyst"
     analyst.mkdir(exist_ok=True)
-    known = identities(read_json(Path(delivery) / "ledger.json"), paths=private)
-    handed = hand_over(delivery, evaluator)
-    evaluation = evaluate(tools, evaluator, engine_producer(tools, analyst, env, **engine), isolate=isolate)
-    return {"handed_over": handed, "evaluation": evaluation, "leaks": scan(evaluator, known, evaluation["isolation"]),
+    if evaluator.exists():
+        raise TrialError(f"{evaluator} exists. Every run starts in a new folder")
+    ledger = read_json(Path(delivery) / "ledger.json")
+    apart = Path(tempfile.mkdtemp(prefix="evaluation-"))
+    try:
+        handed = hand_over(delivery, apart)
+        evaluation = evaluate(tools, apart, engine_producer(tools, analyst, env, **engine), isolate=isolate)
+    finally:
+        shutil.move(apart, evaluator)
+    leaks = scan(evaluator, identities(ledger, paths=private), evaluation["isolation"], visible_identities(ledger, out))
+    return {"handed_over": handed, "evaluation": evaluation, "leaks": leaks,
             "analysis": analyse(tools, delivery, evaluator / "results", analyst / "analysis.json", env=env, head=head)}

@@ -198,6 +198,35 @@ def test_the_scan_finds_each_identity_wherever_it_is_put(tmp_path):
     assert blind.scan(folder, values)["found"]
 
 
+@pytest.mark.parametrize("root", ["{run}/evaluator", "/home-of-another-file-system/{tail}/evaluator", "/data/Full/evaluator"])
+def test_the_scan_finds_the_arm_and_the_run_in_the_source_of_a_mount(tmp_path, root):
+    run, folder = tmp_path / "first-Full", tmp_path / "evaluator"
+    folder.mkdir()
+    write_json(folder / "result.json", {"text": "Full aperture"})  # an ordinary word in a file
+    values, visible = blind.identities(LEDGER), blind.visible_identities(LEDGER, run)
+    mount = root.format(run=run, tail=f"{tmp_path.name}/{run.name}")
+    assert blind.scan(folder, values, {"mounts": [["/tmp/evaluation-x1", "/evaluator"]]}, visible)["found"] == []
+    assert blind.scan(folder, values, {"mounts": [[mount, "/evaluator"]]}, visible)["found"]
+
+
+def test_the_evaluator_works_in_a_place_without_a_name_of_the_search(tmp_path, monkeypatch):
+    run, seen = tmp_path / "first-Full", []
+    run.mkdir()
+    write_json(tmp_path / "ledger.json", LEDGER)
+    monkeypatch.setattr(blind, "hand_over", lambda _delivery, folder: {"files": len(list(folder.iterdir()))})
+    monkeypatch.setattr(blind, "engine_producer", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(blind, "analyse", lambda *_args, **_kwargs: {})
+
+    def evaluate(_tools, folder, _producer, *, isolate):
+        seen.append(folder)
+        (folder / "result.txt").write_text("measured", encoding="utf-8")
+        return {"isolation": {"mounts": [[str(folder), "/evaluator"]]}}
+    monkeypatch.setattr(blind, "evaluate", evaluate)
+    after = blind.follow(None, run, tmp_path, env={}, engine={}, private=[run / "trial"])
+    assert after["leaks"]["found"] == [] and "first-Full" not in str(seen[0])
+    assert (run / "evaluator" / "result.txt").read_text(encoding="utf-8") == "measured" and not seen[0].exists()
+
+
 def test_a_separation_is_only_what_the_probe_saw():
     outside = {"mnt": "mnt:[1]", "net": "net:[1]"}
     seen = {"found": ["/evaluator/isolation-control"], "software_writable": False, "namespaces": {"mnt": "mnt:[2]", "net": "net:[2]"}}
