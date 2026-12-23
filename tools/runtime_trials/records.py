@@ -107,6 +107,11 @@ def is_token(value) -> bool:
     return isinstance(value, str) and TOKEN.fullmatch(value) is not None
 
 
+def is_name(value) -> bool:
+    """Text that names something. An empty or padded one would silently match nothing."""
+    return isinstance(value, str) and value != "" and value == value.strip()
+
+
 # ------------------------------------------------------------------------------------------------- run manifest
 
 def check_manifest(document) -> dict:
@@ -166,8 +171,8 @@ def check_calls(rows) -> list[dict]:
         if row.get("status") not in CALL_STATUS:
             raise TrialError(f"{where}: status must be one of {', '.join(CALL_STATUS)}")
         for key in CALL_TEXT:
-            if not isinstance(row.get(key), (str, type(None))):
-                raise TrialError(f"{where}: {key} must be text or null")
+            if row.get(key) is not None and not is_name(row[key]):
+                raise TrialError(f"{where}: {key} must be text without spaces around it, or null when it is not known")
         for key in ("attempt", "input_bytes", *CALL_TIMES):
             if row.get(key) is not None and not is_count(row[key], 1 if key == "attempt" else 0):
                 raise TrialError(f"{where}: {key} must be an integer or null")

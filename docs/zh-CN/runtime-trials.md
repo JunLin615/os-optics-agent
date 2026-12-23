@@ -38,10 +38,11 @@ python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<ver
 `report.json` 列出各项检查，结果为 `pass`（通过）、`fail`（未通过）或 `unknown`（未知），并附原因。
 
 - **行为**：达到要求的重叠、调用上限、历史可见、团队隔离、交接恢复、截断、模型一致、工具可用、重试、丢失的调用。
-- **部署**：至少三轮、必需的控制项、审计完整、单卡显存和服务事件。
+- **部署**：至少三轮、必需的控制项、审计完整、没有致命故障、单卡显存和服务事件。
 
 缺少记录，或有调用没有写明属于本次试运行的哪支团队时，结果为 `unknown`，不会是 `pass`。
 工作调用没有写明 `actor` 时，历史、交接和评审初见三项检查同样为 `unknown`。
+名称为空或首尾带空格时会被拒绝，未知的字段请写 null。
 
 `attempts` 统计每一次请求。一个逻辑调用在没有结果的失败后可以再试一次。`queue` 是从到达服务到被接纳的时间，
 `first_response` 计到首个输出。样本少于 20 个时报告列出全部数值。`identity` 按用途列出请求的模型和实际作答的模型，
@@ -68,8 +69,8 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 **当前启动器不读取运行清单。** 此时报告把 `manifest_delivery`、`arm_policy`、`call_limit` 等控制项标为
 `unsupported`（不支持）。驱动程序改为传入最接近的 [FAREMA 分组](farema.md#实验分组)（`B0` 对应 L0，`B1` 对应 L1，
 `Full` 对应 L2），这并不等于落实了实验臂的规则。
-使用 `launch` 时，`--assignment` 会替换所有团队的分组。如果宿主的驱动程序提到该变量，结果为 `unknown`，直到宿主自己的事件
-证明它采用了清单。命令行宿主也没有提问工具，因此 `question_does_not_stop` 在那里保持 `unknown`。
+使用 `launch` 时，`--assignment` 会替换所有团队的分组。如果宿主的驱动程序提到该变量，结果为 `unknown`。
+如果宿主自己的事件证明它采用了清单，请写入补充证据的 `controls`；本工具不会从事件中读取这一点。命令行宿主也没有提问工具，因此 `question_does_not_stop` 在那里保持 `unknown`。
 
 ## 为真实部署定标
 
@@ -151,11 +152,11 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 | 文件 | 每行或每份的内容 |
 | --- | --- |
 | `os-optics.model-calls.v1`（NDJSON） | 必填 `call_id`、`status`（`ok`、`error`、`dropped`、`cancelled`、`open`）和 `arrived_us`，`ok` 调用还须填 `ended_us`。可选 `logical_id`、`attempt`、`team`、`actor`、`purpose`（`work` 或 `auxiliary`）、`requested_model`、`served_model`、`admitted_us`、`first_output_us`、`ended_us`、`finish_reason`、`input_bytes`、`input_cut`、`tools_offered`、`tools_missing`（没有缺少时为 `[]`）、`markers_visible`（`mk:<团队>:<名称>`） |
-| `os-optics.resource-samples.v1`（NDJSON） | `at_us`、`device`（`gpu-0` 或 `host`），以及 `memory_used_bytes`、`memory_total_bytes`、`kv_used_bytes`、`kv_total_bytes`、累计 `events`（`out_of_memory`、`service_restarts`、`kv_evictions`、`kv_recomputes`、`lost_tasks`、`model_fallbacks`）中的任意项 |
+| `os-optics.resource-samples.v1`（NDJSON） | `at_us`、`device`（`gpu-0` 或 `host`），以及 `memory_used_bytes`、`memory_total_bytes`、`kv_used_bytes`、`kv_total_bytes`、整个服务的累计 `events`（`out_of_memory`、`service_restarts`、`kv_evictions`、`kv_recomputes`、`lost_tasks`、`model_fallbacks`）中的任意项 |
 | 运行观察（JSON） | `run_id`、`status`、`first_stop`、`stop_spent_us`、`spent_us`、`wall_us`、`coverage`、`artifact_refs` |
 | 事件（NDJSON） | `run_id`、`source_id`、`at_us`、`actor`、`role`、`action`、`args`、`causes`。只读取回执，用于核对总额 |
 | 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`） |
-| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json` |
+| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json`。各处 `markers` 都是 `mk:<团队>:<名称>` 的列表 |
 
 `finish_reason` 把 `stop`、`tool_calls`、`function_call`、`end_turn`、`tool_use` 和 `stop_sequence` 视为正常结束，把 `length`、
 `max_tokens` 和 `max_output_tokens` 视为截断。其他写法一律为未知。

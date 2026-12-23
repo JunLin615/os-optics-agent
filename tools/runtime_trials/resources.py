@@ -10,7 +10,7 @@ import io
 from datetime import datetime
 from pathlib import Path
 
-from .records import MAX_INT, TrialError, is_count, read_ndjson
+from .records import MAX_INT, TrialError, is_count, is_name, read_ndjson
 
 SAMPLE_SCHEMA = "os-optics.resource-samples.v1"
 EVENTS = ("out_of_memory", "service_restarts", "kv_evictions", "kv_recomputes", "lost_tasks", "model_fallbacks")
@@ -35,7 +35,7 @@ def check_samples(rows) -> list[dict]:
             raise TrialError(f"{where}: unknown fields {unknown}")
         if not is_count(row.get("at_us")):
             raise TrialError(f"{where}: at_us must be an integer on the run's clock")
-        if not isinstance(row.get("device"), str) or not row["device"]:
+        if not is_name(row.get("device")):
             raise TrialError(f"{where}: device must name one device, or 'host'")
         for key in SAMPLE_COUNTS:
             if row.get(key) is not None and not is_count(row[key]):

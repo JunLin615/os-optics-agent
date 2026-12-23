@@ -41,10 +41,11 @@ proxy or agent setting from your shell, and the web tools are off.
 
 - **Behaviour**: overlap reached, call limit, history visible, teams isolated, handoff recovered, truncation, one model,
   tools offered, retries, lost calls.
-- **Deployment**: at least three rounds, required controls, complete audit, device memory and service events.
+- **Deployment**: at least three rounds, required controls, complete audit, no fatal fault, device memory and service events.
 
 A record that is missing, or a call that names no team of the trial, gives `unknown` and never `pass`. So
-does a work call that names no `actor`, for the history, handoff and first-view checks.
+does a work call that names no `actor`, for the history, handoff and first-view checks. A blank or padded name is refused:
+write null for what you do not know.
 
 `attempts` counts every request. A logical call can have one more attempt after a failure without a result. `queue` is
 the time from arrival to admission by the service, `first_response` runs to the first output. With fewer than 20 values
@@ -75,8 +76,9 @@ does not read it.
 **The current launcher reads no manifest.** The report then shows `manifest_delivery`, `arm_policy`, `call_limit` and the
 other controls as `unsupported`. The driver passes the nearest [FAREMA assignment](farema.md#assignments) instead (L0
 for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. With `launch`, `--assignment` replaces it for all
-teams. A driver that names the variable gives `unknown`
-until its own events show that it applied the manifest. The headless host also offers no question tool, so
+teams. A driver that names the variable gives `unknown`.
+If its own events show that it applied the manifest, say so under `controls` in the extra evidence: the tool does not read
+that from the events. The headless host also offers no question tool, so
 `question_does_not_stop` stays `unknown` there.
 
 ## Calibrate a real deployment
@@ -165,11 +167,11 @@ Times are integer microseconds on the run's own monotonic clock. A null or absen
 | File | One row or document |
 | --- | --- |
 | `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required, and `ended_us` of an `ok` call. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing` (`[]` when none was missing), `markers_visible` (`mk:<team>:<name>`) |
-| `os-optics.resource-samples.v1` (NDJSON) | `at_us`, `device` (`gpu-0`, or `host`), and any of `memory_used_bytes`, `memory_total_bytes`, `kv_used_bytes`, `kv_total_bytes`, cumulative `events` (`out_of_memory`, `service_restarts`, `kv_evictions`, `kv_recomputes`, `lost_tasks`, `model_fallbacks`) |
+| `os-optics.resource-samples.v1` (NDJSON) | `at_us`, `device` (`gpu-0`, or `host`), and any of `memory_used_bytes`, `memory_total_bytes`, `kv_used_bytes`, `kv_total_bytes`, cumulative `events` of the whole service (`out_of_memory`, `service_restarts`, `kv_evictions`, `kv_recomputes`, `lost_tasks`, `model_fallbacks`) |
 | run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us`, `coverage`, `artifact_refs` |
 | events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Only receipts are read, to check the total |
 | cycles (NDJSON) | `environment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic`, and `recorded`: `false` for a warm-up |
-| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json` |
+| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json`. Every `markers` is a list of `mk:<team>:<name>` |
 
 `finish_reason` knows `stop`, `tool_calls`, `function_call`, `end_turn`, `tool_use` and `stop_sequence` as a normal end, and
 `length`, `max_tokens` and `max_output_tokens` as a cut. Any other word is unknown.

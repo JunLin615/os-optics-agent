@@ -6,7 +6,7 @@ from the host's own observation record, and are unknown without it.
 from __future__ import annotations
 
 from . import measure, resources
-from .records import TrialError, effective_calls, is_count, is_token
+from .records import MARKER, TrialError, effective_calls, is_count, is_name, is_token
 from .schedule import MIN_ROUNDS
 
 TRIAL_SCHEMA = "os-optics.trial.v1"
@@ -65,8 +65,8 @@ def read_observation(document, manifest: dict, events=None) -> dict:
         if document.get(key) is not None and not is_count(document[key]):
             raise TrialError(f"observation: {key} must be an integer or null")
     for key in ("status", "first_stop"):
-        if document.get(key) is not None and not isinstance(document[key], (str, dict)):
-            raise TrialError(f"observation: {key} must be text, an object or null")
+        if document.get(key) is not None and not isinstance(document[key], str):
+            raise TrialError(f"observation: {key} must be text or null")
     spent, stop_spent, stop = document.get("spent_us"), document.get("stop_spent_us"), document.get("first_stop")
     if None not in (spent, stop_spent) and stop_spent > spent:
         problems.append("the stop spent more than the run")
@@ -86,6 +86,37 @@ def read_observation(document, manifest: dict, events=None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------- one team
+
+def check_evidence(evidence: dict) -> None:
+    """The parts of a team's evidence that an operator may write by hand. A slip in them must not look like a pass."""
+    def rows(field, *names):
+        value = evidence.get(field)
+        where = f"evidence of {evidence['team']}: {field}"
+        if not isinstance(value or [], list) or not all(isinstance(r, dict) for r in value or []):
+            raise TrialError(f"{where} must be a list of objects")
+        for row in value or []:
+            if bad := [n for n in names if not is_name(row.get(n))]:
+                raise TrialError(f"{where}: {bad[0]} must be a name")
+            if field in ("expect", "handoffs", "withheld"):
+                marks = row.get("markers")
+                if not isinstance(marks, list) or not all(isinstance(m, str) and MARKER.fullmatch(m) for m in marks):
+                    raise TrialError(f"{where}: markers must be a list of mk:<team>:<name>")
+        return value or []
+
+    rows("expect", "actor")
+    rows("withheld", "actor")
+    rows("handoffs", "from", "to")
+    for row in rows("rounds"):
+        if row.get("wall_us") is not None and not is_count(row["wall_us"], 1):
+            raise TrialError(f"evidence of {evidence['team']}: a round's wall_us must be a positive integer or null")
+    for row in rows("questions", "reply_sender"):
+        if not is_count(row.get("calls_after")):
+            raise TrialError(f"evidence of {evidence['team']}: a question needs calls_after, the calls made after it")
+    controls = evidence.get("controls", {})
+    known = {*CONTROLS, *(name for names in ARM_CONTROLS.values() for name in names)}
+    if not isinstance(controls, dict) or (unknown := sorted(set(controls) - known)):
+        raise TrialError(f"evidence of {evidence['team']}: unknown controls {unknown if isinstance(controls, dict) else ''}")
+
 
 def material(calls, expect) -> list[dict]:
     """For each actor that must hold material: was it all visible once, and in every later call of that actor?"""
@@ -167,7 +198,7 @@ def _verdict(values) -> str:
     return "fail" if False in values else "unknown" if None in values or not values else "pass"
 
 
-def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
+def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list[dict]:
     rows = []
 
     def add(name, scope, values, detail):
@@ -180,8 +211,8 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     gap = [None] * (bool(silent) + bool(unnamed))
     note = "".join([f"; no model calls of {silent}" if silent else "",
                     f"; {unnamed} calls name no team of this trial" if unnamed else ""])
-    nameless = sum(t["calls_without_actor"] for t in teams)
-    who_gap, who_note = [None] * bool(nameless), f"; {nameless} calls name no actor" if nameless else ""
+    nameless = sum(t["calls_without_actor"] for t in teams) + overall["unattributed_work_calls"]
+    who_gap, who_note = [None] * bool(nameless), f"; {nameless} calls name no actor or no team" if nameless else ""
     peaks = {t["team"]: t["calls"]["overlap"]["peak_open"] for t in teams}
     peak = overall["teams_peak_open"]
     add("overlap_reached", "behaviour", [None if peak is None else peak >= want],
@@ -238,10 +269,13 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         f"{again['calls_without_a_result']} calls without a result, "
         f"{again['failed_attempts_of_unknown_call']} failed attempts of an unknown call{note}")
     ended = [p["ended"] for t in teams for p in t["processes"]]
-    if ended:
-        add("host_processes_ended", "behaviour", [
-            p["ended"] == "exited" and p["exit_code"] == 0 and not p.get("left_processes") for t in teams for p in
-            t["processes"]], f"{ended}, {sum(bool(p.get('left_processes')) for t in teams for p in t['processes'])} left others running")
+    if ended or launched:
+        idle = [t["team"] for t in teams if launched and not t["processes"]]
+        left = sum(bool(p.get("left_processes")) for t in teams for p in t["processes"])
+        add("host_processes_ended", "behaviour", [None] * len(idle) + [
+            p["ended"] == "exited" and p["exit_code"] == 0 and not p.get("left_processes")
+            for t in teams for p in t["processes"]],
+            f"{ended}, {left} left others running" + (f"; no process of {idle}" if idle else ""))
     add("rounds_complete", "deployment", [
         False if len(t["rounds"]) < MIN_ROUNDS else None if any(r["wall_us"] is None for r in t["rounds"]) else True
         for t in teams], f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, "
@@ -254,6 +288,9 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     add("audit_complete", "deployment", [t["audit"]["complete"] or (False if t["audit"]["problems"] else None) for t in teams],
         "; ".join(f"{t['team']}: missing {t['audit']['missing']}, problems {t['audit']['problems']}" for t in teams
                   if not t["audit"]["complete"]) or "every record is there")
+    stops = {t["team"]: t["observation"]["first_stop"] for t in teams}
+    add("no_fatal_fault", "deployment", [None if s == "unknown" else s != "fatal_fault" for s in stops.values()],
+        f"first stops {stops}")
     if telemetry is None:
         add("deployment_resources", "deployment", [None], "no resource record")
     else:
@@ -276,6 +313,8 @@ def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deploymen
         raise TrialError("a trial has a short name and at least one team")
     if len({t["team"] for t in teams}) != len(teams) or len({t["manifest"]["run_id"] for t in teams}) != len(teams):
         raise TrialError("every team needs its own name and run_id")
+    for team in teams:
+        check_evidence(team)
     rows = [team_report(t, calls) for t in teams]
     folders = [t.get("workspace_id") for t in teams]
     apart = None if None in folders else len(set(folders)) == len(folders)
@@ -290,10 +329,11 @@ def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deploymen
     overall = {"calls": measure.summarize(calls, models.pop() if len(models) == 1 else None),
                "requested_overlap": sum(t["effective_calls"] for t in rows),
                "teams_peak_open": measure.overlap(own)["peak_open"], "unattributed_calls": len(calls) - len(own),
+               "unattributed_work_calls": sum(c.get("team") not in names and c.get("purpose") != "auxiliary" for c in calls),
                # the most calls at once in each third of the time in which every team was at work
                "peaks_over_time": measure.peaks(own, *together) if together else None,
                "slowest_team": measure.slowest_team(walls, baseline_cycle_us)}
-    checks = _checks(rows, overall, telemetry, apart)
+    checks = _checks(rows, overall, telemetry, apart, host.get("kind") == "launcher")
     behaviour = [c["result"] for c in checks if c["scope"] == "behaviour"]
     return {"schema": TRIAL_SCHEMA, "trial_id": trial_id, "synthetic": synthetic, "deployment": deployment, "host": host,
             "teams": rows, "overall": overall, "resources": telemetry,

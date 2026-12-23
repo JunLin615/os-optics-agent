@@ -216,6 +216,7 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
     (lambda e, c, s: e[0].update(expect=[]), "long_history_visible"),
     (lambda e, c, s: e[0].update(handoffs=[]), "handoff_recovered"),
     (lambda e, c, s: e[0].update(questions=[]), "question_does_not_stop"),
+    (lambda e, c, s: e[0].update(processes=[]), "host_processes_ended"),
     (lambda e, c, s: e[0]["rounds"][1].update(wall_us=None), "rounds_complete"),
     (lambda e, c, s: [m.update(markers=[]) for m in e[0]["expect"]], "long_history_visible"),
     (lambda e, c, s: [h.update(markers=[]) for h in e[0]["handoffs"]], "handoff_recovered"),
@@ -223,6 +224,7 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
      "reviewer_first_view"),
     (lambda e, c, s: c[0].update(markers_visible=None), "teams_isolated"),
     (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": None}), "call_limit"),
+    (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": None}), "long_history_visible"),
     (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": "t7"}), "teams_isolated"),
     (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": None, "status": "dropped", "arrived_us": 20,
                                "admitted_us": 20, "first_output_us": None, "ended_us": 30}), "no_lost_call"),
@@ -289,9 +291,27 @@ def test_a_call_without_an_actor_cannot_hide_what_it_saw(marks, name):
     purpose = "work"
     document = trial(1, change=change)
     assert {c["name"]: c["result"] for c in document["checks"]}[name] == "unknown"
-    assert "name no actor" in {c["name"]: c["detail"] for c in document["checks"]}[name]
+    assert "name no actor or no team" in {c["name"]: c["detail"] for c in document["checks"]}[name]
     purpose = "auxiliary"  # a title or a compaction of the host has no actor
     assert {c["result"] for c in trial(1, change=change)["checks"]} == {"pass"}
+
+
+@pytest.mark.parametrize("field, value", [
+    ("withheld", [{"actor": "a3", "markers": "mk:t1:ranking"}]), ("withheld", [{"actor": "a3", "markers": ["ranking"]}]),
+    ("withheld", [{"actor": "", "markers": ["mk:t1:ranking"]}]), ("withheld", [{"markers": ["mk:t1:ranking"]}]),
+    ("withheld", {"actor": "a3", "markers": ["mk:t1:ranking"]}), ("expect", [{"actor": "a0", "markers": "mk:t1:head"}]),
+    ("handoffs", [{"from": "a0", "to": "a1 ", "markers": ["mk:t1:head"]}]), ("rounds", [{"round": 1, "wall_us": 0}] * 3),
+    ("questions", [{"reply_sender": "host"}]), ("questions", ["q1"]), ("controls", {"arm_polices": "enforced"}),
+    ("controls", ["arm_policy"])])
+def test_a_slip_in_hand_written_evidence_is_refused(field, value):
+    with pytest.raises(TrialError, match="evidence of t1"):
+        trial(1, change=lambda e, c, s: e[0].update({field: value}))
+
+
+def test_a_fatal_fault_fails_the_tier():
+    document = trial(1, change=lambda e, c, s: e[0]["observation"].update(first_stop="fatal_fault"))
+    assert {c["name"]: c["result"] for c in document["checks"]}["no_fatal_fault"] == "fail"
+    assert judge([document], cycles(1))["tiers"][0]["status"] == "failed"
 
 
 def test_one_team_with_a_question_does_not_answer_for_the_other():

@@ -107,6 +107,7 @@ def test_what_the_service_did_not_record_stays_unknown():
     {"call_id": "a", "status": "ok", "arrived_us": 1}, {"call_id": "a", "status": "ok", "arrived_us": 5, "ended_us": 4},
     {"call_id": "a", "status": "open"}, {"call_id": "a", "status": "open", "arrived_us": 1, "attempt": 0},
     {"call_id": "a", "status": "open", "arrived_us": 1, "markers_visible": ["head"]},
+    *({"call_id": "a", "status": "open", "arrived_us": 1, key: value} for key in records.CALL_TEXT for value in ("", " ", "a ")),
 ])
 def test_unusable_call_records_are_refused(row):
     with pytest.raises(TrialError):
@@ -224,6 +225,6 @@ def test_service_events_are_cumulative_and_unusable_samples_refused():
     rows = resources.check_samples([sample(0, 1, events={"out_of_memory": 0}), sample(1, 1, events={"out_of_memory": 2})])
     seen = resources.summarize(rows)
     assert seen["events"]["out_of_memory"] == 2 and seen["events"]["service_restarts"] is None
-    for bad in ({"watts": 3}, {"memory_used_bytes": 90 * GB}, {"device": ""}, {"events": {"smoke": 1}}):
+    for bad in ({"watts": 3}, {"memory_used_bytes": 90 * GB}, {"device": ""}, {"device": "gpu-0 "}, {"events": {"smoke": 1}}):
         with pytest.raises(TrialError):
             resources.check_samples([sample(0, 1) | bad])
