@@ -395,12 +395,14 @@ def test_the_joined_path_with_real_optics(tmp_path):
     tools = real_tools()
     engine = {}
     if tools.root is None:
-        build = ((read_json(REPO / "versions.lock.json").get("builds") or {}).get("os-optics")) or {}
+        lock = read_json(REPO / "versions.lock.json")
+        build = (lock.get("builds") or {}).get("os-optics") or {}
         engine = {"revision": os.environ.get("OSO_TRIAL_ENGINE_REVISION") or build.get("commit")}
         status = tools.execute("catalog", tools.argv("os_optics", "catalog", "status"), cwd=tmp_path,
                                env={**os.environ, **tools.variables()})[1]
-        if not engine["revision"] or not status["active"]:
-            pytest.skip("the installed Engine has no known commit or no material release")
+        # The Kit refuses to mix the glass data in the lens with those of another release.
+        if not engine["revision"] or (status["active"] or {}).get("catalog_version") != lock["catalog"]["release"]:
+            pytest.skip("the installed Engine has no known commit or another material release than the lens")
     report = design_work.rehearse(tmp_path / "out", bundle=tools.root, **engine)
     work, analysis = report["work"], report["analysis"]
     assert [j["status"] for j in work["jobs"]] == ["succeeded", "cancelled", "succeeded", "succeeded"]
@@ -425,4 +427,5 @@ def test_a_managed_team_delivers_through_the_folders_own_runtime(tmp_path, arm):
     assert report["behaviour"] == "passed" and report["observation"]["first_stop"] == "closed"
     assert {v["state"] for k, v in report["controls"].items() if k != "exclusive_cores"} == {"observed"}
     assert report["check"]["agrees"] and report["leaks"]["found"] == []
-    assert report["evaluation"]["states"] == ["COMPLETE"] * 3 and report["evaluation"]["synthetic"] is False
+    assert set(report["evaluation"]["states"]) == {"COMPLETE"} and report["evaluation"]["synthetic"] is False
+    assert len(report["analysis"]["rows"]) == 3
