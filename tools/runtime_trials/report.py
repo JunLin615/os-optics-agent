@@ -90,6 +90,7 @@ def read_observation(document, manifest: dict, events=None) -> dict:
 def material(calls, expect) -> list[dict]:
     """For each actor that must hold material: was it all visible once, and in every later call of that actor?"""
     out = []
+    calls = sorted(calls, key=lambda c: c["arrived_us"])  # an imported file may hold the newest first, or two logs
     for item in expect:
         rows = [c for c in calls if c.get("actor") == item["actor"] and c["status"] == "ok"]
         want = set(item["markers"])

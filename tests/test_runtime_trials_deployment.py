@@ -243,6 +243,20 @@ def test_without_model_calls_nothing_about_them_passes():
     assert {c["name"]: c["result"] for c in half["checks"]}["one_model"] == "unknown" and half["covered_us"] is None
 
 
+@pytest.mark.parametrize("order", [lambda c: c.reverse(), lambda c: c.__setitem__(slice(None), c[6:] + c[:6])])
+def test_the_order_of_the_imported_rows_changes_nothing(order):
+    def lost(evidence, calls, samples):
+        spoil("long_history_visible")(evidence, calls, samples)
+        order(calls)
+    document = trial(1, change=lost)
+    assert {c["name"]: c["result"] for c in document["checks"]}["long_history_visible"] == "fail"
+    assert judge([document], cycles(1))["tiers"][0]["status"] == "failed"
+    whole = trial(1, change=lambda e, c, s: (order(c), s.reverse()))
+    plain = trial(1)
+    assert whole["checks"] == plain["checks"] and whole["covered_us"] == plain["covered_us"]
+    assert judge([whole], cycles(1))["tiers"][0]["status"] == "passed"
+
+
 def test_one_team_with_a_question_does_not_answer_for_the_other():
     document = trial(2, change=lambda e, c, s: e[1].update(questions=[]))
     assert {c["name"]: c["result"] for c in document["checks"]}["question_does_not_stop"] == "unknown"
@@ -250,7 +264,9 @@ def test_one_team_with_a_question_does_not_answer_for_the_other():
 
 def test_a_monitor_that_started_before_the_calls_covers_them():
     window, rows = (100, 400), [{"at_us": at} for at in (50, 150, 250, 350, 450)]
-    assert report.resources._missed([r["at_us"] for r in rows], window) == 0
+    assert report.resources._missed([r["at_us"] for r in rows], window) == 50
+    assert report.resources._missed([1, 200, 210, 390], window) is None  # nothing in the first third
+    assert report.resources._missed([1, 190, 250, 390], window) == 90  # an old sample does not hide the gap
     assert report.resources._missed([150, 250, 350], window) == 50
     assert report.resources._missed([150, 160, 350], window) is None and report.resources._missed([], window) is None
 

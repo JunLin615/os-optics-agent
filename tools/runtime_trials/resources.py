@@ -142,9 +142,7 @@ def _missed(times, window) -> int | None:
     inside = [t for t in times if start <= t <= end]
     if len({min(WINDOWS - 1, (t - start) * WINDOWS // (end - start)) for t in inside}) < WINDOWS:
         return None
-    # a sample just outside observed the edge as well
-    return max(0 if any(t < start for t in times) else min(inside) - start,
-               0 if any(t > end for t in times) else end - max(inside))
+    return max(min(inside) - start, end - max(inside))
 
 
 def summarize(samples, *, devices=(), limit_us: int | None = None, window=None) -> dict:
