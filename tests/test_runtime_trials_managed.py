@@ -198,6 +198,9 @@ def without_result(tool):
     ("Full", "reviewer_isolation", {"calls": lambda c: [r for r in c if r["actor"] != "reviewer-1"]}),
     ("Full", "reviewer_isolation", {"facts": lambda f: f.update(reviews=[])}),
     ("B1", "run_observer", {"rows": lambda r: r[:-1]}),
+    # a host that refused its manifest leaves a header, a gap and an end
+    ("B1", "run_observer", {"rows": lambda r: [r[0], {"type": "gap", "source": "x", "code": "ABSENT", "count": 1},
+                                               {"type": "end", "events": 0}]}),
     ("B1", "run_observer", {"rows": lambda r: [*r[:-1], {"type": "gap", "source": "x", "code": "LOST", "count": 1}, r[-1]]}),
 ])
 def test_a_control_without_its_evidence_is_unknown(good, tmp_path, arm, control, changes):
