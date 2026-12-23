@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 from fractions import Fraction
 
-from .records import TrialError, is_count, is_token
+from .records import TEAM_CALLS, TrialError, is_count, is_token
+from .report import TRIAL_SCHEMA
 from .schedule import CYCLES_PER_ENVIRONMENT, MAX_TEAMS, TASKS, missing_cycles
 
 CALIBRATION_SCHEMA = "os-optics.calibration.v1"
@@ -18,6 +19,8 @@ HOUR_US = 3_600_000_000
 OPTIONS = ((2, (4, 6)), (3, (6, 8)), (4, (8,)))
 CYCLES = 3
 TEAM_CORES = 4
+#: A monitor samples at intervals, so its record may be this much shorter than the run limit.
+MONITOR_SLACK_US = 60_000_000
 
 
 def check_cycles(rows) -> list[dict]:
@@ -27,6 +30,8 @@ def check_cycles(rows) -> list[dict]:
             raise TrialError(f"cycle {i}: needs an environment and a task of {', '.join(TASKS)}")
         if not is_count(row.get("cycle")) or type(row.get("synthetic")) is not bool:
             raise TrialError(f"cycle {i}: needs its number and whether it is synthetic")
+        if type(row.get("recorded", True)) is not bool:
+            raise TrialError(f"cycle {i}: recorded is true, or false for a warm-up")
         for key in ("core_us", "wall_us"):
             if row.get(key) is not None and not is_count(row[key], 1):
                 raise TrialError(f"cycle {i}: {key} must be a positive integer, or null when it was not measured")
@@ -62,7 +67,7 @@ def select_budget(rows, environments, *, per_environment: int = CYCLES_PER_ENVIR
     settled = bool(first) and not (missing or unmeasured or short or synthetic)
     return {"slowest_core_us": core, "slowest_wall_us": wall, "options": options,
             "candidate": first and {k: first[k] for k in ("run_limit_h", "budget_core_h")},
-            "selected": settled, "missing": missing, "unmeasured": unmeasured,
+            "selected": settled, "environments": list(environments), "missing": missing, "unmeasured": unmeasured,
             "fewer_cycles_than_planned": short, "synthetic": synthetic}
 
 
@@ -70,13 +75,18 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
     """One trial report as evidence for its tier: rehearsed, failed, incomplete, screened or passed, and why."""
     teams = len(report["teams"])
     checks = {c["name"]: c for c in report["checks"]}
-    covered, reasons = report.get("covered_us"), []
+    covered, reasons, short = report.get("covered_us"), [], []
     reasons += [f"{n}: {c['detail']}" for n, c in checks.items() if c["result"] != "pass"]
     slow = None
     if limit_us is not None and budget_us is not None:
         mine = [r for r in rows if r.get("concurrent_teams") == teams and r["recorded"] and not r["synthetic"]]
-        if mine and all(None not in (r.get("core_us"), r.get("wall_us")) for r in mine):
-            slow = not fits(max(r["core_us"] for r in mine), max(r["wall_us"] for r in mine), budget_us, limit_us)
+        measured = [r for r in mine if None not in (r.get("core_us"), r.get("wall_us"))]
+        gaps = missing_cycles(measured, sorted({r["environment"] for r in mine}))
+        slow = not fits(max(r["core_us"] for r in measured), max(r["wall_us"] for r in measured), budget_us,
+                        limit_us) if measured else None
+        if not slow and (gaps or len(measured) < len(mine)):  # one slow cycle is enough to fail, not one fast to pass
+            slow = None
+            short.append(f"reference cycles not measured with {teams} teams at once: {gaps or 'some values are null'}")
     if report["synthetic"]:
         status = "rehearsed"
         reasons.append("synthetic: it exercises the method and says nothing about a deployment")
@@ -87,13 +97,27 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
     elif any(c["result"] == "unknown" for c in checks.values()):
         status = "incomplete"
     else:
-        status = "screened"
+        status, overall = "screened", report["overall"]
+        asked, full = overall["requested_overlap"], TEAM_CALLS * teams
+        if asked < full:
+            reasons.append(f"the trial asked for {asked} calls at once, the tier needs {full}")
         if limit_us is None:
             reasons.append("no candidate run limit yet")
-        elif covered is None or covered < limit_us:
-            reasons.append("the record does not cover the run limit")
+        else:
+            if covered is None or covered < limit_us:
+                reasons.append("the time with every team at work does not cover the run limit")
+            if any(p < asked for p in overall["peaks_over_time"] or [0]):
+                reasons.append(f"the overlap did not recur in each third of the trial: {overall['peaks_over_time']}")
+            if (report["resources"]["covered_us"] or 0) + MONITOR_SLACK_US < limit_us:
+                reasons.append("the resource record does not cover the run limit on every device")
+            if (report.get("limit_us") or 0) < limit_us:
+                reasons.append("the report judged memory growth for a shorter run limit: rebuild it with --run-limit-h")
+        if any(t["manifest"]["physical_cores"] < TEAM_CORES for t in report["teams"]):
+            reasons.append(f"a team had fewer than {TEAM_CORES} physical cores")
+        if any(t["manifest"]["meter"] == "synthetic" for t in report["teams"]):
+            reasons.append("a team's optical CPU came from a synthetic meter")
         if slow is None:
-            reasons.append(f"no measured reference cycles with {teams} teams at once")
+            reasons += short or [f"no measured reference cycles with {teams} teams at once"]
         if not reasons:
             status = "passed"
     slowest = report["overall"]["slowest_team"]
@@ -114,15 +138,22 @@ def calibrate(deployment: str, reports, *, run_limit_h: int | None = None, budge
     if any(v is not None and (type(v) is not int or v < 1) for v in (run_limit_h, budget_core_h, repeats)):
         raise TrialError("the run limit, budget and repeats are positive integers")
     limit_us, budget_us = (None if v is None else v * HOUR_US for v in (run_limit_h, budget_core_h))
-    rows, by_teams, names = check_cycles(cycles), {}, set()
+    rows, by_teams, names, models = check_cycles(cycles), {}, set(), set()
     for report in reports:
-        if report.get("deployment") != deployment:
+        if not isinstance(report, dict) or report.get("schema") != TRIAL_SCHEMA:
+            raise TrialError(f"not a trial report ({TRIAL_SCHEMA})")
+        # a rehearsal belongs to no deployment, and leaves its tier untested
+        if report["deployment"] != deployment and not (report["synthetic"] and report["deployment"] is None):
             raise TrialError(f"trial {report.get('trial_id')} belongs to {report.get('deployment')!r}, not {deployment}")
         if len({t["manifest"]["model_ref"] for t in report["teams"]}) != 1:
             raise TrialError(f"trial {report['trial_id']} mixes models")
         if report["trial_id"] in names:
             raise TrialError(f"trial {report['trial_id']} is given twice")
         names.add(report["trial_id"])
+        if not report["synthetic"]:
+            models.add(report["teams"][0]["manifest"]["model_ref"])
+        if len(models) > 1:
+            raise TrialError(f"the trials name different models: {sorted(models)}")
         by_teams.setdefault(len(report["teams"]), []).append(judge_tier(report, limit_us, budget_us, rows))
     tiers = []
     for teams in range(1, MAX_TEAMS + 1):

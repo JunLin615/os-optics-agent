@@ -20,10 +20,11 @@ def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
     """A complete record of ``teams`` teams that covers ``hours``; ``change(evidence, calls)`` spoils it."""
     evidence, calls = [], []
     for t in range(1, teams + 1):
-        manifest = make_manifest(f"run-{t}", model_ref="m", budget_us=8 * HOUR, wall_limit_us=3 * HOUR, meter="host")
+        manifest = make_manifest(f"run-{t}", model_ref="m", budget_us=8 * HOUR, wall_limit_us=3 * HOUR, meter="host",
+                                 physical_cores=4)
         name = f"t{t}"
-        for n in range(8):
-            start = 0 if n < 4 else hours * HOUR - 10
+        for n in range(12):  # four at once at the start, in the middle and at the end
+            start = (0, hours * HOUR // 2, hours * HOUR - 10)[n // 4]
             calls.append({"call_id": f"{name}-{n}", "logical_id": f"{name}-{n}", "team": name, "actor": f"a{n % 4}",
                           "purpose": "work", "requested_model": "m", "served_model": "m", "arrived_us": start,
                           "admitted_us": start, "first_output_us": start + 1, "ended_us": start + 10, "status": "ok",
@@ -45,11 +46,17 @@ def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
     samples = [{"at_us": at * HOUR // 2, "device": d, "memory_used_bytes": 60, "memory_total_bytes": 80,
                 "kv_used_bytes": 10 + at % 2, "kv_total_bytes": 40, "events": dict.fromkeys(
                     ("out_of_memory", "service_restarts", "kv_evictions", "kv_recomputes", "lost_tasks",
-                     "model_fallbacks"), 0)} for at in range(7) for d in ("gpu-0", "gpu-1")]
+                     "model_fallbacks"), 0)} for at in range(2 * hours + 1) for d in ("gpu-0", "gpu-1")]
     if change:
         change(evidence, calls, samples)
     return report.build(trial_id or f"trial-{teams}", synthetic=synthetic, host={"kind": "launcher"}, teams=evidence,
                         calls=calls, deployment="cluster", samples=samples, devices=["gpu-0", "gpu-1"], limit_us=3 * HOUR)
+
+
+def test_the_fixture_of_these_tests_is_itself_complete():
+    document = trial(2)
+    assert [c["name"] for c in document["checks"] if c["result"] != "pass"] == []
+    assert document["overall"]["peaks_over_time"] == [8, 8, 8] and document["covered_us"] == 3 * HOUR
 
 
 def cycles(teams, *, core=1.5, wall=0.7, synthetic=False):
@@ -76,11 +83,67 @@ def test_two_complete_tiers_with_reference_cycles_qualify():
     ([trial(1)], cycles(1, synthetic=True), "screened", "no measured reference cycles"),
     ([trial(1)], cycles(1, wall=0.81), "failed", "20% reserve"),
     ([trial(1, synthetic=True)], cycles(1), "untested", "synthetic"),
+    ([trial(1)], cycles(1)[:1], "screened", "node/C"),
+    ([trial(1)], [{**cycles(1)[0], "core_us": None}, *cycles(1)[1:]], "screened", "node/W"),
+    ([trial(1)], [cycles(1, wall=0.81)[0]], "failed", "20% reserve"),
 ])
 def test_screening_is_not_qualification(reports, rows, status, reason):
     done = judge(reports, rows)
     assert done["tiers"][0]["status"] == status and done["stable_teams"] is None and done["net_days"] is None
     assert any(reason in r for r in done["tiers"][0]["trials"][0]["reasons"])
+
+
+def altered(teams, **fields):
+    def change(evidence, calls, samples):
+        for team in evidence:
+            team["manifest"].update(fields)
+        if fields.get("max_calls") == 1 or fields.get("arm") == "B0":
+            for team in evidence:
+                team["controls"]["serial_inference"] = "enforced"
+            del calls[:]
+            calls += [row for t in range(1, teams + 1) for row in serial(t)]
+    return trial(teams, change=change)
+
+
+def serial(team):
+    rows = []
+    trial(team, change=lambda e, c, s: rows.extend(c))
+    mine = [r for r in rows if r["team"] == f"t{team}"]
+    return [{**r, "arrived_us": r["arrived_us"] + k, "admitted_us": r["arrived_us"] + k, "first_output_us": r["arrived_us"] + k,
+             "ended_us": r["arrived_us"] + k + 10} for n, r in enumerate(mine) for k in [20 * (n % 4) - (60 if n > 7 else 0)]]
+
+
+def early_end(evidence, calls, samples):
+    for c in calls:
+        if c["team"] == "t2" and c["arrived_us"]:
+            at = 60 if c["arrived_us"] == 3 * HOUR // 2 else 80
+            c.update(arrived_us=at, admitted_us=at, first_output_us=at + 1, ended_us=at + 10)
+
+
+def idle_middle(evidence, calls, samples):
+    calls[:] = [c for c in calls if c["arrived_us"] != 3 * HOUR // 2]
+
+
+def short_monitor(evidence, calls, samples):
+    for n, s in enumerate(samples):
+        if s["device"] == "gpu-1":
+            s["at_us"] = n
+
+
+@pytest.mark.parametrize("document, reason", [
+    (altered(2, arm="B0"), "asked for 2 calls at once, the tier needs 8"),
+    (altered(2, max_calls=1), "asked for 2 calls at once, the tier needs 8"),
+    (altered(2, physical_cores=1), "fewer than 4 physical cores"),
+    (altered(2, meter="synthetic"), "synthetic meter"),
+    (trial(2, change=early_end), "every team at work"),
+    (trial(2, change=idle_middle), "each third"),
+    (trial(2, change=short_monitor), "every device"),
+    ({**trial(2), "limit_us": HOUR}, "--run-limit-h"),
+])
+def test_a_trial_that_is_smaller_than_its_tier_is_only_screened(document, reason):
+    tier = judge([trial(1), document], cycles(2))["tiers"][1]
+    assert tier["status"] == "screened", tier
+    assert any(reason in r for r in tier["trials"][0]["reasons"]), tier
 
 
 def spoil(name):
@@ -93,7 +156,7 @@ def spoil(name):
         elif name == "teams_isolated":
             calls[0]["markers_visible"].append(MARK.format(9))
         elif name == "long_history_visible":
-            calls[7]["markers_visible"].clear()
+            calls[11]["markers_visible"].clear()
         elif name == "one_model":
             calls[1]["served_model"] = "smaller"
         elif name == "no_truncation":
@@ -129,11 +192,34 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
     (lambda e, c, s: [row.pop("kv_used_bytes") for row in s], "deployment_resources"),
     (lambda e, c, s: [row.update(served_model=None) for row in c], "one_model"),
     (lambda e, c, s: e[0].update(questions=None), "question_does_not_stop"),
+    (lambda e, c, s: e[0]["observation"].update(spent_us=None), "audit_complete"),
+    (lambda e, c, s: e[0].update(expect=[]), "long_history_visible"),
+    (lambda e, c, s: e[0].update(handoffs=[]), "handoff_recovered"),
+    (lambda e, c, s: c[0].update(markers_visible=None), "teams_isolated"),
+    (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": None}), "call_limit"),
+    (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": "x", "team": "t7"}), "teams_isolated"),
+    (lambda e, c, s: c.append({**c[0], "call_id": "x", "logical_id": None, "status": "dropped", "arrived_us": 20,
+                               "admitted_us": 20, "first_output_us": None, "ended_us": 30}), "no_lost_call"),
+    (lambda e, c, s: [row.update(tools_missing=None) for row in c], "tools_available"),
+    (lambda e, c, s: c[0].update(finish_reason="weird"), "no_truncation"),
 ])
 def test_missing_evidence_is_incomplete_never_passed(change, name):
     document = trial(1, change=change)
     assert {c["name"]: c["result"] for c in document["checks"]}[name] == "unknown"
     assert judge([document], cycles(1))["tiers"][0]["status"] == "incomplete"
+
+
+def test_without_model_calls_nothing_about_them_passes():
+    seen = {c["name"]: c["result"] for c in trial(1, change=lambda e, c, s: c.clear())["checks"]}
+    assert {seen[n] for n in ("overlap_reached", "call_limit", "no_truncation", "one_model", "tools_available",
+                              "retries_within_policy", "no_lost_call", "teams_isolated")} == {"unknown"}
+    half = trial(2, change=lambda e, c, s: c.__setitem__(slice(None), [r for r in c if r["team"] == "t1"]))
+    assert {c["name"]: c["result"] for c in half["checks"]}["one_model"] == "unknown" and half["covered_us"] is None
+
+
+def test_the_full_device_list_is_required():
+    telemetry = report.resources.summarize([{"at_us": 1, "device": "gpu-0", "memory_used_bytes": 1}])
+    assert "device list" in telemetry["unknown"]
 
 
 def test_a_failed_trial_is_not_replaced_by_a_better_one_and_a_gap_ends_the_count():
@@ -152,6 +238,16 @@ def test_trials_of_another_deployment_or_of_mixed_models_are_refused():
         deployment.calibrate("cluster", [mixed])
     with pytest.raises(TrialError, match="twice"):
         deployment.calibrate("cluster", [trial(1), trial(1)])
+    other = trial(2)
+    for team in other["teams"]:
+        team["manifest"]["model_ref"] = "n"
+    with pytest.raises(TrialError, match="different models"):
+        deployment.calibrate("cluster", [trial(1), other])
+    for wrong in ({"teams": []}, [], {**trial(1), "schema": "os-optics.run.v1"}):
+        with pytest.raises(TrialError, match="not a trial report"):
+            deployment.calibrate("cluster", [wrong])
+    rehearsal = {**trial(1, synthetic=True), "deployment": None}
+    assert deployment.calibrate("cluster", [rehearsal])["tiers"][0]["status"] == "untested"
 
 
 # ------------------------------------------------------------------------------------------------- budget
@@ -188,6 +284,11 @@ def test_the_shortest_limit_then_the_smallest_budget():
 def test_an_incomplete_set_of_cycles_selects_nothing(rows, field):
     chosen = deployment.select_budget(rows, ["a", "b"])
     assert chosen["selected"] is False and chosen[field]
+
+
+def test_a_warm_up_must_be_marked_with_a_boolean():
+    with pytest.raises(TrialError, match="recorded"):
+        deployment.check_cycles([{**full_cycles()[0], "recorded": None}])
 
 
 # ------------------------------------------------------------------------------------------------- schedule

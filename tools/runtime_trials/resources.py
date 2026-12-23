@@ -14,6 +14,8 @@ from .records import MAX_INT, TrialError, is_count, read_ndjson
 
 SAMPLE_SCHEMA = "os-optics.resource-samples.v1"
 EVENTS = ("out_of_memory", "service_restarts", "kv_evictions", "kv_recomputes", "lost_tasks", "model_fallbacks")
+#: Events that a tier may not have even once.
+FATAL = ("out_of_memory", "service_restarts", "lost_tasks", "model_fallbacks")
 SAMPLE_COUNTS = ("memory_used_bytes", "memory_total_bytes", "kv_used_bytes", "kv_total_bytes")
 SAMPLE_KEYS = {"schema", "at_us", "device", "source", "events", *SAMPLE_COUNTS}
 MIB = 1024 * 1024
@@ -94,7 +96,8 @@ def read_samples(path) -> list[dict]:
 
 def kv_trend(samples, limit_us: int | None) -> dict:
     """Whether the KV cache is given back. The lowest use in each third of the record is its floor. A floor that only
-    rises, and would pass the capacity before ``limit_us``, disqualifies. Too few samples leave the answer unknown."""
+    rises, and would pass the capacity before ``limit_us``, disqualifies. One that fell and then rose above its start
+    is projected from its lowest point, and is unknown if that would pass the capacity. So are too few samples."""
     points = sorted((s["at_us"], s["kv_used_bytes"]) for s in samples if s.get("kv_used_bytes") is not None)
     totals = {s["kv_total_bytes"] for s in samples if s.get("kv_total_bytes")}
     unknown = {"reclaimed": None, "exhausts_before_limit": None, "floors_bytes": None}
@@ -107,39 +110,56 @@ def kv_trend(samples, limit_us: int | None) -> dict:
     if not all(windows):
         return unknown
     floors = [min(w) for w in windows]
-    rising = all(b >= a for a, b in zip(floors, floors[1:])) and floors[-1] > floors[0]
-    if not rising:
+    if floors[-1] <= floors[0]:
         return {"reclaimed": True, "exhausts_before_limit": False, "floors_bytes": floors}
+    rising = floors == sorted(floors)
+    since = 0 if rising else floors.index(min(floors))
     exhausts = None
     if totals and limit_us is not None:
-        # the floors lie a third of the record apart, so first to last is two thirds of it
-        rate = (floors[-1] - floors[0]) / (span * (WINDOWS - 1) / WINDOWS)
+        # the floors lie a third of the record apart
+        rate = (floors[-1] - floors[since]) / (span * (WINDOWS - 1 - since) / WINDOWS)
         exhausts = floors[-1] + rate * max(0, start + limit_us - points[-1][0]) > min(totals)
-    return {"reclaimed": False, "exhausts_before_limit": exhausts, "floors_bytes": floors}
+        if exhausts and not rising:
+            exhausts = None
+    return {"reclaimed": False if rising else None, "exhausts_before_limit": exhausts, "floors_bytes": floors}
+
+
+def _cover(times) -> int | None:
+    """First to last sample, if each third of that time has one. Two samples hours apart observed nothing between."""
+    times = sorted(times)
+    span = times[-1] - times[0] if times else 0
+    if not span or len({min(WINDOWS - 1, (t - times[0]) * WINDOWS // span) for t in times}) < WINDOWS:
+        return None
+    return span
 
 
 def summarize(samples, *, devices=(), limit_us: int | None = None) -> dict:
-    """``devices``: the devices the deployment has. One without a sample is reported as unknown, not left out."""
+    """``devices``: every device the deployment has. One without a sample is unknown, not left out, and so is the
+    whole list when nobody gave it."""
     by_device: dict[str, list] = {d: [] for d in devices}
     for sample in samples:
         by_device.setdefault(sample["device"], []).append(sample)
     out, events = {}, dict.fromkeys(EVENTS)
     for device, rows in sorted(by_device.items()):
+        at = {q: _cover([r["at_us"] for r in rows if r.get(q) is not None]) for q in ("memory_used_bytes", "kv_used_bytes")}
         used = [r["memory_used_bytes"] for r in rows if r.get("memory_used_bytes") is not None]
         free = [r["memory_total_bytes"] - r["memory_used_bytes"] for r in rows
                 if None not in (r.get("memory_used_bytes"), r.get("memory_total_bytes"))]
         kv = [r["kv_used_bytes"] for r in rows if r.get("kv_used_bytes") is not None]
         out[device] = {"samples": len(rows), "memory_peak_bytes": max(used, default=None),
                        "memory_least_free_bytes": min(free, default=None), "kv_peak_bytes": max(kv, default=None),
-                       "kv": kv_trend(rows, limit_us)}
+                       "kv": kv_trend(rows, limit_us),
+                       "covered_us": None if None in at.values() else min(at.values())}
         for name in EVENTS:
             counts = [r["events"][name] for r in rows if (r.get("events") or {}).get(name) is not None]
             if counts:
                 events[name] = min(MAX_INT, (events[name] or 0) + max(counts))
     cards = {d: v for d, v in out.items() if d != "host"}
+    covers = [v["covered_us"] for v in cards.values()] + [
+        _cover([s["at_us"] for s in samples if (s.get("events") or {}).get(name) is not None]) for name in FATAL]
     return {"devices": out, "events": events,
             "unknown": sorted([f"{d}.{q}" for d, v in cards.items() for q in ("memory_peak_bytes", "kv_peak_bytes")
                                if v[q] is None] + [f"events.{n}" for n, v in events.items() if v is None] +
-                              ([] if cards else ["devices"])),
-            "covered_us": max((s["at_us"] for s in samples), default=0) - min((s["at_us"] for s in samples), default=0)
-            if samples else None}
+                              ([] if devices else ["device list"])),
+            # the shortest record of any card or fatal event: a long log of one card does not cover another
+            "covered_us": None if None in covers else min(covers)}

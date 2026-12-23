@@ -102,7 +102,8 @@ class TrialModel:
                  model_id: str = MODEL_ID, origin_ns: int | None = None) -> None:
         self.model_id, self.capacity = model_id, capacity
         self.first_output_s, self.finish_s = first_output_s, finish_s
-        self.origin_ns = time.monotonic_ns() if origin_ns is None else origin_ns
+        # not time.monotonic: on Windows it ticks every 16 ms, and a shorter call would have no length
+        self.origin_ns = time.perf_counter_ns() if origin_ns is None else origin_ns
         self._slots = threading.Semaphore(capacity) if capacity else None
         self._lock = threading.Lock()
         self._scripts: dict[tuple[str, str], Script] = {}
@@ -169,7 +170,7 @@ class TrialModel:
     # ------------------------------------------------------------------------------------------------- answers
 
     def now_us(self) -> int:
-        return (time.monotonic_ns() - self.origin_ns) // 1000
+        return (time.perf_counter_ns() - self.origin_ns) // 1000
 
     def _begin(self, body: dict) -> tuple[dict, Script | None, Step | None, str | None]:
         messages = [m for m in body["messages"] if isinstance(m, dict)]
@@ -200,7 +201,8 @@ class TrialModel:
                 "served_model": None, "arrived_us": self.now_us(), "admitted_us": None, "first_output_us": None,
                 "ended_us": None, "status": "open", "finish_reason": None,
                 "input_bytes": sum(len(t.encode("utf-8", "replace")) for t in texts), "messages": len(messages),
-                "tools_offered": offered, "markers_visible": sorted(set(MATERIAL_MARKER.findall("\n".join(texts)))),
+                "tools_offered": offered, "tools_missing": [],
+                "markers_visible": sorted(set(MATERIAL_MARKER.findall("\n".join(texts)))),
                 "input_cut": False, "step": made if script else None, "gate_filled": None, "_digest": digest}
         with self._lock:
             self._calls.append(call)

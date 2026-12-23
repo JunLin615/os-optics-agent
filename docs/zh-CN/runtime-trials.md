@@ -40,14 +40,19 @@ python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<ver
 - **行为**：达到要求的重叠、调用上限、历史可见、团队隔离、交接恢复、截断、模型一致、工具可用、重试、丢失的调用。
 - **部署**：至少三轮、必需的控制项、审计完整、单卡显存和服务事件。
 
+缺少记录，或有调用没有写明属于本次试运行的哪支团队时，结果为 `unknown`，不会是 `pass`。
+
 `attempts` 统计每一次请求。一个逻辑调用在没有结果的失败后可以再试一次。`queue` 是从到达服务到被接纳的时间，
 `first_response` 计到首个输出。样本少于 20 个时报告列出全部数值。`identity` 按用途列出请求的模型和实际作答的模型，
 包括宿主自身的辅助调用。
 
-`host_cpu_us` 是启动器及其子进程的 CPU 用时，从不计入光学额度。光学额度只能由已核实的回执消耗。该值在 Windows 上为空。
+`host_cpu_us` 是启动器及其子进程的 CPU 用时，从不计入光学额度。光学额度只能由已核实的回执消耗。该值在 Windows 上为空，
+由驱动程序终止的运行也为空。
+
+到达墙钟上限或你停止驱动程序时，它先要求各启动器及其进程组退出，10 秒后强制结束仍在运行的进程，并照常写出已有证据。
 
 退出码不能说明一次运行的结局。运行状态和首次停止只取自宿主的观察记录，没有记录时保持 `unknown`。
-只有状态为 `settled`、观察者报告 `coverage.complete`，且已结清的回执与总额一致时，审计才算完整。
+只有状态为 `settled`、观察者给出总额并报告 `coverage.complete`，且已结清的回执与总额一致时，审计才算完整。
 
 ## 运行清单
 
@@ -61,7 +66,8 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
 **当前启动器不读取运行清单。** 此时报告把 `manifest_delivery`、`arm_policy`、`call_limit` 等控制项标为
 `unsupported`（不支持）。驱动程序改为传入最接近的 [FAREMA 分组](farema.md#实验分组)（`B0` 对应 L0，`B1` 对应 L1，
-`Full` 对应 L2），这并不等于落实了实验臂的规则。如果宿主的驱动程序提到该变量，结果为 `unknown`，直到宿主自己的事件
+`Full` 对应 L2），这并不等于落实了实验臂的规则。
+使用 `launch` 时，`--assignment` 会替换所有团队的分组。如果宿主的驱动程序提到该变量，结果为 `unknown`，直到宿主自己的事件
 证明它采用了清单。命令行宿主也没有提问工具，因此 `question_does_not_stop` 在那里保持 `unknown`。
 
 ## 为真实部署定标
@@ -76,7 +82,8 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 3. **自行启动监控。** 逐卡记录，例如
    `nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv -l 5 > gpu.csv`。
    KV cache 占用、换出、重启和显存耗尽事件取自你的模型服务。
-4. **运行一个档位。** 准备[服务商配置文件](farema.md#命令行运行)、中性任务和每队一份清单，每队独占 4 个物理核。
+4. **运行一个档位。** 准备[服务商配置文件](farema.md#命令行运行)、中性任务和每队一份清单。清单使用
+   `--physical-cores 4`，每队独占这些核。`--model-ref` 必须与调用记录中的模型名完全一致，且不能含斜杠。
    凭据留在环境变量中，用 `--pass-env` 指明变量名。
 
    ```sh
@@ -87,7 +94,7 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
    先测单角色，再测单队（4 路）、双队（8 路），双队通过后可测三队（12 路）。预热后每队至少记录三轮，既有同步也有错开。
    不得为了通过而缩短历史、降低并发或删去慢样本。
-5. **导入记录。** 驱动程序只能看到进程，看不到模型调用。
+5. **导入记录。** 驱动程序只能看到进程，看不到模型调用。请列出部署的每一个设备。
 
    ```sh
    python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv \
@@ -101,16 +108,27 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
    ```sh
    python tools/runtime_trials calibrate --deployment deepseek-v4.1-flash --trial one-team.json --trial two-teams.json \
-     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5
+     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5 \
+     --environment small-server --environment cluster-node
    ```
+
+   请列出计划中的每个环境。任何一个环境没有周期记录时，都不会选定预算。
 
 | 档位状态 | 含义 |
 | --- | --- |
 | `untested` | 没有试运行，或只有合成记录 |
 | `failed` | 有检查未通过，或最慢周期没有留出余量 |
 | `incomplete` | 没有失败项，但缺少证据 |
-| `screened` | 短测中全部通过，或缺少该团队数下的参考周期 |
-| `passed` | 记录还覆盖整个运行时限，且三个最慢周期不超过两项上限的 80% |
+| `screened` | 检查全部通过，但还缺少 `passed` 的某项条件，见 `reasons` |
+| `passed` | 满足下列全部条件 |
+
+档位通过须同时满足：
+
+- 每队都要求 4 路同时在途，并有 4 个物理核；
+- 所有团队共同工作的时间覆盖整个运行时限，且其中每个三分之一都再次达到要求的重叠；
+- 每个设备的资源记录都覆盖该时限，最多短一分钟，且每个三分之一都有样本；
+- 生成报告时的 `--run-limit-h` 不小于定标时限，光学 CPU 不来自合成计量；
+- 在该团队数下测得 W、C、T 三题的周期，且三个最慢周期不超过两项上限的 80%。
 
 `stable_teams` 从单队起连续计数，中间有缺口即停止。`limited` 表示只能运行一队。同一档位的失败记录不会被较好的记录替换。
 调整部署后，请用新名称重新定标。
@@ -121,12 +139,15 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
 | 文件 | 每行或每份的内容 |
 | --- | --- |
-| `os-optics.model-calls.v1`（NDJSON） | 必填 `call_id`、`status`（`ok`、`error`、`dropped`、`cancelled`、`open`）和 `arrived_us`。可选 `logical_id`、`attempt`、`team`、`actor`、`purpose`（`work` 或 `auxiliary`）、`requested_model`、`served_model`、`admitted_us`、`first_output_us`、`ended_us`、`finish_reason`、`input_bytes`、`input_cut`、`tools_offered`、`tools_missing`、`markers_visible` |
+| `os-optics.model-calls.v1`（NDJSON） | 必填 `call_id`、`status`（`ok`、`error`、`dropped`、`cancelled`、`open`）和 `arrived_us`，`ok` 调用还须填 `ended_us`。可选 `logical_id`、`attempt`、`team`、`actor`、`purpose`（`work` 或 `auxiliary`）、`requested_model`、`served_model`、`admitted_us`、`first_output_us`、`ended_us`、`finish_reason`、`input_bytes`、`input_cut`、`tools_offered`、`tools_missing`（没有缺少时为 `[]`）、`markers_visible`（`mk:<团队>:<名称>`） |
 | `os-optics.resource-samples.v1`（NDJSON） | `at_us`、`device`（`gpu-0` 或 `host`），以及 `memory_used_bytes`、`memory_total_bytes`、`kv_used_bytes`、`kv_total_bytes`、累计 `events`（`out_of_memory`、`service_restarts`、`kv_evictions`、`kv_recomputes`、`lost_tasks`、`model_fallbacks`）中的任意项 |
 | 运行观察（JSON） | `run_id`、`status`、`first_stop`、`stop_spent_us`、`spent_us`、`wall_us`、`coverage`、`artifact_refs` |
 | 事件（NDJSON） | `run_id`、`source_id`、`at_us`、`actor`、`role`、`action`、`args`、`causes`。只读取回执，用于核对总额 |
-| 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic` |
+| 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`） |
 | 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json` |
+
+`finish_reason` 把 `stop`、`tool_calls`、`function_call`、`end_turn`、`tool_use` 和 `stop_sequence` 视为正常结束，把 `length`、
+`max_tokens` 和 `max_output_tokens` 视为截断。其他写法一律为未知。
 
 团队按清单顺序命名为 `t1`、`t2`、`t3`，模型调用中的 `team` 使用相同名称。
 

@@ -43,17 +43,22 @@ proxy or agent setting from your shell, and the web tools are off.
   tools offered, retries, lost calls.
 - **Deployment**: at least three rounds, required controls, complete audit, device memory and service events.
 
+A record that is missing, or a call that names no team of the trial, gives `unknown` and never `pass`.
+
 `attempts` counts every request. A logical call can have one more attempt after a failure without a result. `queue` is
 the time from arrival to admission by the service, `first_response` runs to the first output. With fewer than 20 values
 the report lists them all. `identity` shows the requested and the answering model for each purpose, the host's own
 auxiliary calls included.
 
 `host_cpu_us` is the CPU of the launcher and its child processes. It is never charged to the optical allowance, which
-only verified receipts can spend. It is null on Windows.
+only verified receipts can spend. It is null on Windows and for a run that the driver ended.
+
+At the wall limit, or when you stop the driver, it asks each launcher and its process group to end and kills what is left
+after 10 seconds. The evidence so far is still written.
 
 An exit code proves nothing about a run. Its status and first stop come from the host's observation record. Without one
-they stay `unknown`. The audit is complete only for a `settled` run whose observer reports `coverage.complete`, with
-reconciled receipts that match its total.
+they stay `unknown`. The audit is complete only for a `settled` run whose observer reports a total and
+`coverage.complete`, with reconciled receipts that match the total.
 
 ## The run manifest
 
@@ -68,7 +73,8 @@ does not read it.
 
 **The current launcher reads no manifest.** The report then shows `manifest_delivery`, `arm_policy`, `call_limit` and the
 other controls as `unsupported`. The driver passes the nearest [FAREMA assignment](farema.md#assignments) instead (L0
-for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. A driver that names the variable gives `unknown`
+for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. With `launch`, `--assignment` replaces it for all
+teams. A driver that names the variable gives `unknown`
 until its own events show that it applied the manifest. The headless host also offers no question tool, so
 `question_does_not_stop` stays `unknown` there.
 
@@ -86,7 +92,8 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    `nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv -l 5 > gpu.csv`. Take KV cache use,
    evictions, restarts and out-of-memory events from your service.
 4. **Run a tier.** Prepare a [provider file](farema.md#run-directly-from-the-command-line), a neutral task and one
-   manifest per team, each with 4 physical cores of its own. Keep credentials in the environment and name them with
+   manifest per team with `--physical-cores 4`, on cores of its own. `--model-ref` must equal the model name in the call
+   records exactly, and cannot contain a slash. Keep credentials in the environment and name them with
    `--pass-env`.
 
    ```sh
@@ -98,7 +105,7 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    Start with one role, then one team (4 calls), two teams (8) and, if two pass, three (12). Warm up, then record at
    least three rounds per team, together and staggered. Do not shorten the history, lower the overlap or drop a slow
    record to make a tier pass.
-5. **Import the records.** The driver sees processes, not model calls.
+5. **Import the records.** The driver sees processes, not model calls. Name every device of the deployment.
 
    ```sh
    python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv \
@@ -113,16 +120,27 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
 
    ```sh
    python tools/runtime_trials calibrate --deployment deepseek-v4.1-flash --trial one-team.json --trial two-teams.json \
-     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5
+     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5 \
+     --environment small-server --environment cluster-node
    ```
+
+   Name every planned environment. One without cycles leaves the budget unselected.
 
 | Tier status | Meaning |
 | --- | --- |
 | `untested` | no trial, or only synthetic ones |
 | `failed` | a check failed, or the slowest cycle leaves no reserve |
 | `incomplete` | nothing failed, but evidence is missing |
-| `screened` | every check passed in a short test, or without reference cycles at this number of teams |
-| `passed` | also covers the whole run limit, and three of the slowest cycles fit in 80% of both limits |
+| `screened` | every check passed, but a condition of `passed` is missing. `reasons` names it |
+| `passed` | every condition below holds |
+
+A tier passes when:
+
+- every team asked for 4 calls at once and had 4 physical cores;
+- all teams were at work together for the whole run limit, and the full overlap came back in each third of that time;
+- the resource record covers the limit on every device, at most one minute short, with samples in each third;
+- the report was built with at least the same `--run-limit-h`, and no optical CPU came from a synthetic meter;
+- cycles of W, C and T were measured with this number of teams, and three of the slowest fit in 80% of both limits.
 
 `stable_teams` counts passed tiers from one team upwards without a gap. `limited` means one team only. A failed trial is
 not replaced by a better one of the same tier. After you change a deployment, start a new calibration under a new name.
@@ -133,12 +151,15 @@ Times are integer microseconds on the run's own monotonic clock. A null or absen
 
 | File | One row or document |
 | --- | --- |
-| `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing`, `markers_visible` |
+| `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required, and `ended_us` of an `ok` call. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing` (`[]` when none was missing), `markers_visible` (`mk:<team>:<name>`) |
 | `os-optics.resource-samples.v1` (NDJSON) | `at_us`, `device` (`gpu-0`, or `host`), and any of `memory_used_bytes`, `memory_total_bytes`, `kv_used_bytes`, `kv_total_bytes`, cumulative `events` (`out_of_memory`, `service_restarts`, `kv_evictions`, `kv_recomputes`, `lost_tasks`, `model_fallbacks`) |
 | run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us`, `coverage`, `artifact_refs` |
 | events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Only receipts are read, to check the total |
-| cycles (NDJSON) | `environment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic` |
+| cycles (NDJSON) | `environment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic`, and `recorded`: `false` for a warm-up |
 | extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json` |
+
+`finish_reason` knows `stop`, `tool_calls`, `function_call`, `end_turn`, `tool_use` and `stop_sequence` as a normal end, and
+`length`, `max_tokens` and `max_output_tokens` as a cut. Any other word is unknown.
 
 Teams are named `t1`, `t2` and `t3` in the order of their manifests. `team` in the model calls uses the same names.
 

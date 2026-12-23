@@ -23,6 +23,7 @@ MANIFEST_COUNTS = ("capacity", "budget_us", "wall_limit_us", "physical_cores", "
 MANIFEST_KEYS = ("schema", "run_id", "task", "arm", "capacity", "budget_us", "wall_limit_us", "physical_cores",
                  "max_calls", "model_ref", "meter")
 
+MARKER = re.compile(r"mk:[^:\s]+:\S+")
 CALL_TEXT = ("logical_id", "team", "actor", "purpose", "requested_model", "served_model", "finish_reason")
 CALL_TIMES = ("arrived_us", "admitted_us", "first_output_us", "ended_us")
 CALL_STATUS = ("ok", "error", "dropped", "cancelled", "open")
@@ -65,7 +66,7 @@ def read_json(path) -> object:
 def read_ndjson(path) -> list:
     path = Path(path)
     try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").split("\n")  # not splitlines: U+2028 may stand in a string
     except (OSError, UnicodeDecodeError) as error:
         raise TrialError(f"{path.name}: cannot be read ({type(error).__name__})") from None
     return [parse(line, f"{path.name}:{i}") for i, line in enumerate(lines, 1) if line.strip()]
@@ -149,7 +150,7 @@ def effective_calls(manifest: dict) -> int:
 
 def check_calls(rows) -> list[dict]:
     """The rows of ``os-optics.model-calls.v1``, one per attempt. Only ``call_id``, ``status`` and ``arrived_us`` are
-    required. Every other field may be null or absent, and is then unknown."""
+    required, and ``ended_us`` of an ``ok`` call. Every other field may be null or absent, and is then unknown."""
     if not isinstance(rows, list):
         raise TrialError("model calls: expected a list of attempts")
     out, seen = [], set()
@@ -176,6 +177,8 @@ def check_calls(rows) -> list[dict]:
             value = row.get(key)
             if value is not None and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                 raise TrialError(f"{where}: {key} must be a list of names or null")
+        if not all(MARKER.fullmatch(m) for m in row.get("markers_visible") or ()):
+            raise TrialError(f"{where}: a visible marker has the form mk:<team>:<name>")
         for key in ("input_cut", "gate_filled"):
             if row.get(key) not in (None, True, False):
                 raise TrialError(f"{where}: {key} must be true, false or null")

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -82,7 +83,6 @@ def test_one_retry_without_a_result_is_allowed_and_counted(tmp_path):
 
 def test_a_service_with_one_slot_shows_a_queue():
     with mock_model.TrialModel(capacity=1, first_output_s=0.05) as model:
-        import threading
         jobs = [threading.Thread(target=rehearsal.request, args=(model.base_url, {"model": "m", "messages": [
             {"role": "user", "content": f"{n}"}]})) for n in range(3)]
         for job in jobs:
@@ -188,6 +188,78 @@ def test_the_wall_limit_ends_the_whole_process_tree(bundle, tmp_path):
     assert not alive(pid)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="taskkill /T /F ends the tree at once on Windows")
+def test_the_runtime_gets_the_time_to_stop_tools_in_their_own_sessions(bundle, tmp_path):
+    run = single(bundle, tmp_path / "run", wall_us=2_500_000)
+    row = run.start("probe", "stand-in: tidy")
+    assert row["ended"] == "wall limit" and row["host_cpu_us"] is None  # nobody waited for the children of a killed tree
+    assert not alive(int((run.data / "child.pid").read_text()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups to look into")
+def test_a_process_left_behind_is_ended_and_reported(bundle, tmp_path):
+    run = single(bundle, tmp_path / "run")
+    row = run.start("probe", "stand-in: leave")
+    assert row["ended"] == "exited" and row["exit_code"] == 0 and row["left_processes"] is True
+    assert not alive(int((run.data / "child.pid").read_text()))
+
+
+def test_a_long_unread_task_does_not_hold_up_the_wall_limit(bundle, tmp_path):
+    begun = time.monotonic()
+    row = single(bundle, tmp_path / "run", wall_us=1_500_000).start("probe", "stand-in: deaf\n" + "x" * 2_000_000)
+    assert row["ended"] == "wall limit" and time.monotonic() - begun < 30
+
+
+def test_a_stopped_driver_ends_its_launchers_and_says_so(bundle, tmp_path):
+    run = single(bundle, tmp_path / "run")
+    threading.Timer(1.0, run.stop.set).start()
+    row = run.start("probe", "stand-in: hang")
+    assert row["ended"] == "driver stopped"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_termination_still_writes_the_evidence(bundle, tmp_path):
+    (tmp_path / "task.txt").write_text("stand-in: hang", encoding="utf-8")
+    (tmp_path / "provider.yml").write_text("# none\n", encoding="utf-8")
+    records.write_json(tmp_path / "m.json", records.make_manifest("run-1"))
+    driver = subprocess.Popen([sys.executable, "-B", str(REPO / "tools/runtime_trials"), "launch", "--bundle", str(bundle),
+                               "--out", str(tmp_path / "out"), "--deployment", "local", "--provider-patch",
+                               str(tmp_path / "provider.yml"), "--task", str(tmp_path / "task.txt"), "--manifest",
+                               str(tmp_path / "m.json")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pid = tmp_path / "out/t1/data/child.pid"
+    end = time.monotonic() + 30
+    while not (pid.is_file() and pid.read_text()) and time.monotonic() < end:
+        time.sleep(0.05)
+    driver.terminate()
+    _out, err = driver.communicate(timeout=60)
+    assert driver.returncode == 1, err
+    assert records.read_json(tmp_path / "out/evidence.json")[0]["processes"][0]["ended"] == "driver stopped"
+    assert not alive(int(pid.read_text()))
+
+
+@pytest.mark.parametrize("arms, given, expected", [
+    (("B0", "B1", "Full"), None, [{"team_arch": "off"}, {"team_arch": "conventional_ma"}, {}]),
+    (("B0", "Full"), {"team_arch": "off"}, [{"team_arch": "off"}] * 2)])
+def test_a_launch_passes_the_assignment_nearest_to_each_arm(bundle, tmp_path, arms, given, expected):
+    (tmp_path / "provider.yml").write_text("# none\n", encoding="utf-8")
+    done = launcher.launch(bundle, tmp_path / "out", [records.make_manifest(f"run-{n}", arm=a) for n, a in enumerate(arms)],
+                           deployment="local", provider_patch=tmp_path / "provider.yml", task="stand-in: environment",
+                           assignment=given)
+    seen = [json.loads(json.loads(records.read_ndjson(tmp_path / f"out/t{n}/run.stdout.ndjson")[-1]["text"])["env"]
+                       ["OS_OPTICS_FAREMA"]) for n in range(1, len(arms) + 1)]
+    assert seen == expected == list(done["host"]["assignment"].values()) and done["host"]["errors"] == []
+
+
+def test_a_round_that_ends_early_leaves_its_handoffs_unproven(bundle, tmp_path, monkeypatch):
+    start = launcher.Run.start
+
+    def failing(self, label, task, **options):
+        return start(self, label, "stand-in: failure" if label == "round-2-work" else task, **options)
+    monkeypatch.setattr(launcher.Run, "start", failing)
+    document = launcher.rehearse(bundle, tmp_path / "out", arm="B0", rounds=2, history_bytes=2000)
+    assert results(document)["handoff_recovered"] == "unknown" and document["host"]["errors"]
+
+
 def test_a_failed_launcher_is_reported_with_its_exit_code(bundle, tmp_path):
     row = single(bundle, tmp_path / "run").start("probe", "stand-in: failure")
     assert (row["ended"], row["exit_code"], row["unreadable_lines"], row["final_reason"]) == ("exited", 7, 1, None)
@@ -233,6 +305,35 @@ def test_an_operator_launch_becomes_a_report_once_its_records_are_imported(bundl
     assert document["teams"][0]["calls"]["attempts"] == 2
     code, out, _err = cli("calibrate", "--deployment", "local", "--trial", tmp_path / "report.json")
     assert code == 1 and json.loads(out)["tiers"]["tiers"][0]["status"] == "failed"
+
+
+def test_the_observers_own_stream_is_accepted_with_its_last_line(tmp_path):
+    from runtime_trials.cli import _observations
+    rows = [{"type": "run", "run_id": "run-1"}, {"type": "event", "run_id": "run-1", "action": "boundary", "args": {}},
+            {"type": "end", "events": 1}]
+    evidence = [{"team": "t1", "manifest": records.make_manifest("run-1")}]
+    _observations([], [records.write_ndjson(tmp_path / "stream.ndjson", rows)], evidence)
+    assert evidence[0]["observation"]["receipts"]["executions"] == 0
+    with pytest.raises(TrialError, match="not in this trial"):
+        _observations([], [records.write_ndjson(tmp_path / "other.ndjson", [{"run_id": "run-2"}])], evidence)
+
+
+def test_an_environment_without_a_cycle_selects_no_budget(tmp_path):
+    rows = [{"environment": "small-server", "task": t, "cycle": n, "core_us": 10**9, "wall_us": 10**9, "synthetic": False}
+            for n, t in enumerate("WCTWCT")]
+    code, out, _err = cli("calibrate", "--deployment", "d", "--cycles", records.write_ndjson(tmp_path / "c.ndjson", rows))
+    budget = json.loads(out)["budget"]
+    assert code == 1 and budget["selected"] is False and "cluster-node/W" in budget["missing"]
+
+
+def test_a_text_file_that_is_not_utf_8_is_refused(bundle, tmp_path):
+    (tmp_path / "task.txt").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "provider.yml").write_text("# none\n", encoding="utf-8")
+    records.write_json(tmp_path / "m.json", records.make_manifest("run-1"))
+    code, _out, err = cli("launch", "--bundle", bundle, "--out", tmp_path / "out", "--deployment", "local",
+                          "--provider-patch", tmp_path / "provider.yml", "--task", tmp_path / "task.txt", "--manifest",
+                          tmp_path / "m.json")
+    assert code == 2 and err.startswith("refused: ") and not (tmp_path / "out").exists()
 
 
 def test_refused_input_has_its_own_exit_code(tmp_path):

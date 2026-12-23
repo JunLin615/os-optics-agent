@@ -12,6 +12,11 @@ from collections import Counter, defaultdict
 SMALL_SAMPLE = 20
 
 
+#: How the common chat APIs name an answer that was cut at its limit, and one that ended by itself.
+CUT = {"length", "max_tokens", "max_output_tokens"}
+FINISHED = {"stop", "tool_calls", "function_call", "end_turn", "tool_use", "stop_sequence"}
+
+
 def peak(intervals) -> int:
     """The most intervals open at once. One that ends when another starts does not overlap it."""
     edges = sorted([(start, 1) for start, end in intervals if end > start] +
@@ -54,24 +59,49 @@ def overlap(calls) -> dict:
             "without_end": len(unfinished)}
 
 
+def window(calls, teams) -> tuple[int, int] | None:
+    """The time in which every one of ``teams`` was at work: from the last team's first call to the first team's last
+    end. One team that goes on alone does not extend it."""
+    first, last = [], []
+    for team in teams:
+        mine = [c for c in calls if c.get("team") == team]
+        ends = [c["ended_us"] for c in mine if c.get("ended_us") is not None]
+        if not ends:
+            return None
+        first.append(min(c["arrived_us"] for c in mine))
+        last.append(max(ends))
+    return (max(first), min(last)) if min(last) > max(first) else None
+
+
+def peaks(calls, start: int, end: int, parts: int = 3) -> list[int]:
+    """The most calls open at once in each equal part of the time from ``start`` to ``end``."""
+    edges = [start + (end - start) * n // parts for n in range(parts + 1)]
+    spans = _span(calls, "arrived_us", "ended_us")
+    return [peak([(max(s, low), min(e, high)) for s, e in spans if s < high and e > low])
+            for low, high in zip(edges, edges[1:])]
+
+
 def retries(calls) -> dict:
     """Attempts of one logical call. A repeat is allowed once, and only after an attempt that gave no result."""
-    groups, unknown = defaultdict(list), 0
+    groups, unknown, failed = defaultdict(list), 0, 0
     for c in calls:
         if c.get("logical_id") is None:
             unknown += 1
+            failed += c["status"] != "ok"
         else:
             groups[c.get("team"), c["logical_id"]].append(c)
     repeated, after_result, more_than_one, unresolved = 0, 0, 0, 0
     for attempts in groups.values():
         attempts.sort(key=lambda c: c["arrived_us"])
-        repeated += len(attempts) - 1
+        # a record may hold only the last attempt and say that it was the third
+        number = max(len(attempts), *(c.get("attempt") or 1 for c in attempts))
+        repeated += number - 1
         after_result += sum(1 for c in attempts[:-1] if c["status"] == "ok")
-        more_than_one += len(attempts) > 2
-        unresolved += attempts[-1]["status"] != "ok"
+        more_than_one += number > 2
+        unresolved += all(c["status"] != "ok" for c in attempts)
     return {"logical_calls": len(groups), "repeated_attempts": repeated, "after_a_result": after_result,
             "calls_with_more_than_one_retry": more_than_one, "calls_without_a_result": unresolved,
-            "attempts_of_unknown_call": unknown}
+            "attempts_of_unknown_call": unknown, "failed_attempts_of_unknown_call": failed}
 
 
 def identity(calls, model_ref: str | None = None) -> dict:
@@ -90,10 +120,12 @@ def identity(calls, model_ref: str | None = None) -> dict:
 
 
 def truncation(calls) -> dict:
-    """An answer stopped at its limit says so. A cut input does not, so it needs the service's or the material's word."""
+    """An answer stopped at its limit says so, in the words of its API. A word that is not known here is unknown, not
+    a normal end. A cut input does not say so, and needs the service's or the material's word."""
+    ends = [str(c.get("finish_reason") or "").lower() for c in calls]
     known = [c for c in calls if c.get("input_cut") is not None]
-    return {"answers_at_limit": sum(1 for c in calls if c.get("finish_reason") == "length"),
-            "finish_unknown": sum(1 for c in calls if c["status"] == "ok" and c.get("finish_reason") is None),
+    return {"answers_at_limit": sum(e in CUT for e in ends),
+            "finish_unknown": sum(1 for c, e in zip(calls, ends) if c["status"] == "ok" and e not in CUT | FINISHED),
             "inputs_cut": sum(1 for c in known if c["input_cut"]), "input_unknown": len(calls) - len(known)}
 
 
@@ -101,9 +133,8 @@ def tools(calls) -> dict:
     offered = defaultdict(set)
     unknown = 0
     for c in calls:
-        if c.get("tools_offered") is None:
-            unknown += 1
-        else:
+        unknown += c.get("tools_offered") is None or c.get("tools_missing") is None
+        if c.get("tools_offered") is not None:
             offered[c.get("actor") or "auxiliary"].update(c["tools_offered"])
     return {"offered": {k: sorted(v) for k, v in sorted(offered.items())},
             "wanted_but_not_offered": sorted({n for c in calls for n in c.get("tools_missing") or ()}),

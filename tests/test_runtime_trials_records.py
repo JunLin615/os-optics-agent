@@ -9,7 +9,7 @@ import pytest
 from conftest import REPO
 
 sys.path.insert(0, str(REPO / "tools"))
-from runtime_trials import measure, records, report, resources  # noqa: E402
+from runtime_trials import launcher, measure, records, report, resources  # noqa: E402
 from runtime_trials.records import TrialError  # noqa: E402
 
 #: The neutral interchange example: one execution, two cumulative receipts, one question with a host reply.
@@ -71,6 +71,13 @@ def test_evidence_is_never_overwritten(tmp_path):
 
 # ------------------------------------------------------------------------------------------------- model calls
 
+def test_a_line_separator_inside_a_string_does_not_split_a_row(tmp_path):
+    path = tmp_path / "rows.ndjson"
+    path.write_bytes('{"text": "a\u2028b\u0085c"}\r\n\r\n{"text": 2}\n'.encode())
+    assert [r["text"] for r in records.read_ndjson(path)] == ["a\u2028b\u0085c", 2]
+    assert launcher.read_events('{"text": "a\u2029b"}\n') == ([{"text": "a\u2029b"}], 0)
+
+
 def test_overlap_counts_open_calls_and_touching_ends_do_not_overlap():
     assert measure.peak([(0, 10), (10, 20)]) == 1
     assert measure.peak([(0, 10), (9, 20), (5, 6)]) == 2
@@ -99,6 +106,7 @@ def test_what_the_service_did_not_record_stays_unknown():
     {"status": "ok", "arrived_us": 1, "ended_us": 2}, {"call_id": "a", "status": "fine", "arrived_us": 1},
     {"call_id": "a", "status": "ok", "arrived_us": 1}, {"call_id": "a", "status": "ok", "arrived_us": 5, "ended_us": 4},
     {"call_id": "a", "status": "open"}, {"call_id": "a", "status": "open", "arrived_us": 1, "attempt": 0},
+    {"call_id": "a", "status": "open", "arrived_us": 1, "markers_visible": ["head"]},
 ])
 def test_unusable_call_records_are_refused(row):
     with pytest.raises(TrialError):
@@ -109,10 +117,20 @@ def test_retries_are_allowed_once_and_only_without_a_result():
     fine = [call(1, 0, 1, status="dropped"), call(2, 2, 3, logical_id="c1", attempt=2)]
     assert measure.retries(fine) == {"logical_calls": 1, "repeated_attempts": 1, "after_a_result": 0,
                                      "calls_with_more_than_one_retry": 0, "calls_without_a_result": 0,
-                                     "attempts_of_unknown_call": 0}
+                                     "attempts_of_unknown_call": 0, "failed_attempts_of_unknown_call": 0}
     twice = [call(1, 0, 1), call(2, 2, 3, logical_id="c1"), call(3, 4, 5, logical_id="c1", status="error")]
     seen = measure.retries(twice)
-    assert (seen["after_a_result"], seen["calls_with_more_than_one_retry"], seen["calls_without_a_result"]) == (2, 1, 1)
+    assert (seen["after_a_result"], seen["calls_with_more_than_one_retry"], seen["calls_without_a_result"]) == (2, 1, 0)
+    third = measure.retries([call(1, 0, 1, attempt=3)])  # the record starts at the last attempt
+    assert (third["repeated_attempts"], third["calls_with_more_than_one_retry"]) == (2, 1)
+
+
+@pytest.mark.parametrize("word, cut, unknown", [
+    ("length", 1, 0), ("MAX_TOKENS", 1, 0), ("max_output_tokens", 1, 0), ("end_turn", 0, 0), ("STOP", 0, 0),
+    ("something_new", 0, 1), (None, 0, 1)])
+def test_an_answer_cut_at_its_limit_is_known_in_the_words_of_each_api(word, cut, unknown):
+    seen = measure.truncation([call(1, 0, 1, finish_reason=word)])
+    assert (seen["answers_at_limit"], seen["finish_unknown"]) == (cut, unknown)
 
 
 def test_a_helper_or_auxiliary_call_on_another_model_is_named():
@@ -192,6 +210,8 @@ def test_each_device_and_quantity_is_known_on_its_own():
     ([5, 10, 15, 20, 25, 30], 60, False, True),   # +10 GB per third of the record: past 40 GB well before 60
     ([5, 10, 15, 20, 25, 30], 6, False, False),   # the same growth, still below the capacity at the limit
     ([5, 10], 60, None, None),
+    ([20, 25, 5, 10, 25, 30], 60, None, None),    # fell, then rose above its start: past the capacity if it goes on
+    ([10, 30, 9, 30, 11, 30], 12, None, False),   # noise around a level that leaves room until the limit
 ])
 def test_a_kv_cache_that_is_never_given_back_is_projected_to_the_limit(levels, limit, reclaimed, exhausts):
     rows = resources.check_samples([sample(at, kv) for at, kv in enumerate(levels)])

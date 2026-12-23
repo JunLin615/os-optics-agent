@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import report
@@ -33,6 +34,7 @@ KEPT = ("PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH
         "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS")
 FIXTURE_KEY = "OSO_TRIAL_FIXTURE_KEY"
 PAGES = 4
+GRACE_S = 10.0
 GATE_S = 45.0
 FIXTURE_PROFILE = """# Runtime trial only: every model call goes to the fixture on loopback (tools/runtime_trials).
 - id: llm-pi-ai
@@ -90,49 +92,100 @@ def environment(folder: Path, inherited=None, extra=None) -> dict:
     return env | (extra or {})
 
 
-def _end_group(process: subprocess.Popen) -> None:
-    """End the launcher and everything in its process group: ask first, then kill."""
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
-        return
-    for sig, grace_s in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 0.0)):
+def _group_alive(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # macOS answers so for a group with nothing but ended processes
+        return False
+    return True
+
+
+def _end_group(group: int, reap) -> None:
+    """End everything in a launcher's process group: ask first, then kill. The runtime needs its time to stop tools
+    that run in sessions of their own, so the wait is for the whole group and not only for the launcher."""
+    for sig, grace_s in ((signal.SIGTERM, GRACE_S), (signal.SIGKILL, 5.0)):
         try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
+            os.killpg(group, sig)
+        except (ProcessLookupError, PermissionError):
             return
         end = time.monotonic() + grace_s
-        # WNOWAIT leaves the exit status for _wait. The kill follows even then: a child may have stayed in the group
-        while time.monotonic() < end and not os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+        while time.monotonic() < end:
+            if reap() and not _group_alive(group):
+                return
             time.sleep(0.05)
 
 
-def _wait(process: subprocess.Popen, deadline: float) -> tuple[str, int | None, int | None]:
-    """How the process ended, its exit code and the CPU of it and the children it waited for (null on Windows)."""
+def _wait(process: subprocess.Popen, deadline: float, stop: threading.Event) -> dict:
+    """How the process ended, its exit code, whether it left others in its group, and the CPU of it and the children
+    it waited for. The CPU is null on Windows and for a run that was ended here, whose children nobody waited for."""
+    windows, cpu = sys.platform == "win32", None
+
+    def reap() -> bool:
+        nonlocal cpu
+        if windows:
+            return process.poll() is not None
+        if process.returncode is None:
+            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+            if pid:
+                process.returncode = os.waitstatus_to_exitcode(status)
+                cpu = round((usage.ru_utime + usage.ru_stime) * 1e6)
+        return process.returncode is not None
+
     ended = "exited"
-    if sys.platform == "win32":
-        try:
-            process.wait(max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            ended = "wall limit"
-            _end_group(process)
-            process.wait()
-        return ended, process.returncode, None
-    while True:
-        pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-        if pid:
-            process.returncode = os.waitstatus_to_exitcode(status)
-            return ended, process.returncode, round((usage.ru_utime + usage.ru_stime) * 1e6)
-        if ended == "exited" and time.monotonic() >= deadline:
-            ended = "wall limit"
-            _end_group(process)
+    while not reap():
+        if stop.is_set() or time.monotonic() >= deadline:
+            ended = "driver stopped" if stop.is_set() else "wall limit"
+            break
         time.sleep(0.02)
+    left = None
+    if windows:
+        if ended != "exited":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+    else:
+        left = ended == "exited" and _group_alive(process.pid)
+        if ended != "exited" or left:
+            _end_group(process.pid, reap)
+    while not reap():
+        time.sleep(0.02)
+    return {"ended": ended, "exit_code": process.returncode, "host_cpu_us": cpu if ended == "exited" else None,
+            "left_processes": left}
+
+
+@contextmanager
+def _stoppable(stop: threading.Event):
+    """Ctrl-C or a termination of the driver ends its launchers too, and the evidence so far is still written."""
+    names = [getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
+    before = {}
+    if threading.current_thread() is threading.main_thread():
+        before = {n: signal.signal(n, lambda *_: stop.set()) for n in names}
+    try:
+        yield
+    finally:
+        for name, handler in before.items():
+            signal.signal(name, handler)
+
+
+def _join(threads) -> None:
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        while thread.is_alive():  # in steps: Windows delivers no signal during an endless join
+            thread.join(0.2)
+
+
+def _plain_paths(*paths) -> None:
+    """launch.cmd receives its paths through cmd.exe, which interprets these characters."""
+    if sys.platform == "win32" and (bad := [str(p) for p in paths if set("&|<>^%!") & set(str(Path(p).absolute()))]):
+        raise TrialError(f"on Windows a path must not contain any of & | < > ^ % !: {', '.join(bad)}")
 
 
 def read_events(text: str) -> tuple[list[dict], int]:
     """The driver's JSON lines, and how many lines were not JSON objects."""
     rows, bad = [], 0
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines: U+2028 may stand in an answer
         if not line.strip():
             continue
         try:
@@ -150,7 +203,8 @@ class Run:
     """One team's folder and the launcher processes started in it."""
 
     def __init__(self, bundle: Path, folder: Path, manifest: dict, *, profile: str, env: dict | None = None,
-                 assignment: dict | None = None, manifest_env: str | None = None, lan_only: bool = True) -> None:
+                 assignment: dict | None = None, manifest_env: str | None = None, lan_only: bool = True,
+                 stop: threading.Event | None = None) -> None:
         self.bundle, self.folder, self.manifest = Path(bundle).absolute(), folder, manifest
         self.data, self.workspace = clean_folder(folder / "data"), clean_folder(folder / "workspace")
         target = self.data / "dsh" / "profiles" / "headless"
@@ -163,6 +217,7 @@ class Run:
             extra["OS_OPTICS_FAREMA"] = json.dumps(assignment, sort_keys=True)
         if manifest_env:
             extra[manifest_env] = str(folder / "manifest.json")
+        self.assignment, self.stop = assignment, stop or threading.Event()
         self.env, self.lan_only = environment(folder, extra=extra), lan_only
         self.started = time.monotonic()
         self.processes: list[dict] = []
@@ -174,20 +229,18 @@ class Run:
                 *(["--lan-only"] if self.lan_only else []), "--headless", "--json",
                 *(["--session-id", resume] if resume else []), "-"]
         deadline = self.started + self.manifest["wall_limit_us"] / 1e6
-        begun = time.monotonic_ns()
-        with open(self.folder / f"{label}.stdout.ndjson", "xb") as out, open(self.folder / f"{label}.stderr.txt", "xb") as err:
-            process = subprocess.Popen(argv, cwd=self.folder, env=self.env, stdin=subprocess.PIPE, stdout=out, stderr=err,
+        # from a file, not a pipe: a launcher that never reads a long task must still meet its limit
+        given = write_new(self.folder / f"{label}.task.txt", task)
+        begun = time.perf_counter_ns()
+        with open(self.folder / f"{label}.stdout.ndjson", "xb") as out, open(given, "rb") as source, \
+                open(self.folder / f"{label}.stderr.txt", "xb") as err:
+            process = subprocess.Popen(argv, cwd=self.folder, env=self.env, stdin=source, stdout=out, stderr=err,
                                        start_new_session=sys.platform != "win32")
-            try:
-                process.stdin.write(task.encode())
-                process.stdin.close()
-            except OSError:
-                pass  # it ended before reading its task: the exit code and stderr say why
-            ended, code, cpu = _wait(process, deadline)
+            how = _wait(process, deadline, self.stop)
         events, bad = read_events((self.folder / f"{label}.stdout.ndjson").read_text(encoding="utf-8", errors="replace"))
         final = next((e for e in reversed(events) if e.get("type") == "final"), {})
-        row = {"label": label, "ended": ended, "exit_code": code, "wall_us": (time.monotonic_ns() - begun) // 1000,
-               "host_cpu_us": cpu, "session_id": next((e.get("sessionId") for e in events if e.get("type") == "session"), None),
+        row = {"label": label, **how, "wall_us": (time.perf_counter_ns() - begun) // 1000,
+               "session_id": next((e.get("sessionId") for e in events if e.get("type") == "session"), None),
                "resumed": resume, "final_reason": (final.get("reason") or {}).get("kind"), "final_seen": bool(final),
                "tool_calls": [e.get("tool") for e in events if e.get("type") == "tool_call"],
                "tool_results": [e.get("status") for e in events if e.get("type") == "tool_result"],
@@ -227,7 +280,11 @@ class FixtureTeam:
     def round(self, number: int, gate: str, session: str | None) -> str | None:
         started, name, arm = self.model.now_us(), self.name, self.run.manifest["arm"]
         note = material_marker(name, f"handoff-{number}", self.seed)
-        lead = f"lead-{number}"
+        lead, again, fresh = f"lead-{number}", f"resumed-{number}", f"successor-{number}"
+        # expected from the start: a round that ends early leaves them unproven, not out of the count
+        self.expect.append({"actor": lead, "markers": self.marks})
+        self.handoffs += [{"from": lead, "to": to, "kind": kind, "markers": [*self.marks, note]} for to, kind in (
+            (again, "same session, new process"), (fresh, "new session, files only"))]
         write = Step(((("write",), {"file_path": f"handoff-{number}.md", "content":
                                     f"{note}\nopen question: option one or two\nhistory: history.txt\n"}),), gate=gate)
         steps = [Step(self.reads)]
@@ -245,7 +302,6 @@ class FixtureTeam:
         brief = self.model.script(name, lead, Script("The work is written down.", (*steps, write)))
         work = self.run.start(f"round-{number}-work", f"{brief} Neutral rehearsal: read the rows, share the check, "
                               "write the handoff.", resume=session)
-        self.expect.append({"actor": lead, "markers": self.marks})
         if self._bad(work):
             return None
         # the host decides where a bound session's relative path lands, so ask the folder, not the script
@@ -255,17 +311,13 @@ class FixtureTeam:
             return None
         take = (("read",), {"file_path": str(written[0])})
         # the same session in a new process
-        again = f"resumed-{number}"
         brief = self.model.script(name, again, Script("Resumed.", (Step((take,)),)))
         row = self.run.start(f"round-{number}-resume", f"{brief} Continue from the handoff.", resume=work["session_id"])
-        self.handoffs.append({"from": lead, "to": again, "kind": "same session, new process", "markers": [*self.marks, note]})
         if self._bad(row):
             return None
         # a successor with nothing but the files
-        fresh = f"successor-{number}"
         brief = self.model.script(name, fresh, Script("Continuing.", (Step((*self.reads, take)),)))
         row = self.run.start(f"round-{number}-successor", f"{brief} Take over from the files.")
-        self.handoffs.append({"from": lead, "to": fresh, "kind": "new session, files only", "markers": [*self.marks, note]})
         if self._bad(row):
             return None
         self.rounds.append({"round": number, "started_us": started, "wall_us": self.model.now_us() - started})
@@ -286,8 +338,9 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
         raise TrialError(f"1 to {MAX_TEAMS} teams, at least one round, 1024 to 160000 bytes of history")
     if manifest_env is not None and not TOKEN.fullmatch(manifest_env):
         raise TrialError("the manifest variable is not a name")
+    _plain_paths(bundle, out)
     bundle = Path(bundle).absolute()
-    identity = inspect_bundle(bundle)
+    identity, stop = inspect_bundle(bundle), threading.Event()
     out = clean_folder(out)
     with TrialModel() as model:
         profile = FIXTURE_PROFILE.format(base_url=model.base_url, key=FIXTURE_KEY, model=MODEL_ID, context=262_144)
@@ -295,7 +348,7 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
         for name in (f"t{n}" for n in range(1, teams + 1)):
             manifest = make_manifest(f"{trial_id}-{name}", arm=arm, max_calls=max_calls, wall_limit_us=wall_limit_s * 10**6)
             run = Run(bundle, clean_folder(out / name), manifest, profile=profile, env={FIXTURE_KEY: "fixture"},
-                      assignment=ASSIGNMENT[arm], manifest_env=manifest_env)
+                      assignment=ASSIGNMENT[arm], manifest_env=manifest_env, stop=stop)
             members.append(FixtureTeam(name, run, model, history_bytes=history_bytes, seed=trial_id))
         total = sum(effective_calls(m.run.manifest) for m in members)
         for number in range(1, rounds + 1):
@@ -311,11 +364,8 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
                 if member.failed:
                     return
 
-        threads = [threading.Thread(target=drive, args=(m,)) for m in members]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        with _stoppable(stop):
+            _join([threading.Thread(target=drive, args=(m,)) for m in members])
         calls = model.calls()
     evidence = [{"team": m.name, "manifest": m.run.manifest, "rounds": m.rounds, "expect": m.expect,
                  "handoffs": m.handoffs, "questions": None, "host_cpu_us": m.run.host_cpu_us(),
@@ -340,28 +390,37 @@ def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str
         raise TrialError(f"1 to {MAX_TEAMS} manifests and a task")
     if len({m["run_id"] for m in manifests}) != len(manifests):
         raise TrialError("every team needs its own run_id")
+    if manifest_env is not None and not TOKEN.fullmatch(manifest_env):
+        raise TrialError("the manifest variable is not a name")
     if missing := [n for n in pass_env if n not in os.environ]:
         raise TrialError(f"not set in this environment: {', '.join(missing)}")
+    _plain_paths(bundle, out)
     bundle = Path(bundle).absolute()
-    identity = inspect_bundle(bundle)
-    profile = Path(provider_patch).read_text(encoding="utf-8")
+    identity, stop, errors = inspect_bundle(bundle), threading.Event(), []
+    profile = Path(provider_patch).read_text(encoding="utf-8-sig")
     out = clean_folder(out)
     env = {name: os.environ[name] for name in pass_env}
-    runs = [Run(bundle, clean_folder(out / f"t{n}"), manifest, profile=profile, env=env, assignment=assignment,
-                manifest_env=manifest_env, lan_only=lan_only) for n, manifest in enumerate(manifests, 1)]
-    start = time.monotonic_ns()
-    threads = [threading.Thread(target=run.start, args=("run", task)) for run in runs]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    runs = [Run(bundle, clean_folder(out / f"t{n}"), manifest, profile=profile, env=env,
+                assignment=ASSIGNMENT[manifest["arm"]] if assignment is None else assignment, manifest_env=manifest_env,
+                lan_only=lan_only, stop=stop) for n, manifest in enumerate(manifests, 1)]
+
+    def drive(name: str, run: Run) -> None:
+        try:
+            run.start("run", task)
+        except (OSError, ValueError) as error:
+            errors.append(f"{name}: {type(error).__name__}: {error}")
+
+    start = time.perf_counter_ns()
+    with _stoppable(stop):
+        _join([threading.Thread(target=drive, args=(f"t{n}", run)) for n, run in enumerate(runs, 1)])
     evidence = [{"team": f"t{n}", "manifest": run.manifest, "rounds": [], "expect": [], "handoffs": [], "questions": None,
                  "host_cpu_us": run.host_cpu_us(), "processes": run.processes,
                  "workspace_id": str(run.workspace.resolve()), "controls": _controls(bundle, manifest_env)}
                 for n, run in enumerate(runs, 1)]
     write_json(out / "evidence.json", evidence)
-    host = {"kind": "launcher", "bundle": identity, "assignment": assignment, "manifest_variable": manifest_env,
+    host = {"kind": "launcher", "bundle": identity, "manifest_variable": manifest_env, "errors": sorted(errors),
+            "assignment": {f"t{n}": run.assignment for n, run in enumerate(runs, 1)},
             "launcher_ran": any(p["session_id"] for r in runs for p in r.processes),
-            "driver_names_variable": reads_manifest(bundle, manifest_env), "wall_us": (time.monotonic_ns() - start) // 1000}
+            "driver_names_variable": reads_manifest(bundle, manifest_env), "wall_us": (time.perf_counter_ns() - start) // 1000}
     write_json(out / "host.json", host | {"deployment": deployment, "synthetic": False})
     return {"deployment": deployment, "host": host, "teams": evidence}

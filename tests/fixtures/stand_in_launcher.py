@@ -32,9 +32,10 @@ def main():
     data, workspace, session = Path(argument("--data-dir")), Path(argument("--workspace")), argument("--session-id")
     if "--headless" not in sys.argv or sys.argv[-1] != "-":
         return 64
-    task = sys.stdin.buffer.read().decode()
+    task = sys.stdin.buffer.readline().decode()
     if task.startswith("stand-in:"):
         return behave(task.partition(":")[2].strip(), data)
+    task += sys.stdin.buffer.read().decode()
     profile = (data / "dsh/profiles/headless/cordis.patch.yml").read_text(encoding="utf-8")
     url, model = re.search(r"baseURL: (\S+)", profile)[1], re.search(r"\n    model: (\S+)|model: ([\w.-]+)}", profile)
     model = model[1] or model[2]
@@ -90,6 +91,20 @@ def behave(what, data):
     if what == "failure":
         print("not JSON", flush=True)
         return 7
+    if what == "deaf":  # never reads its task to the end
+        time.sleep(120)
+    if what == "leave":  # returns at once and leaves a process in its group
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        (data / "child.pid").write_text(str(child.pid))
+        return 0
+    if what == "tidy":  # like the runtime: the launcher ends first, its runtime then stops a tool in a session of its own
+        code = ("import os, signal, subprocess, sys, time\n"
+                "tool = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+                "def end(*_):\n    time.sleep(1.5); tool.kill(); tool.wait(); os._exit(0)\n"
+                "signal.signal(signal.SIGTERM, end)\n"
+                f"open({os.fspath(data / 'child.pid')!r}, 'w').write(str(tool.pid))\ntime.sleep(120)")
+        subprocess.Popen([sys.executable, "-c", code])
+        time.sleep(120)
     if what == "hang":  # a grandchild that would outlive a parent killed on its own
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         (data / "child.pid").write_text(str(child.pid))

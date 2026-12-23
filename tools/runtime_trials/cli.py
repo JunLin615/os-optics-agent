@@ -55,7 +55,9 @@ def _rehearse(args) -> int:
                                       trial_id=args.trial_id)
     _print(_brief(document))
     # the launcher has no question tool today, so its best result is incomplete: only a failure is an error
-    return NOT_MET if document["behaviour"] == "failed" or not args.bundle and document["behaviour"] != "passed" else OK
+    if document["host"].get("errors") or document["behaviour"] == "failed":
+        return NOT_MET
+    return OK if args.bundle or document["behaviour"] == "passed" else NOT_MET
 
 
 def _launch(args) -> int:
@@ -64,19 +66,24 @@ def _launch(args) -> int:
     if not records.is_token(args.deployment):
         raise TrialError("name the deployment")
     done = launcher.launch(args.bundle, args.out, manifests, deployment=args.deployment,
-                           provider_patch=args.provider_patch, task=Path(args.task).read_text(encoding="utf-8"),
+                           provider_patch=args.provider_patch, task=Path(args.task).read_text(encoding="utf-8-sig"),
                            pass_env=args.pass_env, manifest_env=args.manifest_env, assignment=assignment,
                            lan_only=not args.allow_web)
     _print({"deployment": args.deployment, "launcher_ran": done["host"]["launcher_ran"],
             "teams": [{"team": t["team"], "processes": t["processes"]} for t in done["teams"]],
+            "errors": done["host"]["errors"],
             "status": "unknown: import the run observation and the model calls with the report command"})
-    return OK if all(p["ended"] == "exited" and p["exit_code"] == 0 for t in done["teams"] for p in t["processes"]) else NOT_MET
+    good = not done["host"]["errors"] and all(
+        t["processes"] and all(p["ended"] == "exited" and p["exit_code"] == 0 for p in t["processes"]) for t in done["teams"])
+    return OK if good else NOT_MET
 
 
 def _observations(paths, events, evidence) -> None:
     streams: dict = {}
     for path in events:
         for row in records.read_ndjson(path):
+            if isinstance(row, dict) and row.get("type") == "end":
+                continue  # the observer's last line, a count without a run
             streams.setdefault(row.get("run_id") if isinstance(row, dict) else None, []).append(row)
     documents: dict = {}
     for path in paths:
@@ -111,12 +118,15 @@ def _report(args) -> int:
             teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v for k, v in fields.items()})
     _observations(args.observation, args.events, evidence)
     samples = [s for path in args.resources for s in resources.read_samples(path)] if args.resources else None
-    document = report.build(args.trial_id or (before["trial_id"] if before else folder.name),
-                            synthetic=before["synthetic"] if before else host["synthetic"],
-                            deployment=before["deployment"] if before else host["deployment"], host=host, teams=evidence,
-                            calls=calls, samples=samples, devices=args.device,
-                            limit_us=None if args.run_limit_h is None else args.run_limit_h * deployment.HOUR_US,
-                            baseline_cycle_us=args.baseline_round_us)
+    try:
+        document = report.build(args.trial_id or (before["trial_id"] if before else folder.name),
+                                synthetic=before["synthetic"] if before else host["synthetic"],
+                                deployment=before["deployment"] if before else host["deployment"], host=host,
+                                teams=evidence, calls=calls, samples=samples, devices=args.device,
+                                limit_us=None if args.run_limit_h is None else args.run_limit_h * deployment.HOUR_US,
+                                baseline_cycle_us=args.baseline_round_us)
+    except (AttributeError, KeyError, TypeError) as error:  # evidence that an operator wrote by hand
+        raise TrialError(f"the evidence cannot be used: {type(error).__name__}: {error}") from error
     records.write_json(args.out, document)
     _print(_brief(document))
     return OK if document["behaviour"] == "passed" else NOT_MET
@@ -132,7 +142,7 @@ def _observe(args) -> int:
 
 def _schedule(args) -> int:
     _print(schedule.schedule(deployments=args.deployment or schedule.DEPLOYMENTS,
-                             environments=args.environment or ("small-server", "cluster-node"), max_teams=args.max_teams,
+                             environments=args.environment or schedule.ENVIRONMENTS, max_teams=args.max_teams,
                              per_environment=args.cycles, rehearsal=args.rehearsal))
     return OK
 
@@ -143,7 +153,9 @@ def _calibrate(args) -> int:
                                             run_limit_h=args.run_limit_h, budget_core_h=args.budget_core_h, cycles=rows,
                                             repeats=args.repeats)}
     if rows:
-        environments = args.environment or sorted({r.get("environment") for r in deployment.check_cycles(rows)})
+        # an environment without any cycle must be missed, so the planned ones are not read off the rows alone
+        found = {r["environment"] for r in deployment.check_cycles(rows)}
+        environments = args.environment or [*schedule.ENVIRONMENTS, *sorted(found - set(schedule.ENVIRONMENTS))]
         result["budget"] = deployment.select_budget(rows, environments, per_environment=args.cycles_per_environment)
     if args.out:
         records.write_json(args.out, result)
@@ -190,7 +202,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--manifest", action="append", required=True, help="one per team")
     p.add_argument("--pass-env", action="append", default=[], metavar="NAME", help="a variable the provider needs")
     p.add_argument("--manifest-env")
-    p.add_argument("--assignment", help="JSON for OS_OPTICS_FAREMA (docs/en/farema.md)")
+    p.add_argument("--assignment", help="JSON for OS_OPTICS_FAREMA (docs/en/farema.md) for all teams, instead of "
+                   "the one nearest to each arm")
     p.add_argument("--allow-web", action="store_true", help="keep the web tools, which a trial leaves out")
 
     p = command("report", _report, "rebuild a trial's report with imported records")
@@ -198,7 +211,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True, help="a new file")
     p.add_argument("--calls", help="os-optics.model-calls.v1 NDJSON of the service")
     p.add_argument("--resources", action="append", default=[], help="os-optics.resource-samples.v1 NDJSON or nvidia-smi CSV")
-    p.add_argument("--device", action="append", default=[], help="a device the deployment has, for example gpu-0")
+    p.add_argument("--device", action="append", default=[], help="every device the deployment has, for example gpu-0. "
+                   "Without the full list the resource check stays unknown")
     p.add_argument("--observation", action="append", default=[], help="the observer's report of one run")
     p.add_argument("--events", action="append", default=[], help="the observer's event stream (NDJSON)")
     p.add_argument("--extra-evidence", help="JSON: team -> rounds, expect, handoffs, withheld, questions, controls")
@@ -222,7 +236,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--deployment", required=True)
     p.add_argument("--trial", action="append", default=[], help="a report.json")
     p.add_argument("--cycles", help="NDJSON of recorded cycles")
-    p.add_argument("--environment", action="append")
+    p.add_argument("--environment", action="append", help="every planned environment (default: those of schedule)")
     p.add_argument("--cycles-per-environment", type=int, default=schedule.CYCLES_PER_ENVIRONMENT)
     p.add_argument("--run-limit-h", type=int)
     p.add_argument("--budget-core-h", type=int)
@@ -239,6 +253,9 @@ def main(argv=None) -> int:
         return args.run(args)
     except TrialError as error:
         print(f"refused: {error}", file=sys.stderr)
+        return REFUSED
+    except UnicodeDecodeError:
+        print("refused: a text file is not UTF-8", file=sys.stderr)
         return REFUSED
     except OSError as error:
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)

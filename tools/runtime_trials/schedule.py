@@ -13,6 +13,7 @@ PROTOCOL = "fig2-v0.4"
 SCHEDULE_SCHEMA = "os-optics.trial-schedule.v1"
 TASKS = ("W", "C", "T")  # wide-angle, fast compact, telephoto
 DEPLOYMENTS = ("deepseek-v4.1-flash", "qwen-4")
+ENVIRONMENTS = ("small-server", "cluster-node")
 MAX_TEAMS = 3
 MIN_ROUNDS = 3
 CYCLES_PER_ENVIRONMENT = 6
@@ -91,7 +92,7 @@ def missing_cycles(rows, environments) -> list[str]:
     return [f"{e}/{t}" for e in environments for t in TASKS if (e, t) not in seen]
 
 
-def schedule(*, deployments=DEPLOYMENTS, environments=("small-server", "cluster-node"), max_teams: int = 2,
+def schedule(*, deployments=DEPLOYMENTS, environments=ENVIRONMENTS, max_teams: int = 2,
              per_environment: int = CYCLES_PER_ENVIRONMENT, rehearsal: bool = False) -> dict:
     return {"schema": SCHEDULE_SCHEMA, "protocol": PROTOCOL, "executes": "nothing",
             "tiers": tiers(deployments, max_teams=max_teams), "workload": [dict(p) for p in WORKLOAD],

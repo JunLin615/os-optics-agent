@@ -105,11 +105,9 @@ def material(calls, expect) -> list[dict]:
 
 
 def foreign(calls, team: str) -> list[str] | None:
-    """Markers of another owner that a call of this team carried. Null when no call reported what it carried."""
-    known = [c for c in calls if c.get("markers_visible") is not None]
-    if not known:
-        return None
-    return sorted({m for c in known for m in c["markers_visible"] if m.split(":")[1] != team})
+    """Markers of another owner that a call of this team carried. Null when none was seen and a call did not say."""
+    seen = sorted({m for c in calls for m in c.get("markers_visible") or () if m.split(":")[1] != team})
+    return seen or (None if not calls or any(c.get("markers_visible") is None for c in calls) else [])
 
 
 def withheld(calls, rules) -> list[dict]:
@@ -117,10 +115,9 @@ def withheld(calls, rules) -> list[dict]:
     out = []
     for rule in rules:
         rows = [c for c in calls if c.get("actor") == rule["actor"]]
-        if not rows or any(c.get("markers_visible") is None for c in rows):
-            out.append({**rule, "seen": None})
-        else:
-            out.append({**rule, "seen": sorted(set(rule["markers"]) & {m for c in rows for m in c["markers_visible"]})})
+        seen = sorted(set(rule["markers"]) & {m for c in rows for m in c.get("markers_visible") or ()})
+        unsure = not rows or any(c.get("markers_visible") is None for c in rows)
+        out.append({**rule, "seen": seen or (None if unsure else [])})
     return out
 
 
@@ -145,6 +142,7 @@ def team_report(evidence: dict, calls) -> dict:
         ("model calls", bool(mine)), ("run observation", seen["present"]), ("settled run", seen["status"] == "settled"),
         ("complete coverage", isinstance(seen["coverage"], dict) and seen["coverage"].get("complete") is True),
         ("first stop", seen["first_stop"] != "unknown"),
+        ("the observer's CPU total", seen["spent_us"] is not None),
         ("optical CPU receipts", seen["receipts"] is not None and seen["receipts"]["spent_us"] is not None),
         ("reconciled receipts", meter["reconciled"] is True), ("host CPU", evidence.get("host_cpu_us") is not None),
     ) if not there]
@@ -172,28 +170,38 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     def add(name, scope, values, detail):
         rows.append({"name": name, "scope": scope, "result": _verdict(values), "detail": detail})
 
-    want = sum(t["effective_calls"] for t in teams)
+    want = overall["requested_overlap"]
+    # what nobody recorded cannot pass: a team without calls, and calls that name no team of this trial
+    silent = [t["team"] for t in teams if not t["calls"]["attempts"]]
+    unnamed = overall["unattributed_calls"]
+    gap = [None] * (bool(silent) + bool(unnamed))
+    note = "".join([f"; no model calls of {silent}" if silent else "",
+                    f"; {unnamed} calls name no team of this trial" if unnamed else ""])
     peaks = {t["team"]: t["calls"]["overlap"]["peak_open"] for t in teams}
-    peak = overall["calls"]["overlap"]["peak_open"]
-    add("overlap_reached", "behaviour", [None if peak is None else peak >= want], f"{peak} of {want} calls open at once")
+    peak = overall["teams_peak_open"]
+    add("overlap_reached", "behaviour", [None if peak is None else peak >= want],
+        f"{peak} of {want} calls of the teams open at once{note}")
     add("call_limit", "behaviour", [None if peaks[t["team"]] is None else peaks[t["team"]] <= t["effective_calls"]
-                                    for t in teams],
-        ", ".join(f"{t['team']} {peaks[t['team']]} of at most {t['effective_calls']}" for t in teams))
+                                    for t in teams] + gap,
+        ", ".join(f"{t['team']} {peaks[t['team']]} of at most {t['effective_calls']}" for t in teams) + note)
     lost = {f"{t['team']}.{m['actor']}": m["lost"] for t in teams for m in t["material"] if m["lost"]}
-    add("long_history_visible", "behaviour", [m["visible"] for t in teams for m in t["material"]],
-        f"lost {lost}" if lost else "every expected marker reached the model and stayed" if
-        all(m["visible"] for t in teams for m in t["material"]) else "not every actor's requests were seen")
+    bare = [t["team"] for t in teams if not t["material"]]
+    add("long_history_visible", "behaviour", [m["visible"] for t in teams for m in t["material"]] + [None] * len(bare),
+        f"lost {lost}" if lost else f"nothing was expected of {bare}" if bare else
+        "every expected marker reached the model and stayed" if all(m["visible"] for t in teams for m in t["material"]) else
+        "not every actor's requests were seen")
     alien = {t["team"]: t["foreign_material"] for t in teams if t["foreign_material"]}
     add("teams_isolated", "behaviour", [workspaces_apart] + [None if t["foreign_material"] is None else
-                                                            not t["foreign_material"] for t in teams],
-        f"foreign material {alien}" if alien else f"separate folders: {workspaces_apart}")
+                                                            not t["foreign_material"] for t in teams] + gap,
+        f"foreign material {alien}" if alien else f"separate folders: {workspaces_apart}{note}")
     hidden = [w for t in teams for w in t["withheld"]]
     if hidden:
         add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden],
             f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}")
-    add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]],
+    alone = [t["team"] for t in teams if not t["handoffs"]]
+    add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone),
         f"{sum(h['recovered'] is True for t in teams for h in t['handoffs'])} of "
-        f"{sum(len(t['handoffs']) for t in teams)} handoffs")
+        f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}")
     asked = [q for t in teams for q in t["questions"] or ()]
     unsupported = [t["team"] for t in teams if t["questions"] is None]
     add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [
@@ -201,23 +209,25 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         f"no question could be asked by {unsupported}" if unsupported else f"{len(asked)} questions, neutral host replies")
     cut = overall["calls"]["truncation"]
     add("no_truncation", "behaviour", [not (cut["answers_at_limit"] or cut["inputs_cut"]),
-                                       None if cut["finish_unknown"] or cut["input_unknown"] else True],
+                                       None if cut["finish_unknown"] or cut["input_unknown"] else True, *gap],
         f"{cut['inputs_cut']} inputs cut, {cut['answers_at_limit']} answers at their limit, "
-        f"{cut['input_unknown']} unknown")
+        f"{cut['finish_unknown']} ends and {cut['input_unknown']} inputs unknown{note}")
     who = [t["calls"]["identity"] for t in teams] + [overall["calls"]["identity"]]
     others = sorted({m for w in who for m in w["other_model"]})
-    add("one_model", "behaviour", [not others, None if any(w["unknown"] for w in who) else True],
-        f"other models {others}" if others else f"{sum(w['unknown'] for w in who[:-1])} answers without a model name")
+    add("one_model", "behaviour", [not others, None if any(w["unknown"] for w in who) else True, *gap],
+        f"other models {others}" if others else f"{who[-1]['unknown']} answers without a model name{note}")
     kit = [t["calls"]["tools"] for t in teams]
     wanted = sorted({n for k in kit for n in k["wanted_but_not_offered"]})
-    add("tools_available", "behaviour", [not wanted, None if any(k["unknown"] for k in kit) else True],
-        f"not offered {wanted}" if wanted else "every tool a step needed was offered")
+    add("tools_available", "behaviour", [not wanted, None if any(k["unknown"] for k in kit) else True, *gap],
+        f"not offered {wanted}" if wanted else f"{sum(k['unknown'] for k in kit)} calls did not say{note}")
     again = overall["calls"]["retries"]
     add("retries_within_policy", "behaviour", [not (again["after_a_result"] or again["calls_with_more_than_one_retry"]),
-                                               None if again["attempts_of_unknown_call"] else True],
-        f"{again['repeated_attempts']} repeated attempts, {again['after_a_result']} after a result")
-    add("no_lost_call", "behaviour", [not again["calls_without_a_result"] and not overall["calls"]["overlap"]["without_end"]],
-        f"{again['calls_without_a_result']} calls without a result")
+                                               None if again["attempts_of_unknown_call"] else True, *gap],
+        f"{again['repeated_attempts']} repeated attempts, {again['after_a_result']} after a result{note}")
+    add("no_lost_call", "behaviour", [not again["calls_without_a_result"] and not overall["calls"]["overlap"]["without_end"],
+                                      None if again["failed_attempts_of_unknown_call"] else True, *gap],
+        f"{again['calls_without_a_result']} calls without a result, "
+        f"{again['failed_attempts_of_unknown_call']} failed attempts of an unknown call{note}")
     ended = [p["ended"] for t in teams for p in t["processes"]]
     if ended:
         add("host_processes_ended", "behaviour", [e == "exited" and p["exit_code"] == 0 for t in teams for p in
@@ -238,8 +248,7 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     else:
         events = telemetry["events"]
         growth = [v["kv"]["exhausts_before_limit"] for d, v in telemetry["devices"].items() if d != "host"]
-        fatal = [None if events[n] is None else events[n] == 0 for n in
-                 ("out_of_memory", "service_restarts", "lost_tasks", "model_fallbacks")]
+        fatal = [None if events[n] is None else events[n] == 0 for n in resources.FATAL]
         add("deployment_resources", "deployment", fatal + [None if g is None else not g for g in growth] +
             ([None] if telemetry["unknown"] else []),
             f"events {({k: v for k, v in events.items() if v})}, unknown {telemetry['unknown']}")
@@ -258,16 +267,21 @@ def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deploymen
     apart = None if None in folders else len(set(folders)) == len(folders)
     walls = {t["team"]: max((r["wall_us"] for r in t["rounds"]), default=None) if
              all(r["wall_us"] is not None for r in t["rounds"]) else None for t in rows}
-    times = [c[k] for c in calls for k in ("arrived_us", "ended_us") if c.get(k) is not None]
+    names = [t["team"] for t in rows]
+    own = [c for c in calls if c.get("team") in names]
+    together = measure.window(own, names)
     telemetry = None if samples is None else resources.summarize(samples, devices=devices, limit_us=limit_us)
     models = {t["manifest"]["model_ref"] for t in rows}
     overall = {"calls": measure.summarize(calls, models.pop() if len(models) == 1 else None),
                "requested_overlap": sum(t["effective_calls"] for t in rows),
+               "teams_peak_open": measure.overlap(own)["peak_open"], "unattributed_calls": len(calls) - len(own),
+               # the most calls at once in each third of the time in which every team was at work
+               "peaks_over_time": measure.peaks(own, *together) if together else None,
                "slowest_team": measure.slowest_team(walls, baseline_cycle_us)}
     checks = _checks(rows, overall, telemetry, apart)
     behaviour = [c["result"] for c in checks if c["scope"] == "behaviour"]
     return {"schema": TRIAL_SCHEMA, "trial_id": trial_id, "synthetic": synthetic, "deployment": deployment, "host": host,
             "teams": rows, "overall": overall, "resources": telemetry,
-            "covered_us": max(times) - min(times) if times else None, "checks": checks,
+            "limit_us": limit_us, "covered_us": together[1] - together[0] if together else None, "checks": checks,
             "behaviour": "failed" if "fail" in behaviour else "incomplete" if "unknown" in behaviour else "passed",
             "qualification": "not judged here: see calibrate"}
