@@ -257,6 +257,43 @@ def test_the_order_of_the_imported_rows_changes_nothing(order):
     assert judge([whole], cycles(1))["tiers"][0]["status"] == "passed"
 
 
+#: Fields of a call that no check judges. A missing one is counted as unknown in the statistics.
+STATISTICS = {"admitted_us", "first_output_us", "purpose", "requested_model"}
+
+
+@pytest.mark.parametrize("arm", ["B1", "Full"])
+def test_a_field_missing_in_one_row_never_leaves_everything_passed(arm):
+    def full(evidence):
+        if arm == "Full":
+            evidence[0]["manifest"].update(arm="Full")
+            evidence[0]["controls"].update(reviewer_isolation="enforced")
+            evidence[0]["withheld"] = [{"actor": "a3", "markers": ["mk:t1:ranking:0123abcd"]}]
+    keys = []
+    whole = trial(1, change=lambda e, c, s: (full(e), keys.extend(c[0])))
+    assert {c["result"] for c in whole["checks"]} == {"pass"}
+    for key in set(keys) - {"call_id", "arrived_us", "status", "ended_us"} - STATISTICS:
+        document = trial(1, change=lambda e, c, s, key=key: (full(e), c[-1].update({key: None})))
+        assert "unknown" in {c["result"] for c in document["checks"]}, key
+        assert judge([document], cycles(1))["tiers"][0]["status"] == "incomplete", key
+
+
+@pytest.mark.parametrize("marks, name", [([], "long_history_visible"), ([], "handoff_recovered"),
+                                         (["mk:t1:ranking:0123abcd", MARK.format(1)], "reviewer_first_view")])
+def test_a_call_without_an_actor_cannot_hide_what_it_saw(marks, name):
+    def change(evidence, calls, samples):
+        evidence[0]["manifest"].update(arm="Full")
+        evidence[0]["controls"].update(reviewer_isolation="enforced")
+        evidence[0]["withheld"] = [{"actor": "a3", "markers": ["mk:t1:ranking:0123abcd"]}]
+        calls.append({**calls[0], "call_id": "x", "logical_id": "x", "actor": None, "purpose": purpose,
+                      "arrived_us": 20, "admitted_us": 20, "first_output_us": 21, "ended_us": 30, "markers_visible": marks})
+    purpose = "work"
+    document = trial(1, change=change)
+    assert {c["name"]: c["result"] for c in document["checks"]}[name] == "unknown"
+    assert "name no actor" in {c["name"]: c["detail"] for c in document["checks"]}[name]
+    purpose = "auxiliary"  # a title or a compaction of the host has no actor
+    assert {c["result"] for c in trial(1, change=change)["checks"]} == {"pass"}
+
+
 def test_one_team_with_a_question_does_not_answer_for_the_other():
     document = trial(2, change=lambda e, c, s: e[1].update(questions=[]))
     assert {c["name"]: c["result"] for c in document["checks"]}["question_does_not_stop"] == "unknown"

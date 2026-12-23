@@ -150,6 +150,8 @@ def team_report(evidence: dict, calls) -> dict:
     return {"team": evidence["team"], "run_id": manifest["run_id"], "manifest": manifest,
             "effective_calls": effective_calls(manifest), "calls": measure.summarize(mine, manifest["model_ref"]),
             "rounds": evidence.get("rounds", []), "material": material(mine, evidence.get("expect", ())),
+            # a call that names no actor may be anybody's: it leaves open who saw what. The host's own calls have none
+            "calls_without_actor": sum(c.get("actor") is None and c.get("purpose") != "auxiliary" for c in mine),
             "withheld": withheld(mine, evidence.get("withheld", ())), "foreign_material": foreign(mine, evidence["team"]),
             "handoffs": handoffs, "questions": evidence.get("questions"), "processes": evidence.get("processes", []),
             # host CPU covers the launcher and its runtime. It is never charged to the optical allowance
@@ -178,6 +180,8 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     gap = [None] * (bool(silent) + bool(unnamed))
     note = "".join([f"; no model calls of {silent}" if silent else "",
                     f"; {unnamed} calls name no team of this trial" if unnamed else ""])
+    nameless = sum(t["calls_without_actor"] for t in teams)
+    who_gap, who_note = [None] * bool(nameless), f"; {nameless} calls name no actor" if nameless else ""
     peaks = {t["team"]: t["calls"]["overlap"]["peak_open"] for t in teams}
     peak = overall["teams_peak_open"]
     add("overlap_reached", "behaviour", [None if peak is None else peak >= want],
@@ -187,10 +191,11 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
         ", ".join(f"{t['team']} {peaks[t['team']]} of at most {t['effective_calls']}" for t in teams) + note)
     lost = {f"{t['team']}.{m['actor']}": m["lost"] for t in teams for m in t["material"] if m["lost"]}
     bare = [t["team"] for t in teams if not t["material"]]
-    add("long_history_visible", "behaviour", [m["visible"] for t in teams for m in t["material"]] + [None] * len(bare),
-        f"lost {lost}" if lost else f"nothing was expected of {bare}" if bare else
-        "every expected marker reached the model and stayed" if all(m["visible"] for t in teams for m in t["material"]) else
-        "not every actor's requests were seen")
+    add("long_history_visible", "behaviour", [m["visible"] for t in teams for m in t["material"]] + who_gap +
+        [None] * len(bare), f"lost {lost}" if lost else f"nothing was expected of {bare}" if bare else
+        f"every expected marker reached the model and stayed{who_note}" if
+        all(m["visible"] for t in teams for m in t["material"]) else
+        f"not every actor's requests, or not what they had to hold, are known{who_note}")
     alien = {t["team"]: t["foreign_material"] for t in teams if t["foreign_material"]}
     add("teams_isolated", "behaviour", [workspaces_apart] + [None if t["foreign_material"] is None else
                                                             not t["foreign_material"] for t in teams] + gap,
@@ -199,12 +204,13 @@ def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
     open_ = [t["team"] for t in teams if t["manifest"]["arm"] == "Full" and not t["withheld"]]
     if hidden or open_:
         add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden] +
-            [None] * len(open_), f"no first view recorded for {open_}" if open_ else
-            f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}")
+            [None] * len(open_) + who_gap, f"no first view recorded for {open_}" if open_ else
+            f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}{who_note}")
     alone = [t["team"] for t in teams if not t["handoffs"]]
-    add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone),
+    add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone) +
+        who_gap,
         f"{sum(h['recovered'] is True for t in teams for h in t['handoffs'])} of "
-        f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}")
+        f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}{who_note}")
     asked = [q for t in teams for q in t["questions"] or ()]
     unsupported = [t["team"] for t in teams if not t["questions"]]
     add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [

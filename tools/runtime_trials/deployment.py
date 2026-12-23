@@ -77,7 +77,7 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
     checks = {c["name"]: c for c in report["checks"]}
     covered, reasons, short = report.get("covered_us"), [], []
     reasons += [f"{n}: {c['detail']}" for n, c in checks.items() if c["result"] != "pass"]
-    slow = None
+    slow, mine = None, []
     if limit_us is not None and budget_us is not None:
         mine = [r for r in rows if r.get("concurrent_teams") == teams and r["recorded"] and not r["synthetic"]]
         measured = [r for r in mine if None not in (r.get("core_us"), r.get("wall_us"))]
@@ -126,6 +126,7 @@ def judge_tier(report: dict, limit_us: int | None, budget_us: int | None = None,
             status = "passed"
     slowest = report["overall"]["slowest_team"]
     return {"trial_id": report["trial_id"], "teams": teams, "status": status, "reasons": reasons, "covered_us": covered,
+            "cycle_environments": sorted({r["environment"] for r in mine}),
             "slowest_round_us": slowest["wall_us"], "slowest_ratio": slowest["ratio_to_one_team"],
             "peak_open": report["overall"]["calls"]["overlap"]["peak_open"]}
 

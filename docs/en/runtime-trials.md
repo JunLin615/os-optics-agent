@@ -43,7 +43,8 @@ proxy or agent setting from your shell, and the web tools are off.
   tools offered, retries, lost calls.
 - **Deployment**: at least three rounds, required controls, complete audit, device memory and service events.
 
-A record that is missing, or a call that names no team of the trial, gives `unknown` and never `pass`.
+A record that is missing, or a call that names no team of the trial, gives `unknown` and never `pass`. So
+does a work call that names no `actor`, for the history, handoff and first-view checks.
 
 `attempts` counts every request. A logical call can have one more attempt after a failure without a result. `queue` is
 the time from arrival to admission by the service, `first_response` runs to the first output. With fewer than 20 values
@@ -146,10 +147,13 @@ A tier passes when:
   each third;
 - the report was built with at least the same `--run-limit-h`, and no optical CPU came from a synthetic meter;
 - cycles of W, C and T were measured with this number of teams, and three of the slowest fit in 80% of both limits.
+  `cycle_environments` names where. The budget needs them from every planned environment.
 
 **No tier can pass on the current launcher by itself.** It establishes few of the required controls, so a real trial
 reads `failed` until your own evidence shows the others. A complete audit also needs the host CPU, which Windows does not
 give.
+
+Idle time between calls counts as time at work, so keep the teams busy.
 
 `stable_teams` counts passed tiers from one team upwards without a gap. `limited` means one team only. A failed trial is
 not replaced by a better one of the same tier. After you change a deployment, start a new calibration under a new name.
