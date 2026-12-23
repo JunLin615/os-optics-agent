@@ -1,0 +1,149 @@
+# Headless trials and deployment calibration
+
+`tools/runtime_trials` answers two questions before a batch of long runs:
+
+- Does a host keep long histories, call the model in parallel, use its tools and hand work over, with separate teams?
+- How many teams does one model deployment carry for the whole run limit, and which budget fits?
+
+It is a development tool in this repository. It is not part of a release, changes no default and starts nothing by
+itself. It needs Python 3.12 or newer and no packages.
+
+A rehearsal uses a scripted model on `127.0.0.1`. **It tests the method, not a deployment.** `calibrate` keeps a tier
+that has only synthetic trials as `untested`.
+
+## Rehearse offline
+
+```sh
+python tools/runtime_trials rehearse --out trial-a --teams 2 --arm B1
+python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<version>-linux-x64
+```
+
+The first command uses a small synthetic host. The second starts the real `launch.sh` or `launch.cmd --headless --json`
+of an extracted portable folder. `--out` must be a new folder. On Windows keep both paths short.
+
+| | Synthetic host | Portable launcher |
+| --- | --- | --- |
+| One round | long history, parallel calls, tool return, unanswered question, handoff to a fresh instance | long history, parallel helpers, file tools, the same session in a new process, a new session with only the files |
+| Default rounds | 3 | 1 |
+| Teams | 1 to 3, each with at most 4 calls in flight. B0 makes one at a time | the same |
+| What ran | a test client | the version, commit and file digests in `report.json`, with every process and session |
+
+Replies wait for each other until the requested number of calls is in flight, so 4, 8 or 12 is observed and not assumed.
+In the synthetic host the teams start odd rounds together and even rounds one after the other. `--defect NAME` plants
+one defect, such as `input-cut`, `other-model` or `foreign-material`, to show that the report names it.
+
+Each team has its own data folder, workspace, home, temporary folder and environment. A run inherits no credential,
+proxy or agent setting from your shell, and the web tools are off.
+
+## Read the report
+
+`report.json` lists named checks. Each one is `pass`, `fail` or `unknown`, with the reason.
+
+- **Behaviour**: overlap reached, call limit, history visible, teams isolated, handoff recovered, truncation, one model,
+  tools offered, retries, lost calls.
+- **Deployment**: at least three rounds, required controls, complete audit, device memory and service events.
+
+`attempts` counts every request. A logical call can have one more attempt after a failure without a result. `queue` is
+the time from arrival to admission by the service, `first_response` runs to the first output. With fewer than 20 values
+the report lists them all. `identity` shows the requested and the answering model for each purpose, the host's own
+auxiliary calls included.
+
+`host_cpu_us` is the CPU of the launcher and its child processes. It is never charged to the optical allowance, which
+only verified receipts can spend. It is null on Windows.
+
+An exit code proves nothing about a run. Its status and first stop come from the host's observation record. Without one
+they stay `unknown`. The audit is complete only for a `settled` run whose observer reports `coverage.complete`, with
+reconciled receipts that match its total.
+
+## The run manifest
+
+```sh
+python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
+```
+
+The file is an `os-optics.run.v1` document: run, task, arm (`B0`, `B1`, `Full`), portfolio capacity, optical CPU
+(`budget_us`), elapsed limit, physical cores, calls in flight, model and meter. A host that supports it takes the path
+through an environment variable that you name with `--manifest-env`. The file lies beside the workspace, where the team
+does not read it.
+
+**The current launcher reads no manifest.** The report then shows `manifest_delivery`, `arm_policy`, `call_limit` and the
+other controls as `unsupported`. The driver passes the nearest [FAREMA assignment](farema.md#assignments) instead (L0
+for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. A driver that names the variable gives `unknown`
+until its own events show that it applied the manifest. The headless host also offers no question tool, so
+`question_does_not_stop` stays `unknown` there.
+
+## Calibrate a real deployment
+
+Do this only on a deployment you may use. The commands below reach your model service. The order follows the
+[Figure 2 protocol v0.4](https://github.com/JunLin615/FAREMA/blob/c6c2d8e08f0a4a5efd7cc50a60eac694e49b867b/experiments/fig2-v0.4/calibration.md).
+Finish one model on the whole node before you load the next: first DeepSeek v4.1 Flash, then Qwen-4.
+
+1. **Print the plan.** `python tools/runtime_trials schedule --max-teams 3` lists the tiers, the neutral workload and the
+   cycles. It runs nothing.
+2. **Record the deployment.** Note the weights, precision, parallelism, context, reserved output, cache and compaction
+   settings, the devices you were given and the job limit. Do not add up the memory of several cards.
+3. **Start the monitors yourself.** Record each device, for example with
+   `nvidia-smi --query-gpu=timestamp,index,memory.used,memory.total --format=csv -l 5 > gpu.csv`. Take KV cache use,
+   evictions, restarts and out-of-memory events from your service.
+4. **Run a tier.** Prepare a [provider file](farema.md#run-directly-from-the-command-line), a neutral task and one
+   manifest per team, each with 4 physical cores of its own. Keep credentials in the environment and name them with
+   `--pass-env`.
+
+   ```sh
+   python tools/runtime_trials launch --deployment deepseek-v4.1-flash --bundle ./OSO --out two-teams \
+     --manifest team-1.json --manifest team-2.json --provider-patch provider.yml --pass-env MY_PROVIDER_KEY \
+     --task neutral.txt
+   ```
+
+   Start with one role, then one team (4 calls), two teams (8) and, if two pass, three (12). Warm up, then record at
+   least three rounds per team, together and staggered. Do not shorten the history, lower the overlap or drop a slow
+   record to make a tier pass.
+5. **Import the records.** The driver sees processes, not model calls.
+
+   ```sh
+   python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv \
+     --resources service.ndjson --device gpu-0 --device gpu-1 --observation run-1.json --events run-1.ndjson \
+     --extra-evidence evidence.json --run-limit-h 3
+   ```
+
+6. **Record the reference cycles.** Plan six for each environment, two for each of the tasks W, C and T. The protocol's
+   floor is each task once in each environment. Numerical work belongs to the tool that meters it. This one only reads
+   the results. A shorter `--rehearsal` schedule never selects a budget.
+7. **Judge.**
+
+   ```sh
+   python tools/runtime_trials calibrate --deployment deepseek-v4.1-flash --trial one-team.json --trial two-teams.json \
+     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5
+   ```
+
+| Tier status | Meaning |
+| --- | --- |
+| `untested` | no trial, or only synthetic ones |
+| `failed` | a check failed, or the slowest cycle leaves no reserve |
+| `incomplete` | nothing failed, but evidence is missing |
+| `screened` | every check passed in a short test, or without reference cycles at this number of teams |
+| `passed` | also covers the whole run limit, and three of the slowest cycles fit in 80% of both limits |
+
+`stable_teams` counts passed tiers from one team upwards without a gap. `limited` means one team only. A failed trial is
+not replaced by a better one of the same tier. After you change a deployment, start a new calibration under a new name.
+
+## Files
+
+Times are integer microseconds on the run's own monotonic clock. A null or absent value is unknown, never zero.
+
+| File | One row or document |
+| --- | --- |
+| `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing`, `markers_visible` |
+| `os-optics.resource-samples.v1` (NDJSON) | `at_us`, `device` (`gpu-0`, or `host`), and any of `memory_used_bytes`, `memory_total_bytes`, `kv_used_bytes`, `kv_total_bytes`, cumulative `events` (`out_of_memory`, `service_restarts`, `kv_evictions`, `kv_recomputes`, `lost_tasks`, `model_fallbacks`) |
+| run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us`, `coverage`, `artifact_refs` |
+| events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Only receipts are read, to check the total |
+| cycles (NDJSON) | `environment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic` |
+| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json` |
+
+Teams are named `t1`, `t2` and `t3` in the order of their manifests. `team` in the model calls uses the same names.
+
+`python tools/runtime_trials observe --manifest manifest.json --observation run.json --events events.ndjson` checks one
+observation against its receipts. Every execution counts once, by its last cumulative counters.
+
+Model-call records hold no message text. The launcher's own output, session files and workspace do. Keep a trial's
+folder private and share only what you have checked.

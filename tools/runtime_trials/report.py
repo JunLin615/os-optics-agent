@@ -1,0 +1,273 @@
+"""One trial as a report: evidence per team, named checks with three outcomes, and what is still missing.
+
+A check passes, fails or is unknown. An exit code is recorded and proves nothing: a run's status and first stop come only
+from the host's own observation record, and are unknown without it.
+"""
+from __future__ import annotations
+
+from . import measure, resources
+from .records import TrialError, effective_calls, is_count, is_token
+from .schedule import MIN_ROUNDS
+
+TRIAL_SCHEMA = "os-optics.trial.v1"
+#: What the host must enforce for the arm that the manifest names. ``enforced`` and ``observed`` satisfy a control.
+CONTROLS = ("manifest_delivery", "arm_policy", "call_limit", "optical_cpu_meter", "exclusive_cores", "run_observer",
+            "question_handling", "clean_workspace")
+ARM_CONTROLS = {"B0": ("serial_inference",), "B1": ("fixed_posts",), "Full": ("reviewer_isolation",)}
+CONTROL_STATES = ("enforced", "observed", "violated", "unsupported", "unknown")
+OBSERVATION_KEYS = ("run_id", "status", "first_stop", "stop_spent_us", "spent_us", "wall_us", "coverage", "artifact_refs")
+TERMINAL = ("succeeded", "failed", "cancelled", "transient")
+
+
+def required_controls(arm: str) -> tuple:
+    return CONTROLS + ARM_CONTROLS[arm]
+
+
+# ------------------------------------------------------------------------------------------------- run observation
+
+def receipts(events, run_id: str) -> dict:
+    """Optical CPU from cumulative receipts, each execution counted once. A cross-check of the observer's total, not a
+    second ledger: counters that went backwards or belong to another run make the total unknown."""
+    latest, problems = {}, []
+    for event in events:
+        if not isinstance(event, dict) or event.get("action") != "receipt":
+            continue
+        args = event.get("args") if isinstance(event.get("args"), dict) else {}
+        key = args.get("execution")
+        if event.get("run_id") != run_id or args.get("run_id") != run_id:
+            problems.append("a receipt of another run")
+            continue
+        if not is_token(key) or not all(is_count(args.get(k)) for k in ("user_us", "system_us")):
+            problems.append("an unreadable receipt")
+            continue
+        before = latest.get(key)
+        if before and any(args[k] < before[k] for k in ("user_us", "system_us")):
+            problems.append(f"{key}: a counter went backwards")
+            continue
+        latest[key] = args
+    open_ = sorted(k for k, a in latest.items() if a.get("status") not in TERMINAL or a.get("reconciled") is not True)
+    unverified = sorted(k for k, a in latest.items() if a.get("verified") is not True)
+    return {"executions": len(latest), "problems": sorted(set(problems)), "unreconciled": open_,
+            "unverified": unverified,
+            "spent_us": None if problems or unverified or not latest else
+            sum(a["user_us"] + a["system_us"] for a in latest.values())}
+
+
+def read_observation(document, manifest: dict, events=None) -> dict:
+    """The observer's report ``{run_id, status, first_stop, stop_spent_us, spent_us, wall_us, coverage,
+    artifact_refs}``, checked against the manifest and, when given, the receipts in its event stream."""
+    if document is None:
+        document = {}
+    elif not isinstance(document, dict) or document.get("run_id") != manifest["run_id"]:
+        raise TrialError(f"the observation is not of run {manifest['run_id']}")
+    problems = []
+    for key in ("stop_spent_us", "spent_us", "wall_us"):
+        if document.get(key) is not None and not is_count(document[key]):
+            raise TrialError(f"observation: {key} must be an integer or null")
+    for key in ("status", "first_stop"):
+        if document.get(key) is not None and not isinstance(document[key], (str, dict)):
+            raise TrialError(f"observation: {key} must be text, an object or null")
+    spent, stop_spent, stop = document.get("spent_us"), document.get("stop_spent_us"), document.get("first_stop")
+    if None not in (spent, stop_spent) and stop_spent > spent:
+        problems.append("the stop spent more than the run")
+    if document.get("status") == "invalid":
+        problems.append("the observer calls the run invalid")
+    if stop is None and stop_spent is not None:
+        problems.append("spend at a stop that was not observed")
+    counted = None if events is None else receipts(events, manifest["run_id"])
+    if counted:
+        problems += counted["problems"]
+        if None not in (spent, counted["spent_us"]) and spent != counted["spent_us"]:
+            problems.append(f"the observer's {spent} us differ from the receipts' {counted['spent_us']} us")
+    return {"present": bool(document), "status": document.get("status") or "unknown", "first_stop": stop or "unknown",
+            "stop_spent_us": stop_spent, "spent_us": spent, "wall_us": document.get("wall_us"),
+            "coverage": document.get("coverage"), "artifact_refs": document.get("artifact_refs"),
+            "receipts": counted, "problems": problems}
+
+
+# ------------------------------------------------------------------------------------------------- one team
+
+def material(calls, expect) -> list[dict]:
+    """For each actor that must hold material: was it all visible once, and in every later call of that actor?"""
+    out = []
+    for item in expect:
+        rows = [c for c in calls if c.get("actor") == item["actor"] and c["status"] == "ok"]
+        want = set(item["markers"])
+        if not rows or any(c.get("markers_visible") is None for c in rows):
+            out.append({**item, "visible": None, "lost": None})
+            continue
+        first = next((i for i, c in enumerate(rows) if want <= set(c["markers_visible"])), None)
+        best = set().union(*(set(c["markers_visible"]) for c in rows)) & want
+        later = rows[first:] if first is not None else []
+        lost = sorted({m for c in later for m in want - set(c["markers_visible"])} | (want - best))
+        out.append({**item, "visible": first is not None and not lost, "lost": lost})
+    return out
+
+
+def foreign(calls, team: str) -> list[str] | None:
+    """Markers of another owner that a call of this team carried. Null when no call reported what it carried."""
+    known = [c for c in calls if c.get("markers_visible") is not None]
+    if not known:
+        return None
+    return sorted({m for c in known for m in c["markers_visible"] if m.split(":")[1] != team})
+
+
+def withheld(calls, rules) -> list[dict]:
+    """What an isolated reader must not have been given before its first judgement was sealed."""
+    out = []
+    for rule in rules:
+        rows = [c for c in calls if c.get("actor") == rule["actor"]]
+        if not rows or any(c.get("markers_visible") is None for c in rows):
+            out.append({**rule, "seen": None})
+        else:
+            out.append({**rule, "seen": sorted(set(rule["markers"]) & {m for c in rows for m in c["markers_visible"]})})
+    return out
+
+
+def team_report(evidence: dict, calls) -> dict:
+    manifest = evidence["manifest"]
+    mine = [c for c in calls if c.get("team") == evidence["team"]]
+    controls = {name: "unknown" for name in required_controls(manifest["arm"])}
+    for name, state in evidence.get("controls", {}).items():
+        if name not in controls:
+            continue
+        if state not in CONTROL_STATES:
+            raise TrialError(f"control {name}: unknown state {state!r}")
+        controls[name] = state
+    seen = evidence.get("observation") or read_observation(None, manifest)
+    handoffs = [{**h, "recovered": m["visible"], "lost": m["lost"]} for h, m in
+                zip(evidence.get("handoffs", ()), material(mine, [
+                    {"actor": h["to"], "markers": h["markers"]} for h in evidence.get("handoffs", ())]))]
+    meter = {"allowance_us": manifest["budget_us"], "meter": manifest["meter"], "spent_us": seen["spent_us"],
+             "reconciled": None if seen["receipts"] is None else
+             not (seen["receipts"]["unreconciled"] or seen["receipts"]["problems"])}
+    absent = [name for name, there in (
+        ("model calls", bool(mine)), ("run observation", seen["present"]), ("settled run", seen["status"] == "settled"),
+        ("complete coverage", isinstance(seen["coverage"], dict) and seen["coverage"].get("complete") is True),
+        ("first stop", seen["first_stop"] != "unknown"),
+        ("optical CPU receipts", seen["receipts"] is not None and seen["receipts"]["spent_us"] is not None),
+        ("reconciled receipts", meter["reconciled"] is True), ("host CPU", evidence.get("host_cpu_us") is not None),
+    ) if not there]
+    return {"team": evidence["team"], "run_id": manifest["run_id"], "manifest": manifest,
+            "effective_calls": effective_calls(manifest), "calls": measure.summarize(mine, manifest["model_ref"]),
+            "rounds": evidence.get("rounds", []), "material": material(mine, evidence.get("expect", ())),
+            "withheld": withheld(mine, evidence.get("withheld", ())), "foreign_material": foreign(mine, evidence["team"]),
+            "handoffs": handoffs, "questions": evidence.get("questions"), "processes": evidence.get("processes", []),
+            # host CPU covers the launcher and its runtime. It is never charged to the optical allowance
+            "cpu": {"host_cpu_us": evidence.get("host_cpu_us"), "optical": meter},
+            "observation": seen, "controls": controls,
+            "audit": {"complete": not absent and not seen["problems"], "missing": absent, "problems": seen["problems"]}}
+
+
+# ------------------------------------------------------------------------------------------------- the trial
+
+def _verdict(values) -> str:
+    values = list(values)
+    return "fail" if False in values else "unknown" if None in values or not values else "pass"
+
+
+def _checks(teams, overall, telemetry, workspaces_apart) -> list[dict]:
+    rows = []
+
+    def add(name, scope, values, detail):
+        rows.append({"name": name, "scope": scope, "result": _verdict(values), "detail": detail})
+
+    want = sum(t["effective_calls"] for t in teams)
+    peaks = {t["team"]: t["calls"]["overlap"]["peak_open"] for t in teams}
+    peak = overall["calls"]["overlap"]["peak_open"]
+    add("overlap_reached", "behaviour", [None if peak is None else peak >= want], f"{peak} of {want} calls open at once")
+    add("call_limit", "behaviour", [None if peaks[t["team"]] is None else peaks[t["team"]] <= t["effective_calls"]
+                                    for t in teams],
+        ", ".join(f"{t['team']} {peaks[t['team']]} of at most {t['effective_calls']}" for t in teams))
+    lost = {f"{t['team']}.{m['actor']}": m["lost"] for t in teams for m in t["material"] if m["lost"]}
+    add("long_history_visible", "behaviour", [m["visible"] for t in teams for m in t["material"]],
+        f"lost {lost}" if lost else "every expected marker reached the model and stayed" if
+        all(m["visible"] for t in teams for m in t["material"]) else "not every actor's requests were seen")
+    alien = {t["team"]: t["foreign_material"] for t in teams if t["foreign_material"]}
+    add("teams_isolated", "behaviour", [workspaces_apart] + [None if t["foreign_material"] is None else
+                                                            not t["foreign_material"] for t in teams],
+        f"foreign material {alien}" if alien else f"separate folders: {workspaces_apart}")
+    hidden = [w for t in teams for w in t["withheld"]]
+    if hidden:
+        add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden],
+            f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}")
+    add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]],
+        f"{sum(h['recovered'] is True for t in teams for h in t['handoffs'])} of "
+        f"{sum(len(t['handoffs']) for t in teams)} handoffs")
+    asked = [q for t in teams for q in t["questions"] or ()]
+    unsupported = [t["team"] for t in teams if t["questions"] is None]
+    add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [
+        q["reply_sender"] == "host" and q["calls_after"] > 0 for q in asked],
+        f"no question could be asked by {unsupported}" if unsupported else f"{len(asked)} questions, neutral host replies")
+    cut = overall["calls"]["truncation"]
+    add("no_truncation", "behaviour", [not (cut["answers_at_limit"] or cut["inputs_cut"]),
+                                       None if cut["finish_unknown"] or cut["input_unknown"] else True],
+        f"{cut['inputs_cut']} inputs cut, {cut['answers_at_limit']} answers at their limit, "
+        f"{cut['input_unknown']} unknown")
+    who = [t["calls"]["identity"] for t in teams] + [overall["calls"]["identity"]]
+    others = sorted({m for w in who for m in w["other_model"]})
+    add("one_model", "behaviour", [not others, None if any(w["unknown"] for w in who) else True],
+        f"other models {others}" if others else f"{sum(w['unknown'] for w in who[:-1])} answers without a model name")
+    kit = [t["calls"]["tools"] for t in teams]
+    wanted = sorted({n for k in kit for n in k["wanted_but_not_offered"]})
+    add("tools_available", "behaviour", [not wanted, None if any(k["unknown"] for k in kit) else True],
+        f"not offered {wanted}" if wanted else "every tool a step needed was offered")
+    again = overall["calls"]["retries"]
+    add("retries_within_policy", "behaviour", [not (again["after_a_result"] or again["calls_with_more_than_one_retry"]),
+                                               None if again["attempts_of_unknown_call"] else True],
+        f"{again['repeated_attempts']} repeated attempts, {again['after_a_result']} after a result")
+    add("no_lost_call", "behaviour", [not again["calls_without_a_result"] and not overall["calls"]["overlap"]["without_end"]],
+        f"{again['calls_without_a_result']} calls without a result")
+    ended = [p["ended"] for t in teams for p in t["processes"]]
+    if ended:
+        add("host_processes_ended", "behaviour", [e == "exited" and p["exit_code"] == 0 for t in teams for p in
+                                                  t["processes"] for e in [p["ended"]]], f"{ended}")
+    add("rounds_complete", "deployment", [len(t["rounds"]) >= MIN_ROUNDS and all(r["wall_us"] is not None for r in t["rounds"])
+                                          for t in teams],
+        f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team")
+    absent = {t["team"]: sorted(n for n, s in t["controls"].items() if s not in ("enforced", "observed")) for t in teams}
+    states = [s for t in teams for s in t["controls"].values()]
+    add("required_controls", "deployment", [False if s in ("violated", "unsupported") else None if s == "unknown" else True
+                                            for s in states],
+        f"not established {({k: v for k, v in absent.items() if v})}" if any(absent.values()) else "all established")
+    add("audit_complete", "deployment", [t["audit"]["complete"] or (False if t["audit"]["problems"] else None) for t in teams],
+        "; ".join(f"{t['team']}: missing {t['audit']['missing']}, problems {t['audit']['problems']}" for t in teams
+                  if not t["audit"]["complete"]) or "every record is there")
+    if telemetry is None:
+        add("deployment_resources", "deployment", [None], "no resource record")
+    else:
+        events = telemetry["events"]
+        growth = [v["kv"]["exhausts_before_limit"] for d, v in telemetry["devices"].items() if d != "host"]
+        fatal = [None if events[n] is None else events[n] == 0 for n in
+                 ("out_of_memory", "service_restarts", "lost_tasks", "model_fallbacks")]
+        add("deployment_resources", "deployment", fatal + [None if g is None else not g for g in growth] +
+            ([None] if telemetry["unknown"] else []),
+            f"events {({k: v for k, v in events.items() if v})}, unknown {telemetry['unknown']}")
+    return rows
+
+
+def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deployment: str | None = None, samples=None,
+          devices=(), limit_us: int | None = None, baseline_cycle_us: int | None = None) -> dict:
+    """``teams``: the evidence of each team (see the hosts in rehearsal.py and launcher.py)."""
+    if not is_token(trial_id) or not teams:
+        raise TrialError("a trial has a short name and at least one team")
+    if len({t["team"] for t in teams}) != len(teams) or len({t["manifest"]["run_id"] for t in teams}) != len(teams):
+        raise TrialError("every team needs its own name and run_id")
+    rows = [team_report(t, calls) for t in teams]
+    folders = [t.get("workspace_id") for t in teams]
+    apart = None if None in folders else len(set(folders)) == len(folders)
+    walls = {t["team"]: max((r["wall_us"] for r in t["rounds"]), default=None) if
+             all(r["wall_us"] is not None for r in t["rounds"]) else None for t in rows}
+    times = [c[k] for c in calls for k in ("arrived_us", "ended_us") if c.get(k) is not None]
+    telemetry = None if samples is None else resources.summarize(samples, devices=devices, limit_us=limit_us)
+    models = {t["manifest"]["model_ref"] for t in rows}
+    overall = {"calls": measure.summarize(calls, models.pop() if len(models) == 1 else None),
+               "requested_overlap": sum(t["effective_calls"] for t in rows),
+               "slowest_team": measure.slowest_team(walls, baseline_cycle_us)}
+    checks = _checks(rows, overall, telemetry, apart)
+    behaviour = [c["result"] for c in checks if c["scope"] == "behaviour"]
+    return {"schema": TRIAL_SCHEMA, "trial_id": trial_id, "synthetic": synthetic, "deployment": deployment, "host": host,
+            "teams": rows, "overall": overall, "resources": telemetry,
+            "covered_us": max(times) - min(times) if times else None, "checks": checks,
+            "behaviour": "failed" if "fail" in behaviour else "incomplete" if "unknown" in behaviour else "passed",
+            "qualification": "not judged here: see calibrate"}

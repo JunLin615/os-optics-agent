@@ -1,0 +1,220 @@
+"""tools/runtime_trials: the schedule, and when trials and cycles qualify a deployment."""
+from __future__ import annotations
+
+import copy
+import sys
+
+import pytest
+
+from conftest import REPO
+
+sys.path.insert(0, str(REPO / "tools"))
+from runtime_trials import deployment, report, schedule  # noqa: E402
+from runtime_trials.records import TrialError, make_manifest  # noqa: E402
+
+HOUR = deployment.HOUR_US
+MARK = "mk:t{}:head:0123abcd"
+
+
+def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
+    """A complete record of ``teams`` teams that covers ``hours``; ``change(evidence, calls)`` spoils it."""
+    evidence, calls = [], []
+    for t in range(1, teams + 1):
+        manifest = make_manifest(f"run-{t}", model_ref="m", budget_us=8 * HOUR, wall_limit_us=3 * HOUR, meter="host")
+        name = f"t{t}"
+        for n in range(8):
+            start = 0 if n < 4 else hours * HOUR - 10
+            calls.append({"call_id": f"{name}-{n}", "logical_id": f"{name}-{n}", "team": name, "actor": f"a{n % 4}",
+                          "purpose": "work", "requested_model": "m", "served_model": "m", "arrived_us": start,
+                          "admitted_us": start, "first_output_us": start + 1, "ended_us": start + 10, "status": "ok",
+                          "finish_reason": "stop", "input_cut": False, "tools_offered": [], "tools_missing": [],
+                          "markers_visible": [MARK.format(t)]})
+        seen = report.read_observation({"run_id": f"run-{t}", "status": "settled", "first_stop": "authority_ended",
+                                        "stop_spent_us": 5, "spent_us": 5, "wall_us": 9,
+                                        "coverage": {"complete": True}}, manifest, [
+            {"run_id": f"run-{t}", "action": "receipt", "args": {
+                "run_id": f"run-{t}", "execution": "e", "verified": True, "reconciled": True, "status": "succeeded",
+                "user_us": 4, "system_us": 1}}])
+        evidence.append({"team": name, "manifest": manifest, "workspace_id": name, "host_cpu_us": 7,
+                         "rounds": [{"round": r, "started_us": r, "wall_us": 100 + t} for r in range(3)],
+                         "expect": [{"actor": f"a{n}", "markers": [MARK.format(t)]} for n in range(4)],
+                         "handoffs": [{"from": "a0", "to": "a1", "markers": [MARK.format(t)]}],
+                         "questions": [{"request_id": "q1", "reply_sender": "host", "calls_after": 2}],
+                         "processes": [{"ended": "exited", "exit_code": 0}], "observation": seen,
+                         "controls": dict.fromkeys(report.required_controls("B1"), "enforced")})
+    samples = [{"at_us": at * HOUR // 2, "device": d, "memory_used_bytes": 60, "memory_total_bytes": 80,
+                "kv_used_bytes": 10 + at % 2, "kv_total_bytes": 40, "events": dict.fromkeys(
+                    ("out_of_memory", "service_restarts", "kv_evictions", "kv_recomputes", "lost_tasks",
+                     "model_fallbacks"), 0)} for at in range(7) for d in ("gpu-0", "gpu-1")]
+    if change:
+        change(evidence, calls, samples)
+    return report.build(trial_id or f"trial-{teams}", synthetic=synthetic, host={"kind": "launcher"}, teams=evidence,
+                        calls=calls, deployment="cluster", samples=samples, devices=["gpu-0", "gpu-1"], limit_us=3 * HOUR)
+
+
+def cycles(teams, *, core=1.5, wall=0.7, synthetic=False):
+    return [{"environment": "node", "task": task, "cycle": n, "core_us": int(core * HOUR), "wall_us": int(wall * HOUR),
+             "concurrent_teams": k, "synthetic": synthetic}
+            for k in range(1, teams + 1) for n, task in enumerate(("W", "C", "T"), 10 * k)]
+
+
+def judge(reports, rows, **options):
+    return deployment.calibrate("cluster", reports, **{"run_limit_h": 3, "budget_core_h": 8, "cycles": rows, "repeats": 5}
+                                | options)
+
+
+def test_two_complete_tiers_with_reference_cycles_qualify():
+    done = judge([trial(1), trial(2)], cycles(2))
+    assert [t["status"] for t in done["tiers"]] == ["passed", "passed", "untested"], done
+    assert done["result"] == "qualified" and done["stable_teams"] == 2
+    assert done["net_days"] == 2.875  # 45 runs in 23 batches of 3 hours
+
+
+@pytest.mark.parametrize("reports, rows, status, reason", [
+    ([trial(1, hours=1)], cycles(1), "screened", "does not cover the run limit"),
+    ([trial(1)], [], "screened", "no measured reference cycles"),
+    ([trial(1)], cycles(1, synthetic=True), "screened", "no measured reference cycles"),
+    ([trial(1)], cycles(1, wall=0.81), "failed", "20% reserve"),
+    ([trial(1, synthetic=True)], cycles(1), "untested", "synthetic"),
+])
+def test_screening_is_not_qualification(reports, rows, status, reason):
+    done = judge(reports, rows)
+    assert done["tiers"][0]["status"] == status and done["stable_teams"] is None and done["net_days"] is None
+    assert any(reason in r for r in done["tiers"][0]["trials"][0]["reasons"])
+
+
+def spoil(name):
+    def change(evidence, calls, samples):
+        if name == "overlap_reached":
+            for i, c in enumerate(calls):
+                c.update(arrived_us=i * 20, admitted_us=i * 20, first_output_us=i * 20, ended_us=i * 20 + 10)
+        elif name == "call_limit":
+            evidence[0]["manifest"]["max_calls"] = 2
+        elif name == "teams_isolated":
+            calls[0]["markers_visible"].append(MARK.format(9))
+        elif name == "long_history_visible":
+            calls[7]["markers_visible"].clear()
+        elif name == "one_model":
+            calls[1]["served_model"] = "smaller"
+        elif name == "no_truncation":
+            calls[2]["finish_reason"] = "length"
+        elif name == "required_controls":
+            evidence[0]["controls"]["arm_policy"] = "unsupported"
+        elif name == "deployment_resources":
+            samples[-1]["events"]["out_of_memory"] = 1
+        elif name == "host_processes_ended":
+            evidence[0]["processes"][0]["ended"] = "wall limit"
+        elif name == "question_does_not_stop":
+            evidence[0]["questions"][0]["calls_after"] = 0
+        elif name == "rounds_complete":
+            evidence[0]["rounds"].pop()
+    return change
+
+
+@pytest.mark.parametrize("name", ["overlap_reached", "call_limit", "teams_isolated", "long_history_visible", "one_model",
+                                  "no_truncation", "required_controls", "deployment_resources", "host_processes_ended",
+                                  "question_does_not_stop", "rounds_complete"])
+def test_each_defect_fails_its_own_check_and_the_tier(name):
+    document = trial(1, change=spoil(name))
+    assert name in [c["name"] for c in document["checks"] if c["result"] == "fail"]
+    assert judge([document], cycles(1))["tiers"][0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("change, name", [
+    (lambda e, c, s: e[0].update(observation=None), "audit_complete"),
+    (lambda e, c, s: e[0]["observation"].update(status="running"), "audit_complete"),
+    (lambda e, c, s: e[0]["observation"].update(coverage={"complete": False}), "audit_complete"),
+    (lambda e, c, s: e[0]["observation"].update(coverage=None), "audit_complete"),
+    (lambda e, c, s: e[0]["controls"].pop("exclusive_cores"), "required_controls"),
+    (lambda e, c, s: [row.pop("kv_used_bytes") for row in s], "deployment_resources"),
+    (lambda e, c, s: [row.update(served_model=None) for row in c], "one_model"),
+    (lambda e, c, s: e[0].update(questions=None), "question_does_not_stop"),
+])
+def test_missing_evidence_is_incomplete_never_passed(change, name):
+    document = trial(1, change=change)
+    assert {c["name"]: c["result"] for c in document["checks"]}[name] == "unknown"
+    assert judge([document], cycles(1))["tiers"][0]["status"] == "incomplete"
+
+
+def test_a_failed_trial_is_not_replaced_by_a_better_one_and_a_gap_ends_the_count():
+    bad = trial(2, trial_id="slow", change=spoil("no_truncation"))
+    done = judge([trial(1), bad, trial(2), trial(3)], cycles(3))
+    assert [t["status"] for t in done["tiers"]] == ["passed", "failed", "passed"]
+    assert done["stable_teams"] == 1 and done["result"] == "limited" and done["net_days"] == 5.625
+
+
+def test_trials_of_another_deployment_or_of_mixed_models_are_refused():
+    with pytest.raises(TrialError, match="belongs to"):
+        deployment.calibrate("other", [trial(1)])
+    mixed = copy.deepcopy(trial(2))
+    mixed["teams"][1]["manifest"]["model_ref"] = "n"
+    with pytest.raises(TrialError, match="mixes models"):
+        deployment.calibrate("cluster", [mixed])
+    with pytest.raises(TrialError, match="twice"):
+        deployment.calibrate("cluster", [trial(1), trial(1)])
+
+
+# ------------------------------------------------------------------------------------------------- budget
+
+def test_the_reserve_is_exact():
+    core, wall = 6 * HOUR * 8 // 30, 3 * HOUR * 8 // 30  # three such cycles take exactly 80% of 6 core-hours and 3 hours
+    assert deployment.fits(core, wall, 6 * HOUR, 3 * HOUR)
+    assert not deployment.fits(core + 1, wall, 6 * HOUR, 3 * HOUR)
+    assert not deployment.fits(core, wall + 1, 6 * HOUR, 3 * HOUR)
+    assert not deployment.fits(1, 1, 5, 1)  # more CPU than four cores can spend
+
+
+def full_cycles(per_task=2, core=1.5, wall=0.7, **extra):
+    return [{"environment": e, "task": t, "cycle": 3 * r + n, "core_us": int(core * HOUR), "wall_us": int(wall * HOUR),
+             "synthetic": False, **extra} for e in ("a", "b") for r in range(per_task) for n, t in enumerate(("W", "C", "T"))]
+
+
+def test_the_shortest_limit_then_the_smallest_budget():
+    chosen = deployment.select_budget(full_cycles(), ["a", "b"])
+    assert chosen["selected"] and chosen["candidate"] == {"run_limit_h": 3, "budget_core_h": 6}
+    slow = full_cycles()
+    slow[4]["wall_us"] = HOUR  # one slow cycle decides
+    assert deployment.select_budget(slow, ["a", "b"])["candidate"] == {"run_limit_h": 4, "budget_core_h": 8}
+    slow[4]["wall_us"] = 2 * HOUR
+    assert deployment.select_budget(slow, ["a", "b"])["candidate"] is None
+
+
+@pytest.mark.parametrize("rows, field", [
+    ([r for r in full_cycles() if (r["environment"], r["task"]) != ("b", "T")], "missing"),
+    (full_cycles(per_task=1), "fewer_cycles_than_planned"),
+    (full_cycles(synthetic=True), "synthetic"),
+    ([{**r, "core_us": None} if r["cycle"] == 2 else r for r in full_cycles()], "unmeasured"),
+])
+def test_an_incomplete_set_of_cycles_selects_nothing(rows, field):
+    chosen = deployment.select_budget(rows, ["a", "b"])
+    assert chosen["selected"] is False and chosen[field]
+
+
+# ------------------------------------------------------------------------------------------------- schedule
+
+def test_deployments_run_one_after_the_other_and_tiers_ask_for_4_8_and_12_calls():
+    plan = schedule.schedule(max_teams=3)
+    assert [d["deployment"] for d in plan["tiers"]] == ["deepseek-v4.1-flash", "qwen-4"]
+    steps = plan["tiers"][0]["steps"]
+    assert [s["overlap"] for s in steps if str(s["stage"]).endswith("-team")] == [4, 8, 12]
+    assert [s["requires"] for s in steps] == [None, "identity", "one-role", "1-team", "2-team", "3-team"]
+    assert [s["stage"] for s in schedule.tiers(max_teams=2)[0]["steps"]][-2:] == ["2-team", "duration"]
+
+
+def test_the_neutral_workload_and_six_cycles_per_environment():
+    plan = schedule.schedule()
+    assert plan["workload_totals"]["candidate_evaluation"] == 200
+    assert plan["workload_totals"]["development_state_evaluation"] == 16
+    assert plan["workload_totals"]["nominal_search_reading"] == 4
+    recorded = [r for r in plan["cycles"]["rows"] if r["recorded"]]
+    for environment in ("small-server", "cluster-node"):
+        assert [r["task"] for r in recorded if r["environment"] == environment] == ["W", "C", "T"] * 2
+    assert plan["cycles"]["missing"] == []
+
+
+def test_a_short_rehearsal_names_what_it_leaves_out():
+    short = schedule.cycles(["a", "b"], per_environment=2, rehearsal=True)
+    assert {r["task"] for r in short["rows"] if r["recorded"]} == {"W", "C", "T"}  # four cycles touch all three tasks
+    assert short["missing"] == ["a/T", "b/C"]
+    with pytest.raises(TrialError, match="rehearsal"):
+        schedule.cycles(["a", "b"], per_environment=2)
