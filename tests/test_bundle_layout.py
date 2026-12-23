@@ -284,12 +284,12 @@ def test_tree_digest_is_order_and_time_independent(tmp_path):
 
 def test_pins_files_parse():
     pins = oso_bundle.read_pins(REPO / "packaging" / "constraints.txt")
-    assert pins["os-optics-lens"] == LOCK["wheels"]["os-optics-lens"]
+    built = oso_bundle.git_builds(LOCK)
+    assert {n: pins.get(n) for n in oso_bundle.TOOLS} == {
+        n: LOCK["wheels"][n] if n in oso_bundle.CONSTRAINED and n not in built else None for n in oso_bundle.TOOLS}
     lines = [line for line in (REPO / "packaging" / "constraints.txt").read_text().splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
     assert len(pins) == len(lines), "every constraint is an exact == pin"
-    # the engine and the Kit are pinned by the lock (wheels.<name> published, builds.<name> from git), never here
-    assert not set(oso_bundle.GIT_BUILDABLE) & set(pins)
 
 
 
@@ -311,7 +311,9 @@ def short_lib_builder(tmp_path, windows, infos=1):
 
     def py(args, *, env=None, capture=False):
         assert args[0] == "-c"
-        code = f"import site,sys;site.addsitedir({str(site)!r});{args[1]}"
+        # without this interpreter's own site-packages: a test environment may hold a git-built lens
+        code = (f"import site,sys;sys.path[:]=[p for p in sys.path if 'site-packages' not in p];"
+                f"site.addsitedir({str(site)!r});{args[1]}")
         return subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
 
     builder.py = py

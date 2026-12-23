@@ -44,7 +44,8 @@ workdir in the conversation's working folder, so a bound conversation's write ne
 
 Every chat request's log entry also records ``team_tools`` (the Agent Teams task tools the request offers: Team mode is
 on for the calling agent's tree) and ``progress_section`` (whether its system prompt carries the progress-updates
-section, recognised by the opening of upstream's sentence, PROGRESS_SECTION_START).
+section, recognised by the opening of upstream's sentence, PROGRESS_SECTION_START), and ``farema`` (the digest of the
+FAREMA assignment its system prompt names, or None).
 
 GET /v1/models answers a model list. No credential is ever needed or stored: the Authorization header is logged as
 its length only.
@@ -73,6 +74,8 @@ PROGRESS_MARKER = "[oso-gui-progress]"
 #: The opening of upstream's progress-updates section (@deepseek-ai/dsh-progress-updates, backported by the OS Optics
 #: workbench plugin as behavior:progress-updates); a request whose system prompt holds it was asked for updates.
 PROGRESS_SECTION_START = "Send the user a 1\u20132 sentence update before starting"
+#: The assignment the workbench plugin states in the system prompt of every model call of an explicit FAREMA trial.
+FAREMA_SECTION = re.compile(r"OS Optics FAREMA assignment ([0-9a-f]{64})")
 #: The tools DSH Agent Teams offers every member of a tree whose root has Team mode on (dsh-tool-agent-team).
 TEAM_TOOL_PREFIX = "team_task_"
 # How long a held reply may wait for its release; scaled like the check's own waits (OSO_GUI_TIME_SCALE).
@@ -124,6 +127,15 @@ def has_progress_section(body) -> bool:
     messages = body.get("messages") if isinstance(body, dict) else None
     return any(isinstance(m, dict) and m.get("role") in ("system", "developer")
                and PROGRESS_SECTION_START in content_text(m.get("content")) for m in messages or [])
+
+
+def farema_assignment(body) -> str | None:
+    """The digest of the FAREMA assignment a request's system prompt names, or None outside a trial."""
+    messages = body.get("messages") if isinstance(body, dict) else None
+    system = "\n".join(content_text(m.get("content")) for m in messages or []
+                       if isinstance(m, dict) and m.get("role") in ("system", "developer"))
+    found = FAREMA_SECTION.search(system)
+    return found.group(1) if found else None
 
 
 def classify(body, steps=None) -> dict:
@@ -267,7 +279,8 @@ class MockModel:
                 entry = {"method": "POST", "path": path, **c,
                          "stream": body.get("stream") if isinstance(body, dict) else None}
                 if c["classification"] in ("tool-call", "final"):
-                    entry.update(team_tools=team_tools(body), progress_section=has_progress_section(body))
+                    entry.update(team_tools=team_tools(body), progress_section=has_progress_section(body),
+                                 farema=farema_assignment(body))
                 scripted = owner._script_for(c["tag"]) if c["classification"] in ("tool-call", "final") else None
                 call = None
                 if scripted is not None and c["classification"] == "tool-call":

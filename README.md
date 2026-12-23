@@ -76,6 +76,9 @@ place that disagrees with it.
   ...` builds the pinned commits into wheels with fixed versions (`<version>+git.<commit>`) and SHA-256s; a wheel built
   another way is refused. Deleting `builds.<name>` and running `lock-refresh --wheels`, `notices --write` and
   `docs --write` returns to the published wheel ([docs/install.md](docs/install.md#engine-and-kit-built-from-git)).
+- **Current mains together:** `python tools/oso_mains.py --work <new folder>` builds, smoke-tests and tests the
+  distribution from the current `main` of the engine, Kit, Lens and Harness in a copy, without touching the lock
+  ([docs/install.md](docs/install.md#checking-the-current-mains-together)).
 - **Desktop candidates:** a dev dispatch with `desktop_candidates` builds unsigned Windows or macOS apps as workflow
   artifacts, never released.
 - **Desktop apps** (`release.desktop`; Linux desktop is not a release target): each is built on its own OS by

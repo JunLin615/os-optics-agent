@@ -35,6 +35,11 @@ SAMPLE_BUILDS = {
                       "version_file": "tools/os_optics_kit/_version.py",
                       "wheel": "os_optics_kit-0.7.0+git.abde513-py3-none-any.whl", "sha256": None,
                       "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None},
+    "os-optics-lens": {"source": "git", "repo": "https://github.com/JunLin615/os-optics-lens.git",
+                       "commit": "ad02fc88355209fef046b68b158322a6851bb5a5", "version": "0.3.0+git.ad02fc8",
+                       "version_file": "src/os_optics_lens/__init__.py",
+                       "wheel": "os_optics_lens-0.3.0+git.ad02fc8-py3-none-any.whl", "sha256": None,
+                       "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None},
 }
 GIT_BUILDS = {name: oso_bundle.git_builds(LOCK).get(name, sample) for name, sample in SAMPLE_BUILDS.items()}
 GIT_KIT = GIT_BUILDS["os-optics-kit"]
@@ -59,7 +64,7 @@ def test_every_target_pins_every_wheel_by_sha256():
     assert hash_problems(HASHES) == []
     for target in oso_bundle.TARGETS:
         runtime = HASHES["runtime"][target]
-        assert {"os-optics-lens", "numpy", "scipy", "cadquery-ocp-novtk"} <= set(runtime)
+        assert {"numpy", "scipy", "cadquery-ocp-novtk"} <= set(runtime)
         # built from git: pinned by builds.<name>.sha256; published: hashed here like every wheel
         for name in oso_bundle.TOOLS:
             assert (name in runtime) is (name not in BUILT), name
@@ -89,7 +94,6 @@ def test_the_pinned_wheels_fit_each_targets_oldest_supported_os():
      f"the constraints pin {RUNTIME_PINS['numpy']}"),
     (lambda d: d["runtime"]["win-x64"]["numpy"].__setitem__("sha256", None), "no valid SHA-256"),
     (lambda d: d["runtime"]["darwin-x64"]["numpy"].__setitem__("file", "scipy-1.18.1-py3-none-any.whl"), "names the file"),
-    (lambda d: d["runtime"]["linux-x64"].pop("os-optics-lens"), "os-optics-lens is missing"),
     (lambda d: d["runtime"].pop("darwin-arm64"), "runtime.darwin-arm64: no wheel hashes"),
     (lambda d: d["runtime"]["linux-x64"].__setitem__("requests", {"version": "2", "file": "x.whl", "sha256": "0" * 64}),
      "requests is not pinned"),
@@ -100,6 +104,13 @@ def test_hash_file_mismatches_are_refused(mutate, message):
     mutate(doc)
     found = hash_problems(doc)
     assert any(message in p for p in found), found
+
+
+@pytest.mark.parametrize("name", sorted(oso_bundle.TOOLS))
+def test_a_published_tool_without_a_hash_is_refused(name):
+    doc = copy.deepcopy(HASHES)
+    doc["runtime"]["linux-x64"].pop(name, None)
+    assert any(f"runtime.linux-x64: {name} is missing" in p for p in hash_problems(doc, built=BUILT - {name}))
 
 
 def test_the_wheels_are_chosen_for_the_bundled_python():
@@ -171,15 +182,15 @@ def fake_pypi(requires: dict[str, list[str]], pins: dict[str, str]):
 
 def mini_repo(tmp_path, constraints: str, build: str = "hatchling==1.0\n", built=("os-optics-kit",)) -> tuple[dict, Path]:
     """A repository with these constraints and a lock that builds ``built`` from git (null wheel pins). A
-    GIT_BUILDABLE package written as a constraint is the lock's published wheel (wheels.<name>) instead, as in the
-    repository: constraints.txt never pins it."""
+    GIT_BUILDABLE package written as a constraint is the lock's published wheel (wheels.<name>); as in the repository,
+    constraints.txt itself keeps only the CONSTRAINED ones."""
     lock = copy.deepcopy(LOCK)
     lines = []
     for line in constraints.splitlines():
         name, _, version = line.partition("==")
         if name in oso_bundle.GIT_BUILDABLE:
             lock["wheels"][name] = version
-        else:
+        if name not in oso_bundle.GIT_BUILDABLE or name in oso_bundle.CONSTRAINED:
             lines.append(line + "\n")
     (tmp_path / "packaging").mkdir()
     (tmp_path / "packaging" / "constraints.txt").write_text("".join(lines), encoding="utf-8")
@@ -508,3 +519,46 @@ def test_build_hashes_cover_exactly_the_build_constraints():
     doc = copy.deepcopy(HASHES)
     doc["build"]["win-x64"].pop("hatchling")
     assert any("exactly the build constraints" in p for p in hash_problems(doc))
+
+
+def test_a_static_project_version_gets_the_local_version(tmp_path):
+    """os-optics-lens states its version in pyproject.toml as well as in the package; os-optics and os-optics-kit read
+    it from their version file. Every other byte stays."""
+    path = tmp_path / "pyproject.toml"
+    static = b'[project]\nname = "x"\nversion = "0.3.0"\n# 0.3.0\n[tool.x]\ntarget-version = "0.3.0"\n'
+    path.write_bytes(static)
+    oso_bundle.set_project_version(path, "0.3.0", "0.3.0+git.ab", "x")
+    assert path.read_bytes() == static.replace(b'\nversion = "0.3.0"', b'\nversion = "0.3.0+git.ab"')
+    path.write_bytes(static)
+    with pytest.raises(oso_bundle.BuildError, match="is not version 0.4.0"):
+        oso_bundle.set_project_version(path, "0.4.0", "0.4.0+git.ab", "x")
+    dynamic = b'[project]\nname = "x"\ndynamic = ["version"]\n'
+    path.write_bytes(dynamic)
+    oso_bundle.set_project_version(path, "0.3.0", "0.3.0+git.ab", "x")
+    assert path.read_bytes() == dynamic
+
+
+def test_the_constraints_pin_only_a_published_lens(tmp_path):
+    for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES):
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        (shutil.copytree if (REPO / rel).is_dir() else shutil.copy2)(REPO / rel, dest)
+    path = tmp_path / LOCK["wheels"]["constraints"]
+    others = "".join(f"{n}=={v}\n" for n, v in oso_bundle.read_pins(path).items() if n != "os-optics-lens")
+
+    def found(lock, constraints):
+        path.write_text(constraints, encoding="utf-8")
+        return [p for p in oso_bundle.check_lock(lock, tmp_path, strict=False) if LOCK["wheels"]["constraints"] in p
+                and "os-optics-lens" in p]
+
+    published, built = copy.deepcopy(LOCK), copy.deepcopy(LOCK)
+    (published.get("builds") or {}).pop("os-optics-lens", None)
+    built.setdefault("builds", {})["os-optics-lens"] = SAMPLE_BUILDS["os-optics-lens"]
+    pinned = others + f"os-optics-lens=={LOCK['wheels']['os-optics-lens']}\n"
+    assert found(published, pinned) == [] and found(built, others) == []
+    assert "the lock" in found(published, others)[0] and "must not pin" in found(built, pinned)[0]
+
+
+def test_a_release_build_always_packs_its_archive(tmp_path):
+    with pytest.raises(oso_bundle.BuildError, match="dev builds only"):
+        oso_bundle.BundleBuilder(LOCK, "linux-x64", tmp_path, tmp_path, dev=False, version="1.0.0", archived=False)
