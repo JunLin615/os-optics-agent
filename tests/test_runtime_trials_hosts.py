@@ -348,6 +348,13 @@ def test_a_cut_report_and_a_csv_without_its_start_are_refused(bundle, tmp_path):
     code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence",
                           tmp_path / "extra.json")
     assert code == 2 and "one entry per team" in err
+    for n, controls in enumerate((["arm_policy"], "enforced")):
+        code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence",
+                              records.write_json(tmp_path / f"extra-{n}.json", {"t1": {"controls": controls}}))
+        assert code == 2 and "controls is an object" in err
+    nulls = records.write_json(tmp_path / "nulls.json", {"t1": dict.fromkeys(("controls", "withheld", "expect", "rounds"))})
+    code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence", nulls)
+    assert code == 0, err  # null adds nothing to the rehearsal's own evidence
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")

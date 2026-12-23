@@ -107,8 +107,8 @@ def check_evidence(evidence: dict) -> None:
     rows("withheld", "actor")
     rows("handoffs", "from", "to")
     for row in rows("rounds"):
-        if row.get("wall_us") is not None and not is_count(row["wall_us"], 1):
-            raise TrialError(f"evidence of {evidence['team']}: a round's wall_us must be a positive integer or null")
+        if "wall_us" not in row or row["wall_us"] is not None and not is_count(row["wall_us"], 1):
+            raise TrialError(f"evidence of {evidence['team']}: a round needs wall_us, a positive integer or null")
     for row in rows("questions", "reply_sender"):
         if not is_count(row.get("calls_after")):
             raise TrialError(f"evidence of {evidence['team']}: a question needs calls_after, the calls made after it")
@@ -143,12 +143,13 @@ def foreign(calls, team: str) -> list[str] | None:
 
 
 def withheld(calls, rules) -> list[dict]:
-    """What an isolated reader must not have been given before its first judgement was sealed."""
-    out = []
+    """What an isolated reader must not have been given before its first judgement was sealed. A marker that no call of
+    the team ever carried proves nothing: it may be misspelt, or the material was never there to be withheld."""
+    out, carried = [], {m for c in calls for m in c.get("markers_visible") or ()}
     for rule in rules:
         rows = [c for c in calls if c.get("actor") == rule["actor"]]
         seen = sorted(set(rule["markers"]) & {m for c in rows for m in c.get("markers_visible") or ()})
-        unsure = not rule["markers"] or not rows or any(c.get("markers_visible") is None for c in rows)
+        unsure = not rule["markers"] or not set(rule["markers"]) <= carried or not rows or any(c.get("markers_visible") is None for c in rows)
         out.append({**rule, "seen": seen or (None if unsure else [])})
     return out
 

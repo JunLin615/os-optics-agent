@@ -212,6 +212,8 @@ def test_each_device_and_quantity_is_known_on_its_own():
     ([5, 10, 15, 20, 25, 30], 60, False, True),   # +10 GB per third of the record: past 40 GB well before 60
     ([5, 10, 15, 20, 25, 30], 6, False, False),   # the same growth, still below the capacity at the limit
     ([5, 10], 60, None, None),
+    ([4 * n for n in range(7)], 11, False, True),  # 44 of 40 GB at the limit, seen for little more than half of it
+    ([4 * n for n in range(7)], 9, False, False),
     ([20, 25, 5, 10, 25, 30], 60, None, None),    # fell, then rose above its start: past the capacity if it goes on
     ([10, 30, 9, 30, 11, 30], 12, None, False),   # noise around a level that leaves room until the limit
 ])

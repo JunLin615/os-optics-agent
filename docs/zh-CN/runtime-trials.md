@@ -155,8 +155,8 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 | `os-optics.resource-samples.v1`（NDJSON） | `at_us`、`device`（`gpu-0` 或 `host`），以及 `memory_used_bytes`、`memory_total_bytes`、`kv_used_bytes`、`kv_total_bytes`、整个服务的累计 `events`（`out_of_memory`、`service_restarts`、`kv_evictions`、`kv_recomputes`、`lost_tasks`、`model_fallbacks`）中的任意项 |
 | 运行观察（JSON） | `run_id`、`status`、`first_stop`、`stop_spent_us`、`spent_us`、`wall_us`、`coverage`、`artifact_refs` |
 | 事件（NDJSON） | `run_id`、`source_id`、`at_us`、`actor`、`role`、`action`、`args`、`causes`。只读取回执，用于核对总额 |
-| 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`） |
-| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json`。各处 `markers` 都是 `mk:<团队>:<名称>` 的列表 |
+| 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`）。`cycle` 在同一环境内不得重复，不同团队数也不例外 |
+| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json`。各处 `markers` 都是 `mk:<团队>:<名称>` 的列表，写法须与调用记录完全一致。`withheld` 中的标记须在之后的某次调用中出现，否则评审初见保持 `unknown` |
 
 `finish_reason` 把 `stop`、`tool_calls`、`function_call`、`end_turn`、`tool_use` 和 `stop_sequence` 视为正常结束，把 `length`、
 `max_tokens` 和 `max_output_tokens` 视为截断。其他写法一律为未知。

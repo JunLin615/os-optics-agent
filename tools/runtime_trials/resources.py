@@ -115,19 +115,19 @@ def kv_trend(samples, limit_us: int | None) -> dict:
     start, span = points[0][0], points[-1][0] - points[0][0]
     windows = [[] for _ in range(WINDOWS)]
     for at, used in points:
-        windows[min(WINDOWS - 1, (at - start) * WINDOWS // span)].append(used)
+        windows[min(WINDOWS - 1, (at - start) * WINDOWS // span)].append((used, at))
     if not all(windows):
         return unknown
-    floors = [min(w) for w in windows]
+    low = [min(w) for w in windows]  # the lowest use of each third, and when it was
+    floors = [used for used, _at in low]
     if floors[-1] <= floors[0]:
         return {"reclaimed": True, "exhausts_before_limit": False, "floors_bytes": floors}
     rising = floors == sorted(floors)
     since = 0 if rising else floors.index(min(floors))
     exhausts = None
     if totals and limit_us is not None:
-        # the floors lie a third of the record apart
-        rate = (floors[-1] - floors[since]) / (span * (WINDOWS - 1 - since) / WINDOWS)
-        exhausts = floors[-1] + rate * max(0, start + limit_us - points[-1][0]) > min(totals)
+        rate = (floors[-1] - floors[since]) / (low[-1][1] - low[since][1])
+        exhausts = floors[-1] + rate * max(0, start + limit_us - low[-1][1]) > min(totals)
         if exhausts and not rising:
             exhausts = None
     return {"reclaimed": False if rising else None, "exhausts_before_limit": exhausts, "floors_bytes": floors}
@@ -151,7 +151,7 @@ def summarize(samples, *, devices=(), limit_us: int | None = None, window=None) 
     by_device: dict[str, list] = {d: [] for d in devices}
     for sample in samples:
         by_device.setdefault(sample["device"], []).append(sample)
-    out, events = {}, dict.fromkeys(EVENTS)
+    out, events, reset = {}, dict.fromkeys(EVENTS), []
     for device, rows in sorted(by_device.items()):
         missed = [_missed([r["at_us"] for r in rows if r.get(q) is not None], window)
                   for q in ("memory_used_bytes", "kv_used_bytes")]
@@ -165,7 +165,9 @@ def summarize(samples, *, devices=(), limit_us: int | None = None, window=None) 
                        "kv": kv_trend([r for r in rows if window is None or window[0] <= r["at_us"] <= window[1]], limit_us),
                        "missed_us": None if None in missed else max(missed)}
         for name in EVENTS:
-            counts = [r["events"][name] for r in rows if (r.get("events") or {}).get(name) is not None]
+            counts = [r["events"][name] for r in sorted(rows, key=lambda r: r["at_us"]) if (r.get("events") or {}).get(name) is not None]
+            if counts != sorted(counts):  # a cumulative counter that falls was started again, with what it counted
+                reset.append(f"{device}.{name} went backwards")
             if counts:
                 events[name] = min(MAX_INT, (events[name] or 0) + max(counts))
     cards = {d: v for d, v in out.items() if d != "host"}
@@ -174,6 +176,6 @@ def summarize(samples, *, devices=(), limit_us: int | None = None, window=None) 
     return {"devices": out, "events": events,
             "unknown": sorted([f"{d}.{q}" for d, v in cards.items() for q in ("memory_peak_bytes", "kv_peak_bytes")
                                if v[q] is None] + [f"events.{n}" for n, v in events.items() if v is None] +
-                              ([] if set(devices) - {"host"} else ["device list"])),
+                              reset + ([] if set(devices) - {"host"} else ["device list"])),
             # the worst record of any card or fatal event: a long log of one card does not cover another
             "missed_us": None if None in missed else max(missed)}

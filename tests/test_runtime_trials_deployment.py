@@ -93,6 +93,18 @@ def test_screening_is_not_qualification(reports, rows, status, reason):
     assert any(reason in r for r in done["tiers"][0]["trials"][0]["reasons"])
 
 
+RANKING = "mk:t1:ranking:0123abcd"
+
+
+def as_full(evidence, calls):
+    """The same record in the Full arm: a3 judges first, and gets the ranking only later, under another name."""
+    evidence[0]["manifest"].update(arm="Full")
+    evidence[0]["controls"].update(reviewer_isolation="enforced")
+    evidence[0]["withheld"] = [{"actor": "a3", "markers": [RANKING]}]
+    calls.insert(0, {**calls[0], "call_id": "late", "logical_id": "late", "actor": "a3-disclosed", "arrived_us": 100,
+                     "admitted_us": 100, "first_output_us": 101, "ended_us": 110, "markers_visible": [MARK.format(1), RANKING]})
+
+
 def altered(teams, **fields):
     def change(evidence, calls, samples):
         for team in evidence:
@@ -265,27 +277,23 @@ STATISTICS = {"admitted_us", "first_output_us", "purpose", "requested_model"}
 
 @pytest.mark.parametrize("arm", ["B1", "Full"])
 def test_a_field_missing_in_one_row_never_leaves_everything_passed(arm):
-    def full(evidence):
+    def full(evidence, calls):
         if arm == "Full":
-            evidence[0]["manifest"].update(arm="Full")
-            evidence[0]["controls"].update(reviewer_isolation="enforced")
-            evidence[0]["withheld"] = [{"actor": "a3", "markers": ["mk:t1:ranking:0123abcd"]}]
+            as_full(evidence, calls)
     keys = []
-    whole = trial(1, change=lambda e, c, s: (full(e), keys.extend(c[0])))
+    whole = trial(1, change=lambda e, c, s: (full(e, c), keys.extend(c[0])))
     assert {c["result"] for c in whole["checks"]} == {"pass"}
     for key in set(keys) - {"call_id", "arrived_us", "status", "ended_us"} - STATISTICS:
-        document = trial(1, change=lambda e, c, s, key=key: (full(e), c[-1].update({key: None})))
+        document = trial(1, change=lambda e, c, s, key=key: (full(e, c), c[-1].update({key: None})))
         assert "unknown" in {c["result"] for c in document["checks"]}, key
         assert judge([document], cycles(1))["tiers"][0]["status"] == "incomplete", key
 
 
 @pytest.mark.parametrize("marks, name", [([], "long_history_visible"), ([], "handoff_recovered"),
-                                         (["mk:t1:ranking:0123abcd", MARK.format(1)], "reviewer_first_view")])
+                                         ([RANKING, MARK.format(1)], "reviewer_first_view")])
 def test_a_call_without_an_actor_cannot_hide_what_it_saw(marks, name):
     def change(evidence, calls, samples):
-        evidence[0]["manifest"].update(arm="Full")
-        evidence[0]["controls"].update(reviewer_isolation="enforced")
-        evidence[0]["withheld"] = [{"actor": "a3", "markers": ["mk:t1:ranking:0123abcd"]}]
+        as_full(evidence, calls)
         calls.append({**calls[0], "call_id": "x", "logical_id": "x", "actor": None, "purpose": purpose,
                       "arrived_us": 20, "admitted_us": 20, "first_output_us": 21, "ended_us": 30, "markers_visible": marks})
     purpose = "work"
@@ -296,11 +304,31 @@ def test_a_call_without_an_actor_cannot_hide_what_it_saw(marks, name):
     assert {c["result"] for c in trial(1, change=change)["checks"]} == {"pass"}
 
 
+@pytest.mark.parametrize("marker, early, result", [
+    (RANKING, False, "pass"), (RANKING, True, "fail"), ("mk:t1:ranking", True, "unknown"),
+    ("mk:t1:rankng:0123abcd", True, "unknown")])
+def test_a_misspelt_withheld_marker_proves_no_isolation(marker, early, result):
+    def change(evidence, calls, samples):
+        as_full(evidence, calls)
+        evidence[0]["withheld"][0]["markers"] = [marker]
+        if early:
+            next(c for c in calls if c["actor"] == "a3")["markers_visible"].append(RANKING)
+    document = trial(1, change=change)
+    assert {c["name"]: c["result"] for c in document["checks"]}["reviewer_first_view"] == result
+    assert judge([document], cycles(1))["tiers"][0]["status"] == {"pass": "passed", "fail": "failed"}.get(result, "incomplete")
+
+
+def test_a_counter_that_goes_backwards_leaves_the_events_unknown():
+    document = trial(1, change=lambda e, c, s: [r["events"].update(kv_evictions=50) for r in s[:4]])
+    assert {c["name"]: c["result"] for c in document["checks"]}["deployment_resources"] == "unknown"
+    assert "gpu-0.kv_evictions went backwards" in document["resources"]["unknown"]
+
+
 @pytest.mark.parametrize("field, value", [
     ("withheld", [{"actor": "a3", "markers": "mk:t1:ranking"}]), ("withheld", [{"actor": "a3", "markers": ["ranking"]}]),
     ("withheld", [{"actor": "", "markers": ["mk:t1:ranking"]}]), ("withheld", [{"markers": ["mk:t1:ranking"]}]),
     ("withheld", {"actor": "a3", "markers": ["mk:t1:ranking"]}), ("expect", [{"actor": "a0", "markers": "mk:t1:head"}]),
-    ("handoffs", [{"from": "a0", "to": "a1 ", "markers": ["mk:t1:head"]}]), ("rounds", [{"round": 1, "wall_us": 0}] * 3),
+    ("handoffs", [{"from": "a0", "to": "a1 ", "markers": ["mk:t1:head"]}]), ("rounds", [{"round": 1, "wall_us": 0}] * 3), ("rounds", [{"round": 1}] * 3),
     ("questions", [{"reply_sender": "host"}]), ("questions", ["q1"]), ("controls", {"arm_polices": "enforced"}),
     ("controls", ["arm_policy"])])
 def test_a_slip_in_hand_written_evidence_is_refused(field, value):

@@ -117,7 +117,10 @@ def _report(args) -> int:
             if name not in teams or not isinstance(fields, dict) or \
                     set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls"}:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")
-            teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v for k, v in fields.items()})
+            if not isinstance(fields.get("controls") or {}, dict):
+                raise TrialError(f"extra evidence for {name!r}: controls is an object from control to state")
+            teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v
+                                for k, v in fields.items() if v is not None})  # null adds nothing
     _observations(args.observation, args.events, evidence)
     tables = [path for path in args.resources if resources.is_csv(path)]
     if len(tables) != len(args.csv_start_us):
