@@ -22,7 +22,7 @@ def _brief(document: dict) -> dict:
     return {"trial_id": document["trial_id"], "synthetic": document["synthetic"], "host": document["host"]["kind"],
             "launcher_ran": document["host"].get("launcher_ran", False), "behaviour": document["behaviour"],
             "open_at_once": document["overall"]["calls"]["overlap"]["peak_open"],
-            "requested": document["overall"]["requested_overlap"], "slowest_team": document["overall"]["slowest_team"],
+            "requested": document["overall"]["requested_overlap"], "concurrency": document["overall"]["concurrency"], "slowest_team": document["overall"]["slowest_team"],
             "not_passed": {c["name"]: f"{c['result']}: {c['detail']}" for c in document["checks"] if c["result"] != "pass"},
             "errors": document["host"].get("errors", []), "deployment": "not judged: see calibrate"}
 
@@ -120,12 +120,16 @@ def _report(args) -> int:
         teams = {t["team"]: t for t in evidence}
         for name, fields in additions.items():
             if name not in teams or not isinstance(fields, dict) or \
-                    set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls", "run_start_us"}:
+                    set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls", "run_start_us", "actors"}:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")
             if not isinstance(fields.get("controls"), (dict, type(None))):
                 raise TrialError(f"extra evidence for {name!r}: controls is an object from control to state")
-            teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v
-                                for k, v in fields.items() if v is not None})  # null adds nothing
+            # null adds nothing. What somebody wrote down is marked: a control is a claim beside what the driver found and never
+            # replaces it, and a session, a seal or a question needs the host's own record
+            for k in ("handoffs", "withheld", "questions"):
+                if isinstance(fields.get(k), list) and all(isinstance(r, dict) for r in fields[k]):
+                    fields[k] = [{**r, "by_hand": True} for r in fields[k]]
+            teams[name].update({"claimed_controls" if k == "controls" else k: v for k, v in fields.items() if v is not None})
     _observations(args.observation, args.events, evidence)
     tables = [path for path in args.resources if resources.is_csv(path)]
     if len(tables) != len(args.csv_start_us):
@@ -179,13 +183,13 @@ def _calibrate(args) -> int:
                                      budget_core_h=args.budget_core_h, cycles=rows, repeats=args.repeats)
     except (AttributeError, IndexError, KeyError, TypeError) as error:  # a report that was cut or edited
         raise TrialError(f"a trial report cannot be used: {type(error).__name__}: {error}") from error
-    result = {"tiers": tiers}
+    result = {"tiers": tiers, "note": "no recorded cycles: no uniform budget"}
     if rows:
         # an environment without any cycle must be missed, so the planned ones are not read off the rows alone
         if not args.environment:
             found = {r["environment"] for r in deployment.check_cycles(rows)}
             planned += [deployment.configuration(e) for e in sorted(found - set(schedule.ENVIRONMENTS))]
-        result["budget"] = deployment.select_budget(rows, planned, per_environment=args.cycles_per_environment)
+        result = deployment.reconcile(tiers, deployment.select_budget(rows, planned, per_environment=args.cycles_per_environment))
     if args.out:
         records.write_json(args.out, result)
     _print(result)
@@ -247,7 +251,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--observation", action="append", default=[], help="the observer's report of one run")
     p.add_argument("--events", action="append", default=[], help="the observer's event stream (NDJSON)")
     p.add_argument("--extra-evidence", help="JSON: team -> rounds, expect, handoffs, withheld, questions, controls, "
-                   "run_start_us")
+                   "run_start_us, actors. Controls are claims: they establish nothing that the host's own records do not show")
     p.add_argument("--run-limit-h", type=int)
     p.add_argument("--baseline-round-us", type=int, help="the slowest round of the one-team trial")
     p.add_argument("--trial-id")
@@ -261,8 +265,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--deployment", action="append")
     p.add_argument("--environment", action="append")
     p.add_argument("--max-teams", type=int, default=2)
-    p.add_argument("--cycles", type=int, default=schedule.CYCLES_PER_ENVIRONMENT, help="recorded cycles per environment")
-    p.add_argument("--rehearsal", action="store_true", help="allow a shorter schedule, for practice only")
+    p.add_argument("--cycles", type=int, default=schedule.CYCLES_PER_ENVIRONMENT, metavar="N",
+                   help=f"recorded cycles per environment (default {schedule.CYCLES_PER_ENVIRONMENT}: W, C and T once each)")
+    p.add_argument("--rehearsal", action="store_true", help="allow a shorter schedule, such as --cycles 2 for the preliminary "
+                   "screening. It selects no budget")
 
     p = command("calibrate", _calibrate, "judge one deployment from its trial reports and recorded cycles")
     p.add_argument("--deployment", required=True)
@@ -272,7 +278,9 @@ def parser() -> argparse.ArgumentParser:
                    "for a tier")
     p.add_argument("--environment", action="append", metavar="ENVIRONMENT[/DEPLOYMENT][=TEAMS]", help="every planned "
                    "configuration, by default those of schedule with 2 teams each. Other cycles do not shape the budget")
-    p.add_argument("--cycles-per-environment", type=int, default=schedule.CYCLES_PER_ENVIRONMENT)
+    p.add_argument("--cycles-per-environment", type=int, default=schedule.CYCLES_PER_ENVIRONMENT, metavar="N",
+                   help="how many recorded cycles each planned configuration needs, if more were planned than "
+                   f"{schedule.CYCLES_PER_ENVIRONMENT}")
     p.add_argument("--run-limit-h", type=int)
     p.add_argument("--budget-core-h", type=int)
     p.add_argument("--repeats", type=int, help="planned repeats per cell, for the net days")

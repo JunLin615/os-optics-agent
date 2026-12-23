@@ -26,7 +26,9 @@ MANIFEST_KEYS = ("schema", "run_id", "task", "arm", "capacity", "budget_us", "wa
                  "max_calls", "model_ref", "meter")
 
 MARKER = re.compile(r"mk:[^:\s]+:\S+")
-CALL_TEXT = ("logical_id", "team", "actor", "purpose", "requested_model", "served_model", "finish_reason")
+#: ``session_id`` is the launcher session of the run that sent the call (``processes`` in evidence.json), not the actor's own.
+CALL_TEXT = ("logical_id", "team", "actor", "purpose", "requested_model", "served_model", "finish_reason", "run_id",
+             "session_id")
 CALL_TIMES = ("arrived_us", "admitted_us", "first_output_us", "ended_us")
 #: Lists of names in a call. ``tool_calls`` are the ids of the tool calls that the answer asked for, ``tool_results`` the ids
 #: whose results the request carried.

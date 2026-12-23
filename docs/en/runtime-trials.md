@@ -46,8 +46,8 @@ keys of an earlier user would reach every team. `host.bundle.seed` in the report
 
 - **Behaviour**: overlap reached, call limit, history visible, teams isolated, first view of an isolated reviewer, handoff
   recovered, question does not stop, truncation, one model, tools offered, tool result returned, retries, lost calls.
-- **Deployment**: at least three rounds, durations agree, required controls, complete audit, no fatal fault, device memory
-  and service events.
+- **Deployment**: at least three complete rounds, durations agree, imported records belong to this launch, required controls,
+  complete audit, no fatal fault, device memory and service events.
 
 A record that is missing, or a call that names no team of the trial, gives `unknown` and never `pass`. So
 does a work call that names no `actor`, for the history, handoff and first-view checks. A blank or padded name is refused:
@@ -57,12 +57,19 @@ Some checks compare records with each other:
 
 | Check | Passes when |
 | --- | --- |
-| `durations_agree` | every request and round of the run lies between its start (`run_start_us`) and its first stop, and the run is no longer than its one process (5 seconds of tolerance) |
-| `rounds_complete` | at least three rounds, one after the other, each with an answer that began and ended in it and a tool result that came back in it. Without a tool result the check stays `unknown` |
-| `handoff_recovered` | after the handoff (`at_us`) the recipient has every marker and keeps it, at least one of them is new to it, and the giver had answered before. The launcher rehearsal also checks that a resumed session is the same one and a successor's is new |
+| `overlap_reached` | as many different work calls were open at once as the arm allows all teams together. A second attempt of a call and the host's own calls do not count here, but they do count for `call_limit` |
+| `durations_agree` | every request and round of the run lies between its start (`run_start_us`) and its first stop, and the run is no longer than its one process and its own `wall_limit_us` (5 seconds of tolerance). Without `run_start_us` it stays `unknown` |
+| `rounds_complete` | at least three rounds, one after the other, and each one holds everything: a finished answer, a long history (`expect`), the full overlap of the team, a tool result that came back and a recovered handoff. What was not recorded leaves the check `unknown`. `round_parts` lists it for each round |
+| `handoff_recovered` | after the handoff (`at_us`) the recipient has every marker and keeps it, at least one of them is new to it, and the giver had answered before. A successor that gets only the files must not hold a marker before its first tool result. The session must be the right one: an `assign` event names giver and recipient, or the session ids of the launcher's processes show it. A `session_verified` that you write into the extra evidence proves nothing alone |
+| `records_of_this_launch` | the `session_id` of each call is that of a launcher process in this trial, and the event stream assigns the team to such a session. A manifest that was used twice gives the same `run_id`, so that name alone leaves the check `unknown` |
 | `tool_returned` | a tool call that an answer asked for came back as a result in a later request of the same actor. An offered tool is not enough |
-| `reviewer_first_view` | the reader answered before its judgement was sealed, and saw none of the withheld markers until then. The seal is `sealed_us`, or the reader's first `judgment` with `stage: initial` in the event stream. If both exist they must agree |
-| `question_does_not_stop` | the host replied, the work that was running ended before the first stop, and work went on: an answer that uses a tool, or a numerical job. A last text without work does not count |
+| `reviewer_first_view` | the reader answered before its judgement was sealed, and saw none of the withheld markers until then. The seal is the reader's first `judgment` with `stage: initial` in the event stream. A `sealed_us` that you write down must agree with it and proves nothing alone. Everyone who sealed a judgement needs an entry under `withheld` |
+| `question_does_not_stop` | the event stream holds the question and only the host replied, the first stop is known, the work that was running ended before it, and work went on: an answer that uses a tool, or a numerical job. A cancelled job counts only if its CPU shows that it worked on after the question. A last text without work does not count |
+| `required_controls` | the driver found each control in the host's own records. `controls` in the extra evidence are claims: they are listed, can take a control away, and never establish one |
+
+`overall.concurrency` keeps the numbers apart: `requested` is the sum of `max_calls` in the manifests, `effective` what the
+arms let through (B0 makes one call at a time), `observed` the most different work calls that were open at once, `attempts`
+the same with repeated attempts and the host's own calls, and `in_service` what the service worked on at once.
 
 `attempts` counts every request. A logical call can have one more attempt after a failure without a result. `queue` is
 the time from arrival to admission by the service, `first_response` runs to the first output. With fewer than 20 values
@@ -95,15 +102,32 @@ does not read it.
 other controls as `unsupported`. The driver passes the nearest [FAREMA assignment](farema.md#assignments) instead (L0
 for `B0`, L1 for `B1`, L2 for `Full`), which does not enforce the arm. With `launch`, `--assignment` replaces it for all
 teams. A driver that names the variable gives `unknown`.
-If its own events show that it applied the manifest, say so under `controls` in the extra evidence: the tool does not read
-that from the events. The headless host also offers no question tool, so
-`question_does_not_stop` stays `unknown` there.
+A control that you write into the extra evidence is a claim and does not change that. The headless host also offers no
+question tool, so `question_does_not_stop` stays `unknown` there.
 
 ## Calibrate a real deployment
 
 Do this only on a deployment you may use. The commands below reach your model service. The order follows the
 [Figure 2 protocol v0.4](https://github.com/JunLin615/FAREMA/blob/c6c2d8e08f0a4a5efd7cc50a60eac694e49b867b/experiments/fig2-v0.4/calibration.md).
-Finish one model on the whole node before you load the next: first DeepSeek v4.1 Flash, then Qwen-4.
+
+The two local models are two separate operator runs. Each has the whole node, its own trial folders, call records and
+`calibrate` result:
+
+1. **DeepSeek v4.1 Flash** (`--deployment deepseek-v4.1-flash`): steps 2 to 7 below, up to the two teams to adopt.
+2. **Qwen-4** (`--deployment qwen-4`): unload the first model, then the same steps from the beginning. Nothing measured on
+   one model counts for the other.
+
+This tool starts neither of them. An operator starts each `launch` by hand.
+
+Two kinds of measurement are counted apart:
+
+| | Model pressure trials | Optical reference cycles |
+| --- | --- | --- |
+| Question | how many teams does the deployment carry? | which run limit and optical budget fit? |
+| Unit | rounds of a team tier, at least three after the warm-up | recorded cycles of W, C and T, six in total |
+| Steps | 4 and 5 | 6 |
+
+A round under pressure is never a recorded cycle, and a cycle is no evidence for a tier's behaviour.
 
 1. **Print the plan.** `python tools/runtime_trials schedule --max-teams 3` lists the tiers, the neutral workload and the
    cycles. It runs nothing.
@@ -126,13 +150,16 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
    ```
 
    First screen each size briefly: one role, one team (4 calls), two teams (8) and, as an option, three (12). A good
-   screening opens the next size. Then run only the size you want to adopt for the whole run limit. Warm up, then record at
-   least three rounds per team, together and staggered. Do not shorten the history, lower the overlap or drop a slow
+   screening opens the next size and is no qualification. Then run only the size you want to adopt for the whole run limit T,
+   with the peaks repeated. Warm up, then record at least three rounds per team, together and staggered. Each round reads the
+   long history, calls in parallel, uses a tool and hands over. Do not shorten the history, lower the overlap or drop a slow
    record to make a tier pass.
 5. **Import the records.** The driver sees processes, not model calls. Name every device of the deployment.
    All records use one clock, that of the model calls. For each `nvidia-smi` CSV, `--csv-start-us` gives the time of its
    first sample on that clock, negative if the monitor started first. The observer's stream starts at the run's own zero:
-   `run_start_us` in the extra evidence says where that is on the clock of the model calls (0 without it).
+   `run_start_us` in the extra evidence says where that is on the clock of the model calls. Without it, whatever compares the
+   two stays `unknown`. The stream names instances by their session. `actors` in the extra evidence gives each of them the
+   `actor` name that your call records use.
 
    ```sh
    python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv --csv-start-us 0 \
@@ -140,22 +167,34 @@ Finish one model on the whole node before you load the next: first DeepSeek v4.1
      --extra-evidence evidence.json --run-limit-h 3
    ```
 
-6. **Record the reference cycles.** Plan six for each environment, two for each of the tasks W, C and T. The protocol's
-   floor is each task once in each environment. Numerical work belongs to the tool that meters it. This one only reads
-   the results. A shorter `--rehearsal` schedule never selects a budget. Record them with the number of teams that you will
-   really run, and name the `deployment` and `concurrent_teams` in each row.
+6. **Record the reference cycles.** After a warm-up, the protocol's first choice is six recorded cycles in total: each of
+   the two search environments covers W, C and T once. Four cycles, two in each environment that together cover the three
+   tasks, are only a preliminary screening (`schedule --cycles 2 --rehearsal`). They never select a budget: add the missing
+   combinations before you fix it. More cycles are possible with `schedule --cycles N` and `calibrate --cycles-per-environment N`,
+   where N counts per environment. Numerical work belongs to the tool that meters it. This one only reads the results.
+
+   Record them with the number of teams that you will really run, and name the `deployment` and `concurrent_teams` in each
+   row. `core_us` is all optical CPU of the cycle. `wall_us` is the end-to-end time of the slowest team, with model queueing,
+   decisions, handoff and tool returns. If you measured the parts separately, add the upper bounds of the numerical work and
+   of the model service under the same concurrency. Do not add up the seconds of requests that overlapped. The second model
+   needs rows of its own: recorded again, or the same numerical work plus its own service time. Keep every normal slow cycle.
+   Mark a warm-up, or a cycle that something outside interrupted, with `recorded: false`. `not_recorded` lists them.
 7. **Judge.**
 
    ```sh
    python tools/runtime_trials calibrate --deployment deepseek-v4.1-flash --trial one-team.json --trial two-teams.json \
      --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5 --runs-in cluster-node \
-     --environment small-server=2 --environment cluster-node/deepseek-v4.1-flash=2
+     --environment small-server=2 --environment cluster-node/deepseek-v4.1-flash=2 --environment cluster-node/qwen-4=2
    ```
 
    `--runs-in` is where this deployment runs. A tier counts only its own cycles from there. `--environment` names every
    planned configuration as `ENVIRONMENT[/DEPLOYMENT][=TEAMS]`, with 2 teams by default. One without enough cycles leaves the
    budget unselected. Cycles of any other configuration are listed as `left_out`: a slow test with an optional third team does
    not lengthen the runs of two.
+
+   One budget holds for every environment and model. Name every local deployment for the final choice, as above. A model that
+   you leave out appears only in `left_out`, however slow it is. After the first model alone the budget is still open.
+   `net_days` is given only when the judged limit and budget are the uniform choice. Otherwise `note` says what differs.
 
 | Tier status | Meaning |
 | --- | --- |
@@ -177,11 +216,14 @@ A tier passes when:
   both limits. The budget needs them from every planned configuration.
 
 **No tier can pass on the current launcher by itself.** It establishes few of the required controls, so a real trial
-reads `failed` until your own evidence shows the others. A complete audit also needs the host CPU, which Windows does not
+reads `failed` until the host's own records show the others. A complete audit also needs the host CPU, which Windows does not
 give.
 
 `stable_teams` is the largest tier that passed, if every smaller one passed or was screened at full size (4 calls and 4 cores
-per team). A short screening of one team and a full run of two therefore give two. `limited` means one team only. A failed
+per team). A short screening of one team and a full run of two therefore give two.
+`screened_teams` is the largest tier that carried the pressure of a short trial. It is no capacity. For each trial `evidence`
+says whether the record is a `short pressure screening` or covers the `whole run limit`, and `concurrency` what was requested,
+effective and observed. `limited` means one team only. A failed
 trial is not replaced by a better one of the same tier.
 
 KV cache growth is projected only from the last sample to the run limit. What was measured until then is known to have fitted. Growth is what the lowest use gained since the middle third of the record, so a cache that fills once at the start does not count as growing. If it grew until the last third and then stood still, and that growth would not fit a longer run, the result stays `unknown`. After you change a deployment, start a new calibration under a new name.
@@ -192,12 +234,12 @@ Times are integer microseconds on a monotonic clock, that of the model calls unl
 
 | File | One row or document |
 | --- | --- |
-| `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required, and `ended_us` of an `ok` call. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing` (`[]` when none was missing), `tool_calls` (ids that the answer asked for), `tool_results` (ids whose results the request carried), `markers_visible` (`mk:<team>:<name>`), `synthetic` |
+| `os-optics.model-calls.v1` (NDJSON) | `call_id`, `status` (`ok`, `error`, `dropped`, `cancelled`, `open`) and `arrived_us` are required, and `ended_us` of an `ok` call. Optional: `logical_id`, `attempt`, `team`, `actor`, `purpose` (`work` or `auxiliary`), `requested_model`, `served_model`, `run_id`, `session_id` (the launcher's session, `processes` in `evidence.json`), `admitted_us`, `first_output_us`, `ended_us`, `finish_reason`, `input_bytes`, `input_cut`, `tools_offered`, `tools_missing` (`[]` when none was missing), `tool_calls` (ids that the answer asked for), `tool_results` (ids whose results the request carried), `markers_visible` (`mk:<team>:<name>`), `synthetic` |
 | `os-optics.resource-samples.v1` (NDJSON) | `at_us`, `device` (`gpu-0`, or `host`), and any of `memory_used_bytes`, `memory_total_bytes`, `kv_used_bytes`, `kv_total_bytes`, cumulative `events` of the whole service (`out_of_memory`, `service_restarts`, `kv_evictions`, `kv_recomputes`, `lost_tasks`, `model_fallbacks`) |
-| run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us` (up to the first stop), `coverage`, `artifact_refs`, and optionally `stop_evidence.at_us` |
-| events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Read are `receipt` (total and running work), `signal` (questions to the user and their replies) and the initial `judgment` of a reviewer |
+| run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us` (up to the first stop), `coverage`, `artifact_refs`, and optionally `stop_evidence.at_us` and `interventions.human_replies` |
+| events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Read are `receipt` (total and running work), `signal` (questions to the user and their replies), the initial `judgment` of a reviewer, `assign` (who took over from whom) and `run-start` (what the host does not enforce, and how many calls it allows) |
 | cycles (NDJSON) | `environment`, `deployment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic`, and `recorded`: `false` for a warm-up. `cycle` is unique in its environment, across all numbers of teams |
-| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls` and `run_start_us`, as in a rehearsal's `evidence.json`. Rounds need `started_us` and `wall_us`, handoffs `at_us`, questions `asked_us` and `reply_sender` (without any, those of the event stream are used). Every `markers` is a list of `mk:<team>:<name>`, spelt exactly as in the calls. A `withheld` one must appear in some call of the team, or the first view stays `unknown`. The reviewer keeps its `actor` name after the disclosure |
+| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, `actors` and `run_start_us`, as in a rehearsal's `evidence.json`. Rounds need `started_us` and `wall_us`, handoffs `at_us`, questions `asked_us` and `reply_sender`. The questions of the event stream are always used, and one that it does not hold stays open. Every `markers` is a list of `mk:<team>:<name>`, spelt exactly as in the calls. A `withheld` one must appear in some call of the team, or the first view stays `unknown`. The reviewer keeps its `actor` name after the disclosure |
 
 `finish_reason` knows `stop`, `tool_calls`, `function_call`, `end_turn`, `tool_use` and `stop_sequence` as a normal end, and
 `length`, `max_tokens` and `max_output_tokens` as a cut. Any other word is unknown.

@@ -9,13 +9,14 @@ import pytest
 from conftest import REPO
 
 sys.path.insert(0, str(REPO / "tools"))
-from runtime_trials import deployment, report, schedule  # noqa: E402
-from runtime_trials.records import TrialError, make_manifest  # noqa: E402
+from runtime_trials import cli, deployment, rehearsal, report, schedule  # noqa: E402
+from runtime_trials.records import TrialError, make_manifest, read_json, write_json, write_ndjson  # noqa: E402
 
 HOUR = deployment.HOUR_US
 BLOCK, MIN = HOUR // 2, HOUR // 60
 MARK = "mk:t{}:head:0123abcd"
 NOTE = "mk:t{}:handoff:0123abcd"
+NOTES = [NOTE, "mk:t{}:handoff-2:0123abcd", "mk:t{}:handoff-3:0123abcd"]
 NODE = {"environment": "node"}
 
 
@@ -24,15 +25,20 @@ def call(name, n, start, end, last_result=None, *marks, **extra):
             "requested_model": "m", "served_model": "m", "arrived_us": start, "admitted_us": start,
             "first_output_us": start + 1, "ended_us": end, "status": "ok", "finish_reason": "tool_calls", "input_cut": False,
             "tools_offered": ["read"], "tools_missing": [], "tool_calls": [f"{name}-{n}-read"],
-            "tool_results": [last_result] if last_result else [], "markers_visible": list(marks), **extra}
+            "tool_results": [last_result] if last_result else [], "markers_visible": list(marks),
+            "run_id": f"run-{name[1:]}", "session_id": f"s-{name[1:]}", **extra}
 
 
 def stream(t, hours):
-    """A numerical job that runs while the team asks its question and ends, reconciled, before the stop."""
+    """Three posts change hands, and a numerical job that runs while the team asks its question ends, reconciled, before the
+    stop."""
     def event(at, action, **args):
         return {"run_id": f"run-{t}", "at_us": at, "actor": "host-1", "action": action, "args": args}
     job = {"run_id": f"run-{t}", "execution": "e", "verified": True, "started_us": 5 * MIN}
-    return [event(6 * MIN, "receipt", **job, status="running", user_us=1, system_us=0),
+    chain, block = [None, f"s-{t}", "a1", "a2", "a3"], hours * BLOCK // 3
+    return [event(n and (2 * n - 1) * block - MIN // 2, "assign", post="lead", previous=chain[n], instance=chain[n + 1])
+            for n in range(4)] + [
+            event(6 * MIN, "receipt", **job, status="running", user_us=1, system_us=0),
             event(40 * MIN, "signal", kind="request", recipient="user", logical_id="q1"),
             event(40 * MIN + 1, "signal", kind="reply", recipient="team", sender="host", request_id="q1"),
             event(50 * MIN, "receipt", **job, status="succeeded", reconciled=True, user_us=HOUR // 2, system_us=HOUR // 10)]
@@ -46,12 +52,12 @@ def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
                                  physical_cores=4)
         name = f"t{t}"
         # four at once, six times (half an hour each in three hours) with a minute between them, so that each round holds
-        # answers and tool results. From the second block on a1 has the handoff note
+        # answers and tool results. In the middle of each round the next actor gets a handoff note, and keeps it
         for n in range(24):
             start = n // 4 * block
             calls.append(call(name, n, start, start + block - (MIN if start + block < end else 0),
                               f"{name}-{n - 4}-read" if n > 3 else None, MARK.format(t),
-                              *([NOTE.format(t)] if n > 3 and n % 4 == 1 else [])))
+                              *([NOTES[n % 4 - 1].format(t)] if n % 4 and n // 4 >= 2 * (n % 4) - 1 else [])))
         spent = HOUR // 2 + HOUR // 10
         seen = report.read_observation({"run_id": f"run-{t}", "status": "settled", "first_stop": "authority_ended",
                                         "stop_spent_us": spent, "spent_us": spent, "wall_us": end,
@@ -60,9 +66,11 @@ def trial(teams=2, *, hours=3, trial_id=None, synthetic=False, change=None):
                          "rounds": [{"round": r, "started_us": r * end // 3, "wall_us": end // 3 - (4 - t) * MIN}
                                     for r in range(3)],
                          "expect": [{"actor": f"a{n}", "markers": [MARK.format(t)]} for n in range(4)],
-                         "handoffs": [{"from": "a0", "to": "a1", "markers": [MARK.format(t), NOTE.format(t)],
-                                       "at_us": block - MIN // 2}],
-                         "processes": [{"ended": "exited", "exit_code": 0, "wall_us": end + MIN}], "observation": seen,
+                         "handoffs": [{"from": f"a{r}", "to": f"a{r + 1}", "markers": [MARK.format(t), NOTES[r].format(t)],
+                                       "at_us": (2 * r + 1) * block - MIN // 2} for r in range(3)],
+                         "processes": [{"ended": "exited", "exit_code": 0, "wall_us": end + MIN, "left_processes": False,
+                                        "session_id": f"s-{t}"}],
+                         "observation": seen, "run_start_us": 0, "actors": {f"s-{t}": "a0"},
                          "controls": dict.fromkeys(report.required_controls("B1"), "enforced")})
     samples = [{"at_us": at * HOUR // 2, "device": d, "memory_used_bytes": 60, "memory_total_bytes": 80,
                 "kv_used_bytes": 10 + at % 2, "kv_total_bytes": 40, "events": dict.fromkeys(
@@ -123,6 +131,7 @@ def as_full(evidence, calls):
     evidence[0]["manifest"].update(arm="Full")
     evidence[0]["controls"].update(reviewer_isolation="enforced")
     evidence[0]["withheld"] = [{"actor": "a3", "markers": [RANKING], "sealed_us": BLOCK - MIN // 2}]
+    evidence[0]["observation"]["judgments"] = [{"actor": "a3", "at_us": BLOCK - MIN // 2}]
     for c in calls:
         if c["team"] == "t1" and c["actor"] == "a3" and c["arrived_us"] >= 2 * BLOCK:
             c["markers_visible"].append(RANKING)
@@ -200,7 +209,7 @@ def short_monitor(evidence, calls, samples):
     (altered(2, max_calls=1), "asked for 2 calls at once, the tier needs 8"),
     (altered(2, physical_cores=1), "fewer than 4 physical cores"),
     (altered(2, meter="synthetic"), "synthetic meter"),
-    (trial(2, change=idle_middle), "each third"),
+    ({**trial(2), "overall": {**trial(2)["overall"], "peaks_over_time": [8, 2, 8]}}, "each third"),
     (trial(2, change=light_load), "no request was open for more than half"),
     (trial(2, change=one_long_pause), "does not cover the run limit"),
     (trial(2, change=short_monitor), "every device"),
@@ -285,7 +294,14 @@ def test_each_defect_fails_its_own_check_and_the_tier(name):
     (lambda e, c, s: [row.update(tools_offered=[]) for row in c], "tools_available"),
     (lambda e, c, s: [row.update(tool_calls=[], tool_results=[]) for row in c], "tool_returned"),
     (lambda e, c, s: e[0]["handoffs"][0].update(at_us=None), "handoff_recovered"),
-    (lambda e, c, s: e[0]["handoffs"][0].update(session_verified=None), "handoff_recovered"),
+    (lambda e, c, s: e[0]["observation"].update(assignments=[]), "handoff_recovered"),
+    (lambda e, c, s: e[0].update(actors=None), "handoff_recovered"),
+    (lambda e, c, s: e[0]["handoffs"].pop(), "rounds_complete"),  # two of three rounds handed over
+    (lambda e, c, s: e[0]["observation"].update(first_stop="unknown"), "question_does_not_stop"),
+    (lambda e, c, s: e[0].update(run_start_us=None), "durations_agree"),
+    (lambda e, c, s: e[0]["processes"][0].update(left_processes=None), "host_processes_ended"),
+    (lambda e, c, s: [row.update(purpose=None) for row in c], "overlap_reached"),
+    (lambda e, c, s: [row.update(session_id=None) for row in c], "records_of_this_launch"),
     (lambda e, c, s: e[0].update(processes=[]), "host_processes_ended"),
     (lambda e, c, s: e[0]["rounds"][1].update(wall_us=None), "rounds_complete"),
     (lambda e, c, s: [m.update(markers=[]) for m in e[0]["expect"]], "long_history_visible"),
@@ -329,8 +345,8 @@ def test_the_order_of_the_imported_rows_changes_nothing(order):
     assert judge([whole], cycles(1))["tiers"][0]["status"] == "passed"
 
 
-#: Fields of a call that no check judges. A missing one is counted as unknown in the statistics.
-STATISTICS = {"admitted_us", "first_output_us", "purpose", "requested_model"}
+#: Fields that one row may lack: those that only the statistics use, and a name that other fields already give.
+STATISTICS = {"admitted_us", "first_output_us", "purpose", "requested_model", "run_id"}
 
 
 @pytest.mark.parametrize("arm", ["B1", "Full"])
@@ -387,6 +403,7 @@ def test_a_counter_that_goes_backwards_leaves_the_events_unknown():
     ("withheld", [{"actor": "", "markers": ["mk:t1:ranking"]}]), ("withheld", [{"markers": ["mk:t1:ranking"]}]),
     ("withheld", {"actor": "a3", "markers": ["mk:t1:ranking"]}), ("expect", [{"actor": "a0", "markers": "mk:t1:head"}]),
     ("handoffs", [{"from": "a0", "to": "a1 ", "markers": ["mk:t1:head"]}]), ("rounds", [{"round": 1, "wall_us": 0}] * 3), ("rounds", [{"round": 1}] * 3),
+    ("claimed_controls", {"arm_policy": "yes"}), ("actors", {"s-1": "a0", "s-2": "a0"}),
     ("handoffs", [{"from": "a0", "to": "a0", "markers": ["mk:t1:head"]}]), ("run_start_us", "0"),
     ("handoffs", [{"from": "a0", "to": "a1", "markers": ["mk:t1:head"], "at_us": -1}]),
     ("withheld", [{"actor": "a3", "markers": ["mk:t1:ranking"], "sealed_us": "early"}]),
@@ -448,7 +465,10 @@ def test_durations_that_contradict_each_other_never_qualify():
     (lambda e: e["observation"].update(wall_us=3 * HOUR - 10**6), "pass"),  # two recorders, one second
     (lambda e: e["processes"][0].pop("wall_us"), "pass"),
     (lambda e: e.update(run_start_us=-HOUR), "fail"),  # it had ended before its last requests
-    (lambda e: e.update(run_start_us=2 * 10**6), "pass")])
+    (lambda e: e.update(run_start_us=2 * 10**6), "pass"),
+    (lambda e: e.update(run_start_us=None), "unknown"),  # nobody knows where the run lies on the clock of the calls
+    (lambda e: (e.update(run_start_us=None), e["observation"].update(wall_us=2 * HOUR)), "fail"),  # too short in any place
+    (lambda e: e["manifest"].update(wall_limit_us=2 * HOUR), "fail")])  # longer than its own limit
 def test_the_observed_run_fits_its_process_and_its_requests(change, result):
     document = trial(1, change=lambda e, c, s: change(e[0]))
     assert {c["name"]: c["result"] for c in document["checks"]}["durations_agree"] == result
@@ -463,6 +483,186 @@ def test_rounds_follow_each_other_and_hold_finished_work(rounds, result):
     document = trial(1, change=lambda e, c, s: e[0].update(
         rounds=[{"round": n, "started_us": a * MIN, "wall_us": int(w * MIN)} for n, (a, w) in enumerate(rounds)]))
     assert {c["name"]: c["result"] for c in document["checks"]}["rounds_complete"] == result
+
+
+def outcome(document, name):
+    return {c["name"]: c["result"] for c in document["checks"]}[name]
+
+
+def one_at_a_time(evidence, calls, samples):
+    """After the first round each team makes one call at a time."""
+    block = calls[4]["arrived_us"]
+    part = (block - MIN) // 4
+    for c in calls:
+        if c["arrived_us"] >= 2 * block:
+            at = c["arrived_us"] + int(c["actor"][1]) * part
+            c.update(arrived_us=at, admitted_us=at, first_output_us=at, ended_us=at + part)
+
+
+def no_history_in_round_2(evidence, calls, samples):
+    block = calls[4]["arrived_us"]
+    for c in calls:
+        if 2 * block <= c["arrived_us"] < 4 * block:
+            c["markers_visible"].remove(MARK.format(c["team"][1:]))
+
+
+@pytest.mark.parametrize("change, part, value", [
+    (lambda e, c, s: [t.update(handoffs=t["handoffs"][:1]) for t in e], "handoff", None),
+    (one_at_a_time, "requested_overlap", False), (no_history_in_round_2, "long_history", False)])
+def test_what_only_one_round_did_was_not_repeated(change, part, value):
+    """Each round reads the history, calls at once, uses a tool and hands over. A short trial without that opens nothing."""
+    assert outcome(trial(2, hours=1), "rounds_complete") == "pass"
+    document = trial(2, hours=1, change=change)
+    assert outcome(document, "rounds_complete") == ("unknown" if value is None else "fail")
+    assert [r[part] for r in document["teams"][0]["round_parts"]][:2] == [True, value]
+    done = judge([trial(1, hours=1), document, trial(3)], cycles(3))
+    assert not done["tiers"][1]["trials"][0]["opens_next_tier"] and done["stable_teams"] is None
+
+
+def test_a_short_screening_and_the_whole_limit_are_told_apart():
+    done = judge([trial(1, hours=1), trial(2)], cycles(2))
+    one, two = (t["trials"][0] for t in done["tiers"][:2])
+    assert (one["evidence"], two["evidence"]) == ("short pressure screening", "whole run limit")
+    assert (two["highest_card_memory_bytes"], two["highest_card_kv_bytes"]) == (60, 11)
+    short = judge([trial(1, hours=1), trial(2, hours=1)], cycles(2))
+    assert short["screened_teams"] == 2 and short["stable_teams"] is None and short["result"] == "not qualified"
+
+
+def test_requested_effective_and_observed_concurrency_are_three_numbers():
+    alone = altered(1, arm="B0")["overall"]["concurrency"]  # its manifest allows four, the arm one
+    assert (alone["requested"], alone["effective"], alone["observed"]) == (4, 1, 1)
+    def half(evidence, calls, samples):
+        calls[:] = [c for c in calls if c["actor"] in ("a0", "a1")]
+    seen = trial(2, change=half)["overall"]["concurrency"]
+    assert (seen["requested"], seen["effective"], seen["observed"]) == (8, 8, 4)
+    other = trial(1, change=lambda e, c, s: e[0]["observation"].update(host_calls=1))
+    assert outcome(other, "call_limit") == "fail"  # the host itself lets fewer through than the arm
+
+
+def test_attempts_and_calls_of_the_host_do_not_fill_the_overlap():
+    def doubled(evidence, calls, samples):
+        """Two calls at once, each with a second attempt that was sent before the first one had ended."""
+        for c in calls:
+            if c["actor"] in ("a2", "a3"):
+                twin = c["call_id"].replace(c["call_id"].split("-")[1], str(int(c["call_id"].split("-")[1]) - 2))
+                c.update(logical_id=twin, status="dropped", ended_us=c["ended_us"] - 1)
+    document = trial(1, change=doubled)
+    level = document["overall"]["concurrency"]
+    assert (level["observed"], level["attempts"]) == (2, 4) and outcome(document, "overlap_reached") == "fail"
+    assert outcome(document, "retries_within_policy") == "fail" and outcome(document, "call_limit") == "pass"
+    def auxiliary(evidence, calls, samples):
+        for c in calls:
+            if c["actor"] == "a3":
+                c["purpose"] = "auxiliary"
+    assert outcome(trial(1, change=auxiliary), "overlap_reached") == "fail"
+
+
+@pytest.mark.parametrize("change, result", [
+    # the driver's own processes: one session for both, enough sessions, and one process that shows neither
+    (lambda e: e["processes"].append({**e["processes"][0]}), "fail"),
+    (lambda e: e["processes"].extend({**e["processes"][0], "session_id": f"n-{k}"} for k in range(3)), "pass"),
+    (lambda e: None, "unknown"),
+    (lambda e: [h.pop("by_hand") for h in e["handoffs"]], "pass")])  # the driver read it in the host's records
+def test_a_claimed_session_is_compared_with_the_processes(change, result):
+    def claimed(evidence, calls, samples):
+        evidence[0]["observation"]["assignments"] = []
+        for handoff in evidence[0]["handoffs"]:
+            handoff.update(session_verified=True, by_hand=True)
+        change(evidence[0])
+    assert outcome(trial(1, change=claimed), "handoff_recovered") == result
+
+
+@pytest.mark.parametrize("first, results, expected", [
+    ([MARK.format(1), NOTE.format(1)], [], "fail"),  # its very first request held everything
+    ([], [], "pass"),  # it got the material from a tool
+    ([MARK.format(1), NOTE.format(1)], None, "unknown")])
+def test_a_successor_with_only_the_files_starts_without_the_material(first, results, expected):
+    def files(evidence, calls, samples):
+        evidence[0]["handoffs"][0].update({"kind": "new session, files only", "to": "new"})
+        evidence[0]["observation"]["assignments"].append({"previous": "s-1", "instance": "new", "at_us": BLOCK})
+        at = BLOCK - MIN // 2
+        rows = [{**calls[0], "call_id": f"x{n}", "logical_id": f"x{n}", "actor": "new", "arrived_us": at + n, "admitted_us": at + n,
+                 "first_output_us": at + n, "ended_us": at + n + 1, "tool_calls": [f"x{n}"]} for n in range(2)]
+        rows[0].update(markers_visible=first, tool_results=results)
+        rows[1].update(markers_visible=[MARK.format(1), NOTE.format(1)], tool_results=["x0"])
+        calls += rows
+    assert outcome(trial(1, change=files), "handoff_recovered") == expected
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_without_a_stream_only_the_drivers_own_times_count(by_hand):
+    def change(evidence, calls, samples):
+        as_full(evidence, calls)
+        evidence[0]["observation"] = report.read_observation(None, evidence[0]["manifest"])
+        evidence[0]["withheld"][0]["by_hand"] = by_hand
+    assert outcome(trial(1, change=change), "reviewer_first_view") == ("unknown" if by_hand else "pass")
+
+
+def test_a_control_that_somebody_only_claims_is_not_established():
+    def without(state, claim):
+        def change(evidence, calls, samples):
+            evidence[0]["controls"]["arm_policy"] = state
+            evidence[0]["claimed_controls"] = {"arm_policy": claim}
+        return trial(1, change=change)
+    assert outcome(without("enforced", "enforced"), "required_controls") == "pass"
+    assert outcome(without("unknown", "enforced"), "required_controls") == "unknown"
+    assert outcome(without("unsupported", "enforced"), "required_controls") == "fail"
+    assert outcome(without("enforced", "violated"), "required_controls") == "fail"  # what somebody saw go wrong counts
+    assert without("unknown", "enforced")["teams"][0]["claimed_controls"] == {"arm_policy": "enforced"}
+
+
+def test_what_the_host_says_it_does_not_enforce_is_unsupported():
+    start = {"run_id": "run-1", "at_us": 0, "actor": "host-1", "action": "run-start", "args": {
+        "max_calls": {"requested": 4, "effective": 4}, "coverage": {
+            "observer": "absent", "numerical": "unmetered", "physical_cores": "not-enforced-here"}}}
+    def change(evidence, calls, samples):
+        evidence[0]["observation"].update(not_enforced=report.timeline([start], "run-1")["not_enforced"])
+        evidence[0]["controls"] = {}
+        evidence[0]["claimed_controls"] = dict.fromkeys(report.required_controls("B1"), "enforced")
+    document = trial(1, change=change)
+    states = document["teams"][0]["controls"]
+    assert {n for n, s in states.items() if s == "unsupported"} == {"run_observer", "optical_cpu_meter", "exclusive_cores"}
+    assert outcome(document, "required_controls") == "fail"
+
+
+@pytest.mark.parametrize("change, result", [
+    (lambda e, c: None, "pass"),
+    (lambda e, c: e.update(processes=[{**e["processes"][0], "session_id": "s-again"}]), "fail"),  # the second start
+    (lambda e, c: c[0].update(run_id="run-9"), "fail"),
+    (lambda e, c: e["observation"].update(assignments=[]), "unknown")])
+def test_records_of_an_earlier_start_with_the_same_manifest_are_noticed(change, result):
+    document = trial(1, change=lambda e, c, s: change(e[0], c))
+    assert outcome(document, "records_of_this_launch") == result
+    status = judge([document], cycles(1))["tiers"][0]["status"]
+    assert status == {"pass": "passed", "fail": "failed", "unknown": "incomplete"}[result]
+
+
+def test_teams_that_share_a_session_are_not_isolated():
+    assert outcome(trial(2, change=lambda e, c, s: e[1]["processes"][0].update(session_id="s-1")), "teams_isolated") == "fail"
+
+
+def human_too(evidence):
+    evidence["observation"].update(human_replies=1)
+
+
+def rejected(evidence):
+    """The stream holds the reply of a person. Somebody writes down that the host replied."""
+    evidence["observation"]["questions"][0]["reply_sender"] = "human"
+    evidence["questions"] = [{"asked_us": 40 * MIN, "reply_sender": "host"}]
+
+
+@pytest.mark.parametrize("change, result", [
+    (human_too, "fail"), (rejected, "fail"),
+    (lambda e: e.update(questions=[{"asked_us": 40 * MIN, "reply_sender": "host"}]), "pass"),  # the stream says the same
+    (lambda e: e.update(questions=[{"asked_us": 90 * MIN, "reply_sender": "host"}]), "unknown")])  # it knows no such question
+def test_the_hosts_stream_decides_who_replied(change, result):
+    assert outcome(trial(1, change=lambda e, c, s: change(e[0])), "question_does_not_stop") == result
+
+
+def test_what_the_driver_saw_at_a_question_stays_with_it():
+    row = {"asked_us": 40 * MIN + 5, "reply_sender": "host", "pending_work": True}
+    asked = trial(1, change=lambda e, c, s: e[0].update(questions=[row]))["teams"][0]["questions"]
+    assert [(q["asked_us"], q["pending_work"], q["went_on"]) for q in asked] == [(40 * MIN, True, True)]
 
 
 def test_a_recipient_that_knew_everything_before_shows_no_handoff():
@@ -491,11 +691,12 @@ def seal(at, recorded=None):
 
 
 @pytest.mark.parametrize("at, recorded, result", [
-    (BLOCK, None, "pass"), (None, BLOCK, "pass"), (BLOCK, BLOCK, "pass"),
+    (None, BLOCK, "pass"), (BLOCK, BLOCK, "pass"),
+    (BLOCK, None, "unknown"),  # a time that somebody wrote down, and no judgement in the host's stream
     (None, None, "unknown"),  # nobody recorded a sealed judgement
     (BLOCK, 5 * BLOCK, "unknown"),  # not the time at which the host recorded it
-    (MIN, None, "unknown"),  # sealed before the reader had answered anything
-    (3 * BLOCK, None, "fail"), (None, 3 * BLOCK, "fail")])  # the ranking arrived before the seal
+    (None, MIN, "unknown"),  # sealed before the reader had answered anything
+    (3 * BLOCK, 3 * BLOCK, "fail"), (None, 3 * BLOCK, "fail")])  # the ranking arrived before the seal
 def test_the_first_view_ends_with_a_sealed_judgement(at, recorded, result):
     document = trial(1, change=seal(at, recorded))
     assert {c["name"]: c["result"] for c in document["checks"]}["reviewer_first_view"] == result
@@ -509,6 +710,32 @@ def test_another_name_for_the_reader_is_no_seal():
                 c["actor"] = "a3-disclosed"
     document = trial(1, change=renamed)
     assert {c["name"]: c["result"] for c in document["checks"]}["reviewer_first_view"] == "unknown"
+
+
+def test_the_stream_is_placed_on_the_clock_of_the_calls_by_what_is_known():
+    """The run started 3 s after the clock of the calls, and the ranking arrived 2 s before the seal."""
+    def late(start):
+        def change(evidence, calls, samples):
+            seal(None, 2 * BLOCK + 10**6)(evidence, calls, samples)
+            for c in calls:
+                if RANKING in c["markers_visible"] and c["arrived_us"] == 2 * BLOCK:
+                    c.update(dict.fromkeys(("arrived_us", "admitted_us", "first_output_us"), 2 * BLOCK + 2 * 10**6))
+            evidence[0]["run_start_us"] = start
+        return outcome(trial(1, change=change), "reviewer_first_view")
+    assert late(3 * 10**6) == "fail" and late(None) == "unknown"
+
+
+def test_every_reader_who_judged_needs_a_rule_and_a_name_in_the_calls():
+    def second(rule):
+        def change(evidence, calls, samples):
+            as_full(evidence, calls)
+            evidence[0]["observation"]["judgments"].append({"actor": "session-2", "at_us": BLOCK})
+            evidence[0]["actors"]["session-2"] = "a2"
+            if rule:
+                evidence[0]["withheld"].append({"actor": "a2", "markers": [RANKING]})
+        return trial(1, change=change)
+    assert outcome(second(False), "reviewer_first_view") == "unknown"
+    assert outcome(second(True), "reviewer_first_view") == "pass"
 
 
 def test_a_short_screening_opens_the_tier_that_runs_for_the_whole_limit():
@@ -599,7 +826,7 @@ def test_the_reserve_is_exact():
     assert not deployment.fits(1, 1, 5, 1)  # more CPU than four cores can spend
 
 
-def full_cycles(per_task=2, core=1.5, wall=0.7, **extra):
+def full_cycles(per_task=1, core=1.5, wall=0.7, **extra):
     return [{"environment": e, "task": t, "cycle": 3 * r + n, "core_us": int(core * HOUR), "wall_us": int(wall * HOUR),
              "synthetic": False, "concurrent_teams": 2, **extra} for e in ("a", "b") for r in range(per_task) for n, t in enumerate(("W", "C", "T"))]
 
@@ -616,13 +843,39 @@ def test_the_shortest_limit_then_the_smallest_budget():
 
 @pytest.mark.parametrize("rows, field", [
     ([r for r in full_cycles() if (r["environment"], r["task"]) != ("b", "T")], "missing"),
-    (full_cycles(per_task=1), "fewer_cycles_than_planned"),
+    ([r for r in full_cycles() if (r["environment"], r["task"]) not in {("a", "T"), ("b", "C")}], "missing"),  # four cycles
     (full_cycles(synthetic=True), "synthetic"),
     ([{**r, "core_us": None} if r["cycle"] == 2 else r for r in full_cycles()], "unmeasured"),
+    (full_cycles(per_task=2)[:-1], "fewer_cycles_than_planned"),
 ])
 def test_an_incomplete_set_of_cycles_selects_nothing(rows, field):
-    chosen = deployment.select_budget(rows, ["a", "b"])
+    planned = 6 if field == "fewer_cycles_than_planned" else 3
+    chosen = deployment.select_budget(rows, ["a", "b"], per_environment=planned)
     assert chosen["selected"] is False and chosen[field]
+    assert chosen["stage"] == ("preliminary screening" if field in ("missing", "fewer_cycles_than_planned") else "budget selection")
+
+
+def test_six_cycles_select_a_budget_and_more_stay_possible():
+    six = deployment.select_budget(full_cycles(), ["a", "b"])
+    assert six["recorded_cycles"] == 6 and six["selected"] and six["stage"] == "budget selection"
+    twelve = deployment.select_budget(full_cycles(per_task=2), ["a", "b"], per_environment=6)
+    assert twelve["recorded_cycles"] == 12 and twelve["selected"] and twelve["candidate"] == six["candidate"]
+
+
+def test_a_cycle_that_was_not_recorded_is_named():
+    slow = {**full_cycles()[0], "cycle": 9, "wall_us": 2 * HOUR, "recorded": False}
+    chosen = deployment.select_budget([*full_cycles(), slow], ["a", "b"])
+    assert chosen["selected"] and chosen["not_recorded"] == ["a#9"]
+
+
+def test_the_days_belong_to_the_limit_that_everybody_shares():
+    tiers = judge([trial(1), trial(2)], cycles(2), budget_core_h=6)
+    fast, slow = (deployment.select_budget(full_cycles(wall=w), ["a", "b"]) for w in (0.7, 1.0))
+    same = deployment.reconcile(tiers, fast)
+    assert same["agree"] and same["tiers"]["net_days"] == 2.875
+    for budget in (slow, deployment.select_budget(full_cycles()[1:], ["a", "b"])):
+        other = deployment.reconcile(tiers, budget)
+        assert not other["agree"] and other["tiers"]["net_days"] is None and other["tiers"]["stable_teams"] == 2
 
 
 def test_an_optional_third_team_does_not_lengthen_the_runs_of_two():
@@ -637,7 +890,7 @@ def test_an_optional_third_team_does_not_lengthen_the_runs_of_two():
 
 
 def test_a_budget_is_bound_to_the_adopted_configurations():
-    rows = [{**r, "deployment": d} for r, d in zip(full_cycles(), ["m"] * 6 + ["n"] * 6)]
+    rows = [{**r, "deployment": d} for r, d in zip(full_cycles(), ["m"] * 3 + ["n"] * 3)]
     planned = [deployment.configuration("a", deployment="m"), "b"]
     assert deployment.select_budget(rows, planned)["selected"]
     other = [*rows, {**rows[0], "cycle": 99, "wall_us": 2 * HOUR, "deployment": "n"}]
@@ -671,20 +924,48 @@ def test_deployments_run_one_after_the_other_and_tiers_ask_for_4_8_and_12_calls(
     assert schedule.tiers(max_teams=1)[0]["steps"][-1]["requires"] == "1-team"
 
 
-def test_the_neutral_workload_and_six_cycles_per_environment():
+def test_the_neutral_workload_and_six_cycles_in_total():
     plan = schedule.schedule()
     assert plan["workload_totals"]["candidate_evaluation"] == 200
     assert plan["workload_totals"]["development_state_evaluation"] == 16
     assert plan["workload_totals"]["nominal_search_reading"] == 4
     recorded = [r for r in plan["cycles"]["rows"] if r["recorded"]]
     for environment in ("small-server", "cluster-node"):
-        assert [r["task"] for r in recorded if r["environment"] == environment] == ["W", "C", "T"] * 2
-    assert plan["cycles"]["missing"] == []
+        assert [r["task"] for r in recorded if r["environment"] == environment] == ["W", "C", "T"]
+    assert plan["cycles"]["missing"] == [] and plan["cycles"]["recorded_total"] == 6
+    more = schedule.schedule(per_environment=6)["cycles"]
+    assert more["recorded_total"] == 12 and more["missing"] == []
 
 
 def test_a_short_rehearsal_names_what_it_leaves_out():
     short = schedule.cycles(["a", "b"], per_environment=2, rehearsal=True)
     assert {r["task"] for r in short["rows"] if r["recorded"]} == {"W", "C", "T"}  # four cycles touch all three tasks
-    assert short["missing"] == ["a/T", "b/C"]
+    assert short["missing"] == ["a/T", "b/C"] and "no budget" in short["stage"] and short["recorded_total"] == 4
     with pytest.raises(TrialError, match="rehearsal"):
         schedule.cycles(["a", "b"], per_environment=2)
+
+
+# ------------------------------------------------------------------------------------------------- command line
+
+def test_the_command_line_selects_from_six_cycles_and_gives_days_only_for_that_choice(tmp_path):
+    rows = [{**r, "environment": {"a": "small-server", "b": "cluster-node"}[r["environment"]], "deployment": "cluster"}
+            for r in full_cycles()]
+    files = [write_json(tmp_path / f"{n}.json", d) for n, d in (("one", trial(1, hours=1)), ("two", trial(2)))]
+    given = ["calibrate", "--deployment", "cluster", "--runs-in", "cluster-node", "--repeats", "5", "--run-limit-h", "3",
+             *(a for f in files for a in ("--trial", str(f))), "--cycles", str(write_ndjson(tmp_path / "six.ndjson", rows))]
+    for budget, days in ((6, 2.875), (8, None)):
+        assert cli.main([*given, "--budget-core-h", str(budget), "--out", str(tmp_path / f"{budget}.json")]) == 0
+        done = read_json(tmp_path / f"{budget}.json")
+        assert done["budget"]["selected"] and done["tiers"]["net_days"] == days and done["agree"] == (budget == 6)
+    # the final choice names every local model: one without its own cycles leaves the budget open
+    assert cli.main([*given, "--budget-core-h", "6", "--environment", "small-server", "--environment", "cluster-node/cluster",
+                     "--environment", "cluster-node/qwen-4", "--out", str(tmp_path / "both.json")]) == 0
+    assert read_json(tmp_path / "both.json")["budget"]["selected"] is False
+
+
+def test_an_imported_control_stays_a_claim(tmp_path):
+    rehearsal.rehearse(tmp_path / "trial", rounds=1, history_bytes=2000)
+    write_json(tmp_path / "claims.json", {"t1": {"controls": {"arm_policy": "enforced", "exclusive_cores": "enforced"}}})
+    cli.main(["report", str(tmp_path / "trial"), "--out", str(tmp_path / "r.json"), "--extra-evidence", str(tmp_path / "claims.json")])
+    team = read_json(tmp_path / "r.json")["teams"][0]
+    assert team["controls"]["arm_policy"] == "unsupported" and set(team["claimed_controls"]) == {"arm_policy", "exclusive_cores"}

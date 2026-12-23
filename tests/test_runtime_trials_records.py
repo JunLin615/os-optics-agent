@@ -117,7 +117,8 @@ def test_unusable_call_records_are_refused(row):
 def test_retries_are_allowed_once_and_only_without_a_result():
     fine = [call(1, 0, 1, status="dropped"), call(2, 2, 3, logical_id="c1", attempt=2)]
     assert measure.retries(fine) == {"logical_calls": 1, "repeated_attempts": 1, "after_a_result": 0,
-                                     "calls_with_more_than_one_retry": 0, "calls_without_a_result": 0,
+                                     "calls_with_more_than_one_retry": 0, "before_the_end_of_an_attempt": 0,
+                                     "before_a_cancelled_attempt_ended": 0, "calls_without_a_result": 0,
                                      "attempts_of_unknown_call": 0, "failed_attempts_of_unknown_call": 0}
     twice = [call(1, 0, 1), call(2, 2, 3, logical_id="c1"), call(3, 4, 5, logical_id="c1", status="error")]
     seen = measure.retries(twice)
@@ -207,6 +208,39 @@ def test_pending_numerical_work_that_ends_before_the_stop_went_on_without_a_mode
     assert question([*TRACE[:2], TRACE[3]]) is None  # nobody recorded a reply
     human = [*TRACE[:2], signal(42000, "reply", recipient="team", sender="human", request_id="q1"), TRACE[3]]
     assert question(human) is False
+
+
+def test_a_cancelled_job_counts_only_if_it_worked_on():
+    def cancelled(user, at=41002):
+        last = receipt("cancelled", user, 4000, reconciled=True)
+        return question([*TRACE[:3], {**last, "at_us": at}])
+    assert cancelled(20000) is False  # given up with the question: no CPU after it
+    assert cancelled(20900, 71000) is None  # it may have spent that in the millisecond before the question
+    assert cancelled(30000, 71000) is True
+    assert question([TRACE[1], TRACE[2], TRACE[3]]) is None  # no reading before the question
+    work = call(1, 43000, 44000, tool_calls=["x"])
+    assert question([*TRACE[:3], {**receipt("cancelled", 20000, 4000, reconciled=True), "at_us": 41002}], [work]) is True
+
+
+def test_one_human_reply_is_enough_and_without_a_first_stop_nothing_is_shown():
+    human = signal(43000, "reply", recipient="team", sender="human", request_id="q1")
+    assert question([*TRACE[:3], human, TRACE[3]]) is False  # after the host's own reply
+    assert question(TRACE, interventions={"human_replies": 1}) is False
+    assert question(TRACE, interventions={"human_replies": 0}) is True
+    assert question(TRACE, first_stop=None) is None
+    with pytest.raises(TrialError, match="human_replies"):
+        question(TRACE, interventions={"human_replies": "one"})
+
+
+def test_different_work_at_once_is_counted_without_attempts_and_auxiliary_calls():
+    rows = [call(1, 0, 10, status="dropped"), call(2, 5, 20, logical_id="c1"), call(3, 0, 20), call(4, 0, 20, purpose="auxiliary")]
+    assert measure.together(rows) == {"peak": 2, "unsure": 0} and measure.peak([(0, 10), (5, 20), (0, 20), (0, 20)]) == 4
+    assert measure.retries(rows)["before_the_end_of_an_attempt"] == 1
+    gone = [{**rows[0], "status": "cancelled"}, rows[1]]  # the client had left, and the service noticed it later
+    assert (measure.retries(gone)["before_the_end_of_an_attempt"], measure.retries(gone)["before_a_cancelled_attempt_ended"]) == (0, 1)
+    open_ = measure.together([*rows, call(5, 0, 20, logical_id=None)])
+    assert open_["unsure"] == 1 and measure.reached(open_, 3) is None and measure.reached(open_, 2) is True
+    assert measure.together(rows, 12, 20)["peak"] == 2 and measure.together(rows, 20, 30)["peak"] == 0
 
 
 def test_an_answer_without_work_after_a_question_is_not_going_on():
