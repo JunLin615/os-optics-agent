@@ -78,17 +78,22 @@ def _launch(args) -> int:
     return OK if good else NOT_MET
 
 
+def _run_id(row) -> str | None:
+    key = row.get("run_id") if isinstance(row, dict) else None
+    return key if isinstance(key, str) else None
+
+
 def _observations(paths, events, evidence) -> None:
     streams: dict = {}
     for path in events:
         for row in records.read_ndjson(path):
             if isinstance(row, dict) and row.get("type") == "end":
                 continue  # the observer's last line, a count without a run
-            streams.setdefault(row.get("run_id") if isinstance(row, dict) else None, []).append(row)
+            streams.setdefault(_run_id(row), []).append(row)
     documents: dict = {}
     for path in paths:
         document = records.read_json(path)
-        key = document.get("run_id") if isinstance(document, dict) else None
+        key = _run_id(document)
         if key in documents:
             raise TrialError(f"two observations of run {key}")
         documents[key] = document
@@ -117,7 +122,7 @@ def _report(args) -> int:
             if name not in teams or not isinstance(fields, dict) or \
                     set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls"}:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")
-            if not isinstance(fields.get("controls") or {}, dict):
+            if not isinstance(fields.get("controls"), (dict, type(None))):
                 raise TrialError(f"extra evidence for {name!r}: controls is an object from control to state")
             teams[name].update({k: {**teams[name].get(k, {}), **v} if k == "controls" else v
                                 for k, v in fields.items() if v is not None})  # null adds nothing

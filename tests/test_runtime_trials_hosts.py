@@ -316,6 +316,8 @@ def test_the_observers_own_stream_is_accepted_with_its_last_line(tmp_path):
     assert evidence[0]["observation"]["receipts"]["executions"] == 0
     with pytest.raises(TrialError, match="not in this trial"):
         _observations([], [records.write_ndjson(tmp_path / "other.ndjson", [{"run_id": "run-2"}])], evidence)
+    with pytest.raises(TrialError, match="not in this trial"):
+        _observations([records.write_json(tmp_path / "odd.json", {"run_id": ["run-1"]})], [], evidence)
 
 
 def test_an_environment_without_a_cycle_selects_no_budget(tmp_path):
@@ -348,7 +350,7 @@ def test_a_cut_report_and_a_csv_without_its_start_are_refused(bundle, tmp_path):
     code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence",
                           tmp_path / "extra.json")
     assert code == 2 and "one entry per team" in err
-    for n, controls in enumerate((["arm_policy"], "enforced")):
+    for n, controls in enumerate((["arm_policy"], "enforced", [], "", False, 0)):
         code, _out, err = cli("report", tmp_path / "trial", "--out", tmp_path / "r.json", "--extra-evidence",
                               records.write_json(tmp_path / f"extra-{n}.json", {"t1": {"controls": controls}}))
         assert code == 2 and "controls is an object" in err

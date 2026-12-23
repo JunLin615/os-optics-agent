@@ -171,7 +171,7 @@ Times are integer microseconds on the run's own monotonic clock. A null or absen
 | run observation (JSON) | `run_id`, `status`, `first_stop`, `stop_spent_us`, `spent_us`, `wall_us`, `coverage`, `artifact_refs` |
 | events (NDJSON) | `run_id`, `source_id`, `at_us`, `actor`, `role`, `action`, `args`, `causes`. Only receipts are read, to check the total |
 | cycles (NDJSON) | `environment`, `task`, `cycle`, `concurrent_teams`, `core_us`, `wall_us`, `synthetic`, and `recorded`: `false` for a warm-up. `cycle` is unique in its environment, across all numbers of teams |
-| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json`. Every `markers` is a list of `mk:<team>:<name>`, spelt exactly as in the calls. A `withheld` one must appear in a later call, or the first view stays `unknown` |
+| extra evidence (JSON) | team (`t1`, …) to `rounds`, `expect`, `handoffs`, `withheld`, `questions`, `controls`, as in a rehearsal's `evidence.json`. Every `markers` is a list of `mk:<team>:<name>`, spelt exactly as in the calls. A `withheld` one must appear in some call of the team, or the first view stays `unknown`. Give the reading after the disclosure its own `actor` name |
 
 `finish_reason` knows `stop`, `tool_calls`, `function_call`, `end_turn`, `tool_use` and `stop_sequence` as a normal end, and
 `length`, `max_tokens` and `max_output_tokens` as a cut. Any other word is unknown.

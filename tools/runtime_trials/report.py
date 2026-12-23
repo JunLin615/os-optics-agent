@@ -234,10 +234,14 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list
         f"foreign material {alien}" if alien else f"separate folders: {workspaces_apart}{note}")
     hidden = [w for t in teams for w in t["withheld"]]
     open_ = [t["team"] for t in teams if t["manifest"]["arm"] == "Full" and not t["withheld"]]
+    early = sorted({m for w in hidden for m in w["seen"] or ()})
+    doubt = sorted({m for w in hidden if w["seen"] is None for m in w["markers"]})
     if hidden or open_:
         add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden] +
-            [None] * len(open_) + who_gap, f"no first view recorded for {open_}" if open_ else
-            f"seen too early: {sorted({m for w in hidden for m in w['seen'] or ()})}{who_note}")
+            [None] * len(open_) + who_gap,
+            f"no first view recorded for {open_}" if open_ else f"seen too early: {early}" if early else
+            f"no call shows the withheld markers, or not all calls are known: {doubt}{who_note}" if doubt else
+            f"nothing was seen too early{who_note}")
     alone = [t["team"] for t in teams if not t["handoffs"]]
     add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone) +
         who_gap,
