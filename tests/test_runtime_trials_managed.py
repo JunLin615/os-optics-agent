@@ -130,6 +130,24 @@ def test_the_question_of_a_run_is_judged_by_the_end_of_that_run(host, tmp_path, 
     assert [q["went_on"] for q in report.team_report(team, calls)["questions"]] == [True, went_on]
 
 
+def test_the_time_and_the_end_of_every_round_count_for_the_team(host, tmp_path):
+    document = rehearse(host, tmp_path / "out", "B1", rounds=3)
+    seen = {c["name"]: c["result"] for c in document["checks"]}
+    assert (seen["rounds_complete"], seen["durations_agree"], seen["no_fatal_fault"]) == ("pass", "pass", "pass"), document["checks"]
+    kept, calls = records.read_json(tmp_path / "out/evidence.json")[0], records.read_ndjson(tmp_path / "out/calls.ndjson")
+
+    def changed(**values):
+        """The middle run says something else of itself."""
+        team = copy.deepcopy(kept)
+        team["observed_runs"][1]["observation"].update(values)
+        again = report.build("again", synthetic=True, host={"kind": "launcher"}, teams=[team], calls=calls)
+        return {c["name"]: c["result"] for c in again["checks"]}, again["teams"][0]["audit"]["missing"]
+    assert changed(first_stop="fatal_fault")[0]["no_fatal_fault"] == "fail"
+    assert changed(first_stop="unknown")[0]["no_fatal_fault"] == "unknown"
+    assert changed(wall_us=10**10)[0]["durations_agree"] == "fail"
+    assert "run observation" in changed(present=False)[1] and "run observation" not in changed()[1]
+
+
 def test_a_round_is_the_run_and_not_the_start_of_its_launcher(good):
     """A host can take longer to start and to settle its ledger than the clocks may differ."""
     record, _run, document = good["B1"]

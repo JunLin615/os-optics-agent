@@ -113,6 +113,7 @@ python tools/runtime_trials rehearse --out trial-c --teams 2 --arm B1 --rounds 3
 
 Every round is a run of its own: a new launcher process, session, workspace, model address and `run_id`. Nothing is
 resumed. A stream, report or call of another run or team is never read as evidence of this one.
+Time, first stop and costs are judged for each run by its own records, and the worst run counts for its team.
 
 | Arm | What the scripted team does |
 | --- | --- |

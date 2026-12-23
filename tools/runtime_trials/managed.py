@@ -571,7 +571,8 @@ class ManagedTeam:
             self._place(record, facts, offset, mine, lead)
             questions += [{**q, "run_id": run.manifest["run_id"]} for q in self._questions(record, facts, mine, lead)]
             actors = self._actors(record, facts, lead)
-            observed.append({"run_id": run.manifest["run_id"], "run_start_us": offset, "actors": actors,
+            observed.append({"run_id": run.manifest["run_id"], "round": number, "manifest": run.manifest, "run_start_us": offset,
+                             "actors": actors, "processes": run.processes, "host_cpu_us": run.host_cpu_us(),
                              "observation": self._observation(run, record)})
             summaries.append({"round": number, **record.summary(), "material_of_another_run": stale,
                               "workspace": str(run.workspace), "events_file": str(run.events) if run.events.is_file() else None})

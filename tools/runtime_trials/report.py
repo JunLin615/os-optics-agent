@@ -471,6 +471,24 @@ def each_run(evidence: dict, calls, seen: dict, start_us: int | None, own_host: 
     return asked, hidden, posts
 
 
+def settled_meter(seen: dict) -> bool | None:
+    return None if seen["receipts"] is None else not (seen["receipts"]["unreconciled"] or seen["receipts"]["problems"])
+
+
+def team_run(evidence: dict, calls, seen: dict, start_us: int | None) -> dict:
+    """What one run's own records leave open about its time, its end and its costs."""
+    missing = [name for name, there in (
+        ("model calls", bool(calls)), ("run observation", seen["present"]), ("settled run", seen["status"] == "settled"),
+        ("complete coverage", isinstance(seen["coverage"], dict) and seen["coverage"].get("complete") is True),
+        ("first stop", seen["first_stop"] != "unknown"),
+        ("the observer's CPU total", seen["spent_us"] is not None),
+        ("optical CPU receipts", seen["receipts"] is not None and seen["receipts"]["spent_us"] is not None),
+        ("reconciled receipts", settled_meter(seen) is True), ("host CPU", evidence.get("host_cpu_us") is not None),
+    ) if not there]
+    return {"durations": durations(evidence, calls, seen, start_us), "first_stop": seen["first_stop"], "missing": missing,
+            "problems": seen["problems"]}
+
+
 def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
     manifest = evidence["manifest"]
     mine = [c for c in calls if c.get("team") == evidence["team"]]
@@ -488,17 +506,16 @@ def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
         "same_sessions": sum(same), "new_sessions": len(same) - sum(same)}
     handoffs = [handed_over(mine, h, sessions) for h in given]
     parts = round_parts(rounds, mine, expect, handoffs, effective_calls(manifest))
+    # rounds that were runs of their own: each by its own records and limits, and the worst of them counts
+    runs = [team_run({**evidence, **run, "rounds": [r for r in rounds if r["round"] == run["round"]]},
+                     [c for c in mine if c.get("run_id") == run["run_id"]], run["observation"], run["run_start_us"])
+            for run in evidence.get("observed_runs") or ()]
+    whole = runs or [team_run(evidence, mine, seen, start)]
+    times = whole[0]["durations"] if not runs else {
+        "agree": {"pass": True, "fail": False, "unknown": None}[_verdict(r["durations"]["agree"] for r in runs)],
+        "runs": [r["durations"] for r in runs]}
     meter = {"allowance_us": manifest["budget_us"], "meter": manifest["meter"], "spent_us": seen["spent_us"],
-             "reconciled": None if seen["receipts"] is None else
-             not (seen["receipts"]["unreconciled"] or seen["receipts"]["problems"])}
-    absent = [name for name, there in (
-        ("model calls", bool(mine)), ("run observation", seen["present"]), ("settled run", seen["status"] == "settled"),
-        ("complete coverage", isinstance(seen["coverage"], dict) and seen["coverage"].get("complete") is True),
-        ("first stop", seen["first_stop"] != "unknown"),
-        ("the observer's CPU total", seen["spent_us"] is not None),
-        ("optical CPU receipts", seen["receipts"] is not None and seen["receipts"]["spent_us"] is not None),
-        ("reconciled receipts", meter["reconciled"] is True), ("host CPU", evidence.get("host_cpu_us") is not None),
-    ) if not there]
+             "reconciled": settled_meter(seen)}
     return {"team": evidence["team"], "run_id": manifest["run_id"], "manifest": manifest,
             "effective_calls": effective_calls(manifest),
             # what the manifest asked for, what the arm lets through, what the host says it lets through, and what was seen
@@ -507,7 +524,7 @@ def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
                             "observed_unsure": measure.together(mine)["unsure"]},
             "calls": measure.summarize(mine, manifest["model_ref"]),
             "rounds": rounds, "round_parts": parts, "rounds_in_turn": in_turn(rounds, parts),
-            "durations": durations(evidence, mine, seen, start), "material": material(mine, expect),
+            "durations": times, "material": material(mine, expect),
             "of_this_launch": of_this_launch(evidence, mine, seen),
             # a call that names no actor may be anybody's: it leaves open who saw what. The host's own calls have none
             "calls_without_actor": sum(c.get("actor") is None and c.get("purpose") != "auxiliary" for c in mine),
@@ -515,8 +532,10 @@ def team_report(evidence: dict, calls, own_host: bool = False) -> dict:
             "processes": evidence.get("processes", []),
             # host CPU covers the launcher and its runtime. It is never charged to the optical allowance
             "cpu": {"host_cpu_us": evidence.get("host_cpu_us"), "optical": meter},
-            "observation": seen, "controls": states, "claimed_controls": claims,
-            "audit": {"complete": not absent and not seen["problems"], "missing": absent, "problems": seen["problems"]}}
+            "observation": seen, "first_stops": [r["first_stop"] for r in whole], "controls": states, "claimed_controls": claims,
+            "audit": {"complete": all(not r["missing"] and not r["problems"] for r in whole),
+                      "missing": list(dict.fromkeys(m for r in whole for m in r["missing"])),
+                      "problems": [x for r in whole for x in r["problems"]]}}
 
 
 # ------------------------------------------------------------------------------------------------- the trial
@@ -643,8 +662,8 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool, live: b
         f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, one after the other. Parts not shown "
         f"or missing: {gaps or 'nothing'}" + (f"; the rounds of {mixed} overlap in time" if mixed else ""))
     add("durations_agree", "deployment", [t["durations"]["agree"] for t in teams], "; ".join(
-        f"{t['team']}: active {t['durations']['active_us']}, observed {t['durations']['observed_us']}, "
-        f"process {t['durations']['process_us']}, limit {t['durations']['limit_us']} us" for t in teams) +
+        f"{t['team']}: active {d['active_us']}, observed {d['observed_us']}, process {d['process_us']}, limit {d['limit_us']} us"
+        for t in teams for d in t["durations"].get("runs", [t["durations"]])) +
         " (run_start_us places the run on the clock of the calls)")
     if not live:
         whose = {t["team"]: t["of_this_launch"] for t in teams}
@@ -661,8 +680,8 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool, live: b
     add("audit_complete", "deployment", [t["audit"]["complete"] or (False if t["audit"]["problems"] else None) for t in teams],
         "; ".join(f"{t['team']}: missing {t['audit']['missing']}, problems {t['audit']['problems']}" for t in teams
                   if not t["audit"]["complete"]) or "every record is there")
-    stops = {t["team"]: t["observation"]["first_stop"] for t in teams}
-    add("no_fatal_fault", "deployment", [None if s == "unknown" else s != "fatal_fault" for s in stops.values()],
+    stops = {t["team"]: t["first_stops"] for t in teams}
+    add("no_fatal_fault", "deployment", [None if s == "unknown" else s != "fatal_fault" for team in stops.values() for s in team],
         f"first stops {stops}")
     if telemetry is None:
         add("deployment_resources", "deployment", [None], "no resource record")
