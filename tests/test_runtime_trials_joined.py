@@ -209,6 +209,16 @@ def test_the_scan_finds_the_arm_and_the_run_in_the_source_of_a_mount(tmp_path, r
     assert blind.scan(folder, values, {"mounts": [[mount, "/evaluator"]]}, visible)["found"]
 
 
+def test_the_scan_knows_a_windows_path_in_each_of_its_spellings(tmp_path):
+    path = "C:\\work\\first-Full"
+    for spelling in (path, path.replace("\\", "\\\\"), path.replace("\\", "/")):
+        (tmp_path / "note.txt").write_text(f"see {spelling}\\ledger", encoding="utf-8")
+        assert blind.scan(tmp_path, [path])["found"] == ["note.txt: C:/work/first-Full"], spelling
+    (tmp_path / "note.txt").unlink()
+    assert blind.scan(tmp_path, [path], {"HOME": path + "\\home"})["found"]
+    assert blind.scan(tmp_path, [path], {"HOME": path + "er\\home"})["found"] == []
+
+
 def test_the_evaluator_works_in_a_place_without_a_name_of_the_search(tmp_path, monkeypatch):
     run, seen = tmp_path / "first-Full", []
     run.mkdir()

@@ -82,6 +82,8 @@ only verified receipts can spend. It is null on Windows and for a run that the d
 
 At the wall limit, or when you stop the driver, it asks each launcher and its process group to end and kills what is left
 after 10 seconds. On Windows it ends the process tree at once. The evidence so far is still written.
+Nobody looks on Windows for programs that a launcher left running, so `host_processes_ended` stays `unknown` there and the
+behaviour is at best `incomplete`.
 
 An exit code proves nothing about a run. Its status and first stop come from the host's observation record. Without one
 they stay `unknown`. The audit is complete only for a `settled` run whose observer reports a total and

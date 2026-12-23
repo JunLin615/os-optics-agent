@@ -62,6 +62,14 @@ def again(kept, folder, *, rows=None, calls=None, said=None, facts=None, **optio
                           change(record.calls, calls), change(record.facts, facts), **options)
 
 
+# Windows has no process groups, so nobody can say there whether a program left others running
+UNKNOWN_HERE = {"host_processes_ended": "unknown"} if sys.platform == "win32" else {}
+
+
+def not_passed(document):
+    return {c["name"]: c["result"] for c in document["checks"] if c["scope"] == "behaviour" and c["result"] != "pass"}
+
+
 def state(record, control):
     return record.controls()[control]["state"]
 
@@ -84,7 +92,7 @@ def test_a_rehearsed_arm_shows_each_of_its_controls(good, arm, limit):
     assert [q["pending_work"] for q in team["questions"]] == [True]
     # a successor by the lead's own handoff. B0 has nobody to hand over to, so nothing is claimed for it
     assert [h["recovered"] for h in team["handoffs"]] == ([] if arm == "B0" else [True])
-    assert document["behaviour"] == ("incomplete" if arm == "B0" else "passed"), document["checks"]
+    assert not_passed(document) == {**UNKNOWN_HERE, **({"handoff_recovered": "unknown"} if arm == "B0" else {})}
 
 
 @pytest.mark.parametrize("max_calls", [1, 2])
@@ -97,7 +105,7 @@ def test_a_lower_limit_is_reached_and_kept(host, tmp_path, max_calls):
 
 def test_teams_and_rounds_leave_records_of_their_own(host, tmp_path):
     document = rehearse(host, tmp_path / "out", "B1", teams=2, rounds=2)
-    assert document["host"]["errors"] == [] and document["behaviour"] == "passed", document["checks"]
+    assert document["host"]["errors"] == [] and not_passed(document) == UNKNOWN_HERE
     assert document["overall"]["calls"]["overlap"]["peak_open"] == 8
     runs = [r for rows in document["host"]["runs"].values() for r in rows]
     assert len({r["run_id"] for r in runs}) == len({r["events_file"] for r in runs}) == len({r["workspace"] for r in runs}) == 4

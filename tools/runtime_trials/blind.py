@@ -121,9 +121,14 @@ def visible_identities(ledger: dict, run_folder) -> list[str]:
 
 def scan(folder, values, seen=None, visible=()) -> dict:
     """Look for the values, as whole words, and for the private fields in every file the evaluator had or made. In ``seen``,
-    its variables and what the probe saw with the names of its mounts, look for the values and for ``visible``."""
+    its variables and what the probe saw with the names of its mounts, look for the values and for ``visible``. A Windows path
+    is the same path with one backslash, with the two of a JSON text or with slashes."""
+    def slashes(content):
+        return re.sub(r"\\+", "/", content)
+
     def words(wanted):
-        return re.compile("|".join(rf"(?<![A-Za-z0-9]){re.escape(v)}(?![A-Za-z0-9])" for v in sorted(wanted, key=len, reverse=True)))
+        return re.compile("|".join(rf"(?<![A-Za-z0-9]){re.escape(slashes(v))}(?![A-Za-z0-9])"
+                                   for v in sorted(wanted, key=len, reverse=True)))
     pattern, everywhere, found, files = words(values), words({*values, *visible}), [], 0
 
     def fields(value, where):
@@ -137,7 +142,7 @@ def scan(folder, values, seen=None, visible=()) -> dict:
 
     def text(content, where, wanted=pattern):
         if wanted.pattern:
-            found.extend(f"{where}: {hit}" for hit in sorted(set(wanted.findall(content))))
+            found.extend(f"{where}: {hit}" for hit in sorted(set(wanted.findall(slashes(content)))))
 
     for path in sorted(p for p in Path(folder).rglob("*") if p.is_file()):
         name, content = path.relative_to(folder).as_posix(), path.read_bytes().decode("utf-8", "replace")

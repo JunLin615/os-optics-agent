@@ -74,6 +74,7 @@ python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<ver
 由驱动程序终止的运行也为空。
 
 到达墙钟上限或你停止驱动程序时，它先要求各启动器及其进程组退出，10 秒后强制结束仍在运行的进程。在 Windows 上则立即结束整个进程树。已有证据照常写出。
+Windows 上不会检查启动器是否留下了仍在运行的程序，因此 `host_processes_ended` 保持 `unknown`，行为结论最多为 `incomplete`。
 
 退出码不能说明一次运行的结局。运行状态和首次停止只取自宿主的观察记录，没有记录时保持 `unknown`。
 只有状态为 `settled`、观察者给出总额并报告 `coverage.complete`，且已结清的回执与总额一致时，审计才算完整。
