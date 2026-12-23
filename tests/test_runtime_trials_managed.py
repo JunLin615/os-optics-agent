@@ -15,7 +15,7 @@ import pytest
 from conftest import REPO
 
 sys.path.insert(0, str(REPO / "tools"))
-from runtime_trials import launcher, managed, records  # noqa: E402
+from runtime_trials import launcher, managed, records, report  # noqa: E402
 from runtime_trials.records import TrialError  # noqa: E402
 from test_runtime_trials_hosts import cli, stand_in_bundle  # noqa: E402
 
@@ -104,6 +104,22 @@ def test_teams_and_rounds_leave_records_of_their_own(host, tmp_path):
     assert all(r["controls"]["run_observer"]["state"] == "observed" and not r["material_of_another_run"] for r in runs)
     sessions = [p["session_id"] for t in document["teams"] for p in t["processes"]]
     assert len(set(sessions)) == 4 and not any(p["resumed"] for t in document["teams"] for p in t["processes"])
+
+
+def test_a_second_launch_shares_no_name_and_no_material_with_the_first(host, tmp_path):
+    """An old stream or an old call record in place of the new one is then seen as another run's."""
+    first, second = (rehearse(host, tmp_path / f"out-{n}", "B0")["teams"][0] for n in (1, 2))
+    assert first["manifest"]["run_id"] != second["manifest"]["run_id"]
+    held = [{m for row in team["material"] for m in row["markers"]} for team in (first, second)]
+    assert all(held) and not held[0] & held[1]
+
+
+@pytest.mark.parametrize("stop, went_on", [("other_return", True), ("terminal_request", False), ("unknown", None)])
+def test_the_question_of_a_run_is_judged_by_the_end_of_that_run(host, tmp_path, stop, went_on):
+    rehearse(host, tmp_path / "out", "B1", rounds=2)
+    team, calls = records.read_json(tmp_path / "out/evidence.json")[0], records.read_ndjson(tmp_path / "out/calls.ndjson")
+    team["observed_runs"][1]["observation"]["first_stop"] = stop
+    assert [q["went_on"] for q in report.team_report(team, calls)["questions"]] == [True, went_on]
 
 
 def test_an_auxiliary_call_is_kept_apart_and_still_counts(host, tmp_path):

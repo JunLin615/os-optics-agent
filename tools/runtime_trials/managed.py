@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import launcher, measure, report
 from .mock_model import MODEL_ID, Script, Step, TrialModel, material_marker, script_marker
-from .records import (TrialError, clean_folder, effective_calls, is_count, make_manifest, parse, read_json, write_json,
+from .records import (TrialError, clean_folder, effective_calls, is_count, launch_name, make_manifest, parse, read_json, write_json,
                       write_ndjson, write_new)
 from .rehearsal import NEUTRAL_REPLY, history
 
@@ -644,10 +644,10 @@ def rehearse(bundle, out, *, identity: dict, stop: threading.Event, teams: int, 
     """Run ``teams`` managed launcher processes at once against the fixture, ``rounds`` times, each time anew."""
     if (meter == "manual") != (not numerical_job):
         raise TrialError("a meter needs a numerical job, and a numerical job needs a meter")
-    out = clean_folder(out)
+    out, launch_id = clean_folder(out), launch_name(trial_id)
     with TrialModel(dispatched=True) as model:
         def make_run(member: ManagedTeam, number: int):
-            manifest = make_manifest(f"{trial_id}-{member.name}-r{number}", arm=arm, max_calls=max_calls,
+            manifest = make_manifest(f"{launch_id}-{member.name}-r{number}", arm=arm, max_calls=max_calls,
                                      wall_limit_us=wall_limit_s * 10**6, meter=meter, budget_us=wall_limit_s * 10**6)
             url = model.run_url(member.name, manifest["run_id"])
             profile = launcher.FIXTURE_PROFILE.format(base_url=url, key=launcher.FIXTURE_KEY, model=MODEL_ID, context=262_144)
@@ -655,7 +655,7 @@ def rehearse(bundle, out, *, identity: dict, stop: threading.Event, teams: int, 
                                 env={launcher.FIXTURE_KEY: "fixture"}, assignment=launcher.MANAGED_ASSIGNMENT[arm],
                                 manifest_env=manifest_env, stop=stop, host_plugins=host_plugins,
                                 grace_s=launcher.MANAGED_GRACE_S)
-        members = [ManagedTeam(f"t{n}", clean_folder(out / f"t{n}"), model, history_bytes=history_bytes, seed=trial_id,
+        members = [ManagedTeam(f"t{n}", clean_folder(out / f"t{n}"), model, history_bytes=history_bytes, seed=launch_id,
                                make_run=make_run, numerical_job=numerical_job) for n in range(1, teams + 1)]
         limit = effective_calls(make_manifest("limit", arm=arm, max_calls=max_calls))
         for number in range(1, rounds + 1):

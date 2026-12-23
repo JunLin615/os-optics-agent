@@ -23,8 +23,8 @@ from urllib.request import url2pathname
 
 from . import managed, report
 from .mock_model import MODEL_ID, Script, Step, TrialModel, material_marker
-from .records import (TOKEN, TrialError, clean_folder, effective_calls, is_name, is_token, make_manifest, parse, read_json,
-                      write_json, write_ndjson, write_new)
+from .records import (TOKEN, TrialError, clean_folder, effective_calls, is_name, is_token, launch_name, make_manifest,
+                      parse, read_json, write_json, write_ndjson, write_new)
 from .rehearsal import history
 from .schedule import MAX_TEAMS
 
@@ -458,15 +458,15 @@ def rehearse(bundle, out, *, teams: int = 1, arm: str = "B1", rounds: int = 1, m
                                 numerical_job=numerical_job)
     if host_plugins or meter != "manual" or numerical_job:
         raise TrialError("host plugins, a meter and numerical jobs need a host that reads the manifest variable")
-    out = clean_folder(out)
+    out, launch_id = clean_folder(out), launch_name(trial_id)
     with TrialModel() as model:
         profile = FIXTURE_PROFILE.format(base_url=model.base_url, key=FIXTURE_KEY, model=MODEL_ID, context=262_144)
         members = []
         for name in (f"t{n}" for n in range(1, teams + 1)):
-            manifest = make_manifest(f"{trial_id}-{name}", arm=arm, max_calls=max_calls, wall_limit_us=wall_limit_s * 10**6)
+            manifest = make_manifest(f"{launch_id}-{name}", arm=arm, max_calls=max_calls, wall_limit_us=wall_limit_s * 10**6)
             run = Run(bundle, clean_folder(out / name), manifest, profile=profile, env={FIXTURE_KEY: "fixture"},
                       assignment=ASSIGNMENT[arm], manifest_env=manifest_env, stop=stop)
-            members.append(FixtureTeam(name, run, model, history_bytes=history_bytes, seed=trial_id))
+            members.append(FixtureTeam(name, run, model, history_bytes=history_bytes, seed=launch_id))
         total = sum(effective_calls(m.run.manifest) for m in members)
         for number in range(1, rounds + 1):
             model.gate(f"all-{number}", total, GATE_S)

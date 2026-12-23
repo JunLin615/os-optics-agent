@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 
 RUN_SCHEMA = "os-optics.run.v1"
@@ -151,6 +152,12 @@ def make_manifest(run_id: str, *, arm: str = "B1", task: str = "neutral", capaci
     return check_manifest({"schema": RUN_SCHEMA, "run_id": run_id, "task": task, "arm": arm, "capacity": capacity,
                            "budget_us": budget_us, "wall_limit_us": wall_limit_us, "physical_cores": physical_cores,
                            "max_calls": max_calls, "model_ref": model_ref, "meter": meter})
+
+
+def launch_name(trial_id: str) -> str:
+    """The trial's name with a part that no other launch has. Runs are named and material is marked with it, so that a record
+    left by an earlier launch of the same trial is never taken for one of this."""
+    return f"{trial_id}-{uuid.uuid4().hex[:8]}"
 
 
 def effective_calls(manifest: dict) -> int:
