@@ -234,8 +234,9 @@ class Play:
         steps = self._jobs() if self.name == "jobs" else self._alone() if self.choice["roster"] == "single" else self._team()
         return Script("The work is delivered.", tuple(steps))
 
-    def _files(self) -> tuple:
-        return self._write("project.json", design()), self._write("tolerance.json", tolerances())
+    def _files(self, sensor_z_mm: float = 26.55) -> tuple:
+        """The design is another one than the start, which is a member already."""
+        return self._write("project.json", design(sensor_z_mm)), self._write("tolerance.json", tolerances())
 
     def _alone(self) -> list[Step]:
         """One designer with a nominal measurement and nothing else: a run without any optional work."""
@@ -282,7 +283,7 @@ class Play:
         """Measure P0 while its tolerances are evaluated, read a report, change the same file to P1, evaluate again, mix two
         kinds of work in one program, and select. Then a long job of a second task loses its instance."""
         work = self._script(
-            "executor", Step((*self._files(), self._write("mixed.py", PROGRAM))),
+            "executor", Step((*self._files(26.5), self._write("mixed.py", PROGRAM))),
             Step((self._nominal("nominal-0"), self._tolerance("tolerance-0"))),
             Step((self._shell("os-optics-kit summary nominal-0"),)),
             Step((self._write("project.json", design(26.55)),)),
