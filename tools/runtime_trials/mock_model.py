@@ -9,7 +9,8 @@ assistant replies with tool calls after that marker is the number of steps made.
 calls in a single reply. After its last step the script's final text ends the turn.
 
 The record of a call (``os-optics.model-calls.v1``, records.py) holds counts, names, times and the material markers found in the
-request. It never holds message text, reasoning, headers or credentials.
+request. It never holds message text, reasoning, headers or credentials. Every row says ``synthetic``, and the model that
+answers gives its own name whatever name was asked for: the record still tells what it is after an import.
 """
 from __future__ import annotations
 
@@ -25,9 +26,9 @@ from dataclasses import dataclass, field
 
 from oso_mock_model import content_text, offered_tools
 
-from .records import CALLS_SCHEMA
+from .records import CALLS_SCHEMA, FIXTURE_MODEL
 
-MODEL_ID = "local-fixture"
+MODEL_ID = FIXTURE_MODEL
 SCRIPT_MARKER = re.compile(r"\[trial-script:([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)\]")
 # A brief carries its marker in the first line. A host may put a sender's name before it ("Agent lead sent a message: ").
 # Where a host only quotes an earlier brief in its own context, the marker is in quotation marks or further down.
@@ -67,7 +68,7 @@ class Script:
     final_gate: str | None = None
     #: {request number of this script (0-based): fault}; a faulted request is one attempt of the same logical call.
     faults: dict = field(default_factory=dict)
-    #: The model name the replies carry (another name than requested stands for an unannounced fallback).
+    #: The model name the replies carry instead of the fixture's own (it stands for an unannounced fallback).
     served_model: str | None = None
 
 
@@ -182,6 +183,7 @@ class TrialModel:
         texts = [content_text(m.get("content")) for m in messages]
         digest = hashlib.sha256(json.dumps([key, body["messages"]], sort_keys=True).encode()).hexdigest()
         offered = sorted(set(offered_tools(body)))
+        results = [m["tool_call_id"] for m in messages if m.get("role") == "tool" and isinstance(m.get("tool_call_id"), str)]
         with self._lock:
             script = self._scripts.get(key) if key else None
             self._seq += 1
@@ -193,7 +195,7 @@ class TrialModel:
             self._open_logical[digest] = (logical, attempts + 1)
         step = script.steps[made] if script and made < len(script.steps) else None
         fault = script.faults.get(number) if script else None
-        call = {"schema": CALLS_SCHEMA, "call_id": f"attempt-{seq}", "logical_id": logical, "attempt": attempts + 1,
+        call = {"schema": CALLS_SCHEMA, "synthetic": True, "call_id": f"attempt-{seq}", "logical_id": logical, "attempt": attempts + 1,
                 "team": key[0] if key else None, "actor": key[1] if key else None,
                 # a request without a script is the host's own: a title, a compaction, a check
                 "purpose": "work" if script else "auxiliary",
@@ -201,7 +203,7 @@ class TrialModel:
                 "served_model": None, "arrived_us": self.now_us(), "admitted_us": None, "first_output_us": None,
                 "ended_us": None, "status": "open", "finish_reason": None,
                 "input_bytes": sum(len(t.encode("utf-8", "replace")) for t in texts), "messages": len(messages),
-                "tools_offered": offered, "tools_missing": [],
+                "tools_offered": offered, "tools_missing": [], "tool_calls": [], "tool_results": results,
                 "markers_visible": sorted(set(MATERIAL_MARKER.findall("\n".join(texts)))),
                 "input_cut": False, "step": made if script else None, "gate_filled": None, "_digest": digest}
         with self._lock:
@@ -255,9 +257,10 @@ class TrialModel:
             if missing:
                 calls = []
                 call["tools_missing"] = missing
-        served = (script.served_model if script else None) or call["requested_model"] or self.model_id
+        served = (script.served_model if script else None) or self.model_id
         finish = "length" if fault == "length" else "tool_calls" if calls else "stop"
         call["served_model"], call["finish_reason"] = served, finish
+        call["tool_calls"] = [f"{call['call_id']}-{i}" for i in range(len(calls))]
         head = {"id": call["call_id"], "object": "chat.completion.chunk", "created": 1, "model": served}
 
         def chunk(delta: dict, reason=None) -> bytes:
@@ -265,7 +268,7 @@ class TrialModel:
             return f"data: {json.dumps(doc)}\n\n".encode()
 
         frames = [chunk({"role": "assistant", "content": text})]
-        frames += [chunk({"tool_calls": [{"index": i, "id": f"{call['call_id']}-{i}", "type": "function", "function": {
+        frames += [chunk({"tool_calls": [{"index": i, "id": call["tool_calls"][i], "type": "function", "function": {
             "name": name, "arguments": json.dumps(arguments)}}]}) for i, (name, arguments) in enumerate(calls)]
         # a token here is four bytes of input: an estimate for the host's context accounting, not a measurement
         tokens = {"prompt_tokens": max(1, call["input_bytes"] // 4), "completion_tokens": max(1, len(text) // 4)}

@@ -16,6 +16,8 @@ DEPLOYMENTS = ("deepseek-v4.1-flash", "qwen-4")
 ENVIRONMENTS = ("small-server", "cluster-node")
 MAX_TEAMS = 3
 MIN_ROUNDS = 3
+#: How many teams a budget is sized for unless a plan says otherwise. Three are an option that may not lengthen the runs.
+ADOPTED_TEAMS = 2
 CYCLES_PER_ENVIRONMENT = 6
 ROUND = ("long-history", "concurrent-requests", "tool-round-trip", "handoff-recovery")
 
@@ -45,7 +47,8 @@ def workload_totals() -> dict:
 
 
 def tiers(deployments=DEPLOYMENTS, *, max_teams: int = 2, calls: int = TEAM_CALLS, rounds: int = MIN_ROUNDS) -> list:
-    """One deployment after the other. A tier runs only after the tier below it has passed; three teams are optional."""
+    """One deployment after the other. A short screening of each tier comes first, and one opens the next. Only a tier to
+    adopt then runs for the whole limit: two teams by plan, three as an option that nothing else waits for."""
     if not 1 <= max_teams <= MAX_TEAMS or not 1 <= calls <= TEAM_CALLS or rounds < 1:
         raise TrialError(f"1 to {MAX_TEAMS} teams, 1 to {TEAM_CALLS} calls per team and at least one round")
     if len(set(deployments)) != len(deployments) or not all(map(is_token, deployments)):
@@ -61,8 +64,10 @@ def tiers(deployments=DEPLOYMENTS, *, max_teams: int = 2, calls: int = TEAM_CALL
                           "optional": teams == MAX_TEAMS, "warm_up_rounds": 1, "rounds_per_team": rounds,
                           "round": list(ROUND), "patterns": ["synchronized", "staggered"]})
             previous = stage
-        steps.append({"stage": "duration", "teams": "the tier to adopt", "overlap": "as in that tier",
-                      "requires": previous, "covers": "the whole candidate run limit, with the peaks repeated"})
+        for teams in range(min(max_teams, ADOPTED_TEAMS), max_teams + 1):
+            steps.append({"stage": f"{teams}-team-duration", "teams": teams, "overlap": teams * calls,
+                          "requires": f"{teams}-team", "optional": teams > ADOPTED_TEAMS,
+                          "covers": "the whole candidate run limit, with the peaks repeated"})
         out.append({"deployment": deployment, "steps": steps})
     return out
 

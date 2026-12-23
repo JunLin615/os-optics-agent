@@ -6,7 +6,7 @@ from the host's own observation record, and are unknown without it.
 from __future__ import annotations
 
 from . import measure, resources
-from .records import MARKER, TrialError, effective_calls, is_count, is_name, is_token
+from .records import FIXTURE_MODEL, MARKER, MAX_INT, TrialError, effective_calls, is_count, is_name, is_token
 from .schedule import MIN_ROUNDS
 
 TRIAL_SCHEMA = "os-optics.trial.v1"
@@ -17,6 +17,10 @@ ARM_CONTROLS = {"B0": ("serial_inference",), "B1": ("fixed_posts",), "Full": ("r
 CONTROL_STATES = ("enforced", "observed", "violated", "unsupported", "unknown")
 OBSERVATION_KEYS = ("run_id", "status", "first_stop", "stop_spent_us", "spent_us", "wall_us", "coverage", "artifact_refs")
 TERMINAL = ("succeeded", "failed", "cancelled", "transient")
+#: Two recorders of one run may differ by this much at its start or end.
+CLOCK_SLACK_US = 5_000_000
+#: First stops that cut work off. After any other one, work that was still going on was given up.
+CUTS = ("fatal_fault", "hard_boundary")
 
 
 def required_controls(arm: str) -> tuple:
@@ -53,6 +57,33 @@ def receipts(events, run_id: str) -> dict:
             sum(a["user_us"] + a["system_us"] for a in latest.values())}
 
 
+def timeline(events, run_id: str) -> dict:
+    """What the event stream says about time, on the run's own clock: numerical work, questions to the user with the
+    reply they got, and the first judgements that were sealed. A value that an event does not give is null."""
+    work, asked, sealed = {}, {}, []
+    for event in events:
+        if not isinstance(event, dict) or event.get("run_id") != run_id:
+            continue
+        args = event.get("args") if isinstance(event.get("args"), dict) else {}
+        at = event["at_us"] if is_count(event.get("at_us")) else None
+        action = event.get("action")
+        if action == "receipt" and is_token(args.get("execution")):
+            row = work.setdefault(args["execution"], {"started_us": args["started_us"] if is_count(args.get("started_us"))
+                                                      else at, "settled": False, "ended_us": None})
+            if args.get("status") in TERMINAL and not row["settled"]:
+                row.update(settled=True, ended_us=at)
+        elif action == "signal" and args.get("kind") == "request" and args.get("recipient") == "user" and \
+                is_name(args.get("logical_id")):
+            asked.setdefault(args["logical_id"], {"request_id": args["logical_id"], "asked_us": at, "reply_sender": None})
+        elif action == "signal" and args.get("kind") == "reply" and args.get("request_id") in asked and \
+                is_name(args.get("sender")):
+            row = asked[args["request_id"]]
+            row["reply_sender"] = row["reply_sender"] or args["sender"]
+        elif action == "judgment" and args.get("stage") == "initial" and is_name(event.get("actor")):
+            sealed.append({"actor": event["actor"], "at_us": at})
+    return {"work": [{"execution": k, **v} for k, v in work.items()], "questions": list(asked.values()), "judgments": sealed}
+
+
 def read_observation(document, manifest: dict, events=None) -> dict:
     """The observer's report ``{run_id, status, first_stop, stop_spent_us, spent_us, wall_us, coverage,
     artifact_refs}``, checked against the manifest and, when given, the receipts in its event stream."""
@@ -67,6 +98,10 @@ def read_observation(document, manifest: dict, events=None) -> dict:
     for key in ("status", "first_stop"):
         if document.get(key) is not None and not isinstance(document[key], str):
             raise TrialError(f"observation: {key} must be text or null")
+    evidence = document.get("stop_evidence")
+    stop_at = evidence.get("at_us") if isinstance(evidence, dict) else None
+    if stop_at is not None and not is_count(stop_at):
+        raise TrialError("observation: the time of the stop must be an integer or null")
     spent, stop_spent, stop = document.get("spent_us"), document.get("stop_spent_us"), document.get("first_stop")
     if None not in (spent, stop_spent) and stop_spent > spent:
         problems.append("the stop spent more than the run")
@@ -81,14 +116,21 @@ def read_observation(document, manifest: dict, events=None) -> dict:
             problems.append(f"the observer's {spent} us differ from the receipts' {counted['spent_us']} us")
     return {"present": bool(document), "status": document.get("status") or "unknown", "first_stop": stop or "unknown",
             "stop_spent_us": stop_spent, "spent_us": spent, "wall_us": document.get("wall_us"),
+            # the observer's elapsed time runs to the first stop
+            "stop_at_us": None if stop is None else document.get("wall_us") if stop_at is None else stop_at,
             "coverage": document.get("coverage"), "artifact_refs": document.get("artifact_refs"),
-            "receipts": counted, "problems": problems}
+            "receipts": counted, **timeline(events or (), manifest["run_id"]), "problems": problems}
 
 
 # ------------------------------------------------------------------------------------------------- one team
 
 def check_evidence(evidence: dict) -> None:
     """The parts of a team's evidence that an operator may write by hand. A slip in them must not look like a pass."""
+    def times(row, field, *keys):
+        for key in keys:
+            if row.get(key) is not None and not is_count(row[key]):
+                raise TrialError(f"evidence of {evidence['team']}: {field}: {key} must be an integer or null")
+
     def rows(field, *names):
         value = evidence.get(field)
         where = f"evidence of {evidence['team']}: {field}"
@@ -104,14 +146,23 @@ def check_evidence(evidence: dict) -> None:
         return value or []
 
     rows("expect", "actor")
-    rows("withheld", "actor")
-    rows("handoffs", "from", "to")
+    for row in rows("withheld", "actor"):
+        times(row, "withheld", "sealed_us")
+    for row in rows("handoffs", "from", "to"):
+        times(row, "handoffs", "at_us")
+        if row["from"] == row["to"]:
+            raise TrialError(f"evidence of {evidence['team']}: a handoff goes from one actor to another")
+        if row.get("session_verified") not in (None, True, False):
+            raise TrialError(f"evidence of {evidence['team']}: session_verified is true, false or null")
+    start = evidence.get("run_start_us")
+    if start is not None and (type(start) is not int or abs(start) > MAX_INT):
+        raise TrialError(f"evidence of {evidence['team']}: run_start_us must be an integer or null")
     for row in rows("rounds"):
+        times(row, "rounds", "started_us")
         if "wall_us" not in row or row["wall_us"] is not None and not is_count(row["wall_us"], 1):
             raise TrialError(f"evidence of {evidence['team']}: a round needs wall_us, a positive integer or null")
     for row in rows("questions", "reply_sender"):
-        if not is_count(row.get("calls_after")):
-            raise TrialError(f"evidence of {evidence['team']}: a question needs calls_after, the calls made after it")
+        times(row, "questions", "asked_us")
     controls = evidence.get("controls", {})
     known = {*CONTROLS, *(name for names in ARM_CONTROLS.values() for name in names)}
     if not isinstance(controls, dict) or (unknown := sorted(set(controls) - known)):
@@ -142,16 +193,92 @@ def foreign(calls, team: str) -> list[str] | None:
     return seen or (None if not calls or any(c.get("markers_visible") is None for c in calls) else [])
 
 
-def withheld(calls, rules) -> list[dict]:
-    """What an isolated reader must not have been given before its first judgement was sealed. A marker that no call of
-    the team ever carried proves nothing: it may be misspelt, or the material was never there to be withheld."""
+def handed_over(calls, handoff: dict) -> dict:
+    """Whether the recipient got the material by this handoff: after it, all markers are there and stay, and at least one
+    was not there before. A recipient that knew everything already shows no transfer. A session that had to be the same
+    one, or a new one, and was not, fails whatever the model saw."""
+    at, want = handoff.get("at_us"), set(handoff["markers"])
+    mine = [c for c in calls if c.get("actor") == handoff["to"] and c["status"] == "ok"]
+    out = {**handoff, "recovered": None, "lost": None, "new": None}
+    if at is not None and all(c.get("markers_visible") is not None for c in mine):
+        held = material([c for c in calls if c["arrived_us"] >= at], [{"actor": handoff["to"], "markers": handoff["markers"]}])[0]
+        new = sorted(want - {m for c in mine if c["arrived_us"] < at for m in c["markers_visible"]})
+        giver = any(c.get("actor") == handoff["from"] and c["status"] == "ok" and c["ended_us"] <= at for c in calls)
+        out |= {"lost": held["lost"], "new": new, "recovered": held["visible"] if not held["visible"] or new and giver else None}
+    if handoff.get("session_verified", True) is not True:
+        out["recovered"] = False if handoff["session_verified"] is False or out["recovered"] is False else None
+    return out
+
+
+def withheld(calls, rules, judgments=(), start_us: int = 0) -> list[dict]:
+    """What an isolated reader must not have been given before its first judgement was sealed. The seal is a time: given
+    with the rule, or that of the reader's first ``judgment`` in the event stream. Without one, without an answer before it,
+    or when the two differ, nothing is proven. Neither is it by a marker that no call of the team ever carried: it may be
+    misspelt, or the material was never there to be withheld."""
     out, carried = [], {m for c in calls for m in c.get("markers_visible") or ()}
     for rule in rules:
-        rows = [c for c in calls if c.get("actor") == rule["actor"]]
+        recorded = [j["at_us"] for j in judgments if j["actor"] == rule["actor"]]
+        first = None if not recorded or None in recorded else min(recorded) + start_us
+        sealed = first if rule.get("sealed_us") is None else rule["sealed_us"]
+        doubt = sealed is None or bool(recorded) and sealed != first
+        rows = [c for c in calls if c.get("actor") == rule["actor"] and (sealed is None or c["arrived_us"] < sealed)]
         seen = sorted(set(rule["markers"]) & {m for c in rows for m in c.get("markers_visible") or ()})
-        unsure = not rule["markers"] or not set(rule["markers"]) <= carried or not rows or any(c.get("markers_visible") is None for c in rows)
-        out.append({**rule, "seen": seen or (None if unsure else [])})
+        judged = not doubt and any(c["status"] == "ok" and c["ended_us"] <= sealed for c in rows)
+        unsure = not judged or not rule["markers"] or not set(rule["markers"]) <= carried or \
+            any(c.get("markers_visible") is None for c in rows)
+        # without a seal, what was seen may have been given after it
+        out.append({**rule, "sealed_us": sealed, "seen": None if doubt else seen or (None if unsure else [])})
     return out
+
+
+def went_on(question: dict, calls, seen: dict, start_us: int = 0) -> bool | None:
+    """Whether the team's work went on after a question that nobody answered. Work is an answer that uses a tool, or a
+    numerical execution: a job that ends without another call counts, a last text without any work does not. What was
+    running at the question must end before the first stop, unless a limit or a fault cut it. A run that ends waiting for
+    the user was stopped by a question."""
+    if question.get("reply_sender") not in (None, "host") or seen["first_stop"] == "terminal_request":
+        return False
+    asked = question.get("asked_us")
+    if question.get("reply_sender") is None or asked is None:
+        return None
+    stop = None if seen["stop_at_us"] is None else seen["stop_at_us"] + start_us
+    jobs = [(w["settled"], *(None if w[k] is None else w[k] + start_us for k in ("started_us", "ended_us")))
+            for w in seen["work"]]
+    if any(settled and ended is None for settled, _began, ended in jobs):
+        return None  # it ended, and nobody says when
+    later = [(began, ended) for _settled, began, ended in jobs if ended is None or ended > asked]
+    done = [w for w in later if w[1] is not None and (stop is None or w[1] <= stop)]
+    if any(w not in done and (w[0] is None or w[0] <= asked) for w in later) and seen["first_stop"] not in CUTS:
+        return None if stop is None else False  # work that was running was given up
+    after = [c for c in calls if c.get("purpose") != "auxiliary" and c["status"] == "ok" and c["arrived_us"] >= asked and
+             (stop is None or c["arrived_us"] < stop)]
+    if done or any(c.get("tool_calls") for c in after):
+        return True
+    return False if seen["first_stop"] == "other_return" and all(c.get("tool_calls") is not None for c in after) else None
+
+
+def in_turn(rounds, calls) -> bool | None:
+    """Whether the rounds came one after the other, each with requests of this team in it."""
+    if any(r.get("started_us") is None or r["wall_us"] is None for r in rounds):
+        return None
+    spans = sorted((r["started_us"], r["started_us"] + r["wall_us"]) for r in rounds)
+    return all(a[1] <= b[0] for a, b in zip(spans, spans[1:])) and all(
+        any(c["arrived_us"] <= end and (c.get("ended_us") or c["arrived_us"]) >= start for c in calls) for start, end in spans)
+
+
+def durations(evidence: dict, calls, seen: dict) -> dict:
+    """The observed run against its process and against its own requests and rounds. A run cannot be shorter than what
+    happened in it, nor longer than the one process that ran it."""
+    edges = [t for c in calls for t in (c["arrived_us"], c.get("ended_us")) if t is not None]
+    edges += [t for r in evidence.get("rounds") or () if None not in (r.get("started_us"), r["wall_us"])
+              for t in (r["started_us"], r["started_us"] + r["wall_us"])]
+    active, wall = max(edges) - min(edges) if edges else None, seen["wall_us"]
+    ran = [p.get("wall_us") for p in evidence.get("processes") or ()]
+    process = ran[0] if len(ran) == 1 and is_count(ran[0]) else None
+    short = None not in (wall, active) and active > wall + CLOCK_SLACK_US
+    long = None not in (wall, process) and wall > process + CLOCK_SLACK_US
+    return {"active_us": active, "observed_us": wall, "process_us": process,
+            "agree": False if short or long else None if None in (wall, active) else True}
 
 
 def team_report(evidence: dict, calls) -> dict:
@@ -165,9 +292,10 @@ def team_report(evidence: dict, calls) -> dict:
             raise TrialError(f"control {name}: unknown state {state!r}")
         controls[name] = state
     seen = evidence.get("observation") or read_observation(None, manifest)
-    handoffs = [{**h, "recovered": m["visible"], "lost": m["lost"]} for h, m in
-                zip(evidence.get("handoffs", ()), material(mine, [
-                    {"actor": h["to"], "markers": h["markers"]} for h in evidence.get("handoffs", ())]))]
+    start = evidence.get("run_start_us") or 0
+    # questions that somebody wrote down, or those of the event stream, whose times are the run's own
+    asked = evidence.get("questions") or [
+        {**q, "asked_us": None if q["asked_us"] is None else q["asked_us"] + start} for q in seen["questions"]]
     meter = {"allowance_us": manifest["budget_us"], "meter": manifest["meter"], "spent_us": seen["spent_us"],
              "reconciled": None if seen["receipts"] is None else
              not (seen["receipts"]["unreconciled"] or seen["receipts"]["problems"])}
@@ -181,11 +309,13 @@ def team_report(evidence: dict, calls) -> dict:
     ) if not there]
     return {"team": evidence["team"], "run_id": manifest["run_id"], "manifest": manifest,
             "effective_calls": effective_calls(manifest), "calls": measure.summarize(mine, manifest["model_ref"]),
-            "rounds": evidence.get("rounds", []), "material": material(mine, evidence.get("expect", ())),
+            "rounds": evidence.get("rounds", []), "rounds_in_turn": in_turn(evidence.get("rounds", []), mine),
+            "durations": durations(evidence, mine, seen), "material": material(mine, evidence.get("expect", ())),
             # a call that names no actor may be anybody's: it leaves open who saw what. The host's own calls have none
             "calls_without_actor": sum(c.get("actor") is None and c.get("purpose") != "auxiliary" for c in mine),
-            "withheld": withheld(mine, evidence.get("withheld", ())), "foreign_material": foreign(mine, evidence["team"]),
-            "handoffs": handoffs, "questions": evidence.get("questions"), "processes": evidence.get("processes", []),
+            "withheld": withheld(mine, evidence.get("withheld", ()), seen["judgments"], start), "foreign_material": foreign(mine, evidence["team"]),
+            "handoffs": [handed_over(mine, h) for h in evidence.get("handoffs", ())],
+            "questions": [{**q, "went_on": went_on(q, mine, seen, start)} for q in asked], "processes": evidence.get("processes", []),
             # host CPU covers the launcher and its runtime. It is never charged to the optical allowance
             "cpu": {"host_cpu_us": evidence.get("host_cpu_us"), "optical": meter},
             "observation": seen, "controls": controls,
@@ -240,18 +370,20 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list
         add("reviewer_first_view", "behaviour", [None if w["seen"] is None else not w["seen"] for w in hidden] +
             [None] * len(open_) + who_gap,
             f"no first view recorded for {open_}" if open_ else f"seen too early: {early}" if early else
-            f"no call shows the withheld markers, or not all calls are known: {doubt}{who_note}" if doubt else
+            f"no sealed first judgement, no call that shows the markers, or not all calls known: {doubt}{who_note}" if doubt else
             f"nothing was seen too early{who_note}")
     alone = [t["team"] for t in teams if not t["handoffs"]]
     add("handoff_recovered", "behaviour", [h["recovered"] for t in teams for h in t["handoffs"]] + [None] * len(alone) +
         who_gap,
         f"{sum(h['recovered'] is True for t in teams for h in t['handoffs'])} of "
-        f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}{who_note}")
-    asked = [q for t in teams for q in t["questions"] or ()]
+        f"{sum(len(t['handoffs']) for t in teams)} handoffs{f'; none of {alone}' if alone else ''}"
+        f"{'; another session than the handoff names' if any(h.get('session_verified') is False for t in teams for h in t['handoffs']) else ''}"
+        f"{who_note}")
+    asked = [q for t in teams for q in t["questions"]]
     unsupported = [t["team"] for t in teams if not t["questions"]]
-    add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [
-        q["reply_sender"] == "host" and q["calls_after"] > 0 for q in asked],
-        f"no question recorded for {unsupported}" if unsupported else f"{len(asked)} questions, neutral host replies")
+    add("question_does_not_stop", "behaviour", [None] * len(unsupported) + [q["went_on"] for q in asked],
+        f"no question recorded for {unsupported}" if unsupported else
+        f"the work went on after {sum(q['went_on'] is True for q in asked)} of {len(asked)} questions")
     cut = overall["calls"]["truncation"]
     add("no_truncation", "behaviour", [not (cut["answers_at_limit"] or cut["inputs_cut"]),
                                        None if cut["finish_unknown"] or cut["input_unknown"] else True, *gap],
@@ -263,8 +395,18 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list
         f"other models {others}" if others else f"{who[-1]['unknown']} answers without a model name{note}")
     kit = [t["calls"]["tools"] for t in teams]
     wanted = sorted({n for k in kit for n in k["wanted_but_not_offered"]})
-    add("tools_available", "behaviour", [not wanted, None if any(k["unknown"] for k in kit) else True, *gap],
-        f"not offered {wanted}" if wanted else f"{sum(k['unknown'] for k in kit)} calls did not say{note}")
+    without = [t["team"] for t in teams if not any(t["calls"]["tools"]["offered"].values())]
+    add("tools_available", "behaviour", [not wanted, None if without or any(k["unknown"] for k in kit) else True, *gap],
+        f"not offered {wanted}" if wanted else f"no tool was offered to {without}{note}" if without else
+        f"{sum(k['unknown'] for k in kit)} calls did not say{note}")
+    back = {t["team"]: t["calls"]["tools"]["returns"] for t in teams}
+    # the launcher's own word on each tool call, where a process gave it
+    ends = {t["team"]: [s for p in t["processes"] for s in p.get("tool_results") or ()] for t in teams}
+    add("tool_returned", "behaviour", [
+        False if ends[n] and "completed" not in ends[n] else True if b["returned"] else None if b["unknown"] or
+        not b["asked"] else False for n, b in back.items()] + [None for b in back.values() if b["unknown"]] + gap,
+        ", ".join(f"{n} {b['returned']} of {b['asked']}" for n, b in back.items()) +
+        f" results came back; {sum(b['unknown'] for b in back.values())} calls did not say{note}")
     again = overall["calls"]["retries"]
     add("retries_within_policy", "behaviour", [not (again["after_a_result"] or again["calls_with_more_than_one_retry"]),
                                                None if again["attempts_of_unknown_call"] else True, *gap],
@@ -282,9 +424,13 @@ def _checks(teams, overall, telemetry, workspaces_apart, launched: bool) -> list
             for t in teams for p in t["processes"]],
             f"{ended}, {left} left others running" + (f"; no process of {idle}" if idle else ""))
     add("rounds_complete", "deployment", [
-        False if len(t["rounds"]) < MIN_ROUNDS else None if any(r["wall_us"] is None for r in t["rounds"]) else True
-        for t in teams], f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, "
-        f"{sum(r['wall_us'] is None for t in teams for r in t['rounds'])} without a time")
+        False if len(t["rounds"]) < MIN_ROUNDS else t["rounds_in_turn"] for t in teams],
+        f"{min(len(t['rounds']) for t in teams)} of at least {MIN_ROUNDS} rounds per team, "
+        f"{sum(None in (r.get('started_us'), r['wall_us']) for t in teams for r in t['rounds'])} without a time, not one after "
+        f"the other with requests in each: {[t['team'] for t in teams if t['rounds_in_turn'] is False]}")
+    add("durations_agree", "deployment", [t["durations"]["agree"] for t in teams], "; ".join(
+        f"{t['team']}: active {t['durations']['active_us']}, observed {t['durations']['observed_us']}, "
+        f"process {t['durations']['process_us']} us" for t in teams))
     absent = {t["team"]: sorted(n for n, s in t["controls"].items() if s not in ("enforced", "observed")) for t in teams}
     states = [s for t in teams for s in t["controls"].values()]
     add("required_controls", "deployment", [False if s in ("violated", "unsupported") else None if s == "unknown" else True
@@ -331,16 +477,20 @@ def build(trial_id: str, *, synthetic: bool, host: dict, teams, calls, deploymen
     telemetry = None if samples is None else resources.summarize(samples, devices=devices, limit_us=limit_us,
                                                                     window=together)
     models = {t["manifest"]["model_ref"] for t in rows}
+    # calls that the fixture answered stay a rehearsal, whoever imports them and whatever the trial says of itself
+    fixture = sum(c.get("synthetic") is True or c.get("served_model") == FIXTURE_MODEL for c in calls)
     overall = {"calls": measure.summarize(calls, models.pop() if len(models) == 1 else None),
                "requested_overlap": sum(t["effective_calls"] for t in rows),
                "teams_peak_open": measure.overlap(own)["peak_open"], "unattributed_calls": len(calls) - len(own),
                "unattributed_work_calls": sum(c.get("team") not in names and c.get("purpose") != "auxiliary" for c in calls),
                # the most calls at once in each third of the time in which every team was at work
                "peaks_over_time": measure.peaks(own, *together) if together else None,
-               "slowest_team": measure.slowest_team(walls, baseline_cycle_us)}
+               # how much of that time each team had a request open
+               "busy_us": {n: measure.busy([c for c in own if c["team"] == n], *together) for n in names} if together else None,
+               "synthetic_calls": fixture, "slowest_team": measure.slowest_team(walls, baseline_cycle_us)}
     checks = _checks(rows, overall, telemetry, apart, host.get("kind") == "launcher")
     behaviour = [c["result"] for c in checks if c["scope"] == "behaviour"]
-    return {"schema": TRIAL_SCHEMA, "trial_id": trial_id, "synthetic": synthetic, "deployment": deployment, "host": host,
+    return {"schema": TRIAL_SCHEMA, "trial_id": trial_id, "synthetic": synthetic or fixture > 0, "deployment": deployment, "host": host,
             "teams": rows, "overall": overall, "resources": telemetry,
             "limit_us": limit_us, "covered_us": together[1] - together[0] if together else None, "checks": checks,
             "behaviour": "failed" if "fail" in behaviour else "incomplete" if "unknown" in behaviour else "passed",

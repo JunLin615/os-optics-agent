@@ -16,6 +16,8 @@ ARMS = ("B0", "B1", "Full")
 METERS = ("manual", "host", "synthetic")
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MAX_INT = 2**53 - 1
+#: What the scripted model on loopback calls itself. No deployment has this name.
+FIXTURE_MODEL = "local-fixture"
 #: The most model calls one team may have in flight.
 TEAM_CALLS = 4
 MANIFEST_TEXT = ("run_id", "task", "model_ref")
@@ -26,6 +28,9 @@ MANIFEST_KEYS = ("schema", "run_id", "task", "arm", "capacity", "budget_us", "wa
 MARKER = re.compile(r"mk:[^:\s]+:\S+")
 CALL_TEXT = ("logical_id", "team", "actor", "purpose", "requested_model", "served_model", "finish_reason")
 CALL_TIMES = ("arrived_us", "admitted_us", "first_output_us", "ended_us")
+#: Lists of names in a call. ``tool_calls`` are the ids of the tool calls that the answer asked for, ``tool_results`` the ids
+#: whose results the request carried.
+CALL_LISTS = ("tools_offered", "tools_missing", "tool_calls", "tool_results", "markers_visible")
 CALL_STATUS = ("ok", "error", "dropped", "cancelled", "open")
 
 
@@ -140,7 +145,7 @@ def check_manifest(document) -> dict:
 
 def make_manifest(run_id: str, *, arm: str = "B1", task: str = "neutral", capacity: int = 10,
                   budget_us: int = 1_000_000, wall_limit_us: int = 300_000_000, physical_cores: int = 1,
-                  max_calls: int = TEAM_CALLS, model_ref: str = "local-fixture", meter: str = "manual") -> dict:
+                  max_calls: int = TEAM_CALLS, model_ref: str = FIXTURE_MODEL, meter: str = "manual") -> dict:
     return check_manifest({"schema": RUN_SCHEMA, "run_id": run_id, "task": task, "arm": arm, "capacity": capacity,
                            "budget_us": budget_us, "wall_limit_us": wall_limit_us, "physical_cores": physical_cores,
                            "max_calls": max_calls, "model_ref": model_ref, "meter": meter})
@@ -178,13 +183,13 @@ def check_calls(rows) -> list[dict]:
                 raise TrialError(f"{where}: {key} must be an integer or null")
         if row.get("arrived_us") is None:
             raise TrialError(f"{where}: arrived_us is required")
-        for key in ("tools_offered", "tools_missing", "markers_visible"):
+        for key in CALL_LISTS:
             value = row.get(key)
             if value is not None and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
                 raise TrialError(f"{where}: {key} must be a list of names or null")
         if not all(MARKER.fullmatch(m) for m in row.get("markers_visible") or ()):
             raise TrialError(f"{where}: a visible marker has the form mk:<team>:<name>")
-        for key in ("input_cut", "gate_filled"):
+        for key in ("input_cut", "gate_filled", "synthetic"):
             if row.get(key) not in (None, True, False):
                 raise TrialError(f"{where}: {key} must be true, false or null")
         times = [row[k] for k in CALL_TIMES if row.get(k) is not None]

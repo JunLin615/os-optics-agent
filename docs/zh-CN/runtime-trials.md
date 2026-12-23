@@ -17,7 +17,8 @@ python tools/runtime_trials rehearse --out trial-a --teams 2 --arm B1
 python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<version>-linux-x64
 ```
 
-第一条命令使用小型合成宿主。第二条启动已解压便携版中真实的 `launch.sh` 或 `launch.cmd --headless --json`。
+第一条命令使用小型合成宿主。第二条启动已解压便携版中真实的 `launch.sh`、`launch.command`（macOS）或
+`launch.cmd --headless --json`。
 `--out` 必须是新目录。在 Windows 上两个路径都应尽量短。
 
 | | 合成宿主 | 便携版启动器 |
@@ -33,20 +34,35 @@ python tools/runtime_trials rehearse --out trial-b --teams 1 --bundle ./OSO-<ver
 
 每队有各自的数据目录、工作区、主目录、临时目录和环境变量。运行不会继承当前终端的凭据、代理或智能体设置，网页工具处于关闭状态。
 
+**请使用新解压的便携版。** 启动器会用便携版自身 `data/` 中随包文件的当前内容填充每个新数据目录。只要有文件与 `SHA256SUMS`
+不符，驱动程序就拒绝启动，否则前一位使用者的设置或密钥会传给每支团队。报告中的 `host.bundle.seed` 给出各队所得内容的摘要。
+
 ## 阅读报告
 
 `report.json` 列出各项检查，结果为 `pass`（通过）、`fail`（未通过）或 `unknown`（未知），并附原因。
 
-- **行为**：达到要求的重叠、调用上限、历史可见、团队隔离、交接恢复、截断、模型一致、工具可用、重试、丢失的调用。
-- **部署**：至少三轮、必需的控制项、审计完整、没有致命故障、单卡显存和服务事件。
+- **行为**：达到要求的重叠、调用上限、历史可见、团队隔离、独立评审的初见、交接恢复、提问不停工、截断、模型一致、工具可用、工具结果已回传、重试、丢失的调用。
+- **部署**：至少三轮、时长相符、必需的控制项、审计完整、没有致命故障、单卡显存和服务事件。
 
 缺少记录，或有调用没有写明属于本次试运行的哪支团队时，结果为 `unknown`，不会是 `pass`。
 工作调用没有写明 `actor` 时，历史、交接和评审初见三项检查同样为 `unknown`。
 名称为空或首尾带空格时会被拒绝，未知的字段请写 null。
 
+部分检查会比对不同来源的记录：
+
+| 检查 | 通过条件 |
+| --- | --- |
+| `durations_agree` | 观察到的运行时长不短于其自身的请求和轮次，也不长于承载它的唯一进程（容差 5 秒） |
+| `rounds_complete` | 至少三轮，前后相接而不重叠，每轮都有请求 |
+| `handoff_recovered` | 交接时刻（`at_us`）之后，接收者看到全部标记且不再丢失，其中至少一个是它此前没有见过的，并且交出方在此之前已有回复。启动器演练还会核对恢复的会话确为原会话，接手者的会话确为新会话 |
+| `tool_returned` | 回复所要求的工具调用，其结果出现在同一角色之后的请求中。仅提供工具不算 |
+| `reviewer_first_view` | 评审在判断封存之前已有回复，且此前没有见过任何被隔离的标记。封存时刻取自 `sealed_us`，或事件流中该评审首个 `stage: initial` 的 `judgment`。两者都有时必须一致 |
+| `question_does_not_stop` | 宿主已答复，提问时正在进行的工作在首次停止之前结束，并且工作继续：使用工具的回复，或数值任务。最后一段没有实际工作的文字不算 |
+
 `attempts` 统计每一次请求。一个逻辑调用在没有结果的失败后可以再试一次。`queue` 是从到达服务到被接纳的时间，
 `first_response` 计到首个输出。样本少于 20 个时报告列出全部数值。`identity` 按用途列出请求的模型和实际作答的模型，
-包括宿主自身的辅助调用。
+包括宿主自身的辅助调用。演练模型以自己的名称作答，并把调用标为 `synthetic`。
+含有这类调用的试运行始终视为合成记录，导入之后也不例外。
 
 `host_cpu_us` 是启动器及其子进程的 CPU 用时，从不计入光学额度。光学额度只能由已核实的回执消耗。该值在 Windows 上为空，
 由驱动程序终止的运行也为空。
@@ -96,11 +112,13 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
      --task neutral.txt
    ```
 
-   先测单角色，再测单队（4 路）、双队（8 路），双队通过后可测三队（12 路）。预热后每队至少记录三轮，既有同步也有错开。
+   先对各档做短时初筛：单角色、单队（4 路）、双队（8 路），三队（12 路）为可选项。初筛合格即可进入下一档。
+   随后只让拟采用的那一档持续运行整个时限。预热后每队至少记录三轮，既有同步也有错开。
    不得为了通过而缩短历史、降低并发或删去慢样本。
 5. **导入记录。** 驱动程序只能看到进程，看不到模型调用。请列出部署的每一个设备。
    所有记录使用同一时钟，即模型调用的时钟。每个 `nvidia-smi` CSV 都用 `--csv-start-us` 给出首个样本在该时钟上的时间，
-   监控先启动时为负值。
+   监控先启动时为负值。观察者的事件流从该次运行自己的零点计时，补充证据中的 `run_start_us` 给出该零点在模型调用时钟上的时间，
+   不填则为 0。
 
    ```sh
    python tools/runtime_trials report two-teams --out two-teams.json --calls calls.ndjson --resources gpu.csv --csv-start-us 0 \
@@ -110,15 +128,18 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 
 6. **记录参考周期。** 每个环境计划六个，W、C、T 三题各两个。实验计划的下限是每个环境各题一次。
    数值工作由负责计量的工具执行，本工具只读取结果。较短的 `--rehearsal` 计划不会选定预算。
+   请按实际要同时运行的团队数记录，并在每行写明 `deployment` 和 `concurrent_teams`。
 7. **判定。**
 
    ```sh
    python tools/runtime_trials calibrate --deployment deepseek-v4.1-flash --trial one-team.json --trial two-teams.json \
-     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5 \
-     --environment small-server --environment cluster-node
+     --cycles cycles.ndjson --run-limit-h 3 --budget-core-h 6 --repeats 5 --runs-in cluster-node \
+     --environment small-server=2 --environment cluster-node/deepseek-v4.1-flash=2
    ```
 
-   请列出计划中的每个环境。任何一个环境没有周期记录时，都不会选定预算。
+   `--runs-in` 指明该部署在哪个环境运行，档位只采用它在那里的周期。`--environment` 逐一列出计划采用的配置，格式为
+   `环境[/部署][=团队数]`，默认两队。任何一个配置的周期不足时，都不会选定预算。其他配置的周期列入 `left_out`：
+   可选的第三支团队测得较慢时，不会因此延长双队的运行时限。
 
 | 档位状态 | 含义 |
 | --- | --- |
@@ -131,32 +152,34 @@ python tools/runtime_trials manifest demo-01 --arm B1 --out manifest.json
 档位通过须同时满足：
 
 - 每队都要求 4 路同时在途，并有 4 个物理核；
-- 所有团队共同工作的时间覆盖整个运行时限，且其中每个三分之一都再次达到要求的重叠；
+- 所有团队共同工作的时间覆盖整个运行时限，且其中每个三分之一都再次达到要求的重叠。停顿超过 5 分钟即视为工作中断，
+  并且每队至少有一半时间存在在途请求；
 - 每个设备的资源记录都覆盖这段时间，首尾最多各缺一分钟，且每个三分之一都有样本；
 - 生成报告时的 `--run-limit-h` 不小于定标时限，光学 CPU 不来自合成计量；
-- 在该团队数下测得 W、C、T 三题的周期，且三个最慢周期不超过两项上限的 80%。
-  `cycle_environments` 列出这些周期所在的环境。选定预算则需要每个计划环境的周期。
+- 在该部署和该团队数下测得 W、C、T 三题的周期，且三个最慢周期不超过两项上限的 80%。选定预算则需要每个计划配置的周期。
 
 **仅靠当前启动器，任何档位都不能通过。** 它只落实了少数必需的控制项，在你用自己的证据补足其余各项之前，真实试运行的结果是
 `failed`。完整审计还需要宿主 CPU，而 Windows 不提供该值。
 
-调用之间的空闲也计入工作时间，因此应让各团队持续有任务。
+`stable_teams` 是已通过的最大档位，前提是每个较小档位都已通过，或以完整规模（每队 4 路调用、4 个核）通过初筛。
+因此单队短时初筛加双队全程运行，结果为两队。`limited` 表示只能运行一队。同一档位的失败记录不会被较好的记录替换。
 
-`stable_teams` 从单队起连续计数，中间有缺口即停止。`limited` 表示只能运行一队。同一档位的失败记录不会被较好的记录替换。
+KV cache 的增长只从最后一个样本外推到运行时限。此前已测得的部分确知没有超出容量。
+
 调整部署后，请用新名称重新定标。
 
 ## 文件
 
-时间为运行自身单调时钟上的整数微秒。空值或缺少的字段表示未知，不代表零。
+时间为单调时钟上的整数微秒，除另有说明外均采用模型调用的时钟。空值或缺少的字段表示未知，不代表零。
 
 | 文件 | 每行或每份的内容 |
 | --- | --- |
-| `os-optics.model-calls.v1`（NDJSON） | 必填 `call_id`、`status`（`ok`、`error`、`dropped`、`cancelled`、`open`）和 `arrived_us`，`ok` 调用还须填 `ended_us`。可选 `logical_id`、`attempt`、`team`、`actor`、`purpose`（`work` 或 `auxiliary`）、`requested_model`、`served_model`、`admitted_us`、`first_output_us`、`ended_us`、`finish_reason`、`input_bytes`、`input_cut`、`tools_offered`、`tools_missing`（没有缺少时为 `[]`）、`markers_visible`（`mk:<团队>:<名称>`） |
+| `os-optics.model-calls.v1`（NDJSON） | 必填 `call_id`、`status`（`ok`、`error`、`dropped`、`cancelled`、`open`）和 `arrived_us`，`ok` 调用还须填 `ended_us`。可选 `logical_id`、`attempt`、`team`、`actor`、`purpose`（`work` 或 `auxiliary`）、`requested_model`、`served_model`、`admitted_us`、`first_output_us`、`ended_us`、`finish_reason`、`input_bytes`、`input_cut`、`tools_offered`、`tools_missing`（没有缺少时为 `[]`）、`tool_calls`（回复所要求的工具调用编号）、`tool_results`（请求中带有结果的调用编号）、`markers_visible`（`mk:<团队>:<名称>`）、`synthetic` |
 | `os-optics.resource-samples.v1`（NDJSON） | `at_us`、`device`（`gpu-0` 或 `host`），以及 `memory_used_bytes`、`memory_total_bytes`、`kv_used_bytes`、`kv_total_bytes`、整个服务的累计 `events`（`out_of_memory`、`service_restarts`、`kv_evictions`、`kv_recomputes`、`lost_tasks`、`model_fallbacks`）中的任意项 |
-| 运行观察（JSON） | `run_id`、`status`、`first_stop`、`stop_spent_us`、`spent_us`、`wall_us`、`coverage`、`artifact_refs` |
-| 事件（NDJSON） | `run_id`、`source_id`、`at_us`、`actor`、`role`、`action`、`args`、`causes`。只读取回执，用于核对总额 |
-| 参考周期（NDJSON） | `environment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`）。`cycle` 在同一环境内不得重复，不同团队数也不例外 |
-| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls`，格式同演练产生的 `evidence.json`。各处 `markers` 都是 `mk:<团队>:<名称>` 的列表，写法须与调用记录完全一致。`withheld` 中的标记须在该团队的某次调用中出现，否则评审初见保持 `unknown`。披露之后的评审须使用另一个 `actor` 名称 |
+| 运行观察（JSON） | `run_id`、`status`、`first_stop`、`stop_spent_us`、`spent_us`、`wall_us`（计至首次停止）、`coverage`、`artifact_refs`，可选 `stop_evidence.at_us` |
+| 事件（NDJSON） | `run_id`、`source_id`、`at_us`、`actor`、`role`、`action`、`args`、`causes`。读取其中的 `receipt`（总额与进行中的工作）、`signal`（向用户的提问及答复）和评审的初始 `judgment` |
+| 参考周期（NDJSON） | `environment`、`deployment`、`task`、`cycle`、`concurrent_teams`、`core_us`、`wall_us`、`synthetic`，以及 `recorded`（预热周期为 `false`）。`cycle` 在同一环境内不得重复，不同团队数也不例外 |
+| 补充证据（JSON） | 团队（`t1` 等）对应的 `rounds`、`expect`、`handoffs`、`withheld`、`questions`、`controls` 和 `run_start_us`，格式同演练产生的 `evidence.json`。轮次需要 `started_us` 和 `wall_us`，交接需要 `at_us`，提问需要 `asked_us` 和 `reply_sender`（不填提问时采用事件流中的提问）。各处 `markers` 都是 `mk:<团队>:<名称>` 的列表，写法须与调用记录完全一致。`withheld` 中的标记须在该团队的某次调用中出现，否则评审初见保持 `unknown`。评审在披露之后仍使用原来的 `actor` 名称 |
 
 `finish_reason` 把 `stop`、`tool_calls`、`function_call`、`end_turn`、`tool_use` 和 `stop_sequence` 视为正常结束，把 `length`、
 `max_tokens` 和 `max_output_tokens` 视为截断。其他写法一律为未知。

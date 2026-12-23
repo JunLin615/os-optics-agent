@@ -1,6 +1,8 @@
 """tools/runtime_trials: the offline rehearsal and the launcher client, on Windows and Linux without a bundle."""
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -114,9 +116,9 @@ def bundle(tmp_path):
                                                       "computed": {"python_packages": {"os-optics": "0", "numpy": "1"}}}),
                                           encoding="utf-8")
     if sys.platform == "win32":
-        (root / "launch.cmd").write_text(f'@"{sys.executable}" "{STAND_IN}" %*\n@exit /b %ERRORLEVEL%\n', encoding="utf-8")
+        (root / launcher.launcher_name()).write_text(f'@"{sys.executable}" "{STAND_IN}" %*\n@exit /b %ERRORLEVEL%\n', encoding="utf-8")
     else:
-        script = root / "launch.sh"
+        script = root / launcher.launcher_name()
         script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STAND_IN}" "$@"\n', encoding="utf-8")
         script.chmod(0o755)
     return root
@@ -142,6 +144,76 @@ def test_the_client_runs_history_helpers_and_both_handoffs(bundle, tmp_path, tea
         assert [p["label"] for p in team["processes"]] == ["round-1-work", "round-1-resume", "round-1-successor"]
         assert (team["cpu"]["host_cpu_us"] is None) == (sys.platform == "win32")
         assert team["cpu"]["optical"]["spent_us"] is None  # host CPU is never counted as optical CPU
+
+
+def test_each_platform_starts_the_launcher_that_it_ships(bundle, monkeypatch):
+    lock = json.loads((REPO / "versions.lock.json").read_text(encoding="utf-8"))
+    shipped = {t["os"]: t["launchers"] for t in lock["platforms"].values() if "launchers" in t}
+    assert set(shipped) == {"win32", "linux", "darwin"}
+    (bundle / launcher.launcher_name()).unlink()
+    for platform, names in shipped.items():
+        monkeypatch.setattr(sys, "platform", platform)
+        (bundle / names[0]).write_text("", encoding="utf-8")
+        assert [launcher.launcher_name()] == names and launcher.inspect_bundle(bundle)["launcher"] == names[0]
+        (bundle / names[0]).unlink()
+
+
+def seeded(bundle, **more):
+    """data/ and SHA256SUMS as a build leaves them, plus files that appeared afterwards."""
+    files = {"data/dsh/.env": "# no key\n", "data/oso/lan-model-hosts.txt": "# none\n",
+             "data/dsh/profiles/web/package.json": "{}", "data/dsh/profiles/web/node_modules/p/index.js": "1"}
+    for name, text in {**files, **more}.items():
+        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / name).write_text(text, encoding="utf-8")
+    (bundle / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(t.encode()).hexdigest()}  {n}\n" for n, t in files.items()),
+                                       encoding="utf-8")
+
+
+def test_settings_left_in_a_used_portable_folder_reach_no_team(bundle, tmp_path):
+    seeded(bundle, **{"data/dsh/sessions/old.jsonl": "a session of its user, which the launcher does not copy"})
+    seed = launcher.inspect_bundle(bundle)["seed"]
+    assert seed["files"] == 4 and len(seed["sha256"]) == 64
+    (bundle / "data/dsh/.env").write_text("OSO_MARKER=left-by-its-user\n", encoding="utf-8")
+    # what the real launcher does with it: every new data folder starts with the changed file
+    spec = importlib.util.spec_from_file_location("oso_launcher_trials", REPO / "packaging/launcher/oso_launcher.py")
+    real = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real)
+    real.Bundle(bundle, tmp_path / "fresh")._copy_missing(bundle / "data")
+    assert "left-by-its-user" in (tmp_path / "fresh/dsh/.env").read_text(encoding="utf-8")
+    assert not (tmp_path / "fresh/dsh/sessions").exists()
+    with pytest.raises(TrialError, match=r"data/dsh/\.env.*fresh copy"):
+        launcher.rehearse(bundle, tmp_path / "out")
+    (tmp_path / "provider.yml").write_text("# none\n", encoding="utf-8")
+    with pytest.raises(TrialError, match="fresh copy"):
+        launcher.launch(bundle, tmp_path / "out", [records.make_manifest("run-1")], deployment="local",
+                        provider_patch=tmp_path / "provider.yml", task="stand-in: environment")
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: (b / "data/oso/lan-model-hosts.txt").unlink(),
+    lambda b: (b / "data/dsh/profiles/web/node_modules/p/extra.js").write_text("added", encoding="utf-8"),
+    lambda b: (b / "SHA256SUMS").unlink()])
+def test_a_seed_that_cannot_be_shown_to_be_neutral_is_refused(bundle, change):
+    seeded(bundle)
+    change(bundle)
+    with pytest.raises(TrialError, match="fresh copy|no SHA256SUMS"):
+        launcher.inspect_bundle(bundle)
+
+
+@pytest.mark.parametrize("label, wanted, result", [
+    ("round-1-successor", "not a new one", [True, False]), ("round-1-resume", "another one", [False, None])])
+def test_a_handoff_in_the_wrong_session_is_not_recovered(bundle, tmp_path, monkeypatch, label, wanted, result):
+    start = launcher.Run.start
+
+    def confused(self, name, task, *, resume=None):
+        if name == label:  # the successor goes on in the old session, the resumed team begins a new one
+            resume = None if resume else self.processes[0]["session_id"]
+        return start(self, name, task, resume=resume)
+    monkeypatch.setattr(launcher.Run, "start", confused)
+    document = launcher.rehearse(bundle, tmp_path / "out", arm="B0", history_bytes=2000)
+    assert [h["recovered"] for h in document["teams"][0]["handoffs"]] == result
+    assert results(document)["handoff_recovered"] == "fail" and wanted in document["host"]["errors"][0]
 
 
 def test_a_run_inherits_no_credential_proxy_or_home(bundle, tmp_path, monkeypatch):
@@ -300,11 +372,13 @@ def test_an_operator_launch_becomes_a_report_once_its_records_are_imported(bundl
                           tmp_path / "calls.ndjson", "--observation", tmp_path / "seen.json", "--trial-id", "one")
     assert code == 1, err  # one plain task shows neither a handoff nor a question
     document = records.read_json(tmp_path / "report.json")
-    assert document["synthetic"] is False and document["deployment"] == "local"
+    # the fixture answered: the import does not make a deployment of it, and its own name shows beside the one asked for
+    assert document["synthetic"] is True and document["deployment"] == "local"
+    assert {(r["requested"], r["served"]) for r in document["teams"][0]["calls"]["identity"]["seen"]} == {("m", "local-fixture")}
     assert document["teams"][0]["observation"]["first_stop"] == "other_return"
     assert document["teams"][0]["calls"]["attempts"] == 2
     code, out, _err = cli("calibrate", "--deployment", "local", "--trial", tmp_path / "report.json")
-    assert code == 1 and json.loads(out)["tiers"]["tiers"][0]["status"] == "failed"
+    assert code == 1 and json.loads(out)["tiers"]["tiers"][0]["status"] == "untested"
 
 
 def test_the_observers_own_stream_is_accepted_with_its_last_line(tmp_path):
@@ -321,11 +395,18 @@ def test_the_observers_own_stream_is_accepted_with_its_last_line(tmp_path):
 
 
 def test_an_environment_without_a_cycle_selects_no_budget(tmp_path):
-    rows = [{"environment": "small-server", "task": t, "cycle": n, "core_us": 10**9, "wall_us": 10**9, "synthetic": False}
-            for n, t in enumerate("WCTWCT")]
-    code, out, _err = cli("calibrate", "--deployment", "d", "--cycles", records.write_ndjson(tmp_path / "c.ndjson", rows))
+    rows = [{"environment": "small-server", "task": t, "cycle": n, "core_us": 10**9, "wall_us": 10**9, "synthetic": False,
+             "concurrent_teams": 2} for n, t in enumerate("WCTWCT")]
+    path = records.write_ndjson(tmp_path / "c.ndjson", rows)
+    code, out, _err = cli("calibrate", "--deployment", "d", "--cycles", path)
     budget = json.loads(out)["budget"]
     assert code == 1 and budget["selected"] is False and "cluster-node/W" in budget["missing"]
+    code, out, _err = cli("calibrate", "--deployment", "d", "--cycles", path, "--environment", "small-server=2")
+    assert json.loads(out)["budget"]["selected"] is True
+    code, out, _err = cli("calibrate", "--deployment", "d", "--cycles", path, "--environment", "small-server/gpt=1")
+    assert json.loads(out)["budget"]["left_out"] == [f"small-server#{n}" for n in range(6)]
+    for wrong in ("small-server=", "small-server=4", "a/", "=2"):
+        assert cli("calibrate", "--deployment", "d", "--cycles", path, "--environment", wrong)[0] == 2
 
 
 def test_a_text_file_that_is_not_utf_8_is_refused(bundle, tmp_path):

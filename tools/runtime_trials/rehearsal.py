@@ -171,6 +171,7 @@ class Team:
             self.log.add("signal", {"kind": "reply", "logical_id": f"{key}-reply", "transmission": f"{key}-tx2",
                                     "recipient": "team", "text": NEUTRAL_REPLY, "sender": "host", "request_id": key},
                          causes=[asked])
+            # the answer that asked has ended, and nothing of this instance is under way
             self.questions.append({"request_id": key, "asked_us": self.model.now_us(), "pending_work": pending,
                                    "reply_sender": "host"})
             return NEUTRAL_REPLY
@@ -232,15 +233,16 @@ class Team:
         instance = f"mission-{number}"
         early = [ranking] if self.defect == "early-disclosure" else []
         self.context[instance] = self._fresh(*early)
-        self.withheld.append({"actor": instance, "markers": [ranking]})
+        rule = {"actor": instance, "markers": [ranking], "sealed_us": None}
+        self.withheld.append(rule)
         first = self._script(instance, number, Script("Initial judgement."))
         self.turn(instance, "mission", first, "Judge the material.", ["read_table"])
-        # the second reading has its own name in the record, so that the first can be checked on its own
-        after = f"{instance}-disclosed"
-        self.context[after] = self.context[instance]
-        second = self._script(after, number, Script("Reviewed again."))
-        self.turn(after, "mission", second, f"The team's ranking was {ranking}. Judge again.", ["read_table"])
-        self.expect.append({"actor": after, "markers": [*self.marks, ranking]})
+        # the seal: what this reader is given from now on cannot change the first judgement
+        self.log.add("judgment", {"review": f"review-{number}", "stage": "initial"}, actor=instance, role="mission")
+        rule["sealed_us"] = self.log.rows[-1]["at_us"]
+        second = self._script(instance, number, Script("Reviewed again."))
+        self.turn(instance, "mission", second, f"The team's ranking was {ranking}. Judge again.", ["read_table"])
+        self.expect.append({"actor": instance, "markers": [*self.marks, ranking]})
 
     def _hand_over(self, number: int) -> None:
         """The lead's instance leaves. A fresh one has the material and the file, not the old conversation."""
@@ -250,10 +252,11 @@ class Team:
         self.instance[post] = new
         self.context[new] = self._fresh("Handoff from your predecessor:", written)
         self.log.add("assign", {"post": post, "previous": old, "instance": new})
+        at = self.model.now_us()
         marker = self._script(new, number, Script("Continuing from the handoff."))
         self.turn(new, post, marker, "Continue.", ["read_table"])
         del self.context[old]
-        self.handoffs.append({"from": old, "to": new,
+        self.handoffs.append({"from": old, "to": new, "at_us": at,
                               "markers": [*self.marks, material_marker(self.name, f"handoff-{number}", self.seed)]})
 
     def _together(self, jobs) -> None:
@@ -268,13 +271,11 @@ class Team:
         for thread in threads:
             thread.join()
 
-    def evidence(self, calls) -> dict:
-        mine = [c for c in calls if c["team"] == self.name]
+    def evidence(self) -> dict:
         return {"team": self.name, "manifest": self.manifest, "rounds": self.rounds, "expect": self.expect,
                 "withheld": self.withheld, "handoffs": self.handoffs, "host_cpu_us": None,
                 "workspace_id": str(self.workspace.resolve()), "errors": self.errors,
-                "questions": [{**q, "calls_after": sum(c["arrived_us"] >= q["asked_us"] for c in mine)}
-                              for q in self.questions],
+                "questions": self.questions,
                 "controls": {"clean_workspace": "enforced", "call_limit": "enforced", "question_handling": "enforced",
                              "fixed_posts": "enforced", "reviewer_isolation": "observed", "serial_inference": "enforced",
                              "manifest_delivery": "enforced", "arm_policy": "unsupported",
@@ -335,7 +336,7 @@ def rehearse(out, *, teams: int = 1, arm: str = "B1", rounds: int = MIN_ROUNDS, 
         for thread in threads:
             thread.join()
         calls = model.calls()
-    evidence = [m.evidence(calls) for m in members]
+    evidence = [m.evidence() for m in members]
     write_ndjson(out / "calls.ndjson", calls)
     for member in members:
         write_ndjson(out / member.name / "events.ndjson", member.log.rows)

@@ -183,6 +183,62 @@ def test_doubtful_receipts_are_named(events, field):
     assert (seen["spent_us"] is None) == (field != "unreconciled")
 
 
+def signal(at, kind, **args):
+    return {"run_id": "demo-01", "at_us": at, "actor": "host-1", "action": "signal", "args": {"kind": kind, **args}}
+
+
+#: A question while a job runs. The job is cancelled 30 ms later, then the team returns. No model call is involved.
+TRACE = [{**RECEIPTS[0], "at_us": 40000}, signal(41000, "request", recipient="user", logical_id="q1"),
+         signal(42000, "reply", recipient="team", sender="host", request_id="q1"), {**RECEIPTS[1], "at_us": 71000}]
+
+
+def question(events, calls=(), **stop):
+    seen = report.read_observation({"run_id": "demo-01", "status": "settled", "first_stop": "other_return",
+                                    "wall_us": 72000, **stop}, MANIFEST, events)
+    return report.went_on(seen["questions"][0], list(calls), seen)
+
+
+def test_pending_numerical_work_that_ends_before_the_stop_went_on_without_a_model_call():
+    assert question(TRACE) is True
+    assert question(TRACE, first_stop="terminal_request") is False  # the run ended waiting for the user
+    assert question(TRACE, wall_us=60000) is False  # returned while the job was running
+    assert question(TRACE, wall_us=60000, first_stop="hard_boundary") is None  # a limit cut it, and nothing else shows
+    assert question(TRACE[:3]) is False and question(TRACE[:3], first_stop=None, wall_us=None) is None
+    assert question([*TRACE[:2], TRACE[3]]) is None  # nobody recorded a reply
+    human = [*TRACE[:2], signal(42000, "reply", recipient="team", sender="human", request_id="q1"), TRACE[3]]
+    assert question(human) is False
+
+
+def test_an_answer_without_work_after_a_question_is_not_going_on():
+    alone = TRACE[1:3]
+    text, work = call(1, 43000, 44000, tool_calls=[]), call(1, 43000, 44000, tool_calls=["x"])
+    assert question(alone, [text]) is False  # "tell me which one", and the team returned
+    assert question(alone, [text], first_stop="authority_ended") is None
+    assert question(alone, [work]) is True
+    assert question(alone, [{**work, "arrived_us": 73000, "ended_us": 74000}]) is False  # after the stop
+    assert question(alone, [{**work, "arrived_us": 100, "ended_us": 200}]) is False  # before the question
+    assert question(alone, [call(1, 43000, 44000)]) is None  # the record does not say whether it used a tool
+
+
+def test_a_tool_result_counts_only_in_a_later_request_of_the_same_actor():
+    def returns(*rows):
+        seen = measure.tool_returns([call(n, 10 * n, 10 * n + 5, **r) for n, r in enumerate(rows)])
+        return seen["asked"], seen["returned"], seen["unknown"]
+    asked, back = {"tool_calls": ["x"], "tool_results": []}, {"tool_calls": [], "tool_results": ["x"]}
+    assert returns(asked, back) == (1, 1, 0)
+    assert returns(back, asked) == returns(asked, {**back, "actor": "other"}) == (1, 0, 0)
+    assert returns({}, back) == (0, 0, 1)
+
+
+def test_requests_hours_apart_do_not_cover_the_time_between_them():
+    pause = measure.PAUSE_US
+    assert measure.window([call(1, 0, 10), call(2, 10 + pause, 20 + pause)], ["t1"]) == (0, 20 + pause)
+    assert measure.window([call(1, 0, 10), call(2, 11 + pause, 31 + pause)], ["t1"]) == (11 + pause, 31 + pause)
+    both = [call(1, 0, 100), call(2, 40, 200, team="t2")]
+    assert measure.window(both, ["t1", "t2"]) == (40, 100) and measure.window(both, ["t1", "t3"]) is None
+    assert measure.busy([call(1, 0, 10), call(2, 5, 20), call(3, 90, 200)], 8, 100) == 22
+
+
 # ------------------------------------------------------------------------------------------------- resources
 
 GB = 10**9
@@ -215,6 +271,9 @@ def test_each_device_and_quantity_is_known_on_its_own():
     ([4 * n for n in range(7)], 11, False, True),  # 44 of 40 GB at the limit, seen for little more than half of it
     ([4 * n for n in range(7)], 9, False, False),
     ([20, 25, 5, 10, 25, 30], 60, None, None),    # fell, then rose above its start: past the capacity if it goes on
+    ([5, 12, 20, 27, 35, 35, 35], 6, False, False),  # seen until the limit, and it fitted
+    ([5, 12, 20, 27, 35, 35, 35], 60, False, True),  # the rest of a longer run is still a projection
+    ([5, 12, 20, 27, 35, 39, 35], 6, False, False),
     ([10, 30, 9, 30, 11, 30], 12, None, False),   # noise around a level that leaves room until the limit
 ])
 def test_a_kv_cache_that_is_never_given_back_is_projected_to_the_limit(levels, limit, reclaimed, exhausts):

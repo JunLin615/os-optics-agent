@@ -106,7 +106,9 @@ def read_samples(path, start_us: int | None = None) -> list[dict]:
 def kv_trend(samples, limit_us: int | None) -> dict:
     """Whether the KV cache is given back. The lowest use in each third of the record is its floor. A floor that only
     rises, and would pass the capacity before ``limit_us``, disqualifies. One that fell and then rose above its start
-    is projected from its lowest point, and is unknown if that would pass the capacity. So are too few samples."""
+    is projected from its lowest point, and is unknown if that would pass the capacity. So are too few samples.
+
+    Only the time after the last sample is projected: what was measured until then is known to have fitted."""
     points = sorted((s["at_us"], s["kv_used_bytes"]) for s in samples if s.get("kv_used_bytes") is not None)
     totals = {s["kv_total_bytes"] for s in samples if s.get("kv_total_bytes")}
     unknown = {"reclaimed": None, "exhausts_before_limit": None, "floors_bytes": None}
@@ -126,8 +128,12 @@ def kv_trend(samples, limit_us: int | None) -> dict:
     since = 0 if rising else floors.index(min(floors))
     exhausts = None
     if totals and limit_us is not None:
+        end = points[-1][0]
         rate = (floors[-1] - floors[since]) / (low[-1][1] - low[since][1])
-        exhausts = floors[-1] + rate * max(0, start + limit_us - low[-1][1]) > min(totals)
+        # where the floor stands at the last sample: the growth so far would put it there, unless a later sample was lower
+        level = min(used + rate * (end - at) for used, at in windows[-1])
+        rate = (level - floors[since]) / (end - low[since][1])
+        exhausts = level + rate * max(0, start + limit_us - end) > min(totals)
         if exhausts and not rising:
             exhausts = None
     return {"reclaimed": False if rising else None, "exhausts_before_limit": exhausts, "floors_bytes": floors}

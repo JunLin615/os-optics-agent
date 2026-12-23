@@ -12,6 +12,9 @@ from collections import Counter, defaultdict
 SMALL_SAMPLE = 20
 
 
+#: A team is at work while it has a request open, and between two requests that are no further apart than this.
+PAUSE_US = 300_000_000
+
 #: How the common chat APIs name an answer that was cut at its limit, and one that ended by itself.
 CUT = {"length", "max_tokens", "max_output_tokens"}
 FINISHED = {"stop", "tool_calls", "function_call", "end_turn", "tool_use", "stop_sequence"}
@@ -59,18 +62,31 @@ def overlap(calls) -> dict:
             "without_end": len(unfinished)}
 
 
+def _merge(spans, gap: int = 0) -> list[tuple[int, int]]:
+    """The union of ``spans``. Two that are at most ``gap`` apart become one."""
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if out and start - out[-1][1] <= gap:
+            out[-1] = out[-1][0], max(out[-1][1], end)
+        else:
+            out.append((start, end))
+    return out
+
+
 def window(calls, teams) -> tuple[int, int] | None:
-    """The time in which every one of ``teams`` was at work: from the last team's first call to the first team's last
-    end. One team that goes on alone does not extend it."""
-    first, last = [], []
+    """The longest time in which every one of ``teams`` was at work without a pause of more than PAUSE_US. Requests hours
+    apart do not cover the hours between them, and one team that goes on alone does not extend the time."""
+    common = None
     for team in teams:
-        mine = [c for c in calls if c.get("team") == team]
-        ends = [c["ended_us"] for c in mine if c.get("ended_us") is not None]
-        if not ends:
-            return None
-        first.append(min(c["arrived_us"] for c in mine))
-        last.append(max(ends))
-    return (max(first), min(last)) if min(last) > max(first) else None
+        mine = _merge(_span([c for c in calls if c.get("team") == team], "arrived_us", "ended_us"), PAUSE_US)
+        common = mine if common is None else [(max(a, c), min(b, d)) for a, b in common for c, d in mine
+                                              if min(b, d) > max(a, c)]
+    return max(((a, b) for a, b in common or () if b > a), key=lambda w: (w[1] - w[0], -w[0]), default=None)
+
+
+def busy(calls, start: int, end: int) -> int:
+    """How long at least one of ``calls`` was open between ``start`` and ``end``."""
+    return sum(max(0, min(b, end) - max(a, start)) for a, b in _merge(_span(calls, "arrived_us", "ended_us")))
 
 
 def peaks(calls, start: int, end: int, parts: int = 3) -> list[int]:
@@ -136,9 +152,23 @@ def tools(calls) -> dict:
         unknown += c.get("tools_offered") is None or c.get("tools_missing") is None
         if c.get("tools_offered") is not None:
             offered[c.get("actor") or "auxiliary"].update(c["tools_offered"])
-    return {"offered": {k: sorted(v) for k, v in sorted(offered.items())},
+    return {"offered": {k: sorted(v) for k, v in sorted(offered.items())}, "returns": tool_returns(calls),
             "wanted_but_not_offered": sorted({n for c in calls for n in c.get("tools_missing") or ()}),
             "unknown": unknown}
+
+
+def tool_returns(calls) -> dict:
+    """Tool calls that an answer asked for, and those whose result came back in a later request of the same actor. An
+    offered tool proves neither."""
+    work = sorted((c for c in calls if c.get("purpose") != "auxiliary"), key=lambda c: c["arrived_us"])
+    asked, returned = {}, set()
+    for c in work:
+        returned |= {(c.get("actor"), i) for i in c.get("tool_results") or ()
+                     if asked.get((c.get("actor"), i), c["arrived_us"] + 1) <= c["arrived_us"]}
+        if c["status"] == "ok":
+            asked |= {(c.get("actor"), i): c["ended_us"] for i in c.get("tool_calls") or ()}
+    return {"asked": len(asked), "returned": len(returned),
+            "unknown": sum(c.get("tool_results") is None or c["status"] == "ok" and c.get("tool_calls") is None for c in work)}
 
 
 def summarize(calls, model_ref: str | None = None) -> dict:

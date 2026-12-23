@@ -1,4 +1,4 @@
-"""Trials through the existing portable launcher: ``launch.sh`` or ``launch.cmd --headless --json``.
+"""Trials through the existing portable launcher: ``launch.sh``, ``launch.command`` or ``launch.cmd --headless --json``.
 
 The launcher is used as a client would use it. Each team gets its own data folder, workspace, home and environment.
 ``rehearse`` answers with the fixture model on loopback. ``launch`` starts an operator's own configuration. Neither
@@ -24,7 +24,11 @@ from .records import (TOKEN, TrialError, clean_folder, effective_calls, make_man
 from .rehearsal import history
 from .schedule import MAX_TEAMS
 
-LAUNCHERS = {"win32": "launch.cmd"}
+#: The launcher that a portable folder has on each platform (versions.lock.json). Linux: launch.sh.
+LAUNCHERS = {"win32": "launch.cmd", "darwin": "launch.command"}
+#: What the launcher copies whole from the portable folder's own data/ into a new data folder, whatever it holds. Of the
+#: rest it copies the files that it shipped, with what they hold now.
+SEED_TREE = "data/dsh/profiles/web/node_modules"
 DRIVER = "app/composition/os-optics-headless.mjs"
 #: The nearest assignment the current host knows (docs/en/farema.md). It is not the arm's policy: posts, permissions and
 #: limits of a run manifest need a host that reads one.
@@ -59,10 +63,43 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def launcher_name() -> str:
+    return LAUNCHERS.get(sys.platform, "launch.sh")
+
+
+def check_seed(root: Path) -> dict:
+    """Refuse a portable folder whose data/ no longer holds what it shipped. The launcher fills every new data folder from
+    there, so the settings, provider and credentials of whoever used the folder before would reach each team."""
+    seed, sums = root / "data", root / "SHA256SUMS"
+    found = [p.relative_to(root).as_posix() for p in seed.rglob("*") if p.is_symlink() or p.is_file()] if seed.is_dir() else []
+    if not sums.is_file():
+        if found:
+            raise TrialError(f"the portable folder has no SHA256SUMS, and its data/ is not empty ({found[0]}): nothing shows "
+                             "that a run would start with neutral settings")
+        return {"files": 0, "sha256": None}
+    try:
+        rows = [line.partition("  ") for line in sums.read_text(encoding="utf-8").splitlines()]
+    except (OSError, UnicodeDecodeError) as error:
+        raise TrialError(f"SHA256SUMS: cannot be read ({type(error).__name__})") from None
+    shipped = {name: digest for digest, _, name in rows if name.startswith("data/")}
+    wrong = [n for n, digest in shipped.items() if (root / n).is_symlink() or not (root / n).is_file() or
+             _digest(root / n) != digest]
+    # SHA256SUMS lists no links. One that stays inside the folder leads to files that are checked themselves
+    wrong += [n for n in found if n.startswith(SEED_TREE + "/") and n not in shipped and not (
+        (root / n).is_symlink() and (root / n).resolve().is_relative_to(root.resolve()))]
+    if wrong:
+        raise TrialError(f"the portable folder was changed since it was built: {', '.join(sorted(wrong)[:3])}"
+                         f"{f' and {len(wrong) - 3} more' if len(wrong) > 3 else ''}. Its launcher would hand that to every "
+                         "team. Extract a fresh copy")
+    lines = "".join(f"{digest}  {name}\n" for name, digest in sorted(shipped.items()))
+    return {"files": len(shipped), "sha256": hashlib.sha256(lines.encode()).hexdigest()}
+
+
 def inspect_bundle(root) -> dict:
-    """What is about to run: the portable folder's own build record and the digests of the files that start a run."""
+    """What is about to run: the portable folder's own build record, the digests of the files that start a run, and the
+    shipped settings that every team starts with."""
     root = Path(root).absolute()
-    name = LAUNCHERS.get(sys.platform, "launch.sh")
+    name = launcher_name()
     needed = [name, "build-info.json", "app/launcher/oso_launcher.py", DRIVER]
     if missing := [n for n in needed if not (root / n).is_file()]:
         raise TrialError(f"not a portable folder with a headless driver: missing {', '.join(missing)}")
@@ -73,7 +110,7 @@ def inspect_bundle(root) -> dict:
             "agent_commit": info.get("agent_commit"), "release_grade": info.get("release_grade"),
             "packages": {k: v for k, v in (computed.get("python_packages") or {}).items() if k.startswith("os-optics")},
             "runtime": read_json(runtime).get("version") if runtime.is_file() else None, "launcher": name,
-            "sha256": {n: _digest(root / n) for n in needed}}
+            "sha256": {n: _digest(root / n) for n in needed}, "seed": check_seed(root)}
 
 
 def reads_manifest(root, variable: str | None) -> bool:
@@ -224,9 +261,8 @@ class Run:
         self.processes: list[dict] = []
 
     def start(self, label: str, task: str, *, resume: str | None = None) -> dict:
-        name = LAUNCHERS.get(sys.platform, "launch.sh")
         # the task goes through stdin: launch.cmd would interpret some of its characters
-        argv = [str(self.bundle / name), "--data-dir", str(self.data), "--workspace", str(self.workspace),
+        argv = [str(self.bundle / launcher_name()), "--data-dir", str(self.data), "--workspace", str(self.workspace),
                 *(["--lan-only"] if self.lan_only else []), "--headless", "--json",
                 *(["--session-id", resume] if resume else []), "-"]
         deadline = self.started + self.manifest["wall_limit_us"] / 1e6
@@ -284,8 +320,11 @@ class FixtureTeam:
         lead, again, fresh = f"lead-{number}", f"resumed-{number}", f"successor-{number}"
         # expected from the start: a round that ends early leaves them unproven, not out of the count
         self.expect.append({"actor": lead, "markers": self.marks})
-        self.handoffs += [{"from": lead, "to": to, "kind": kind, "markers": [*self.marks, note]} for to, kind in (
-            (again, "same session, new process"), (fresh, "new session, files only"))]
+        resumed, successor = ({"from": lead, "to": to, "kind": kind, "markers": [*self.marks, note], "at_us": None,
+                               "session_verified": None} for to, kind in (
+            (again, "same session, new process"), (fresh, "new session, files only")))
+        self.handoffs += [resumed, successor]
+        earlier = {p["session_id"] for p in self.run.processes}
         write = Step(((("write",), {"file_path": f"handoff-{number}.md", "content":
                                     f"{note}\nopen question: option one or two\nhistory: history.txt\n"}),), gate=gate)
         steps = [Step(self.reads)]
@@ -303,7 +342,7 @@ class FixtureTeam:
         brief = self.model.script(name, lead, Script("The work is written down.", (*steps, write)))
         work = self.run.start(f"round-{number}-work", f"{brief} Neutral rehearsal: read the rows, share the check, "
                               "write the handoff.", resume=session)
-        if self._bad(work):
+        if self._bad(work) or not self._session(work, {session} if session else None, earlier):
             return None
         # the host decides where a bound session's relative path lands, so ask the folder, not the script
         written = [p for p in self.run.workspace.rglob(f"handoff-{number}.md") if p.is_file()]
@@ -313,16 +352,32 @@ class FixtureTeam:
         take = (("read",), {"file_path": str(written[0])})
         # the same session in a new process
         brief = self.model.script(name, again, Script("Resumed.", (Step((take,)),)))
+        resumed["at_us"] = self.model.now_us()
         row = self.run.start(f"round-{number}-resume", f"{brief} Continue from the handoff.", resume=work["session_id"])
         if self._bad(row):
             return None
+        resumed["session_verified"] = self._session(row, {work["session_id"]})
+        if self.failed:
+            return None
         # a successor with nothing but the files
         brief = self.model.script(name, fresh, Script("Continuing.", (Step((*self.reads, take)),)))
+        successor["at_us"] = self.model.now_us()
+        earlier |= {p["session_id"] for p in self.run.processes}
         row = self.run.start(f"round-{number}-successor", f"{brief} Take over from the files.")
         if self._bad(row):
             return None
+        successor["session_verified"] = self._session(row, None, earlier)
+        if self.failed:
+            return None
         self.rounds.append({"round": number, "started_us": started, "wall_us": self.model.now_us() - started})
         return work["session_id"]
+
+    def _session(self, row: dict, wanted: set | None, earlier=()) -> bool:
+        """Whether the process worked in the session it was given, or in one that no process had before."""
+        right = row["session_id"] in wanted if wanted else row["session_id"] not in earlier
+        if not right:
+            self.failed = f"{row['label']}: session {row['session_id']} is {'another one' if wanted else 'not a new one'}"
+        return right
 
     def _bad(self, row: dict) -> bool:
         if row["ended"] == "exited" and row["exit_code"] == 0 and row["session_id"]:
@@ -400,6 +455,7 @@ def launch(bundle, out, manifests, *, deployment: str, provider_patch, task: str
     identity, stop, errors = inspect_bundle(bundle), threading.Event(), []
     profile = Path(provider_patch).read_text(encoding="utf-8-sig")
     out = clean_folder(out)
+    # whether the trial is a rehearsal shows in the calls: the fixture marks its own
     env = {name: os.environ[name] for name in pass_env}
     runs = [Run(bundle, clean_folder(out / f"t{n}"), manifest, profile=profile, env=env,
                 assignment=ASSIGNMENT[manifest["arm"]] if assignment is None else assignment, manifest_env=manifest_env,

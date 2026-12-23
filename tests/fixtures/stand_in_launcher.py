@@ -68,7 +68,7 @@ def main():
                     helpers.append(threading.Thread(target=converse, args=(brief, False)))
                     helpers[-1].start()
                     result = "started"
-                messages.append({"role": "tool", "content": result})
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if report and name == "write":  # like the runtime: the first brief comes back as quoted context
                     messages.append({"role": "user", "content": f'Requirement:\n1. d-1 "{messages[0]["content"][:60]}"'})
                 if report:

@@ -120,7 +120,7 @@ def _report(args) -> int:
         teams = {t["team"]: t for t in evidence}
         for name, fields in additions.items():
             if name not in teams or not isinstance(fields, dict) or \
-                    set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls"}:
+                    set(fields) - {"rounds", "expect", "handoffs", "withheld", "questions", "controls", "run_start_us"}:
                 raise TrialError(f"extra evidence for {name!r} cannot be used")
             if not isinstance(fields.get("controls"), (dict, type(None))):
                 raise TrialError(f"extra evidence for {name!r}: controls is an object from control to state")
@@ -161,20 +161,31 @@ def _schedule(args) -> int:
     return OK
 
 
+def _configuration(text: str) -> dict:
+    """``ENVIRONMENT[/DEPLOYMENT][=TEAMS]``"""
+    place, equals, teams = text.partition("=")
+    environment, slash, deployed = place.partition("/")
+    if equals and not (teams.isascii() and teams.isdigit()):
+        raise TrialError(f"--environment {text}: the number of teams follows the equals sign")
+    return deployment.configuration(environment, int(teams) if equals else schedule.ADOPTED_TEAMS, deployed if slash else None)
+
+
 def _calibrate(args) -> int:
+    planned = [_configuration(text) for text in args.environment or schedule.ENVIRONMENTS]
     rows = records.read_ndjson(args.cycles) if args.cycles else []
     trials = [records.read_json(p) for p in args.trial]
     try:
-        tiers = deployment.calibrate(args.deployment, trials, run_limit_h=args.run_limit_h,
+        tiers = deployment.calibrate(args.deployment, trials, environment=args.runs_in, run_limit_h=args.run_limit_h,
                                      budget_core_h=args.budget_core_h, cycles=rows, repeats=args.repeats)
     except (AttributeError, IndexError, KeyError, TypeError) as error:  # a report that was cut or edited
         raise TrialError(f"a trial report cannot be used: {type(error).__name__}: {error}") from error
     result = {"tiers": tiers}
     if rows:
         # an environment without any cycle must be missed, so the planned ones are not read off the rows alone
-        found = {r["environment"] for r in deployment.check_cycles(rows)}
-        environments = args.environment or [*schedule.ENVIRONMENTS, *sorted(found - set(schedule.ENVIRONMENTS))]
-        result["budget"] = deployment.select_budget(rows, environments, per_environment=args.cycles_per_environment)
+        if not args.environment:
+            found = {r["environment"] for r in deployment.check_cycles(rows)}
+            planned += [deployment.configuration(e) for e in sorted(found - set(schedule.ENVIRONMENTS))]
+        result["budget"] = deployment.select_budget(rows, planned, per_environment=args.cycles_per_environment)
     if args.out:
         records.write_json(args.out, result)
     _print(result)
@@ -235,7 +246,8 @@ def parser() -> argparse.ArgumentParser:
                    "Without the full list the resource check stays unknown")
     p.add_argument("--observation", action="append", default=[], help="the observer's report of one run")
     p.add_argument("--events", action="append", default=[], help="the observer's event stream (NDJSON)")
-    p.add_argument("--extra-evidence", help="JSON: team -> rounds, expect, handoffs, withheld, questions, controls")
+    p.add_argument("--extra-evidence", help="JSON: team -> rounds, expect, handoffs, withheld, questions, controls, "
+                   "run_start_us")
     p.add_argument("--run-limit-h", type=int)
     p.add_argument("--baseline-round-us", type=int, help="the slowest round of the one-team trial")
     p.add_argument("--trial-id")
@@ -256,7 +268,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--deployment", required=True)
     p.add_argument("--trial", action="append", default=[], help="a report.json")
     p.add_argument("--cycles", help="NDJSON of recorded cycles")
-    p.add_argument("--environment", action="append", help="every planned environment (default: those of schedule)")
+    p.add_argument("--runs-in", metavar="ENVIRONMENT", help="where this deployment runs. Only its cycles from there count "
+                   "for a tier")
+    p.add_argument("--environment", action="append", metavar="ENVIRONMENT[/DEPLOYMENT][=TEAMS]", help="every planned "
+                   "configuration, by default those of schedule with 2 teams each. Other cycles do not shape the budget")
     p.add_argument("--cycles-per-environment", type=int, default=schedule.CYCLES_PER_ENVIRONMENT)
     p.add_argument("--run-limit-h", type=int)
     p.add_argument("--budget-core-h", type=int)
