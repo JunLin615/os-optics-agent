@@ -14,7 +14,7 @@ OK, NOT_MET, REFUSED = 0, 1, 2
 
 
 PLUGINS_HELP = ("a JSON list of profile rows {id, name, config} for plugins of the host. {run_id}, {manifest}, {host}, "
-                "{events}, {observation}, {workspace} and {bundle} stand for the values of each run")
+                "{events}, {observation}, {workspace}, {bundle} and {bundle_uri} stand for the values of each run")
 
 
 def _print(document) -> None:
