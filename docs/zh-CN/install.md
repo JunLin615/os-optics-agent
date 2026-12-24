@@ -162,7 +162,7 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
 launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
-launch.sh --import-data OLD_FOLDER
+launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 ```
 
 在便携版根目录用 `./launch.sh --headless "任务"` 或 `.\launch.cmd --headless "任务"` 直接提交一次任务。
