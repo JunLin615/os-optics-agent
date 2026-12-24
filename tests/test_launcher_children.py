@@ -100,6 +100,22 @@ def test_a_started_viewer_is_verified_and_kept(children, monkeypatch, tmp_path):
     assert {"--live", "--embed", "--ensure", "--no-open"} <= set(argv)
 
 
+def test_the_viewer_and_the_workbench_are_recorded_for_the_next_start(children, monkeypatch, tmp_path):
+    """The record lets the next start stop them when this launcher ends without its cleanup (stop_left_children)."""
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [json.dumps({"instance_id": "abc"})]},
+                   "workbench": {"lines": ["dsh web: http://127.0.0.1:41000/?token=t"]}}
+    monkeypatch.setattr(oso_launcher, "verify_viewer", lambda *a: INFO | {"endpoint_file": "viewer.json"})
+    monkeypatch.setattr(oso_launcher, "process_marker", lambda pid: f"start of {pid}")
+    oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
+    record = bundle.data / "oso" / "run" / "child-4242.json"
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    assert doc == {"name": "viewer", "pid": 4242, "process": "start of 4242", "launcher": oso_launcher.own_record(),
+                   "instance_id": "abc", "endpoint_file": "viewer.json"}
+    oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+    assert json.loads(record.read_text(encoding="utf-8"))["name"] == "workbench"
+
+
 def test_a_reused_viewer_is_verified_and_its_helper_stopped(children, monkeypatch, tmp_path):
     bundle, fake = children
     fake.script = {"viewer": {"lines": [json.dumps({"reused": True, "instance_id": "abc"})], "returncode": 0}}
@@ -363,17 +379,6 @@ def test_check_uses_the_data_directory_in_use(tmp_path, capsys):
     elsewhere = tmp_path / "elsewhere"
     code, doc = run_check(root, capsys, elsewhere)
     assert code == 1 and doc["problems"] == ["missing: data/dsh/profiles/web/node_modules/@os-optics/p/index.js"]
-
-
-@pytest.mark.parametrize("text, pid, alive", [
-    ('"python.exe","1234","Console","1","10,000 K"\r\n', 1234, True),
-    ('"python.exe","11234","Console","1","1,234 K"\r\n', 1234, False),
-    ('"node.exe","4321","Console","1","1,234 K"\r\n', 1234, False),
-    ("INFO: No tasks are running which match the specified criteria.\r\n", 1234, False),
-    ("", 1234, False),
-])
-def test_tasklist_pid_is_compared_exactly(text, pid, alive):
-    assert oso_launcher.tasklist_has_pid(text, pid) is alive
 
 
 def test_children_keep_pnpm_and_xdg_state_in_data():

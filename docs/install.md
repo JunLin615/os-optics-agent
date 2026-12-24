@@ -145,7 +145,8 @@ running start.
 
 Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
 Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console
-window do the same.
+window do the same. When the launcher itself is killed, Windows ends both with it; on Linux and macOS the next start
+of the same data folder stops them first.
 
 These paths differ on purpose from the `paths` block of the harness contract
 (`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an

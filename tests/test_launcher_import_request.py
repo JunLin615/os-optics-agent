@@ -323,7 +323,7 @@ class Viewer:
 @pytest.fixture
 def no_viewer(monkeypatch):
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
-                        lambda bundle, workspace, origin, env, warned=None: (None, {"disabled": "VIEWER_FAILED"}))
+                        lambda bundle, workspace, origin, env, warned=None, **k: (None, {"disabled": "VIEWER_FAILED"}))
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
 
 
@@ -616,7 +616,7 @@ def test_the_portable_launcher_honours_the_request_before_the_workbench_starts(o
 
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
-                        lambda bundle, workspace, origin, env, warned=None: (None, {"disabled": "VIEWER_FAILED"}))
+                        lambda bundle, workspace, origin, env, warned=None, **k: (None, {"disabled": "VIEWER_FAILED"}))
     monkeypatch.setattr(oso_launcher, "start_workbench", start_workbench)
     monkeypatch.setattr(oso_launcher, "register_workspace_or_warn", lambda url, workspace: None)
     monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: 200)
