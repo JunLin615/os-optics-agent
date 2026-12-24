@@ -96,6 +96,10 @@ def bundle(root: Path, *, live: bool = True) -> Path:
         for path in (base / "python.exe", *base.glob("*.dll")):
             shutil.copy2(path, python / path.name)
         (python / "pyvenv.cfg").write_text(f"home = {base}\ninclude-system-site-packages = false\n", encoding="utf-8")
+        # a Python with a pyvenv.cfg looks for its packages one folder up
+        (python.parent / "Lib" / "site-packages").mkdir(parents=True)
+        (python.parent / "Lib" / "site-packages" / "bundle.pth").write_text("..\\..\\python\\Lib\\site-packages\n",
+                                                                           encoding="utf-8")
     builder = object.__new__(oso_bundle.BundleBuilder)
     builder.stage, builder.windows, builder.computed = root, True, {}
     builder.wrappers()
@@ -325,10 +329,10 @@ def test_ending_the_exe_ends_the_tool(root, cwd, environ):
 def test_the_real_kit_records_a_request_of_two_lines(tmp_path, cwd, environ):
     root = tmp_path / FOLDER
     bundle(root)
-    site = root / "runtime" / "python" / "Lib" / "site-packages"
     for module in oso_bundle.TOOLS.values():
-        shutil.rmtree(site / module)
-    (site / "real.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
+        shutil.rmtree(root / "runtime" / "python" / "Lib" / "site-packages" / module)
+    (root / "runtime" / "Lib" / "site-packages" / "real.pth").write_text(sysconfig.get_path("purelib") + "\n",
+                                                                         encoding="utf-8")
     done = start(root, "os-optics", "--version", env=environ, cwd=cwd)
     assert done.returncode == 0 and b"os-optics" in done.stdout, done.stderr
     done = start(root, "os-optics-kit", "team", "init", "--text", "line one\nline two > 20mm", env=environ, cwd=cwd)

@@ -257,7 +257,7 @@ def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, w
         assert set(oso_bundle.git_builds(lock)) <= set(result["detail"])
     elif wrong:
         assert wrong in result["detail"]
-        assert set(result["detail"]) <= {wrong, f"bin/{wrong}"}
+        assert {name.removesuffix(".cmd") for name in result["detail"]} <= {wrong, f"bin/{wrong}"}
 
 
 def test_the_build_compares_the_installed_engine_assets_with_its_wheel(tmp_path):
