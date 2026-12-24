@@ -367,8 +367,10 @@ def engine_viewer_theme(lock: dict) -> bool:
 
 
 def git_local_version(base: str, commit: str) -> str:
-    """The local version of a git build: <published version>+git.<7-digit commit>."""
-    return f"{base}+git.{commit[:7]}"
+    """The local version of a git build: <published version>+git.<7-digit commit>, in the normal form a wheel carries
+    (a part of digits alone loses its leading zeros)."""
+    short = commit[:7]
+    return f"{base}+git.{int(short) if short.isdigit() else short}"
 
 
 # ------------------------------------------------------------------------------------------------- platforms, release
@@ -628,11 +630,15 @@ def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dic
 
 
 def _packaging_modules():
-    """packaging (markers, requirements, tags, utils), or pip's vendored copy: only lock-refresh --wheels needs it."""
+    """packaging (markers, requirements, tags, utils), or pip's vendored copy: only lock-refresh --wheels and builds of selected
+    sources need it."""
     try:
         from packaging import markers, requirements, tags, utils  # noqa: PLC0415
     except ImportError:
-        from pip._vendor.packaging import markers, requirements, tags, utils  # noqa: PLC0415
+        try:
+            from pip._vendor.packaging import markers, requirements, tags, utils  # noqa: PLC0415
+        except ImportError:
+            raise BuildError(f"{sys.executable} has no pip: run this with a Python that has it") from None
     return markers, requirements, tags, utils
 
 
@@ -713,11 +719,15 @@ def build_pin_table(lock: dict, repo: Path = REPO) -> dict[str, str]:
 
 
 def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[str, Path] | None = None,
-                         release=pypi_release) -> dict:
+                         release=pypi_release, only_target: str | None = None, only_backend: bool = False) -> dict:
     """The wheel hash file: for every target, the exact PyPI wheel (file and SHA-256) of every package the target
     installs, from the dependency closure of os-optics, os-optics-lens and os-optics-kit[extras] at the pinned
     versions (markers evaluated for the target), and of the build backend. A package built from git (builds.<name>) is
-    not hashed here; its requirements come from its built wheel (``built_wheels``, which must be the pinned one)."""
+    not hashed here; its requirements come from its built wheel (``built_wheels``, which must be the pinned one).
+    ``only_target`` resolves one target (a development check on one host): the other tables stay those of the file, less
+    the packages built from git, and the document's ``resolved`` says so, which a release build refuses.
+    ``only_backend`` resolves the build backend alone and keeps the rest of the file: a lock without git builds hashes
+    none, and ``sources`` needs it to build the first wheel."""
     _markers, requirements_mod, tags_mod, utils_mod = _packaging_modules()
     wheels, python_version = lock["wheels"], lock["python"]["version"]
     built = git_builds(lock)
@@ -736,7 +746,7 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
         return releases[(name, version)]
 
     built_requires: dict[str, list[str]] = {}
-    for name, entry in built.items():
+    for name, entry in {} if only_backend else built.items():
         path = (built_wheels or {}).get(name)
         if path is None:
             raise BuildError(f"{name} is built from git: pass {GIT_WHEEL_OPTIONS[name]} (the wheel of builds.{name}, "
@@ -762,12 +772,23 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
                    "--require-hashes from these entries only. A package built from git is pinned by its "
                    "builds.<name>.sha256 instead and is not listed here.",
            "index": PYPI_INDEX, "python": python_version, "runtime": {}, "build": {}}
+    kept: dict = {}
+    if only_target is not None:
+        if only_target not in target_specs(lock):
+            raise BuildError(f"unknown target {only_target}")
+        kept = json.loads((repo / wheels["hashes"]).read_text(encoding="utf-8"))
+        doc["resolved"] = [only_target]
     for target in target_specs(lock):
+        if only_target not in (None, target):
+            rows = kept["runtime"].get(target, {})
+            doc["runtime"][target] = {name: row for name, row in rows.items() if name not in built}
+            doc["build"][target] = kept["build"].get(target, {})
+            continue
         env = marker_environment(target, python_version, lock)
         priority = target_wheel_tags(target, python_version, tags_mod, lock)
         wanted: dict[str, set] = {}
-        queue = [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
-                 ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
+        queue = [] if only_backend else [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
+                                         ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
         while queue:
             name, extras = queue.pop(0)
             if name in wanted and extras <= wanted[name]:
@@ -794,6 +815,8 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
                     raise BuildError(f"PyPI has no wheel of {name} {pins[name]} for {target}")
                 table[name] = {"version": pins[name], **choice}
             doc[section][target] = table
+    if only_backend:
+        return json.loads((repo / wheels["hashes"]).read_text(encoding="utf-8")) | {"build": doc["build"]}
     return doc
 
 
@@ -936,6 +959,18 @@ def published_problems(lock: dict, tag: str | None = None) -> list[str]:
         if not (isinstance(floor, dict) and set(floor) == {key} and isinstance(floor[key], list) and floor[key]
                 and all(isinstance(x, int) and not isinstance(x, bool) for x in floor[key])):
             problems.append(f"{where}.floor must be {{\"{key}\": [major, minor]}} (the minimum system of that release)")
+    return problems
+
+
+def development_problems(lock: dict, repo: Path = REPO) -> list[str]:
+    """What only a development check may leave in a lock and its files; a release build refuses each."""
+    problems = [f"builds.{name}.first_party changes the requirements of a development wheel; a release ships the "
+                "requirements its commit states" for name, entry in git_builds(lock).items() if "first_party" in entry]
+    with contextlib.suppress(OSError, KeyError, ValueError, TypeError):
+        resolved = json.loads((repo / lock["wheels"]["hashes"]).read_text(encoding="utf-8")).get("resolved")
+        if resolved is not None:
+            problems.append(f"wheels.hashes was resolved for {', '.join(resolved)} only (lock-refresh --only-target, a "
+                            "development check); run lock-refresh --wheels --write")
     return problems
 
 
@@ -1689,6 +1724,33 @@ def set_project_version(pyproject: Path, base: str, local: str, where: str) -> N
     pyproject.write_bytes(data.replace(old, new))
 
 
+def pin_first_party(pyproject: Path, versions: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Development builds: a requirement of ``pyproject`` on a package of ``versions`` ({name: the version built beside
+    it}) whose range leaves that version out becomes ``name==version``, as bytes, so the wheel's metadata say what it is
+    installed with. A range that admits the version and every other requirement stay as they are. Returns
+    {name: {"declared", "built"}} of the requirements it replaced."""
+    requirements = _packaging_modules()[1]
+    data = pyproject.read_bytes()
+    project = tomllib.loads(data.decode("utf-8")).get("project", {})
+    replaced: dict[str, dict[str, str]] = {}
+    stated = [*project.get("dependencies", []),
+              *(text for group in project.get("optional-dependencies", {}).values() for text in group)]
+    for text in dict.fromkeys(stated):
+        need = requirements.Requirement(text)
+        name = canonical_name(need.name)
+        if name not in versions or need.url or need.specifier.contains(versions[name], prereleases=True):
+            continue
+        need.specifier = type(need.specifier)(f"=={versions[name]}")
+        quoted = [quote + text.encode() + quote for quote in (b'"', b"'") if quote + text.encode() + quote in data]
+        if len(quoted) != 1 or '"' in str(need):
+            raise BuildError(f"{pyproject}: cannot replace the requirement {text!r}")
+        data = data.replace(quoted[0], f'"{need}"'.encode())
+        replaced[name] = {"declared": text, "built": str(need)}
+    if replaced:
+        pyproject.write_bytes(data)
+    return replaced
+
+
 def normalize_git_wheel_host(path: Path) -> None:
     """Give the git-built pure Python wheels the same ZIP host marker as the Linux sources job.
 
@@ -1715,13 +1777,15 @@ def normalize_git_wheel_host(path: Path) -> None:
 def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, dest: Path, cache: Path,
                     repo: str | None, dev: bool) -> dict:
     """Build the wheel of ``name`` from its pinned commit (builds.<name>), with the local version naming the commit;
-    verified against builds.<name>.sha256 (a null pin only with ``dev``)."""
+    verified against builds.<name>.sha256 (a null pin only with ``dev``). ``first_party`` of the entry ({package:
+    version}, development builds only) names the versions built beside it (pin_first_party)."""
     src = work / f"src-{name}"
     git_export(repo or entry["repo"], entry["commit"], src, cache)
     set_local_version(src / entry["version_file"], lock["wheels"][name], entry["version"],
                       f"{entry['version_file']} at {entry['commit'][:12]}")
     set_project_version(src / "pyproject.toml", lock["wheels"][name], entry["version"],
                         f"pyproject.toml of {name} at {entry['commit'][:12]}")
+    replaced = pin_first_party(src / "pyproject.toml", entry["first_party"]) if entry.get("first_party") else {}
     wheel_dir = work / f"wheel-{name}"
     run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=clean_env())
     built = sorted(wheel_dir.glob("*.whl"))
@@ -1729,7 +1793,8 @@ def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, d
         raise BuildError(f"the {name} build produced {[w.name for w in built]}, the lock names {entry['wheel']}")
     wheel = built[0]
     normalize_git_wheel_host(wheel)
-    record = {"commit": entry["commit"], "version": entry["version"], "wheel": wheel.name, "sha256": sha256_file(wheel)}
+    record = {"commit": entry["commit"], "version": entry["version"], "wheel": wheel.name, "sha256": sha256_file(wheel),
+              **({"requirements": replaced} if replaced else {})}
     verify(f"builds.{name}.sha256", entry.get("sha256"), record["sha256"], dev)
     shutil.copy2(wheel, dest / wheel.name)
     return record
@@ -2697,9 +2762,10 @@ def repo_file_refresh(lock: dict, repo: Path = REPO) -> dict[str, tuple]:
 
 
 def refresh_wheel_hashes(lock: dict, built_wheels: dict[str, Path] | None, *, write: bool, repo: Path = REPO,
-                         release=pypi_release) -> dict:
+                         release=pypi_release, only_target: str | None = None, only_backend: bool = False) -> dict:
     """Regenerate the wheel hash file (and, with ``write``, its pin wheels.hashes_sha256 in the lock)."""
-    doc = compute_wheel_hashes(lock, repo, built_wheels=built_wheels, release=release)
+    doc = compute_wheel_hashes(lock, repo, built_wheels=built_wheels, release=release, only_target=only_target,
+                               only_backend=only_backend)
     path = repo / lock["wheels"]["hashes"]
     old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     for section in ("runtime", "build"):
@@ -3388,6 +3454,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--engine-wheel", type=Path, help="with --wheels: the os-optics wheel of builds.os-optics")
     p.add_argument("--kit-wheel", type=Path, help="with --wheels: the os-optics-kit wheel of builds.os-optics-kit")
     p.add_argument("--lens-wheel", type=Path, help="with --wheels: the os-optics-lens wheel of builds.os-optics-lens")
+    only = p.add_mutually_exclusive_group()
+    only.add_argument("--only-target", metavar="TARGET",
+                      help="with --wheels: resolve this platform only (a development check; a release build refuses the file)")
+    only.add_argument("--only-backend", action="store_true",
+                      help="with --wheels: resolve the build backend of the git builds only, before `sources` built any")
     p.add_argument("--mark-released", action="store_true",
                    help="the release commit only: add skill.history_sha256 to skill.released_history_sha256")
     p.add_argument("--write", action="store_true")
@@ -3489,6 +3560,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1 if problems else 0
         if args.command == "check-lock":
             problems = check_lock(lock, target=args.target, strict=args.strict, version=args.version)
+            problems += development_problems(lock) if args.strict or args.version else []
             for problem in problems:
                 print(f"lock: {problem}")
             print("versions.lock.json: OK" if not problems else f"versions.lock.json: {len(problems)} problem(s)")
@@ -3503,7 +3575,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_wheels = {name: path for name, path in (("os-optics", args.engine_wheel),
                                                               ("os-optics-kit", args.kit_wheel),
                                                               ("os-optics-lens", args.lens_wheel)) if path is not None}
-                refresh_wheel_hashes(lock, built_wheels, write=args.write)
+                refresh_wheel_hashes(lock, built_wheels, write=args.write, only_target=args.only_target,
+                                     only_backend=args.only_backend)
             if args.build_info:
                 changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
             if args.repo_files:
@@ -3536,6 +3609,7 @@ def main(argv: list[str] | None = None) -> int:
             strict = not args.dev
             problems = check_lock(lock, target=target if args.command == "build" else None, strict=strict,
                                   runtime_wheels=args.command == "build")
+            problems += development_problems(lock) if strict else []
             if problems:
                 for problem in problems:
                     print(f"lock: {problem}", file=sys.stderr)

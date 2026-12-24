@@ -2,8 +2,8 @@
 
     python tools/oso_mains.py --work DIR [--engine-repo URL|PATH] [--kit-repo URL|PATH] [--lens-repo URL|PATH]
                               [--harness-repo URL|PATH] [--engine-commit SHA] [--kit-commit SHA] [--lens-commit SHA]
-                              [--harness-commit SHA] [--cache DIR] [--catalog-file FILE | --no-catalog]
-                              [--skip smoke|tests]... [--test-workers N]
+                              [--harness-commit SHA] [--sources FILE] [--all-platforms] [--cache DIR]
+                              [--catalog-file FILE | --no-catalog] [--skip smoke|tests]... [--test-workers N]
 
 versions.lock.json pins what a release ships. This check asks another question: do the four source repositories, as they
 are on ``main`` now, still build, install and run together with this repository? It never writes to this repository.
@@ -11,11 +11,15 @@ It copies the tracked files (local edits included) into ``DIR/agent``, points th
 and runs the copy's own tools:
 
   resolve   ``main`` of each repository the lock names, read from there (git ls-remote); ``--*-commit`` names another
-            commit. ``--*-repo`` only names a clone to take the commit from, so a stale local ``main`` is never used
+            commit. ``--*-repo`` only names a clone to take the commit from, so a stale local ``main`` is never used.
+            ``--sources`` takes the four commits of a selection made earlier (tools/oso_sources.py, or another
+            mains-report.json) instead of resolving anything
   lock      builds.<name> of the engine, Kit and Lens and harness.commit; the pins that follow from them are cleared,
-            built with ``sources --dev`` and pinned again, the wheel table of every target included (lock-refresh
-            --wheels: a Kit or engine requirement that the pinned constraints no longer meet fails here for every
-            platform, whatever this host is)
+            built with ``sources --dev`` and pinned again, this host's wheel table included (lock-refresh --wheels:
+            a third-party requirement that the pinned constraints no longer meet fails here; ``--all-platforms``
+            resolves every target). The versions the four state are release metadata: a range that leaves the engine
+            under test out (the lock's engine_range, the Kit's own requirement) is moved in the copy and reported
+            under ``release_ranges``, not a failure
   build     ``build --dev`` for this host: every wheel, the plugin and the composition are checked against the copy's lock
   origins   the packages the bundle's Python imports lie inside the bundle, hold exactly the files of the wheels
             built from the commits, and their source files are the commits' own (only the version line may differ)
@@ -29,8 +33,8 @@ The smoke test and the tests run at the same time. ``DIR/mains-report.json`` rec
 commit and local edits, every step with its time, and the result; ``DIR/logs`` holds the output. A version string never
 decides anything: the mains usually still carry the version of the last release, so every wheel gets the local version
 ``+git.<commit>``. The copy's lock, its bundle (named ``-dev-``) and its pins are evidence of a development check and
-no input of a release. Engine, runtime or Node.js pins the mains no longer accept are reported, not changed: move those
-in this repository.
+no input of a release. Runtime, Node.js or third-party pins the mains no longer accept are reported, not changed: move
+those in this repository.
 
 Needs git, network access (PyPI, npm, the Node.js and Python archives, the catalog) and a host the lock can build on.
 Standard library only. Exit status 0 when every step passed.
@@ -90,8 +94,9 @@ def stated_version(text: str, where: str) -> str:
 
 def mains_lock(lock: dict, commits: dict[str, str], versions: dict[str, str], plugin: dict[str, str]) -> dict:
     """``lock`` with the engine, Kit and Lens built from ``commits`` (versions: {package: its version there}) and the
-    Harness at its commit (plugin: name and version of its workbench plugin). Every pin the change invalidates is null;
-    everything else, the runtime, the constraints and engine_range included, stays the lock's."""
+    Harness at its commit (plugin: name and version of its workbench plugin). Every pin the change invalidates is null.
+    engine_range moves only when it leaves the engine under test out; everything else, the runtime and the constraints
+    included, stays the lock's."""
     lock = json.loads(json.dumps(lock))
     builds = lock.setdefault("builds", {})
     urls = repositories(lock)
@@ -104,6 +109,13 @@ def mains_lock(lock: dict, commits: dict[str, str], versions: dict[str, str], pl
             "version": local, "version_file": VERSION_FILES[name],
             "wheel": f"{oso_bundle.wheel_file_prefix(name, local)}py3-none-any.whl", "sha256": None,
             "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None}
+    engine = builds["os-optics"]["version"]
+    for name in set(versions) - {"os-optics"}:
+        builds[name]["first_party"] = {"os-optics": engine}  # a range that leaves this engine out follows it
+    major, minor = map(int, re.match(r"(\d+)\.(\d+)", engine).groups())
+    low, high = [tuple(map(int, pair)) for pair in re.findall(r"(\d+)\.(\d+)", lock["engine_range"])]
+    if not low <= (major, minor) < high:
+        lock["engine_range"] = f"os-optics>={major}.{minor},<{major}.{minor + 1}"
     harness = lock["harness"]
     stem = plugin["name"].lstrip("@").replace("/", "-")
     harness |= {"commit": commits["os-optics-harness"], "plugin_sha256": None, "templates_sha256": None}
@@ -129,9 +141,9 @@ def with_versions(text: str, versions: dict[str, str]) -> str:
 
 # ------------------------------------------------------------------------------------------------- steps
 
-def git(*args, cwd: Path | None = None, text: bool = True):
+def git(*args, cwd: Path | None = None, text: bool = True, env: dict | None = None):
     proc = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=text,
-                          encoding="utf-8" if text else None)
+                          encoding="utf-8" if text else None, env=env and {**os.environ, **env})
     if proc.returncode:
         raise CheckError(f"git {' '.join(map(str, args[:4]))} failed: {str(proc.stderr)[-500:].strip()}")
     return proc.stdout
@@ -142,6 +154,20 @@ def live_main(url: str) -> str:
     if not line or not oso_bundle.HEX40.fullmatch(line[0]):
         raise CheckError(f"{url} has no branch main")
     return line[0]
+
+
+def read_commits(path: Path) -> dict[str, dict]:
+    """``commits`` of a selection (tools/oso_sources.py) or a report of this check: {component: {"commit", ...}}. A bare
+    commit is accepted as an entry."""
+    try:
+        commits = json.loads(path.read_text(encoding="utf-8"))["commits"]
+        entries = {name: {"commit": entry} if isinstance(entry, str) else dict(entry) for name, entry in commits.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CheckError(f"{path} holds no selection of commits ({type(exc).__name__}: {exc})") from None
+    for name, entry in entries.items():
+        if not oso_bundle.HEX40.fullmatch(str(entry.get("commit"))):
+            raise CheckError(f"{path}: {name} names no full 40-digit commit")
+    return entries
 
 
 def copy_repository(dest: Path) -> dict:
@@ -284,14 +310,25 @@ class Check:
 
     def resolve(self, lock: dict) -> dict[str, str]:
         started, urls, commits = time.monotonic(), repositories(lock), {}
+        selected = read_commits(self.args.sources) if self.args.sources else {}
+        for name in COMPONENTS if self.args.sources else ():
+            entry = selected.get(name)
+            if entry is None:
+                raise CheckError(f"{self.args.sources} selects no commit of {name}")
+            if entry.get("local_edits"):
+                raise CheckError(f"{name} was selected with local edits; this check compares a bundle with commits: "
+                                 "commit them, or use tools/oso_sources.py build")
+            self.repos[name] = self.repos[name] or entry.get("path")
         for name in COMPONENTS:
-            named = getattr(self.args, f"{OPTION[name]}_commit")
+            named = selected[name]["commit"] if self.args.sources else getattr(self.args, f"{OPTION[name]}_commit")
             if named and not oso_bundle.HEX40.fullmatch(named):
                 raise CheckError(f"--{OPTION[name]}-commit needs the full 40-digit commit, not {named!r}")
             commits[name] = named or live_main(urls[name])
             self.mirrors[name] = oso_bundle.git_fetch(self.repos[name] or urls[name], commits[name], self.cache)
         self.report["commits"] = {name: {"repo": urls[name], "commit": commit,
-                                         "from": "--commit" if getattr(self.args, f"{OPTION[name]}_commit") else "main"}
+                                         "from": "--sources" if self.args.sources else
+                                         "--commit" if getattr(self.args, f"{OPTION[name]}_commit") else "main",
+                                         **{k: v for k, v in selected.get(name, {}).items() if k == "path" and v}}
                                   for name, commit in commits.items()}
         self.note("resolve", True, started)
         for name, commit in commits.items():
@@ -311,7 +348,10 @@ class Check:
                     for name, path in VERSION_FILES.items()}
         package = f"{lock['harness']['plugin']['package_dir']}/package.json"
         plugin = json.loads(self.show("os-optics-harness", commits["os-optics-harness"], package))
+        stated = lock["engine_range"]
         lock = self.edit_lock(lambda doc: mains_lock(doc, commits, versions, plugin))
+        if lock["engine_range"] != stated:
+            self.report["release_ranges"] = {"engine_range": {"declared": stated, "built": lock["engine_range"]}}
         constraints = self.agent / lock["wheels"]["constraints"]
         constraints.write_text(without_pins(constraints.read_text(encoding="utf-8"), set(versions)), encoding="utf-8",
                                newline="\n")
@@ -325,24 +365,31 @@ class Check:
         sources, dist = self.work / "sources", self.work / "dist"
         repos = [arg for name in COMPONENTS if self.repos[name]
                  for arg in (f"--{OPTION[name]}-repo", str(self.repos[name]))]
+        # a lock whose packages are all published hashes no build backend
+        self.tool("repin-backend", "lock-refresh", "--wheels", "--only-backend", "--write")
         self.tool("sources", "sources", "--dev", "--out", sources, "--cache", self.cache, *repos)
         record = json.loads((sources / "sources.json").read_text(encoding="utf-8"))
 
         def pin(lock: dict) -> None:
             for name, entry in record["builds"].items():
                 lock["builds"][name]["sha256"] = entry["sha256"]
+                if entry.get("requirements"):
+                    self.report.setdefault("release_ranges", {})[name] = entry["requirements"]
             lock["harness"] |= {key: record["harness"][key] for key in ("plugin_sha256", "templates_sha256")}
 
         lock = self.edit_lock(pin)
         wheels = [arg for name, entry in oso_bundle.git_builds(lock).items()
                   for arg in (oso_bundle.GIT_WHEEL_OPTIONS[name], sources / "wheels" / entry["wheel"])]
-        self.tool("repin-wheels", "lock-refresh", "--wheels", *wheels, "--write")
+        host = oso_bundle.host_target(lock)
+        only = [] if self.args.all_platforms else ["--only-target", host]
+        self.report["wheel_table"] = "every platform" if self.args.all_platforms else host
+        self.tool("repin-wheels", "lock-refresh", "--wheels", *wheels, *only, "--write")
         catalog = ["--no-catalog"] if self.args.no_catalog else \
             ["--catalog-file", self.args.catalog_file.resolve()] if self.args.catalog_file else []
         self.tool("build", "build", "--dev", "--no-archive", "--sources", sources, "--out", dist, "--cache", self.cache,
                   *catalog)
         self.tool("repin-build", "lock-refresh", "--build-info", next(dist.glob("*.build-info.json")), "--write")
-        self.tool("check-lock", "check-lock")
+        self.tool("check-lock", "check-lock", *([] if self.args.all_platforms else ["--target", host]))
         info = json.loads(next(dist.glob("*.build-info.json")).read_text(encoding="utf-8"))
         stage = dist / info["name"]
         self.report["bundle"] = {"name": info["name"], "sha256sums": oso_bundle.sha256_file(stage / "SHA256SUMS"),
@@ -442,12 +489,18 @@ def main(argv: list[str] | None = None) -> int:
     for name in COMPONENTS:
         parser.add_argument(f"--{OPTION[name]}-repo", help=f"a clone of {name} to take the commit from")
         parser.add_argument(f"--{OPTION[name]}-commit", help="test this commit instead of main")
+    parser.add_argument("--sources", type=Path, metavar="FILE",
+                        help="the commits of a selection (tools/oso_sources.py select) or of an earlier mains-report.json")
+    parser.add_argument("--all-platforms", action="store_true",
+                        help="resolve the Python wheels of every platform, not only of this host")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--catalog-file", type=Path, help="import the pinned catalog release from this file")
     group.add_argument("--no-catalog", action="store_true", help="build without the pre-synced catalog")
     parser.add_argument("--skip", action="append", default=[], choices=STEPS)
     parser.add_argument("--test-workers", type=int, default=4, help="parallel test processes (default 4; 1: none)")
     args = parser.parse_args(argv)
+    if args.sources and any(getattr(args, f"{OPTION[name]}_commit") for name in COMPONENTS):
+        parser.error("--sources already names every commit")
     work = args.work.resolve()
     if work.is_relative_to(REPO) or (work.exists() and (not work.is_dir() or any(work.iterdir()))):
         parser.error(f"--work needs a new or empty folder outside {REPO}: {work}")

@@ -222,6 +222,49 @@ python tools/oso_bundle.py build --target linux-x64 [--dev] --sources sources [-
 python tools/oso_smoke.py --archive dist/OSO-<version>-linux-x64.tar.gz
 ```
 
+### Working from sibling sources
+
+`versions.lock.json` says what a release ships. Development of this repository or of a sibling needs no change to it:
+
+```sh
+python tools/oso_sources.py select --out run/sources.json                      # the live main of the four sources
+python tools/oso_sources.py select --out run/sources.json engine=../os-optics kit=<commit> lens lc   # or your choice
+python tools/oso_sources.py build --sources run/sources.json --out run/wheels
+python tools/oso_sources.py env --sources run/wheels/build.json --venv run/env
+```
+
+(`run` is a folder outside this repository. Use a Python 3.12 that has pip.)
+
+- **One selection per run.** `select` resolves each source once: `main`, a full commit, or a checkout with its local
+  edits, which the file lists; Git's settings for that checkout decide about line endings, as in a commit. `build`,
+  `env`, `export` and `oso_mains.py --sources` read the commits from that file.
+  A source that is missing or has changed since is an error; no step takes a published package instead.
+- **Versions name the source:** `<version>+git.<commit>`, with `.d<tree>` added for local edits. `--version kit=1.0.0`
+  stages exactly the version you name. No tracked file changes.
+- **Ranges between these packages are release metadata.** When the Kit or LC states a range that leaves the selected
+  engine out, its wheel requires that engine instead, and `build.json` records the stated and the built requirement.
+  Third-party requirements are never changed. `env` resolves them with pip, under this repository's constraints unless
+  you pass `--unconstrained`, and stops when `pip check` finds a problem.
+- **Preview a manifest:** `python tools/oso_sources.py preview --sources run/wheels/build.json --out run/preview.json
+  --target linux-x64` lists the components, revisions, wheels, digests, runtime and catalog. `--artifact` adds a file,
+  `--host-inputs` what the Harness's `scripts/host-inputs.mjs` prints, and `--build-info` a bundle that `oso_mains.py`
+  built: pass the `mains-report.json` of that run as `--sources`, because a Lens wheel that another Python built can
+  have another digest.
+  It has a schema of its own, names no URL or tag, and names a version only when you pass `--version`. The release
+  manifest itself is still written by `tools/oso_bundle.py release` alone.
+
+To sample some revisions without changing them, `select` the repositories, `export` their files to a new folder and probe
+there. `note` keeps what you saw:
+
+```sh
+python tools/oso_sources.py note --sources run/sources.json --out run/note.json --basis ran \
+    --scenario "beam expander from the starter workspace" --outcome "the run completed; the target is met" \
+    --evidence run/log.txt --limitation "Linux only"
+```
+
+A `mains-report.json` given as `--sources` brings its result and steps. `--prior <earlier note>` cites an older observation with
+the revisions that moved since, so it stays apart from what was run now. A note records an observation; it certifies nothing.
+
 ### Checking the current mains together
 
 ```sh
@@ -234,13 +277,16 @@ included) and never changes `versions.lock.json`, so its result is no input of a
 
 - The commits come from the repositories' live `main`. `--engine-commit`, `--kit-commit`, `--lens-commit` and
   `--harness-commit` test other commits. `--engine-repo` and the like only name a local clone to copy the commits from.
+  `--sources` takes the four commits of a selection ([above](#working-from-sibling-sources)) or of an earlier report.
 - `mains-report.json` in the folder records the commits, each step and its result, and where the bundle's Python
   imports each package from. Every file of those packages is compared with the wheel built from the commit, and the
   source files with the commit, because the version alone does not tell a `main` from the last release.
-- The wheel table is resolved for every platform, so an unmet Python requirement shows on any host. The build, the
-  smoke test and the tests cover the platform the check runs on. On Windows the tests that need a real Kit, Harness
-  plugin or bundle are skipped. No archive is packed.
-- A failure that asks for another runtime, Node.js, Python or dependency version is fixed in this repository first.
+- The check covers the platform it runs on, its Python wheels included; `--all-platforms` resolves the wheels of every
+  platform, which shows an unmet requirement of another one. A release build refuses a table resolved for one platform.
+  On Windows the tests that need a real Kit, Harness plugin or bundle are skipped. No archive is packed.
+- An engine whose version lies outside `engine_range` or the Kit's own range is no failure: the copy follows it, and the
+  report lists the ranges a release has to move under `release_ranges`.
+- A failure that asks for another runtime, Node.js, Python or third-party version is fixed in this repository first.
 
 ### Engine and Kit built from git
 
@@ -262,6 +308,8 @@ wheel's own requirements must resolve to the pinned versions.
   every Python package with `--require-hashes`; the smoke test compares the installed versions of the engine, Kit and
   Lens and the `--version` of `bin/os-optics` and `bin/os-optics-kit` exactly with the lock, and compares the installed
   engine Viewer assets with the shipped engine wheel (`engine-assets`). `build-info.json` records the asset digest.
+- **From published wheels to the first git build:** a lock without `builds.<name>` hashes no build backend. Add the entry,
+  then run `python tools/oso_bundle.py lock-refresh --wheels --only-backend --write` before `sources`.
 - **Back to the published wheel:** delete `builds.<name>` (`builds.note` says how), then run
   `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] [--lens-wheel W] --write` (one
   wheel for each remaining git build; for Lens also restore its line in `packaging/constraints.txt` and run
