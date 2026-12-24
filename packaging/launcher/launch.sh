@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS Optics launcher for Linux (launch.sh) and macOS (launch.command): starts the OS Optics Viewer, then the
+# OS Optics launcher for Linux (launch.sh) and macOS (launch.command): starts the OS Optics Viewer and the
 # private runtime with the OS Optics workbench. Every setting below applies to OS Optics' own child processes
 # only; the calling shell and the system proxy settings are left as they are.
 #
@@ -12,7 +12,16 @@
 set -eu
 set -f  # no pathname expansion: NO_PROXY may hold '*'
 
-OSO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+oso_self=$0
+while [ -L "$oso_self" ]; do  # called through a symbolic link; macOS before 12.3 has no readlink -f
+    oso_link=$(readlink "$oso_self")
+    case "$oso_link" in
+        /*) oso_self=$oso_link ;;
+        *) oso_self=$(dirname -- "$oso_self")/$oso_link ;;
+    esac
+done
+# -P: a relative link (../oso/launch.sh) starts from the real folder it lies in, not from a link to that folder
+OSO_ROOT=$(CDPATH= cd -P -- "$(dirname -- "$oso_self")" && pwd -P)
 export OSO_ROOT
 
 # Message language, as the Python launcher chooses it: the first of these that is set and not C or POSIX decides;

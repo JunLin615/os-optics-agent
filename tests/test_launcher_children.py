@@ -5,13 +5,16 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import io
 import os
 import importlib.util
 import json
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -198,17 +201,20 @@ def test_child_stop_survives_a_process_that_outlives_sigkill(tmp_path, monkeypat
     assert child.proc.waits == [0.1, 5] and child.log.closed
 
 
-def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", [
+    LaunchError("VIEWER_IDENTITY", "failed the instance check"), ImportError("no module os_optics_kit"),
+    OSError(5, "Input/output error"), SystemExit(143)], ids=["identity", "kit", "disk", "stop signal"])
+def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_path, failure):
     bundle, fake = children
     fake.script = {"viewer": {"lines": [json.dumps({"instance_id": "abc"})]}}
 
     def reject(*args):
-        raise LaunchError("VIEWER_IDENTITY", "failed the instance check")
+        raise failure
 
     monkeypatch.setattr(oso_launcher, "verify_viewer", reject)
-    with pytest.raises(LaunchError) as caught:
+    with pytest.raises(type(failure)) as caught:
         oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
-    assert caught.value.code == "VIEWER_IDENTITY"
+    assert caught.value is failure
     assert fake.instances[0].stopped == 1
 
 
@@ -217,8 +223,11 @@ def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_
 def test_the_workbench_url_is_read_and_checked(children, tmp_path):
     bundle, fake = children
     fake.script = {"workbench": {"lines": ["boot", "dsh web: http://127.0.0.1:41000/?token=t"]}}
-    child, url = oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+    child = oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+    assert child.stop_again_s == oso_launcher.WORKBENCH_STOP_AGAIN_S
+    url = oso_launcher.workbench_url(child, 41000)
     assert url == "http://127.0.0.1:41000/?token=t" and child.stopped == 0
+    assert child.stop_again_s is None  # ready: asked to stop once
     argv = child.argv
     assert argv[argv.index("--host") + 1] == "127.0.0.1" and argv[argv.index("--port") + 1] == "41000"
 
@@ -227,7 +236,7 @@ def test_a_busy_workbench_port_is_reported(children, tmp_path):
     bundle, fake = children
     fake.script = {"workbench": {"lines": [], "returncode": 1, "stderr": ["Error: listen EADDRINUSE 127.0.0.1"]}}
     with pytest.raises(LaunchError) as caught:
-        oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+        oso_launcher.workbench_url(oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False), 41000)
     assert caught.value.code == "WORKBENCH_PORT_BUSY"
     assert fake.instances[0].stopped == 1
 
@@ -236,7 +245,7 @@ def test_a_workbench_on_another_origin_is_refused(children, tmp_path):
     bundle, fake = children
     fake.script = {"workbench": {"lines": ["dsh web: http://localhost:41000/?token=t"]}}
     with pytest.raises(LaunchError) as caught:
-        oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+        oso_launcher.workbench_url(oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False), 41000)
     assert caught.value.code == "WORKBENCH_ORIGIN"
     assert fake.instances[0].stopped == 1
 
@@ -245,7 +254,7 @@ def test_a_workbench_timeout_stops_the_workbench(children, tmp_path):
     bundle, fake = children
     fake.script = {"workbench": {"timeout": True}}
     with pytest.raises(LaunchError) as caught:
-        oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+        oso_launcher.workbench_url(oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False), 41000)
     assert caught.value.code == "STARTUP_TIMEOUT"
     assert fake.instances[0].stopped == 1
 
@@ -261,6 +270,27 @@ def test_a_real_child_that_never_becomes_ready_is_stopped(tmp_path):
     assert child.proc.poll() is not None
     assert time.monotonic() - started < 30
     assert "[sleeper] up" in (tmp_path / "logs" / "sleeper.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends the process at the first request")
+@pytest.mark.parametrize("again, asked, ends", [(0.3, 2, "itself"), (None, 1, "killed")])
+def test_a_workbench_that_is_still_loading_is_asked_to_stop_twice(tmp_path, again, asked, ends):
+    """The runtime that is still loading its plugins does not finish at the first SIGTERM and exits at the second."""
+    script = ("import signal, time\nasked = 0\n"
+              "def stop(*_):\n"
+              "    global asked\n"
+              "    asked += 1\n"
+              "    print('asked', flush=True)\n"
+              "    if asked == 2: raise SystemExit(7)\n"
+              "signal.signal(signal.SIGTERM, stop)\nprint('up', flush=True)\n"
+              "while True: time.sleep(0.05)\n")
+    child = oso_launcher.Child("workbench", [sys.executable, "-c", script], env=None, cwd=tmp_path,
+                               log=tmp_path / "logs" / "workbench.log")
+    assert child.wait_for(lambda line: line == "up" or None, 30)
+    child.stop_again_s = again
+    child.stop(1.5)
+    assert child.proc.returncode == (7 if ends == "itself" else -signal.SIGKILL)
+    assert (tmp_path / "logs" / "workbench.log").read_text(encoding="utf-8").count("asked") == asked
 
 
 # ------------------------------------------------------------------------------------------------- verify_viewer
@@ -380,8 +410,27 @@ def test_check_verifies_the_installed_plugin_code_but_not_user_state(tmp_path, c
 def test_check_uses_the_data_directory_in_use(tmp_path, capsys):
     root = make_installed(tmp_path)
     elsewhere = tmp_path / "elsewhere"
+    oso_launcher.Bundle(root, elsewhere).prepare_data()
+    assert run_check(root, capsys, elsewhere)[0] == 0
+    (elsewhere / "dsh/profiles/web/node_modules/@os-optics/p/index.js").unlink()
     code, doc = run_check(root, capsys, elsewhere)
     assert code == 1 and doc["problems"] == ["missing: data/dsh/profiles/web/node_modules/@os-optics/p/index.js"]
+
+
+def test_check_before_the_first_start_verifies_what_that_start_will_install(tmp_path, capsys):
+    root = make_installed(tmp_path)
+    fresh = tmp_path / "fresh"
+    code, doc = run_check(root, capsys, fresh)
+    assert code == 0 and doc["checked"] == {"files": 1, "data_files": 1} and not fresh.exists()
+    plugin = root / "data/dsh/profiles/web/node_modules/@os-optics/p/index.js"
+    oso_launcher.Bundle(root, fresh).prepare_data()
+    plugin.write_bytes(b"plugin 2")  # an updated program folder, not started yet
+    sums = root / "SHA256SUMS"
+    sums.write_text(sums.read_text().replace(hashlib.sha256(b"plugin").hexdigest(),
+                                             hashlib.sha256(b"plugin 2").hexdigest()))
+    assert run_check(root, capsys, fresh)[0] == 0
+    plugin.write_bytes(b"tampered")
+    assert run_check(root, capsys, fresh)[0] == 1
 
 
 def test_children_keep_pnpm_and_xdg_state_in_data():
@@ -612,8 +661,8 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
     monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: (None, {"url": "http://127.0.0.1:2/"}))
     started = []
     monkeypatch.setattr(oso_launcher, "start_workbench",
-                        lambda *a, **k: started.append(1) or (FakeChild("workbench", [], env={}, cwd=tmp_path, log=None),
-                                                              "http://127.0.0.1:3/?token=t"))
+                        lambda *a, **k: started.append(1) or FakeChild("workbench", [], env={}, cwd=tmp_path, log=None))
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:3/?token=t")
     monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200})
     args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
                                  exit_after_ready=False)
@@ -689,6 +738,18 @@ def test_a_childs_log_says_when_each_run_started(tmp_path):
     assert lines[1] == lines[3] == "[viewer] ready"
 
 
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_a_full_disk_does_not_block_a_child(tmp_path):
+    """The child writes more than a pipe holds: its output must be read although no line of it can be logged."""
+    script = "for _ in range(5000): print('x' * 99)\nprint('done', flush=True)"
+    child = oso_launcher.Child("workbench", [sys.executable, "-c", script], env=None, cwd=tmp_path,
+                               log=Path("/dev/full"))
+    try:
+        assert child.wait_for(lambda line: line if line == "done" else None, 30) == "done"
+    finally:
+        child.stop()
+
+
 # ------------------------------------------------------------------------------------------------- stop signals
 
 SIGNAL_SCRIPT = r"""
@@ -701,7 +762,7 @@ root = Path(sys.argv[2])
 sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
 pids = {}
 
-def viewer(bundle, workspace, origin, env):
+def viewer(bundle, workspace, origin, env, target_of=None, on_spawn=None):
     child = m.Child("viewer", sleeper, env=None, cwd=workspace, log=root / "viewer.log")
     pids["viewer"] = child.proc.pid
     return child, {"url": "http://127.0.0.1:1/"}
@@ -709,8 +770,9 @@ def viewer(bundle, workspace, origin, env):
 def workbench(bundle, workspace, port, env, *, lan_only):
     child = m.Child("workbench", sleeper, env=None, cwd=workspace, log=root / "workbench.log")
     pids["workbench"] = child.proc.pid
-    return child, f"http://127.0.0.1:{port}/?token=t"
+    return child
 
+m.workbench_url = lambda child, port: f"http://127.0.0.1:{port}/?token=t"
 m.check_ipv4_loopback = lambda: None
 m.start_viewer, m.start_workbench = viewer, workbench
 m._open = lambda url, args: print("READY " + json.dumps(pids), flush=True)
@@ -958,8 +1020,17 @@ def test_launch_runs_the_workbench_without_the_viewer(degraded_launch, tmp_path,
     assert ready["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and ready["viewer"]["folder"] == foreign
     assert ready["workbench_http"]["status"] == 200
     assert "(Viewer off)" in out.out and out.err.count("3D viewer is off") == 1
-    assert [c.name for c in fake.instances] == ["viewer", "workbench"]
+    assert [c.name for c in fake.instances] == ["workbench", "viewer"]
     assert not (tmp_path / "ws" / ".os-optics" / "run" / "viewer.json").exists()  # nothing for the plugin to frame
+
+
+def test_a_viewer_that_cannot_start_ends_the_workbench_beside_it(degraded_launch, tmp_path):
+    bundle, fake = degraded_launch
+    fake.script["viewer"] = {"lines": [json.dumps({"error": {"code": "VIEW_INPUT", "message": "no"}})], "returncode": 2}
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False, exit_after_ready=False)
+    with pytest.raises(LaunchError, match="no"):
+        oso_launcher.launch(bundle, args)
+    assert {c.name: c.stopped > 0 for c in fake.instances} == {"workbench": True, "viewer": True}
 
 
 def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(degraded_launch, monkeypatch, tmp_path,
@@ -974,50 +1045,214 @@ def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(deg
                                  exit_after_ready=False)
     assert oso_launcher.launch(bundle, args) == 0  # the fake workbench has exited: the loop ends
     assert seen["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and "url" not in seen["viewer"]
-    assert [c.name for c in fake.instances] == ["viewer", "workbench"]  # no restart of a Viewer that is off
+    assert [c.name for c in fake.instances] == ["workbench", "viewer"]  # no restart of a Viewer that is off
     assert not lock.exists()
 
 
-def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(children, monkeypatch, tmp_path,
-                                                                             capsys):
-    """The restart loop: a Viewer that stopped is started again; a refusal then turns it off (recorded in
-    launcher.json) instead of ending OS Optics."""
-    bundle, fake = children
-    lock = bundle.data / "oso" / "run" / "launcher.json"
-    starts = []
+def viewer_at(number, returncode=None):
+    """A Viewer as start_viewer returns it: its process (ended already with ``returncode``) and its record."""
+    child = types.SimpleNamespace(proc=FakeProc(returncode=returncode), stop=lambda grace=8.0: None)
+    return child, {"url": f"http://127.0.0.1:4100{number}/", "instance_id": f"i{number}", "reused": False}
 
-    class Dead:
-        proc = FakeProc(returncode=1)
 
-        def stop(self, grace=8.0):
-            pass
+@pytest.fixture()
+def running_launch(children, monkeypatch, tmp_path):
+    """launch() up to its loop, which ends once ``until()`` holds (or after 10 s). ``viewers``: what each start of the
+    Viewer gives (an exception is raised); ``recorded``: what launcher.json was given."""
+    bundle, _fake = children
+    state = types.SimpleNamespace(bundle=bundle, viewers=[], starts=0, recorded=[], write_error=None)
 
-    def viewer(bundle_, workspace, origin, env):
-        starts.append(origin)
-        if len(starts) == 1:
-            return Dead(), {"url": "http://127.0.0.1:41001/"}
-        raise LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the "
-                          "viewer endpoint private at /x/.os-optics/run: its ancestor /x belongs to another user")
+    def viewer(*_args, **_kwargs):
+        state.starts += 1
+        given = state.viewers.pop(0)
+        if isinstance(given, Exception):
+            raise given
+        return given
 
-    workbench_proc = FakeProc()
-    polls = iter([None, None, 0])
-    workbench_proc.poll = lambda: next(polls)
-    workbench = types.SimpleNamespace(proc=workbench_proc, stop=lambda grace=8.0: None)
-    recorded = []
     real_write = oso_launcher.write_private
-    monkeypatch.setattr(oso_launcher, "write_private", lambda path, payload: recorded.append(payload) or
-                        real_write(path, payload))
+
+    def write(path, payload):
+        if path.name == "launcher.json":
+            state.recorded.append(payload)
+            if state.write_error and len(state.recorded) > 1:
+                raise state.write_error
+        real_write(path, payload)
+
+    def run(until):
+        deadline = time.monotonic() + 10
+        proc = FakeProc()
+        proc.poll = lambda: 0 if until() or time.monotonic() > deadline else None
+        workbench = types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None)
+        monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: workbench)
+        args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                     exit_after_ready=False)
+        return oso_launcher.launch(bundle, args)
+
+    state.run = run
+    monkeypatch.setattr(oso_launcher, "write_private", write)
     monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
-    monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: (workbench, "http://127.0.0.1:41000/?t"))
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:41000/?t")
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
-    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
-    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
-                                 exit_after_ready=False)
-    assert oso_launcher.launch(bundle, args) == 0
-    assert len(starts) == 2
-    assert recorded[-1]["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and recorded[-1]["viewer"]["folder"] == "/x"
-    assert "3D viewer is off" in capsys.readouterr().err
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s, sleep=time.sleep: sleep(0.002))
+    return state
+
+
+@pytest.mark.parametrize("failure, disabled, told", [
+    (LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the viewer endpoint "
+                 "private at /x/.os-optics/run: its ancestor /x belongs to another user"),
+     "EMBED_ENDPOINT_UNPROTECTED", "3D viewer is off"),
+    (LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 60 s"), "STARTUP_TIMEOUT",
+     "could not be restarted (viewer did not become ready within 60 s)"),
+    (OSError(28, "No space left on device"), "VIEWER_FAILED", "No space left on device"),
+    (ImportError("no module os_optics_kit"), "VIEWER_FAILED", "no module os_optics_kit")])
+def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(running_launch, capsys, failure,
+                                                                                disabled, told):
+    """The restart loop: a Viewer that stopped is started again; a failure then turns it off (recorded in
+    launcher.json, if the disk takes it) instead of ending OS Optics."""
+    running_launch.viewers += [viewer_at(1, returncode=1), failure]
+    running_launch.write_error = failure if isinstance(failure, OSError) else None
+    assert running_launch.run(until=lambda: running_launch.recorded[-1]["viewer"].get("disabled")) == 0
+    assert running_launch.starts == 2
+    assert running_launch.recorded[-1]["viewer"]["disabled"] == disabled
+    assert told in capsys.readouterr().err
+
+
+def test_a_restarted_viewer_is_the_one_launcher_json_names(running_launch):
+    """launcher.json said where the first Viewer was for as long as OS Optics ran."""
+    running_launch.viewers += [viewer_at(1, returncode=1), viewer_at(2)]
+    assert running_launch.run(until=lambda: len(running_launch.recorded) == 2) == 0
+    assert [doc["viewer"]["instance_id"] for doc in running_launch.recorded] == ["i1", "i2"]
+    assert running_launch.recorded[0]["url"] == running_launch.recorded[1]["url"]  # the rest of the record stays
+
+
+def test_the_pauses_between_the_tries_grow_and_a_viewer_that_ran_well_starts_counting_again():
+    tries, now, pauses = oso_launcher.ViewerTries(0.0), 1000.0, []
+    for _ in range(10):
+        tries.ready(now)
+        tries.failed(now + 1)
+        pauses.append(tries.next - now - 1)
+    assert pauses == [0, 5, 60, 120, 240, 480, 960, 1800, 1800, 1800]
+    tries.ready(now)
+    tries.failed(now + oso_launcher.VIEWER_STEADY_S)
+    assert tries.failures == 1 and tries.next == now + oso_launcher.VIEWER_STEADY_S
+
+
+@pytest.fixture()
+def kept(monkeypatch, tmp_path):
+    """A WorkspaceViewer on a clock of the test's own. ``plan``: what each start gives (viewer_at, an exception)."""
+    state = types.SimpleNamespace(now=1000.0, plan=[], starts=0, published=[], retracted=[])
+
+    def start(bundle, workspace, origin, env, warned=None, target_of=None, on_spawn=None):
+        state.starts += 1
+        given = state.plan.pop(0)
+        if isinstance(given, Exception):
+            raise given
+        return given
+
+    def passes(seconds=0.0):
+        """``seconds`` later the loop ticks until it has nothing to do."""
+        state.now += seconds
+        for _ in range(4):
+            state.viewer.tick()
+            if state.viewer._worker is not None:
+                state.viewer._worker.join(10)
+
+    state.passes = passes
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", start)
+    monkeypatch.setattr(oso_launcher, "retract_descriptor",
+                        lambda bundle, info, wait_s=2.0: state.retracted.append(info.get("instance_id")) or True)
+    state.viewer = oso_launcher.WorkspaceViewer(oso_launcher.Bundle(tmp_path), tmp_path, ORIGIN, {}, set(),
+                                                publish=state.published.append, clock=lambda: state.now)
+    yield state
+    state.viewer.stop()
+
+
+def test_a_viewer_that_dies_after_each_start_is_not_restarted_without_limit(kept, capsys):
+    kept.plan = [viewer_at(number, returncode=1) for number in range(1, 7)]
+    kept.viewer.start()
+    kept.passes()
+    assert kept.starts == 2  # once at once
+    kept.passes(oso_launcher.VIEWER_RETRY_S)
+    assert kept.starts == 3
+    assert kept.published[-1]["disabled"] == "VIEWER_FAILED"
+    assert kept.published[-1]["reason"] == oso_launcher.VIEWER_ENDS_AGAIN
+    told = capsys.readouterr().err
+    assert told.count("restarting it") == 2 and told.count("could not be restarted") == 1
+    for number, pause in enumerate((60, 120, 240), start=4):
+        kept.passes(pause - 1)
+        assert kept.starts == number - 1
+        kept.passes(1)
+        assert kept.starts == number
+        assert [doc.get("instance_id") for doc in kept.published[-2:]] == [f"i{number}", None]
+    assert capsys.readouterr().err == ""  # the later tries are silent
+    assert kept.retracted == ["i1", "i2", "i3", "i4", "i5", "i6"]
+
+
+def test_a_viewer_that_could_not_start_again_comes_back_later(kept, capsys):
+    slow = LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 120 s")
+    kept.plan = [viewer_at(1, returncode=1), slow, slow, slow, viewer_at(2)]
+    kept.viewer.start()
+    kept.passes()
+    assert kept.published[-1]["disabled"] == "STARTUP_TIMEOUT"
+    for pause in (5, 60, 120):
+        kept.passes(pause)
+    assert kept.starts == 5 and kept.published[-1]["instance_id"] == "i2"
+    told = capsys.readouterr().err
+    assert told.count("could not be restarted (viewer did not become ready within 120 s)") == 2
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    assert capsys.readouterr().err.count("runs again") == 1 and kept.starts == 5
+
+
+def test_a_viewer_the_kit_refuses_in_this_folder_stays_off(kept):
+    kept.plan = [viewer_at(1, returncode=1), (None, {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"})]
+    kept.viewer.start()
+    kept.passes()
+    kept.passes(100000)
+    assert kept.starts == 2 and kept.published == [{"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"}]
+
+
+def test_a_slow_restart_holds_up_neither_the_loop_nor_the_end(kept, monkeypatch):
+    spawned, release = FakeChild("viewer", [], env=None, cwd=None, log=None), threading.Event()
+
+    def slow(bundle, workspace, origin, env, warned=None, target_of=None, on_spawn=None):
+        on_spawn(spawned)
+        release.wait(30)
+        raise LaunchError("VIEWER_FAILED", "it was stopped")
+
+    kept.plan = [viewer_at(1, returncode=1)]
+    kept.viewer.start()
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", slow)
+    monkeypatch.setattr(spawned, "stop", lambda grace=8.0: release.set() or FakeChild.stop(spawned, grace))
+    began = time.monotonic()
+    for _ in range(3):
+        kept.viewer.tick()
+    deadline = time.monotonic() + 10
+    while kept.viewer._spawned is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    kept.viewer.stop()
+    assert time.monotonic() - began < 10 and spawned.stopped == 1
+    assert not kept.viewer._worker.is_alive()
+    kept.passes(1000)
+    assert kept.published == []  # nothing is started or reported after the end
+
+
+def test_a_message_nobody_can_read_ends_nothing(monkeypatch):
+    class Full(io.StringIO):
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sys, "stderr", Full())
+    oso_launcher.say("viewer_restart", file=sys.stderr)
+    projects = oso_launcher.ProjectViewers.__new__(oso_launcher.ProjectViewers)
+    tries = oso_launcher.ViewerTries(0.0)
+    tries.failed(0.0)  # so that the next try is not at once
+    entry = {"path": "/p", "state": "running", "tries": tries, "info": {},
+             "child": types.SimpleNamespace(proc=FakeProc(returncode=1), stop=lambda grace=8.0: None)}
+    monkeypatch.setattr(projects, "_retract", lambda entry: None, raising=False)
+    projects._advance("p", entry, 1.0)
+    assert entry["state"] == "exited" and tries.failures == 2
 
 
 DEGRADED_SCRIPT = r"""
@@ -1033,8 +1268,9 @@ fake_viewer = "import sys; print(sys.argv[1], file=sys.stderr); sys.exit(2)"
 def workbench(bundle, workspace, port, env, *, lan_only):
     child = m.Child("workbench", [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"],
                     env=None, cwd=workspace, log=root / "workbench.log")
-    return child, f"http://127.0.0.1:{port}/?token=t"
+    return child
 
+m.workbench_url = lambda child, port: f"http://127.0.0.1:{port}/?token=t"
 m.check_ipv4_loopback = lambda: None
 m.viewer_target = lambda bundle, workspace, env: [str(workspace)]
 m.Bundle.tool = lambda self, name: [sys.executable, "-c", fake_viewer, refusal]
@@ -1126,7 +1362,7 @@ def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, m
 
     names = iter("ab")
 
-    def viewer(bundle_, workspace, origin, env):
+    def viewer(bundle_, workspace, origin, env, target_of=None, on_spawn=None):
         name = next(names)
         info = {"instance_id": name, "endpoint_file": str(tmp_path / "viewer.json"), "reused": reused}
         return (None, info) if reused else (Started(name), info)
@@ -1135,15 +1371,16 @@ def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, m
     workbench = types.SimpleNamespace(proc=FakeProc(returncode=0), stop=lambda grace=8.0: None)
     workbench.proc.poll = lambda: 0
 
-    def start_workbench(*a, **k):
+    def workbench_url(child, port):
         if next(busy):
             raise LaunchError("WORKBENCH_PORT_BUSY", "busy")
-        return workbench, "http://127.0.0.1:41000/?t"
+        return "http://127.0.0.1:41000/?t"
 
     monkeypatch.setattr(oso_launcher, "retract_descriptor",
                         lambda bundle_, info, wait_s=2.0: events.append(("retract", info["instance_id"])) or True)
     monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
-    monkeypatch.setattr(oso_launcher, "start_workbench", start_workbench)
+    monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: workbench)
+    monkeypatch.setattr(oso_launcher, "workbench_url", workbench_url)
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
     monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
@@ -1393,5 +1630,5 @@ def test_a_portable_start_fills_the_caches_after_it_is_ready_and_stops_with_it(d
     args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
                                  exit_after_ready=False)
     assert oso_launcher.launch(bundle, args) == 0
-    assert order == [["viewer", "workbench"]]
+    assert order == [["workbench", "viewer"]]
     assert fake.instances[-1].name == "python-caches" and fake.instances[-1].stopped == 1

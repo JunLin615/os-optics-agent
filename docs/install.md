@@ -29,13 +29,16 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
 - **IPv4 loopback.** The workbench and the Viewer listen on `127.0.0.1` only. A machine where `127.0.0.1` is
   unavailable (IPv6-only loopback, a firewall that blocks loopback) cannot run the v1 workbench: the launcher stops
   with `IPV4_LOOPBACK_UNAVAILABLE` or an `EMBED_*` error naming the problem.
-- **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Linux and macOS
+- **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Windows, the other
+  accounts of the computer can read a new folder such as `C:\OSO`, with the API keys in its `data` folder; on a shared
+  computer use a folder in your user profile. On Linux and macOS
   the Viewer keeps its private endpoint in the workspace and refuses to start (`EMBED_ENDPOINT_UNPROTECTED`) when a
   parent folder belongs to another user or is writable by others without the sticky bit. OS Optics then starts
   without the embedded 3D viewer: the launcher prints a warning that names the folder, records
   `"viewer": {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": ..., "folder": ...}` in `data/oso/run/launcher.json`,
   and the workbench shows that no Viewer runs for the workspace. Move the OS Optics folder (and the workspace) into a
-  folder only you own and start again to turn the viewer on. Every other Viewer error still stops the start.
+  folder only you own and start again to turn the viewer on. Every other Viewer error still stops the start, but never
+  an OS Optics that already runs: it goes on without the Viewer and tries again by itself.
 - **A model.** Add a provider, an API key or a LAN model endpoint in the workbench under **Settings -> Models**.
 
 ## Windows
@@ -113,7 +116,8 @@ inherited `OSO_*` variable. In the desktop app, list the hosts in `oso/lan-model
 | `LICENSE`, `THIRD_PARTY_NOTICES.md` | the OS Optics license (MIT) and the licenses of the bundled third-party software |
 
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
-file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules`.
+file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules` (the
+program folder's copy as long as this version has not started with the `OSO_DATA_DIR` folder).
 
 Every OS Optics process keeps your own home folder (`HOME`, on Windows `USERPROFILE`), so **Choose workspace**, `~`
 and the agent's terminal reach your files. OS Optics' own state is named folder by folder in `data/`:
