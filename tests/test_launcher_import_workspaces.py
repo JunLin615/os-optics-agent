@@ -23,6 +23,7 @@ oso_launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oso_launcher)
 sys.path.insert(0, str(REPO / "tools"))
 import oso_bundle  # noqa: E402
+import stored_sessions  # noqa: E402
 
 STORAGE = "dsh/storages/workspace.json"
 
@@ -259,11 +260,11 @@ def test_an_unknown_format_is_imported_as_a_plain_file_and_said(old, new, doc, m
 
 
 def session_log(data: Path, sid: str, cwd: str) -> None:
-    """A stored conversation's log as the runtime keeps it (dsh-v0.3.0-rc.2): sessions/<projectKey(cwd)>/<id>/, its
-    header the first line."""
-    header = {"type": "session", "version": 4, "id": sid, "createdAt": 1797368837204, "cwd": cwd}
-    write_tree(data / "dsh" / "sessions" / oso_launcher.project_key(cwd) / sid,
-               {"session.v4.jsonl": json.dumps(header) + "\n"})
+    """A stored conversation as the runtime keeps it: its log and its projection cache row."""
+    log = data / "dsh" / "sessions" / oso_launcher.project_key(cwd) / sid / stored_sessions.LOG
+    log.parent.mkdir(parents=True)
+    log.write_bytes(stored_sessions.session_log(sid, cwd))
+    write_tree(data, {f"{oso_launcher.SESSION_CACHE}/{sid}.json": stored_sessions.cache_row(cwd, sid, 1)})
 
 
 @pytest.mark.parametrize("logs", [True, False], ids=["logs-found", "no-logs"])
