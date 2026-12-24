@@ -485,6 +485,11 @@ def test_look_problems_follow_the_appearance_both_ways():
     assert oso_gui_check.luminance("rgba(0, 0, 0, 0.5)") == 0 and oso_gui_check.luminance("red") is None
 
 
+def test_far_quarter_is_the_part_a_half_drawn_frame_leaves_blank():
+    box = {"x": 700, "y": 50, "width": 600, "height": 800}
+    assert oso_gui_check.far_quarter(box) == {"x": 1000, "y": 450, "width": 300, "height": 400}
+
+
 def _live_state(case, snapshot, atts):
     """A LIVE_STATE_JS state whose renderer draws the featured bench of ``case`` (invented keys)."""
     return {"atts": atts, "caseKey": case, "owner": case, "snapshot": snapshot,

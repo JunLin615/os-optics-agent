@@ -85,7 +85,8 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 page drawing
   error         the mock drops one connection: the conversation shows a readable failure and the composer offers
                 Continue; Continue completes the run
-  scale         browser deviceScaleFactor 1.5 and 2 screenshots (browser scaling only, not OS display scaling)
+  scale         a browser that runs at scale 1.5 and 2 (not OS display scaling): the Viewer is drawn over its whole
+                frame, with screenshots
   restart       the launcher is stopped and started again on the same data folder; a fresh browser profile (English,
                 light system preferences) gets the Chinese/dark preference from the host, and the Viewer follows;
                 reconnected, the Live stage and the engine's classic page are dark in pixels too
@@ -1728,8 +1729,9 @@ class Pixels:
             const x = Math.max(0, Math.round(b.x * s)), y = Math.max(0, Math.round(b.y * s));
             const w = Math.max(1, Math.round(b.width * s)), h = Math.max(1, Math.round(b.height * s));
             const a = lum(shots[0].g.getImageData(x, y, w, h).data);
-            let mean = 0; for (const v of a) mean += v; mean /= a.length;
-            if (shots.length < 2) return {mean};
+            let mean = 0, low = 255, high = 0;
+            for (const v of a) { mean += v; if (v < low) low = v; if (v > high) high = v; } mean /= a.length;
+            if (shots.length < 2) return {mean, spread: high - low};
             const o = lum(shots[1].g.getImageData(x, y, w, h).data);
             let diff = 0, moved = 0; for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i] - o[i]); diff += d; if (d > 32) moved++; }
             return {mean, diff: diff / a.length, moved: moved / a.length}; }); }"""
@@ -1924,8 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
             # Hosted runners have no GPU. SwiftShader works everywhere; on Windows, OSO_GUI_ANGLE=d3d11-warp picks
             # Direct3D's software rasteriser, which keeps the Viewer's WebGL loop from starving the rest of the page.
             angle = os.environ.get("OSO_GUI_ANGLE") or "swiftshader"
-            browser = pw.chromium.launch(headless=not args.headed, args=[
-                "--enable-unsafe-swiftshader", f"--use-angle={angle}", "--ignore-gpu-blocklist"])
+            browser = pw.chromium.launch(headless=not args.headed, args=browser_args(angle))
             record.meta["browser"] = f"Chromium {browser.version} (Playwright, headless={not args.headed})"
             record.meta["angle"] = angle
             try:
@@ -2057,8 +2058,18 @@ def team_menu_problems(menu: dict) -> list[str]:
     return problems
 
 
+def browser_args(angle: str) -> list[str]:
+    return ["--enable-unsafe-swiftshader", f"--use-angle={angle}", "--ignore-gpu-blocklist"]
+
+
+def far_quarter(box: dict) -> dict:
+    """The lower right quarter of a box: blank when a frame is drawn in only a part of its area."""
+    w, h = box["width"] / 2, box["height"] / 2
+    return {"x": box["x"] + w, "y": box["y"] + h, "width": w, "height": h}
+
+
 def new_context(browser, record: Record, **extra):
-    ctx = browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
+    ctx = browser.new_context(**({"viewport": VIEWPORT, "locale": "en-US", "color_scheme": "light"} | extra))
     ctx.set_default_timeout(30_000 * TIME_SCALE)
     record.watch(ctx)
     return ctx
@@ -3486,23 +3497,36 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
 
     # ---------------------------------------------------------------------------------------- 6 browser scaling
     def _step_9(s):
+        # A browser that itself runs at the scale: Playwright's device_scale_factor is an emulation of the page's own
+        # process, and the Viewer, which has another one, is then drawn in a part of its frame only.
         storage = context.storage_state()
         for dsf in (1.5, 2):
-            ctx = new_context(browser, record, device_scale_factor=dsf, storage_state=storage)
+            scaled = browser.browser_type.launch(headless=not args.headed, args=[
+                *browser_args(record.meta["angle"]), f"--force-device-scale-factor={dsf}",
+                f"--window-size={VIEWPORT['width']},{VIEWPORT['height']}"])
             try:
-                p = ctx.new_page()
+                p = new_context(scaled, record, viewport=None, no_viewport=True, storage_state=storage).new_page()
                 p.goto(origin + "/")
                 w = Workbench(p, origin, wb.lang)
                 w.wait_ready()
                 w.expect_viewer_prefs(wb.lang, w.diagnostics().get("Theme") or "light", s, label=f"_dsf_{dsf}")
-                s.observe(f"dsf_{dsf}", p.evaluate("() => window.devicePixelRatio"))
+                ratio = p.evaluate("() => window.devicePixelRatio")
+                s.observe(f"dsf_{dsf}", ratio)
+                s.check(ratio == dsf, f"the page runs at {ratio}, not at {dsf}")
+
+                def drawn(w=w, p=p):
+                    box = p.locator("[data-os-optics-viewer-frame]").first.bounding_box()
+                    got = box and pixels.measure([p.screenshot()], [far_quarter(box)], p.evaluate("innerWidth"))[0]
+                    return got and got["spread"] > 16
+                wait_until(drawn, f"the Viewer drawn over its whole frame at scale {dsf}", 30)
                 s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p)
             finally:
-                ctx.close()
-        notes.append("The scale screenshots use Chromium's deviceScaleFactor (browser scaling); OS display scaling "
-                     "was not exercised.")
-    record.run("scale", "Browser deviceScaleFactor 1.5 and 2 (browser scaling only, not OS display scaling)",
-               "the workbench and the Viewer render at each browser device scale factor",
+                scaled.close()
+        notes.append("The scale screenshots use Chromium's --force-device-scale-factor (browser scaling); OS display "
+                     "scaling was not exercised.")
+    record.run("scale", "Browser scale 1.5 and 2 (browser scaling only, not OS display scaling)",
+               "in a browser that runs at each scale, the workbench and the Viewer render, and the Viewer is drawn "
+               "over its whole frame",
                requires=("workbench",), body=_step_9)
 
     # ---------------------------------------------------------------------------------------- restart
