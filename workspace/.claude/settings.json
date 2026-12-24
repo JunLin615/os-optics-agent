@@ -12,6 +12,7 @@
       "Bash(py:*)",
       "Bash(os-optics:*)",
       "Bash(os-optics-kit:*)",
+      "Bash(os-optics-lens:*)",
       "Bash(ls:*)",
       "Bash(mkdir:*)",
       "Bash(cp:*)",

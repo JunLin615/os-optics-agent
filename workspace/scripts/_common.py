@@ -137,7 +137,7 @@ def _dumps(payload: Any) -> str:
 
 
 def emit(payload: dict[str, Any], *, overflow_name: str = "last-output") -> None:
-    """Print ``payload`` as one JSON line; above the budget, keep it in results/ and print a pointer instead."""
+    """Print ``payload`` as one UTF-8 JSON line; above the budget, keep it in results/ and print a pointer instead."""
     line = _dumps(payload)
     if len(line.encode("utf-8")) > MAX_LINE_BYTES:
         RESULTS.mkdir(parents=True, exist_ok=True)
@@ -146,6 +146,8 @@ def emit(payload: dict[str, Any], *, overflow_name: str = "last-output") -> None
         brief = {k: payload[k] for k in ("status", "requirement_outcome", "node", "best") if k in payload}
         brief.update({"truncated": True, "full": rel(full)})
         line = _dumps(brief)
+    if hasattr(sys.stdout, "reconfigure"):  # Windows gives a pipe the ANSI code page: not every name can be written
+        sys.stdout.reconfigure(encoding="utf-8")
     print(line, flush=True)
 
 
@@ -355,9 +357,11 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
     """Commit ``project`` as a design-tree node, or record the commit for later when ``node`` is not available.
 
     The arguments follow kit#137: ``node commit P.json [--branch B] [--parent REF]... [-m MSG]
-    [--metrics M.json | --run RUN] [--artifact ROLE=FILE]...``. Never raises: a failed commit is reported, not fatal.
+    [--metrics M.json | --run RUN] [--artifact ROLE=FILE]...``; a relative artifact file is relative to the data root,
+    as ``post.py`` prints it. Never raises: a failed commit is reported, not fatal.
     """
     parents, artifacts = list(parents), list(artifacts)
+    has_node = node_available()
     args: list[Any] = ["node", "commit", project]
     if branch:
         args += ["--branch", branch]
@@ -369,8 +373,11 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
     elif metrics is not None:
         args += ["--metrics", metrics]
     for artifact in artifacts:
+        role, equals, file = artifact.partition("=")
+        if has_node and equals:  # the kit runs in the workspace, not in the data root
+            artifact = f"{role}={DATA_ROOT / file}"
         args += ["--artifact", artifact]
-    if not node_available():
+    if not has_node:
         record = {
             "t": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "status": "PENDING_KIT_NODE",
