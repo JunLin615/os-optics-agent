@@ -131,7 +131,7 @@ def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path)
     root = windows_bundle(tmp_path)
     cmd = wrapper(root)
     assert cmd["file"] == str(root / "runtime" / "python" / "python.exe")
-    assert cmd["flags"] == ["-s", "-P", "-m", "os_optics_kit"]
+    assert cmd["flags"] == ["-X", "utf8", "-s", "-P", "-m", "os_optics_kit"]
     assert cmd["cleared"] == ["PYTHONHOME", "PYTHONPATH"]
     assert cmd["set"] == {"PYTHONNOUSERSITE": "1"}
     assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "OPENSCI_CATALOG_CHECK_INTERVAL", "MPLBACKEND",

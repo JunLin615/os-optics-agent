@@ -134,7 +134,7 @@ def environ(tmp_path):
 
 def command(root: Path, name: str, *args: str, suffix: str = ".exe") -> list[str]:
     exe = str(root / "bin" / (name + suffix))
-    return [exe, *args] if WINDOWS else [sys.executable, "-s", "-P", exe, *args]
+    return [exe, *args] if WINDOWS else [sys.executable, "-X", "utf8", "-s", "-P", exe, *args]
 
 
 def start(root: Path, name: str, *args: str, env: dict, cwd: Path, **options) -> subprocess.CompletedProcess:
