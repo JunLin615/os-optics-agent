@@ -1,7 +1,7 @@
 {
   "schema": "os-optics-agent.identity-overlay",
   "schema_version": 1,
-  "note": "Build-time OS Optics identity edits of the pinned runtime's shipped web client. Each file must have sha256_before exactly (else the build stops: the runtime changed) and each 'old' text must occur exactly once.",
+  "note": "Build-time OS Optics identity edits of the pinned runtime's shipped web client. Each file must have sha256_before exactly (else the build stops: the runtime changed) and each 'old' text must occur exactly once. An edit's 'beside' names files of this repository that are copied into the edited file's folder. Besides identity, the edits of dsh-sandbox-windows-acl keep read-only PowerShell in its full language on Windows (packaging/runtime/oso-probe-dir.js).",
   "dsh_version": "0.3.0-rc.2",
   "edits": [
     {
@@ -24,6 +24,23 @@
       "sha256_before": "2ce084454c66530ad564bade4c693019b9d42c0e9d54fe8f0941a22189518644",
       "note": "Settings -> Models: the runtime's 'Preview Notice' welcome notice (welcomeTitle and welcomeBody, every locale; it names the runtime's own version) is never registered in OS Optics. Observed on 0.3.0-rc.2: the notice is guarded by the client's nativeShell flag (0.2.2-rc.5 tested `dshDesktop` in globalThis inline).",
       "replace": [["if(!nativeShell)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`", "if(false)ctx.slots.inject(`settings.onboarding`,()=>ctx.slots.register({name:`settings.onboarding`,id:`welcome-notice`"]]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js",
+      "sha256_before": "0bfcfed6fce154cd7127e250217d513fc1024dac5ae5b40f4a81978508233284",
+      "beside": ["packaging/runtime/oso-probe-dir.js"],
+      "replace": [
+        ["import { SUBPROCESS_CONTROL_ENV,", "import { probeStart } from \"./oso-probe-dir.js\";\nimport { SUBPROCESS_CONTROL_ENV,"],
+        ["* temp entries untouched (writes there are denied anyway).", "* temp entries untouched (writes there are denied anyway), except while\n* PowerShell starts (oso-probe-dir.js)."],
+        ["\t\tif (privateTempDir !== null) {\n\t\t\tif (api.setEnvironmentVariableW(\"TMP\"", "\t\tconst probe = parsed.mode === \"read-only\" ? probeStart(api, parsed) : void 0;\n\t\tif (probe !== void 0) {\n\t\t\townedTempDir = probe.directory;\n\t\t\tprivateTempDir = probe.directory;\n\t\t\tparsed.args = probe.args;\n\t\t}\n\t\tif (privateTempDir !== null) {\n\t\t\tif (api.setEnvironmentVariableW(\"TMP\""]
+      ]
+    },
+    {
+      "file": "node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/types-DXWX0PXB.js",
+      "sha256_before": "3a769a66d96b0673c2aef852639ab11c87bb53b286881ea010a469a46ae8eba4",
+      "replace": [
+        ["AclSandbox as t };", "AclSandbox as t, buildExplicitAccess, buildLowLabelAcl, findLogonSid, makeWellKnownSid, mergeAndApply, openCurrentProcessToken, readCurrentSecurity };"]
+      ]
     }
   ],
   "icons": {
