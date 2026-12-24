@@ -24,6 +24,10 @@ hashes are in `versions.lock.json`, `packaging/constraints.txt`, `packaging/whee
 - CPython 3.12.16 (Python Software Foundation License 2.0), from python-build-standalone 20261211 (<https://github.com/astral-sh/python-build-standalone>, which also ships OpenSSL, SQLite, libffi, zlib, bzip2, xz and Tcl/Tk under their own licenses).
 - Node.js 24.24.0 (MIT, with the bundled libraries listed in its `LICENSE`): <https://nodejs.org/>.
 <!-- oso-notices:runtimes end -->
+- On Windows, `bin\os-optics.exe`, `bin\os-optics-kit.exe` and `bin\os-optics-lens.exe` start with the script launcher
+  of distlib (Copyright (C) Vinay Sajip, licensed to the Python Software Foundation under a contributor agreement;
+  Python Software Foundation License 2.0), unchanged, from the pip of that CPython. pip keeps the license text in
+  `runtime/python/Lib/site-packages/pip-*.dist-info/licenses/src/pip/_vendor/distlib/LICENSE.txt`.
 
 ## Python packages
 

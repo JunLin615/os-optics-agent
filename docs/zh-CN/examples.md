@@ -131,7 +131,7 @@ R3. [其他指标，例如间隙、工作距离、公差良率]。
 ## 无需模型即可打开的示例案例
 
 设计工具自带经过验证的示例案例。使用 `bin/` 文件夹中的工具，无需工作台和模型即可在 3D 查看器中打开它们（Windows 上使用
-`bin\os-optics-kit.cmd`）：
+`bin\os-optics-kit.exe`）：
 
 ```sh
 bin/os-optics-kit cases list --catalog none           # 不需要在线目录的案例（JSON）
