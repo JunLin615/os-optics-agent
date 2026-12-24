@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import c2_designs
 import designs
 from conftest import REPO, script, write_project
 
@@ -374,6 +375,25 @@ def test_a_bound_evaluate_commits_the_evidence_of_its_own_folder(workspace):
                              env_extra={"OS_OPTICS_NODE": "1", "DSH_OSO_DESIGN_ID": DESIGN,
                                         "DSH_OSO_DESIGN_WORKSPACE": str(workspace), "DSH_OSO_DESIGN_DIR": str(folder)})
     assert code == 0 and out["node"]["status"] == "COMMITTED", text
+
+
+def test_evaluate_commits_a_project_with_configurations(workspace):
+    write_project(workspace, c2_designs.zoom(), "zoom.json")
+    code, out, text = script(workspace, "evaluate.py", "zoom.json", env_extra={"OS_OPTICS_NODE": "1"})
+    assert code == 0 and out["status"] == "PASS" and out["node"]["status"] == "COMMITTED", text
+    assert sorted(out["targets"]) == ["m2/waist_m2", "m3/waist_m3", "m4/waist_m4"]
+    metrics = json.loads((workspace / "results/runs/zoom.metrics.json").read_text(encoding="utf-8"))["metrics"]
+    assert {m["id"]: m["value"] for m in metrics} == {k: t["value"] for k, t in out["targets"].items()}
+
+
+def test_a_configuration_that_did_not_run_is_an_error_not_a_pass(workspace):
+    zoom = c2_designs.zoom()
+    # two lenses in one place: the Engine refuses this configuration and runs the other two
+    zoom["configurations"][1]["component_poses"][0]["nominal_pose"] = c2_designs.pose(20.0)
+    write_project(workspace, zoom, "zoom.json")
+    code, out, text = script(workspace, "evaluate.py", "zoom.json", env_extra={"OS_OPTICS_NODE": "1"})
+    assert code == 1 and out["status"] == out["requirement_outcome"] == "ERROR" and "node" not in out, text
+    assert out["execution"] == "FAILED" and "overlap" in out["not_run"]["m3"]
 
 
 def test_evaluate_refuses_a_malformed_binding(workspace):

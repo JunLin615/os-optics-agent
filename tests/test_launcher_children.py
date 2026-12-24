@@ -276,11 +276,12 @@ def test_a_real_child_that_never_becomes_ready_is_stopped(tmp_path):
 @pytest.mark.parametrize("again, asked, ends", [(0.3, 2, "itself"), (None, 1, "killed")])
 def test_a_workbench_that_is_still_loading_is_asked_to_stop_twice(tmp_path, again, asked, ends):
     """The runtime that is still loading its plugins does not finish at the first SIGTERM and exits at the second."""
-    script = ("import signal, time\nasked = 0\n"
+    # os.write: a print in a signal handler fails when the signal arrives during another print
+    script = ("import os, signal, time\nasked = 0\n"
               "def stop(*_):\n"
               "    global asked\n"
               "    asked += 1\n"
-              "    print('asked', flush=True)\n"
+              "    os.write(1, b'asked\\n')\n"
               "    if asked == 2: raise SystemExit(7)\n"
               "signal.signal(signal.SIGTERM, stop)\nprint('up', flush=True)\n"
               "while True: time.sleep(0.05)\n")

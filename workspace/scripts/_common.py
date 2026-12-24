@@ -358,6 +358,7 @@ def compact_summary(summary: dict[str, Any]) -> dict[str, Any]:
         "execution": execution.get("outcome"),
         "targets": targets,
         "model_scope_issues": len(summary.get("model_scope_issues") or []),
+        **({"not_run": {cid: str(why)[:300] for cid, why in summary["not_run"].items()}} if summary.get("not_run") else {}),
         "engine": identity.get("engine_build_id") or identity.get("engine_version"),
         "catalog": identity.get("catalog_version"),
     }
@@ -378,35 +379,42 @@ def _worst(values: Iterable[Any]) -> Any:
     return next((v for v in STATUS_ORDER if v in values), None)
 
 
-def run_summary(run_dir: Path, *, project_identity: bool = True, **kw: Any) -> tuple[int, Any, str]:
+def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
     """``os-optics-kit summary`` of a run directory.
 
     A run of a Project with configurations keeps each configuration's results in ``configurations/<id>/`` and the kit
     summarizes those, not the whole run. Such a run is summarized per configuration and merged: every target appears
-    as ``<configuration>/<target>``, the status and requirement outcome are the worst of the configurations, and the
-    identity's project hash is the hash of the Project that was run (the run's own ``project.json``; None without
-    ``project_identity``, which spares a caller that does not read it from loading the Engine)."""
+    as ``<configuration>/<target>``, the status and requirement outcome are the worst of the configurations (one the
+    Engine could not run has no results: ERROR), and the identity's project hash is that of the whole Project."""
     code, summary, err = kit_step("summary", run_dir, **kw)
     configs = run_dir / "configurations"
     if isinstance(summary, dict) or not configs.is_dir():
         return code, summary, err
-    parts = {}
-    for sub in sorted(p for p in configs.iterdir() if (p / "manifest.json").is_file()):
+    parts, failed = {}, {}
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    for entry in manifest["configurations"]:
+        cid, sub = entry["configuration_id"], run_dir / entry["directory"]
+        if not (sub / "manifest.json").is_file():
+            failed[cid] = "; ".join(p.get("message") or "" for p in entry.get("problems") or [])
+            continue
         sub_code, part, sub_err = kit_step("summary", sub)
         if not isinstance(part, dict):
             return sub_code, None, sub_err
-        parts[sub.name] = part
+        parts[cid] = part
     if not parts:
         return code, summary, err
     first = next(iter(parts.values()))
     executions = [((p.get("outcome") or {}).get("execution") or {}).get("outcome") for p in parts.values()]
+    errors = ["ERROR"] * len(failed)
     identity = {k: v for k, v in (first.get("identity") or {}).items() if k != "configuration_id"}
-    identity.update({"project_hash": project_hash(run_dir / "project.json") if project_identity else None,
-                     "result_hash": None, "configuration_ids": list(parts)})
+    identity.update({"project_hash": manifest["project"]["project_hash"]["digest"], "result_hash": None,
+                     "trace_hash": None, "input_hash": manifest["engine_input_hash"], "engine_input_hash": manifest["engine_input_hash"],
+                     "configuration_ids": [*parts, *failed]})
     merged = {
-        "status": _worst(p.get("status") for p in parts.values()),
-        "requirement_outcome": _worst(p.get("requirement_outcome") for p in parts.values()),
-        "outcome": {"execution": {"outcome": next((e for e in executions if e != "COMPLETED"), "COMPLETED")}},
+        "status": _worst([*errors, *(p.get("status") for p in parts.values())]),
+        "requirement_outcome": _worst([*errors, *(p.get("requirement_outcome") for p in parts.values())]),
+        "outcome": {"execution": {"outcome": "FAILED" if failed else
+                                  next((e for e in executions if e != "COMPLETED"), "COMPLETED")}},
         "targets": [{**t, "id": f"{cid}/{t.get('id') or t.get('target_id')}"}
                     for cid, p in parts.items() for t in p.get("targets") or []],
         "model_scope_issues": [i for p in parts.values() for i in p.get("model_scope_issues") or []],
@@ -414,8 +422,22 @@ def run_summary(run_dir: Path, *, project_identity: bool = True, **kw: Any) -> t
         "configurations": {cid: {"status": p.get("status"), "requirement_outcome": p.get("requirement_outcome"),
                                  "result_hash": (p.get("identity") or {}).get("result_hash")}
                            for cid, p in parts.items()},
+        "not_run": failed,
     }
     return 0, merged, err
+
+
+def configuration_metrics(run_dir: Path) -> Path | None:
+    """The metrics file ``node commit`` takes for a run of a Project with configurations (it refuses the run itself):
+    NAME.metrics.json beside the run, with the targets of ``run_summary``. None when the run has no such summary."""
+    _, summary, _ = run_summary(run_dir)
+    if not isinstance(summary, dict) or "configurations" not in summary:
+        return None
+    path = run_dir.with_name(run_dir.name + ".metrics.json")
+    keys = ("id", "metric", "value", "unit", "bounds", "status", "assessment")
+    path.write_text(_dumps({**summary["identity"], "metrics": [{k: t.get(k) for k in keys} for t in summary["targets"]]})
+                    + "\n", encoding="utf-8")
+    return path
 
 
 def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
@@ -431,7 +453,7 @@ def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
     if code in (0, 1, 2):  # the calculation completed (targets met, unmet or undetermined): a result to show
         publish_run(run_dir, project, log=log)
-    code, summary, err = run_summary(run_dir, project_identity=False)
+    code, summary, err = run_summary(run_dir)
     if not isinstance(summary, dict):
         raise ScriptError("SUMMARY_FAILED", f"os-optics-kit summary exited {code}", stderr=err)
     return compact_summary(summary)
@@ -501,6 +523,8 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
     for parent in parents:
         args += ["--parent", parent]
     args += ["-m", message]
+    if has_node and run is not None and (run / "configurations").is_dir():
+        run, metrics = None, configuration_metrics(run) or metrics
     if run is not None:
         args += ["--run", run]
     elif metrics is not None:
