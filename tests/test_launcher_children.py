@@ -198,17 +198,20 @@ def test_child_stop_survives_a_process_that_outlives_sigkill(tmp_path, monkeypat
     assert child.proc.waits == [0.1, 5] and child.log.closed
 
 
-def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", [
+    LaunchError("VIEWER_IDENTITY", "failed the instance check"), ImportError("no module os_optics_kit"),
+    OSError(5, "Input/output error"), SystemExit(143)], ids=["identity", "kit", "disk", "stop signal"])
+def test_a_viewer_that_fails_verification_is_stopped(children, monkeypatch, tmp_path, failure):
     bundle, fake = children
     fake.script = {"viewer": {"lines": [json.dumps({"instance_id": "abc"})]}}
 
     def reject(*args):
-        raise LaunchError("VIEWER_IDENTITY", "failed the instance check")
+        raise failure
 
     monkeypatch.setattr(oso_launcher, "verify_viewer", reject)
-    with pytest.raises(LaunchError) as caught:
+    with pytest.raises(type(failure)) as caught:
         oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
-    assert caught.value.code == "VIEWER_IDENTITY"
+    assert caught.value is failure
     assert fake.instances[0].stopped == 1
 
 
@@ -1026,7 +1029,8 @@ def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(deg
      "EMBED_ENDPOINT_UNPROTECTED", "3D viewer is off"),
     (LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 60 s"), "STARTUP_TIMEOUT",
      "could not be restarted (viewer did not become ready within 60 s)"),
-    (OSError(28, "No space left on device"), "VIEWER_FAILED", "No space left on device")])
+    (OSError(28, "No space left on device"), "VIEWER_FAILED", "No space left on device"),
+    (ImportError("no module os_optics_kit"), "VIEWER_FAILED", "no module os_optics_kit")])
 def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(children, monkeypatch, tmp_path,
                                                                                 capsys, failure, disabled, told):
     """The restart loop: a Viewer that stopped is started again; a failure then turns it off (recorded in

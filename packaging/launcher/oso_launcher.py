@@ -2910,31 +2910,31 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
-    record_child(bundle, child)
-    if on_spawn is not None:
-        on_spawn(child)
-    record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
-    if record is None or record.get("error"):
-        _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
-        error = record.get("error") if record else None
-        if error is None:
-            error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
-        child.stop()
-        code = (error or {}).get("code", "VIEWER_FAILED")
-        message = (error or {}).get("message", "the Viewer exited before it was ready")
-        hint = " (IPv4 loopback 127.0.0.1 is required)" \
-            if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
-        raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
-                          "\n".join(child.stderr[-20:]))
-    if record.get("reused"):
-        _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
-        child.stop()
-        return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
     try:
+        record_child(bundle, child)
+        if on_spawn is not None:
+            on_spawn(child)
+        record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
+        if record is None or record.get("error"):
+            _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
+            error = record.get("error") if record else None
+            if error is None:
+                error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
+            child.stop()
+            code = (error or {}).get("code", "VIEWER_FAILED")
+            message = (error or {}).get("message", "the Viewer exited before it was ready")
+            hint = " (IPv4 loopback 127.0.0.1 is required)" \
+                if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
+            raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
+                              "\n".join(child.stderr[-20:]))
+        if record.get("reused"):
+            _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
+            child.stop()
+            return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
         info = verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": False}
         record_child(bundle, child, info)
         return child, info
-    except LaunchError:
+    except BaseException:  # any failure, or a stop signal: the caller never learns of this process
         child.stop()
         raise
 
@@ -3029,7 +3029,7 @@ def restart_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, e
         return start_viewer_or_off(bundle, workspace, parent_origin, env, warned)
     except LaunchError as exc:
         info = viewer_off(exc)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except Exception as exc:  # noqa: BLE001 - an error of the Kit's own code, too
         info = viewer_off(LaunchError("VIEWER_FAILED", f"{type(exc).__name__}: {exc}"))
     say("viewer_restart_failed", file=sys.stderr, product=PRODUCT, reason=info["reason"], code=info["disabled"])
     return None, info
@@ -4013,7 +4013,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values),
                   file=sys.stderr, flush=True)
             return None, {"disabled": exc.code, "reason": str(exc)}
-        except (OSError, subprocess.SubprocessError) as exc:  # a missing or broken Kit: likewise
+        except Exception as exc:  # noqa: BLE001 - a missing or broken Kit: likewise
             technical = f"the OS Optics Viewer could not start: {type(exc).__name__}: {exc}"
             print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
             return None, {"disabled": "VIEWER_FAILED", "reason": technical}
