@@ -173,7 +173,7 @@ uninstall](en/upgrade-uninstall.md).
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
 launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
-launch.sh --import-data OLD_FOLDER
+launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 ```
 
 Run `./launch.sh --headless "Task"` or `.\launch.cmd --headless "Task"` in the portable root for one task.

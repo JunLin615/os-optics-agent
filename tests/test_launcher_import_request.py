@@ -38,6 +38,7 @@ oso_launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oso_launcher)
 sys.path.insert(0, str(REPO / "tools"))
 import oso_bundle  # noqa: E402
+import stored_sessions  # noqa: E402
 
 PAYLOAD = os.environ.get("OSO_TEST_PAYLOAD")
 HEAD = "# Your patch layer for this dsh profile\n"
@@ -184,36 +185,13 @@ def make_bundle(root: Path, version: str, helper: bool = False) -> Path:
     return root
 
 
-def zstd(data: bytes) -> bytes | None:
-    """``data`` zstd-compressed by the payload's Node.js (as the runtime writes its logs); None without it."""
-    tools = payload_tools()
-    if tools is None:
-        return None
-    exe = tools[0] / ("node.exe" if os.name == "nt" else "bin/node")
-    done = subprocess.run([str(exe), "-e", "process.stdout.write(require('zlib').zstdCompressSync("
-                           "require('fs').readFileSync(0)))"], input=data, capture_output=True, timeout=60)
-    assert done.returncode == 0, done.stderr
-    return done.stdout
-
-
-def session_files(data: Path, sid: str, cwd: str, title: str, turns: int, packed: bool) -> dict[str, str | bytes]:
+def session_files(data: Path, sid: str, cwd: str, title: str, turns: int) -> dict[str, str | bytes]:
     """One stored conversation as the runtime keeps it (observed on dsh 0.3.0-rc.2): its log under
-    sessions/<projectKey(cwd)>/<id>/, the header its first line, and its projection cache row."""
-    created = 1797368837204
-    header = {"type": "session", "version": 4, "id": sid, "createdAt": created, "cwd": cwd, "isSeeded": False,
-              "delegationDepth": 0, "agentPreset": "os-optics-lead"}
-    log = (json.dumps(header) + "\n" + json.dumps({"type": "permission/preset", "preset": "default"}) + "\n").encode()
+    sessions/<projectKey(cwd)>/<id>/, the header its first line, and its projection cache row (which stands in for
+    the header where the launcher has no Node.js to read the log with)."""
     folder = f"dsh/sessions/{oso_launcher.project_key(cwd)}/{sid}"
-    compressed = zstd(log) if packed else None
-    files: dict[str, str | bytes] = {}
-    if packed:  # without the payload's Node.js: bytes the launcher cannot read, so it uses the projection cache
-        files[f"{folder}/session.v4.jsonl.zstd"] = compressed if compressed is not None else b"\x28\xb5\x2f\xfd-"
-    else:
-        files[f"{folder}/session.v4.jsonl"] = log
-    files[f"{oso_launcher.SESSION_CACHE}/{sid}.json"] = json.dumps({"version": 3, "record": {
-        "identity": {"formatVersion": 4, "createdAt": created, "cwd": cwd, "isSeeded": False},
-        "rows": {"title": {"val": title}, "turnOutline": {"val": {"turns": [{"n": i} for i in range(turns)]}}}}})
-    return files
+    return {f"{folder}/{stored_sessions.LOG}": stored_sessions.session_log(sid, cwd, turns),
+            f"{oso_launcher.SESSION_CACHE}/{sid}.json": stored_sessions.cache_row(cwd, title, turns)}
 
 
 def workspace_record(path: str, sessions: list[str], title: str) -> dict:
@@ -252,9 +230,9 @@ def older(tmp_path) -> oso_launcher.Bundle:
         "workspace/.os-optics/VERSION": "1\n", "workspace/.os-optics/nodes/n1.json": "{\"node\": 1}\n",
         "workspace/.os-optics/live/designs/设计 A/design.json": "{\"name\": \"设计 A\"}\n",
         "workspace/.os-optics/live/designs/设计 A/history.jsonl": "{\"event\": 1}\n"}
-    files |= session_files(bundle.data, OLDER_IDS[0], ws, "望远镜 设计", 3, packed=False)
-    files |= session_files(bundle.data, OLDER_IDS[1], ws, "Doublet José", 5, packed=True)
-    files |= session_files(bundle.data, OTHER_ID, ELSEWHERE, "elsewhere", 1, packed=False)
+    files |= session_files(bundle.data, OLDER_IDS[0], ws, "望远镜 设计", 3)
+    files |= session_files(bundle.data, OLDER_IDS[1], ws, "Doublet José", 5)
+    files |= session_files(bundle.data, OTHER_ID, ELSEWHERE, "elsewhere", 1)
     write_tree(bundle.data, files)
     return bundle
 
@@ -269,7 +247,7 @@ def desktop_bundle(tmp_path: Path, helper: bool) -> oso_launcher.Bundle:
     write_tree(bundle.data, {oso_launcher.DESKTOP_PROFILE_PATCH: OWN_PROFILE, "dsh/.credentials.yaml": OWN_CREDENTIALS,
                              oso_launcher.WORKSPACE_STORAGE: workspace_list(
                                  {"w-new": workspace_record(ws, [OWN_ID], "workspace")}, "w-new")}
-               | session_files(bundle.data, OWN_ID, ws, "new work", 2, packed=False))
+               | session_files(bundle.data, OWN_ID, ws, "new work", 2))
     return bundle
 
 

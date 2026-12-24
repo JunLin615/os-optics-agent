@@ -10,6 +10,7 @@ os-optics-kit for the Viewer's instance check.
     launch.sh --exit-after-ready                                 start, verify the Viewer and workbench, stop, exit 0
     launch.sh --headless [OPTIONS] TASK                          run one OS Optics task without a workbench
     launch.sh --import-data OLD [--desktop]                      import the user data of an older OS Optics, then exit
+                    [--import-conversations-from DIR]            also continue conversations started in DIR here
     python -I -B oso_launcher.py --desktop-supervisor            for the desktop app: OSO_DESKTOP_READY <json>, then
                     [--data-dir D] [--parent-origin dsh-app://app]   keep the Viewer until stdin closes
 
@@ -481,6 +482,27 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.sessions_listed_only": "{count} conversations are listed under the workspace \"{title}\" of the "
                                        "older folder. Their logs were not found among the older folder's "
                                        "conversations, so they are not continued in this workspace.",
+        "import.sessions_no_list": "{count} conversations were started in the older folder, which has no workspace "
+                                   "list this version can read. Each one can be continued in this workspace as a new "
+                                   "conversation that carries its whole history: when OS Optics starts, or with "
+                                   "Continue here. The older folder is only read, never changed.",
+        "import.sessions_chosen": "{count} conversations started in the folders you named ({folders}) are continued in "
+                                  "this workspace too.",
+        "import.sessions_left_out": "{count} conversations of the older folder were left out, because this version's "
+                                    "runtime cannot load their logs and could then list no conversation at all: "
+                                    "{names}. Copies are in {folder}; the older folder was not changed.",
+        "import.sessions_left_out_unread": "{count} conversations of the older folder could not be read from the disk "
+                                           "and were left out: {names}. Check that you may read them in the older "
+                                           "folder, then import again.",
+        "import.sessions_elsewhere": "{count} conversations were copied but no workspace lists them here, because they "
+                                     "were started outside the older workspace: {folders}. To continue them in this "
+                                     "workspace, import again and add --import-conversations-from with that folder. "
+                                     "It carries over their history only and gives no access to the folder.",
+        "import.sessions_elsewhere_new": "{count} conversations were started outside the older workspace: {folders}. "
+                                         "The workbench lists them under that folder if it still exists; new work "
+                                         "there changes that folder. To continue them in this workspace instead, "
+                                         "import again and add --import-conversations-from with that folder. It "
+                                         "carries over their history only and gives no access to the folder.",
         "import.older_records": "The workspace \"{title}\" is the older folder's own; it stays listed so that its "
                                 "conversations can still be read. Work on in this workspace: a new conversation "
                                 "started in that entry would write into the older folder.",
@@ -686,6 +708,20 @@ MESSAGES: dict[str, dict[str, str]] = {
                                   "可以在本工作区把其中一个对话继续为一个带有完整历史的新对话。旧文件夹只会被读取，不会被修改。",
         "import.sessions_listed_only": "旧文件夹的工作区“{title}”下列有 {count} 个对话。在旧文件夹的对话记录中没有找到它们的日志，"
                                        "因此它们不会在本工作区中继续。",
+        "import.sessions_no_list": "有 {count} 个对话是在旧文件夹中开始的。旧文件夹没有本版本可读取的工作区列表。"
+                                   "每个对话都可以在本工作区继续为一个带有完整历史的新对话：在 OS Optics 启动时，或使用“在此继续”。"
+                                   "旧文件夹只会被读取，不会被修改。",
+        "import.sessions_chosen": "在你指定的文件夹（{folders}）中开始的 {count} 个对话也会在本工作区中继续。",
+        "import.sessions_left_out": "旧文件夹中有 {count} 个对话未放入：本版本的运行时无法加载它们的日志，放入后会导致所有对话都无法列出："
+                                    "{names}。副本保存在 {folder}；旧文件夹没有被修改。",
+        "import.sessions_left_out_unread": "旧文件夹中有 {count} 个对话无法从磁盘读取，因此未导入：{names}。请确认你有权读取旧文件夹中的"
+                                           "这些内容，然后重新导入。",
+        "import.sessions_elsewhere": "有 {count} 个对话已复制，但这里没有工作区列出它们，因为它们是在旧工作区之外开始的：{folders}。如需在"
+                                     "本工作区继续它们，请重新导入，并用 --import-conversations-from 指定该文件夹。这只会带入对话历史，"
+                                     "不会授予对该文件夹的访问权限。",
+        "import.sessions_elsewhere_new": "有 {count} 个对话是在旧工作区之外开始的：{folders}。如果该文件夹仍然存在，工作台会在它下面列出这些"
+                                         "对话；在那里进行的新工作会修改该文件夹。如需改为在本工作区继续它们，请重新导入，并用 "
+                                         "--import-conversations-from 指定该文件夹。这只会带入对话历史，不会授予对该文件夹的访问权限。",
         "import.older_records": "工作区“{title}”属于旧文件夹；保留它是为了仍能查看其中的对话。请在本工作区继续工作："
                                 "在那个条目中开始的新对话会写入旧文件夹。",
         "import.older_workspace_title": "{title}（旧 OS Optics 文件夹）",
@@ -5057,30 +5093,13 @@ def route_key_status(routes: list[dict], credentials: dict | None, env_files: li
 
 # ------------------------------------------------------------------------------------------------- import: sessions
 
-#: A Session's log (session/session-persistence-jsonl format.ts generationLogFilename): ``session.v<n>.jsonl``,
-#: zstd-compressed with ``.zstd``; the highest generation is the one in use.
-SESSION_LOG = re.compile(r"^session\.v([0-9]+)\.jsonl(\.zstd)?$")
+#: A Session's log (session/session-persistence-jsonl format.ts generationLogFilename): ``session.v<n>.jsonl``
+#: (``session.jsonl`` for format 0), zstd-compressed with ``.zstd``; the highest generation is the one in use.
+SESSION_LOG = re.compile(r"^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$")
+SESSIONS_REL = "dsh/sessions"
 SESSION_CACHE = "dsh/storages/session_projcache/sessions"
-
-
-def session_logs(dsh_home: Path) -> list[Path]:
-    """The log in use of every stored Session under ``<dsh home>/sessions/<project key>/<session>/``, links never
-    followed."""
-    root = dsh_home / "sessions"
-    found: list[Path] = []
-    if not root.is_dir() or is_link(root):
-        return found
-    for project in sorted(root.iterdir()):
-        if is_link(project) or not project.is_dir():
-            continue
-        for session in sorted(project.iterdir()):
-            if is_link(session) or not session.is_dir():
-                continue
-            logs = [(int(m.group(1)), p) for p in session.iterdir()
-                    if (m := SESSION_LOG.match(p.name)) and p.is_file() and not is_link(p)]
-            if logs:
-                found.append(max(logs)[1])
-    return found
+#: Header fields whose presence the runtime refuses (format.ts assertNoRetiredHeaderFields).
+RETIRED_HEADER_FIELDS = ("sandboxMode", "approvalPolicy")
 
 
 def _iso_ms(value) -> str | None:
@@ -5089,42 +5108,171 @@ def _iso_ms(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def older_sessions(tools, source: Path, data: Path, belongs) -> list[dict]:
-    """The conversations an import brought from the older folder ``source`` whose folder (the immutable header cwd)
-    is in the older folder (``belongs(cwd)``) and whose log is now in ``data``: [{"id", "title", "created_at", "cwd",
-    "messages", "log"}] (C3: what the plugin continues in this workspace). The header is read from the log (zstd logs
-    through the import helper ``tools``; without it, the runtime's projection cache); the title and the number of
-    prompts (``messages``) from the projection cache, None when it has none."""
-    logs = session_logs(source / "dsh")
+def session_folder_name(sid: str) -> str:
+    """The runtime's folder name for the Session ``sid`` (session-persistence-jsonl format.ts ``encodeSegment``)."""
+    if sid in (".", ".."):
+        return "~002E" * len(sid)
+    units = sid.encode("utf-16-le", "surrogatepass")
+    chars = [chr(int.from_bytes(units[i:i + 2], "little")) for i in range(0, len(units), 2)]
+    return "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "~%04X" % ord(ch) for ch in chars)
+
+
+def _folders_below(folder: Path) -> list[Path]:
+    return [p for p in sorted(folder.iterdir()) if not is_link(p)]
+
+
+def _find_session(folder: Path) -> dict | None:
+    """The stored Session whose own folder is ``folder``: {"log", "generation", "problem"}, None when it holds no log."""
+    try:
+        logs = [(int(m.group(1) or 0), bool(m.group(2)), p) for p in _folders_below(folder)
+                if (m := SESSION_LOG.match(p.name))]
+        if not logs:
+            return None
+        generation, _packed, log = max(logs)
+        problem = None
+        if not all(p.is_file() for _, _, p in logs):
+            problem = "layout"
+        elif not all(packed for _, packed, _ in logs):
+            problem = "encoding"
+        for _, _, path in logs if problem != "layout" else ():
+            with open(path, "rb") as handle:
+                handle.read(1)
+    except OSError:
+        return {"log": None, "generation": None, "problem": "unreadable"}
+    return {"log": log, "generation": generation, "problem": problem}
+
+
+def _header_problem(header: dict | None, log: Path, generation: int) -> str | None:
+    """Why the runtime cannot list the log with this ``header`` (stored_sessions), None when it can."""
+    if header is None:
+        return "header"
+    if any(name in header for name in RETIRED_HEADER_FIELDS):
+        return "header"
+    version = header.get("version")
+    if isinstance(version, (int, float)) and not isinstance(version, bool) and version != generation:
+        return "version"
+    sid, cwd = header.get("id"), header.get("cwd")
+    if not isinstance(sid, str) or not sid or not (cwd is None or isinstance(cwd, str) and cwd):
+        return "header"
+    names = ("_no-cwd" if cwd is None else project_key(cwd), session_folder_name(sid))
+    if names != (log.parent.parent.name, log.parent.name):
+        try:  # another spelling of the same folder, on a file system that ignores case
+            if not os.path.samefile(log.parent.parent.parent.joinpath(*names), log.parent):
+                return "identity"
+        except OSError:
+            return "identity"
+    return None
+
+
+def stored_sessions(tools, source: Path, data: Path) -> list[dict]:
+    """The conversations stored in the older folder ``source`` (<dsh home>/sessions/<project key>/<session>/, links
+    never followed): [{"id", "title", "created_at", "cwd", "messages", "log", "origin", "path", "problem", ...}].
+    The header is the log's first line (zstd logs through the import helper ``tools``; without it, the runtime's
+    projection cache stands in); the title and the number of prompts (``messages``) come from the projection cache.
+
+    ``problem`` names why the pinned runtime cannot load the log, None when it can. The runtime lists a store as a
+    whole (JsonlSessionPersistence.list, observed on dsh 0.3.0-rc.2): one log it refuses leaves the workbench without
+    any conversation or workspace, so an import must not put such a log beside the others:
+    ``encoding`` (an uncompressed log; the store is zstd), ``layout`` (a log directly in a project folder, the layout
+    before Session folders, or a folder named as a log), ``version`` (the header's format is not the file name's),
+    ``identity`` (the header's id and folder are not those the log is stored under), ``duplicate`` (the same id under
+    another project, here or in ``source``), ``header`` (no readable header, or fields the runtime retired) and
+    ``unreadable`` (the operating system refuses to read it). A log with a sound header and a damaged body is no
+    problem here: the runtime lists it and says so when it is opened."""
+    root = source / SESSIONS_REL
+    found: list[dict] = []
+    if not root.is_dir() or is_link(root):
+        return found
+    try:
+        projects = [p for p in _folders_below(root) if p.is_dir()]
+    except OSError:
+        projects = []
+        found.append({"path": root, "log": None, "generation": None, "problem": "unreadable"})
+    for folder in projects:
+        try:
+            for child in _folders_below(folder):
+                if child.name.endswith((".jsonl", ".jsonl.zstd")) and child.is_file():
+                    found.append({"path": child, "log": child, "generation": None, "problem": "layout"})
+                elif child.is_dir() and (session := _find_session(child)) is not None:
+                    found.append({"path": child} | session)
+        except OSError:
+            found.append({"path": folder, "log": None, "generation": None, "problem": "unreadable"})
     headers: dict[str, dict | None] = {}
-    packed = [str(p) for p in logs if p.name.endswith(".zstd")]
+    packed = [str(s["log"]) for s in found if s["log"] and s["log"].name.endswith(".zstd") and s["log"].is_file()]
     if packed and tools is not None:
         with contextlib.suppress(ImportHelperError):
             headers.update(run_import_helper(tools, {"op": "session-headers", "paths": packed}))
     out: list[dict] = []
-    for log in logs:
+    for item in found:
+        path, log, problem = item["path"], item["log"], item["problem"]
         header = headers.get(str(log))
-        if not log.name.endswith(".zstd"):
+        if problem is None and str(log) in headers:
+            problem = _header_problem(header, log, item["generation"])
+        elif log is not None and not log.name.endswith(".zstd"):
             with contextlib.suppress(OSError, ValueError):
                 with open(log, encoding="utf-8") as handle:
                     header = json.loads(handle.readline())
         header = header if isinstance(header, dict) and header.get("type") == "session" else {}
-        sid = header.get("id") if isinstance(header.get("id"), str) else log.parent.name
+        sid = header.get("id") if problem is None and isinstance(header.get("id"), str) else \
+            path.name.split(".jsonl", 1)[0]
         cache = read_json(source / SESSION_CACHE / f"{sid}.json").get("record")
         cache = cache if isinstance(cache, dict) else {}
         identity = cache.get("identity") if isinstance(cache.get("identity"), dict) else {}
         rows = cache.get("rows") if isinstance(cache.get("rows"), dict) else {}
         cwd = header.get("cwd") if isinstance(header.get("cwd"), str) else identity.get("cwd")
-        rel = log.relative_to(source).as_posix()
-        if not isinstance(cwd, str) or not cwd or not belongs(cwd) or not (data / rel).is_file():
-            continue
         title = (rows.get("title") or {}).get("val") if isinstance(rows.get("title"), dict) else None
         outline = (rows.get("turnOutline") or {}).get("val") if isinstance(rows.get("turnOutline"), dict) else None
         turns = outline.get("turns") if isinstance(outline, dict) else None
         out.append({"id": sid, "title": title if isinstance(title, str) and title else None,
-                    "created_at": _iso_ms(header.get("createdAt", identity.get("createdAt"))), "cwd": cwd,
-                    "messages": len(turns) if isinstance(turns, list) else None, "log": rel})
+                    "created_at": _iso_ms(header.get("createdAt", identity.get("createdAt"))),
+                    "cwd": cwd if isinstance(cwd, str) and cwd else None,
+                    "messages": len(turns) if isinstance(turns, list) else None,
+                    "log": (log or path).relative_to(source).as_posix(), "origin": header.get("origin"),
+                    "path": path.relative_to(source).as_posix(), "problem": problem,
+                    "current": bool(identity.get("cwd")) and path.parent.name == project_key(str(identity["cwd"]))})
+    places: dict[str, str] = {}  # Session folder name -> the project folder it is stored under: this folder's first,
+    with contextlib.suppress(OSError):  # then, of the older folder's, the one the runtime last used (its cache)
+        places.update((p.parent.name, p.parent.parent.name) for p in (data / SESSIONS_REL).glob("*/*/session*.jsonl*"))
+    for item in sorted(out, key=lambda item: not item["current"]):
+        project, name = item["path"].split("/")[-2:]
+        if item["problem"] is None and places.setdefault(name, project) != project:
+            item["problem"] = "duplicate"
     return out
+
+
+SESSION_FIELDS = ("id", "title", "created_at", "cwd", "messages", "log")
+
+
+def leave_out_sessions(source: Path, conflicts: Path, files: list[str], stored: list[dict]) -> list[dict]:
+    """Take the conversations the runtime cannot load (stored_sessions ``problem``) out of the ``files`` to import and
+    keep a copy of each in ``conflicts``; the report's ``sessions_left_out``: SESSION_FIELDS, "reason" and "saved"
+    (where the copy is, relative to the import's folder; None when it could not be read)."""
+    left_out = []
+    for item in stored:
+        if item["problem"] is None:
+            continue
+        rels = [rel for rel in files if rel == item["path"] or rel.startswith(f"{item['path']}/")]
+        saved = f"{conflicts.name}/{item['path']}" if rels and item["problem"] != "unreadable" else None
+        try:
+            for rel in rels if saved else ():
+                copy_any(source / rel, conflicts / rel)
+        except OSError:  # it cannot be read after all
+            remove_any(conflicts / item["path"])
+            item["problem"], saved = "unreadable", None
+        gone = set(rels)
+        files[:] = [rel for rel in files if rel not in gone]
+        left_out.append({key: item[key] for key in SESSION_FIELDS} | {"reason": item["problem"], "saved": saved})
+    return left_out
+
+
+def listed_session_ids(data: Path) -> set[str] | None:
+    """The conversations the workspace list of ``data`` names; None without a list this version knows (the runtime
+    makes a missing one at its first start: a workspace for each conversation's folder that still exists)."""
+    try:
+        records, _order = _workspace_records(read_json(data / WORKSPACE_STORAGE))
+    except UnknownStorageFormat:
+        return None
+    return {sid for record in records.values() for sid in record.get("sessionIds") or [] if isinstance(sid, str)}
 
 
 # ------------------------------------------------------------------------------------------------- import: Live history
@@ -5334,7 +5482,8 @@ def longest_import_path(source: Path, data: Path, folder: Path, rels: list[str])
 
 
 def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_path: int | None = None, *,
-                     folder: Path | None = None, carry_conversations: bool = True, lang: str | None = None) -> dict:
+                     folder: Path | None = None, carry_conversations: bool = True, lang: str | None = None,
+                     conversation_folders: tuple[str, ...] = ()) -> dict:
     """Copy the user-owned files of an older OS Optics data folder ``source`` into ``bundle.data``; the report.
 
     A file missing here is copied; an identical one is skipped; an unchanged default of the older version (its
@@ -5363,7 +5512,11 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     onto this workspace loses them at the runtime's next change); records of other folders stay as they are. The
     conversations themselves keep the folder they started in (the runtime never rewrites a stored conversation):
     ``sessions`` lists those of the older folder, which the OS Optics plugin continues in this workspace when
-    ``carry_conversations`` is set. The record of launcher-created design trees (TREE_STORES_RECORD) follows the tree.
+    ``carry_conversations`` is set. ``sessions_elsewhere`` lists the ones started in other folders, which are copied
+    but not continued unless the user names their folder (``conversation_folders``: absolute paths; only the history
+    is carried, no folder is opened). A conversation the runtime cannot load would keep it from listing any
+    (stored_sessions), so it is not put in place: its copy goes to c/ and ``sessions_left_out`` names it.
+    The record of launcher-created design trees (TREE_STORES_RECORD) follows the tree.
     The credentials are owner-only (SECRET_FILES) afterwards.
 
     ``max_path``: the longest path the import may use (WINDOWS_MAX_PATH on Windows without long paths, where Python's
@@ -5409,7 +5562,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                     "staging": str(staging), "conflicts_folder": str(conflicts), "replaced_folder": str(replaced),
                     "workspace_list": None, "desktop_profile": None, "providers": None, "default_model": None,
                     "settings": None, "design_mode": None, "credentials": None,
-                    "sessions": [], "live": None, "skills": None,
+                    "sessions": [], "sessions_elsewhere": [], "sessions_left_out": [],
+                    "conversation_folders": list(conversation_folders), "live": None, "skills": None,
                     "attachments": None, "files": [], "created_dirs": [], "tree_aside": None}
     report_file = folder / "report.json"
 
@@ -5522,6 +5676,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
         report.update(skipped_links=skipped["links"], retired_official_skills=skipped["retired_skills"],
                       skipped_product_files=skipped["product_files"], skipped_sidecars=skipped["sidecars"],
                       unclean_databases=skipped["unclean"])
+        stored = stored_sessions(tools, source, data)
+        report["sessions_left_out"] = leave_out_sessions(source, conflicts, files, stored)
         web_package = "dsh/profiles/web/package.json"
         if (source / web_package).is_file():
             here = data / web_package if (data / web_package).is_file() else seed / web_package
@@ -5538,6 +5694,9 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 if not isinstance(incoming_doc, dict):
                     raise UnknownStorageFormat("not a workspace list")
                 places = workspace_list_places(source, data, incoming_doc, target_doc)
+                gone = {s["id"] for s in stored if s["problem"]} - {s["id"] for s in stored if not s["problem"]}
+                for record in _workspace_records(incoming_doc)[0].values():  # no entry for a log left out
+                    record["sessionIds"] = [sid for sid in record.get("sessionIds") or [] if sid not in gone]
                 merged_doc, change = merge_workspace_lists(
                     target_doc, incoming_doc, places["target_moves"], places["incoming_moves"],
                     older=lambda path: in_older_folder(path, places["older_roots"]),
@@ -5906,7 +6065,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             if (data / rel).is_file() and not is_link(data / rel):
                 with contextlib.suppress(OSError):
                     os.chmod(data / rel, 0o600)
-        summarize_import(report, tools, source, data)
+        summarize_import(report, stored, source, data)
         remove_any(staging)
         save("complete", finished_at=time_stamp())
     except LaunchError as exc:  # stopped before anything was copied
@@ -5936,14 +6095,28 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     return report
 
 
-def summarize_import(report: dict, tools, source: Path, data: Path) -> None:
-    """The parts of the report the in-app result shows (C3): the older folder's conversations (``sessions``), the
-    model routes' keys by identity, the private skills and the attachments."""
+def summarize_import(report: dict, stored: list[dict], source: Path, data: Path) -> None:
+    """The parts of the report the in-app result shows (C3): the older folder's conversations (``sessions``, those of
+    the ``conversation_folders`` marked ``chosen``) and the other ones it brought (``sessions_elsewhere``, ``listed``:
+    a workspace here names it), from ``stored`` (stored_sessions), the model routes' keys by identity, the private
+    skills and the attachments."""
     listed = report.get("workspace_list") or {}
     roots = listed.get("older_roots") or [os.path.realpath(source)]
     places = {_path_key(p) for p in [*(m[0] for m in listed.get("moves") or []), *(listed.get("missing_places") or [])]}
-    report["sessions"] = older_sessions(tools, source, data,
-                                        lambda cwd: in_older_folder(cwd, roots) or _path_key(cwd) in places)
+    chosen = _unique([p for f in report["conversation_folders"] for p in (os.path.abspath(f), os.path.realpath(f))])
+    here = listed_session_ids(data) or set()
+    for item in stored:
+        if item["problem"] or not (data / item["log"]).is_file():
+            continue
+        if item["origin"] in ("subagent", "side"):  # part of the conversation that started it, never continued itself
+            continue
+        cwd, session = item["cwd"], {key: item[key] for key in SESSION_FIELDS}
+        if cwd and (in_older_folder(cwd, roots) or _path_key(cwd) in places):
+            report["sessions"].append(session)
+        elif cwd and in_older_folder(cwd, chosen):
+            report["sessions"].append(session | {"chosen": True})
+        else:
+            report["sessions_elsewhere"].append(session | {"listed": item["id"] in here})
     credentials = report.get("credentials") or {"path": SECRET_FILES[0]}
     secret = data / SECRET_FILES[0]
     names = credential_names(secret.read_text(encoding="utf-8", errors="replace")) \
@@ -6376,12 +6549,26 @@ def import_summary(bundle: Bundle, report: dict, source_data: Path, file=None) -
              old=", ".join(_unique(item["from"] for item in listed["rewritten"])))
     older = listed.get("older_records") or []
     title = older[0]["title"] if older else listed.get("older_workspace")
-    found = len(report.get("sessions") or [])
+    sessions = report.get("sessions") or []
+    found = sum(not s.get("chosen") for s in sessions)
     if found:  # the conversations the plugin continues here (or offers to, without carry_conversations)
-        tell("import.sessions_moved" if report.get("carry_conversations", True) else "import.sessions_listed",
-             count=found, title=title)
+        tell("import.sessions_no_list" if title is None else "import.sessions_moved"
+             if report.get("carry_conversations", True) else "import.sessions_listed", count=found, title=title)
     elif listed.get("older_sessions"):
         tell("import.sessions_listed_only", count=listed["older_sessions"], title=title)
+    if len(sessions) > found:
+        tell("import.sessions_chosen", count=len(sessions) - found, folders=_listed(report["conversation_folders"]))
+    left_out = report.get("sessions_left_out") or []
+    for key, items in (("import.sessions_left_out", [s for s in left_out if s["saved"]]),
+                       ("import.sessions_left_out_unread", [s for s in left_out if not s["saved"]])):
+        if items:
+            tell(key, count=len(items), names=_listed([s["title"] or s["id"] for s in items]),
+                 folder=Path(report["conflicts_folder"]) / Path(SESSIONS_REL))
+    unlisted = [s for s in report.get("sessions_elsewhere") or [] if not s["listed"]]
+    if unlisted:
+        tell("import.sessions_elsewhere_new" if listed_session_ids(bundle.data) is None else
+             "import.sessions_elsewhere", count=len(unlisted),
+             folders=_listed(_unique(s["cwd"] or s["title"] or s["id"] for s in unlisted)))
     for record in older:
         tell("import.older_records", title=record["title"])
     routes = (report.get("providers") or {}).get("routes") or []
@@ -6484,11 +6671,12 @@ def _interrupted_error(folder: Path) -> dict:
     return {"code": "IMPORT_INTERRUPTED", "params": {"import_id": folder.name}}
 
 
-def import_data(bundle: Bundle, source: Path, desktop: bool = False) -> int:
+def import_data(bundle: Bundle, source: Path, desktop: bool = False, conversation_folders: tuple[str, ...] = ()) -> int:
     """--import-data: check the source and that no OS Optics runs on either folder, prepare this data folder, import
     the source's user data and print a short summary; the workbench is not started. ``desktop``: this data folder is
     the desktop app's (--desktop), so the web profile's settings are mapped into the desktop profile too. The import
-    also gets a status (oso/i/<n>/status.json), so that the app continues its conversations at the next start."""
+    also gets a status (oso/i/<n>/status.json), so that the app continues its conversations at the next start, those
+    started in the ``conversation_folders`` included."""
     source_data = import_preflight(bundle, source)
     with DataLock(bundle.data, kind="import") as locked:  # the source is only read, so it gets no lock file
         if not locked or data_in_use(bundle.data):
@@ -6500,7 +6688,7 @@ def import_data(bundle: Bundle, source: Path, desktop: bool = False) -> int:
         write_import_status(folder, "import", "running")
         try:
             report = import_user_data(bundle, source_data.resolve(), desktop=desktop, max_path=import_max_path(),
-                                      folder=folder)
+                                      folder=folder, conversation_folders=conversation_folders)
         except LaunchError as exc:
             _status_or_none(folder, "import", "failed", _error_of(exc))
             raise
@@ -6843,6 +7031,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headless", action="store_true", help="run one OS Optics task without a workbench (options and task follow)")
     parser.add_argument("--import-data", metavar="PATH", help="import the user data of an older OS Optics (its folder, "
                         "its data folder or its OSO_DATA_DIR) into this one, then exit")
+    parser.add_argument("--import-conversations-from", metavar="DIR", action="append", default=[],
+                        help="with --import-data: also continue the older OS Optics' conversations that were started "
+                        "in DIR (or below it) in this workspace; repeatable. Only their history is carried over")
     parser.add_argument("--data-dir", metavar="DIR", help="the data folder to use (instead of OSO_DATA_DIR, the "
                         "desktop app's per-user folder or the data folder beside this launcher)")
     parser.add_argument("--desktop", action="store_true", help="use the desktop app's data folder (default: the per-"
@@ -6853,6 +7044,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--parent-origin", help=f"the desktop app's origin the Viewer admits (default "
                         f"{DESKTOP_PARENT_ORIGIN})")
     args = parser.parse_args(argv)
+    if args.import_conversations_from and not args.import_data:
+        parser.error("--import-conversations-from needs --import-data")
     args.desktop = args.desktop or args.desktop_supervisor
     root = launcher_root(dict(os.environ), args.desktop_supervisor)
     if args.data_dir:
@@ -6880,7 +7073,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             return check(bundle)
         if args.import_data:
-            return import_data(bundle, Path(args.import_data), desktop=args.desktop)
+            return import_data(bundle, Path(args.import_data), desktop=args.desktop,
+                               conversation_folders=tuple(map(os.path.abspath, args.import_conversations_from)))
         if args.headless:
             return headless(bundle, args, rest)
         args.no_browser = args.no_browser or args.exit_after_ready

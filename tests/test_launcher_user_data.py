@@ -89,7 +89,7 @@ def old_bundle(tmp_path) -> Path:
         "dsh/profiles/web/cordis.patch.yml": "- my model\n",
         "dsh/profiles/web/github-review/cordis.yml": "mine\n",
         "dsh/profiles/web/.plugin-manager/run.json": "{}",
-        "dsh/sessions/项目 一/session-1.jsonl": "{}\n",
+        "dsh/sessions/项目 一/session-1/session.v4.jsonl.zstd": "{}\n",
         "dsh/sessions/项目 一/session.lock": "4242",
         "dsh/storages/settings.json": "{}",
         "dsh/attachments/v1/objects/ab/abcd": "png",
@@ -349,7 +349,7 @@ def test_import_copies_the_users_files_and_nothing_of_the_product(new_bundle, ol
     source_before = listing(old_bundle)
     report = run_import(new_bundle, old_bundle)
     data = new_bundle / "data"
-    for rel in ("dsh/.credentials.yaml", "dsh/sessions/项目 一/session-1.jsonl", "dsh/storages/settings.json",
+    for rel in ("dsh/.credentials.yaml", "dsh/sessions/项目 一/session-1/session.v4.jsonl.zstd", "dsh/storages/settings.json",
                 "dsh/attachments/v1/objects/ab/abcd", "dsh/AGENTS.md", "dsh/skills/我的 技能/SKILL.md",
                 "agents/AGENTS.md", "agents/skills/镜头 skill/SKILL.md", "dsh/profiles/web/github-review/cordis.yml",
                 "workspace/deliverable/project.json", "workspace/results/runs/final/summary.json",
@@ -462,7 +462,7 @@ def test_a_failed_import_takes_back_what_it_placed_and_can_be_run_again(new_bund
     placed = []
 
     def failing_replace(src, dst):
-        if Path(dst).name == "session-1.jsonl":
+        if Path(dst).name == "session.v4.jsonl.zstd":
             raise OSError("file in use")
         if Path(src).is_relative_to(data / "oso" / "i") and "/s/" in Path(src).as_posix():
             placed.append(dst)
@@ -480,8 +480,8 @@ def test_a_failed_import_takes_back_what_it_placed_and_can_be_run_again(new_bund
     assert state() == before  # this folder is exactly as it was, files and folders
     monkeypatch.setattr(oso_launcher.os, "replace", real_replace)
     report = run_import(new_bundle, old_bundle)
-    assert read(data / "dsh/sessions/项目 一/session-1.jsonl") == "{}\n"
-    assert "dsh/sessions/项目 一/session-1.jsonl" in report["copied"]
+    assert read(data / "dsh/sessions/项目 一/session-1/session.v4.jsonl.zstd") == "{}\n"
+    assert "dsh/sessions/项目 一/session-1/session.v4.jsonl.zstd" in report["copied"]
     assert not (report_file.parent / "staging").exists()  # the failed import's staging copies were cleared
 
 
