@@ -126,6 +126,8 @@ USER_SKILL_DIRS = ("dsh/skills", "agents/skills")
 #: Where the Kit writes the user's own private skills (``os-optics-kit team skill new --scope user``, os-optics-agent
 #: #12): the runtime's user skill folder, so the runtime lists them and every upgrade keeps them.
 KIT_USER_SKILLS = "dsh/skills"
+#: Linux: a link to the user's own font folder (link_user_fonts), in the children's XDG_DATA_HOME.
+USER_FONTS = "xdg/data/fonts"
 #: The Kit's user settings file (``os-optics-kit mode``: the design mode, os-optics-agent#12), which the workbench
 #: header's Design mode setting also writes: in the data folder, so every upgrade and --import-data keeps it.
 KIT_USER_SETTINGS = "oso/settings.json"
@@ -1885,6 +1887,7 @@ class Bundle:
         Returns what the start should tell the user (announce_data)."""
         for sub in PRIVATE_DIRS:
             (self.data / sub).mkdir(parents=True, exist_ok=True)
+        link_user_fonts(self.data, os.environ)
         report: dict = {"refreshed": None, "deferred": False, "moved": [], "dropped_plugins": [],
                         "refresh_failed": [], "retired": [], "retire_failed": [], "retire_deferred": [],
                         "user_copies": []}
@@ -2553,7 +2556,28 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
 # import, and each command compiled it again. The launcher fills both, outside the sandbox: the sandbox must not write
 # them, because an unconfined process (the Viewer) would later run what was put there.
 
-def font_folders() -> list[Path]:
+def link_user_fonts(data: Path, environ: dict[str, str]) -> None:
+    """Linux: make the fonts the user installed for themselves visible to the children. Fontconfig, Matplotlib, Pillow
+    and LibreOffice look for them in XDG_DATA_HOME/fonts, and the children's XDG_DATA_HOME is a folder of the data
+    folder (child_environment). Without the link a figure with Chinese labels shows boxes although a font is installed.
+    A folder that holds fonts already is left alone, and so is a data folder on a drive that cannot hold links."""
+    if not sys.platform.startswith("linux"):
+        return
+    link = data.joinpath(*USER_FONTS.split("/"))
+    with contextlib.suppress(OSError, RuntimeError):  # RuntimeError: no home folder
+        base = environ.get("XDG_DATA_HOME") or ""
+        fonts = (Path(base) if os.path.isabs(base) else Path.home() / ".local" / "share") / "fonts"
+        if os.path.realpath(fonts) == os.path.realpath(link):  # linked already, or started by a child of OS Optics
+            return
+        if link.is_symlink():
+            link.unlink()
+        elif link.is_dir():
+            link.rmdir()  # only an empty one
+        if fonts.is_dir():
+            link.symlink_to(fonts)
+
+
+def font_folders(data: Path) -> list[Path]:
     """Where a font a person installs goes, in the folders Matplotlib searches; the user's own folder last."""
     home = Path.home()
     if sys.platform == "win32":
@@ -2562,15 +2586,15 @@ def font_folders() -> list[Path]:
     if sys.platform == "darwin":
         return [Path("/Library/Fonts"), home / "Library" / "Fonts"]
     return [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts",
-            home / ".local" / "share" / "fonts"]
+            data.joinpath(*USER_FONTS.split("/"))]
 
 
-def fonts_changed_at() -> int:
+def fonts_changed_at(data: Path) -> int:
     """The newest change of a font folder: installing or removing a font changes the folder it lies in. Matplotlib
     never looks again once it has a list, and the agent's commands cannot renew it."""
     newest = 0
     with contextlib.suppress(OSError, RuntimeError):  # RuntimeError: no home folder
-        for top in font_folders():
+        for top in font_folders(data):
             for folder, _names, _files in os.walk(top):
                 with contextlib.suppress(OSError):
                     newest = max(newest, os.stat(folder).st_mtime_ns)
@@ -2585,7 +2609,7 @@ def python_caches_key(bundle: Bundle) -> dict:
         stamp = [built.st_size, built.st_mtime_ns]
     except OSError:
         stamp = []
-    return {"version": bundle.version, "root": str(bundle.root), "build": stamp, "fonts": fonts_changed_at()}
+    return {"version": bundle.version, "root": str(bundle.root), "build": stamp, "fonts": fonts_changed_at(bundle.data)}
 
 
 def python_caches_filled(bundle: Bundle) -> bool:

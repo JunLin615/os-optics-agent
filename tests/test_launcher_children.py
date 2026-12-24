@@ -1553,10 +1553,42 @@ def test_a_font_installed_later_is_listed_at_the_next_start(python_bundle, monke
     fonts = b.data / "mpl" / "fontlist-v9.json"
     fonts.write_text("without the new font", encoding="utf-8")
     assert oso_launcher.python_caches_filled(b.bundle)
-    (oso_launcher.font_folders()[-1] / "noto").mkdir(parents=True)
+    (oso_launcher.font_folders(b.data)[-1] / "noto").mkdir(parents=True)
     assert not oso_launcher.python_caches_filled(b.bundle)
     assert b.fill().startswith("filled in ") and fonts.read_text() == "{}"
     assert oso_launcher.python_caches_filled(b.bundle)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux finds the user's fonts in XDG_DATA_HOME")
+def test_programs_in_os_optics_find_the_fonts_the_user_installed(python_bundle, monkeypatch, tmp_path):
+    b, home = python_bundle, tmp_path / "home"
+    installed, seen = home / ".local/share/fonts/hei.ttf", Path(b.data, "xdg/data/fonts/hei.ttf")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    b.bundle.prepare_data()
+    assert not os.path.lexists(seen.parent)
+    installed.parent.mkdir(parents=True)
+    installed.write_text("font")
+    b.bundle.prepare_data()
+    env = b.bundle.environment()
+    assert Path(env["XDG_DATA_HOME"], "fonts", "hei.ttf") == seen and seen.read_text() == "font"
+    before = oso_launcher.fonts_changed_at(b.data)
+    os.utime(installed.parent, ns=(before + 10**9,) * 2)
+    assert oso_launcher.fonts_changed_at(b.data) == before + 10**9  # Matplotlib's list is renewed
+    # a start by one of the children (its XDG_DATA_HOME is ours) keeps the link; another folder of the user's replaces it
+    monkeypatch.setenv("XDG_DATA_HOME", env["XDG_DATA_HOME"])
+    b.bundle.prepare_data()
+    assert seen.read_text() == "font"
+    (tmp_path / "share/fonts").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    b.bundle.prepare_data()
+    assert seen.parent.resolve() == tmp_path / "share/fonts" and installed.is_file()
+    # fonts put into the data folder itself stay
+    seen.parent.unlink()
+    seen.parent.mkdir()
+    seen.write_text("own")
+    b.bundle.prepare_data()
+    assert seen.read_text() == "own" and not seen.parent.is_symlink()
 
 
 def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
