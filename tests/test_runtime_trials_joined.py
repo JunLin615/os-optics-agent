@@ -446,11 +446,15 @@ def test_the_joined_path_with_real_optics(tmp_path):
         lock = read_json(REPO / "versions.lock.json")
         build = (lock.get("builds") or {}).get("os-optics") or {}
         engine = {"revision": os.environ.get("OSO_TRIAL_ENGINE_REVISION") or build.get("commit")}
+        # A published wheel names no commit: the variable gives it (the commit of the release tag).
+        if not engine["revision"]:
+            pytest.skip("the installed Engine has no known commit: OSO_TRIAL_ENGINE_REVISION")
+        # Exit 1 is a machine without a catalog.
         status = tools.execute("catalog", tools.argv("os_optics", "catalog", "status"), cwd=tmp_path,
-                               env={**os.environ, **tools.variables()})[1]
+                               env={**os.environ, **tools.variables()}, exits=(0, 1))[1]
         # The Kit refuses to mix the glass data in the lens with those of another release.
-        if not engine["revision"] or (status["active"] or {}).get("catalog_version") != lock["catalog"]["release"]:
-            pytest.skip("the installed Engine has no known commit or another material release than the lens")
+        if (status.get("active") or {}).get("catalog_version") != lock["catalog"]["release"]:
+            pytest.skip("the installed Engine has another material release than the lens")
     report = design_work.rehearse(tmp_path / "out", bundle=tools.root, **engine)
     work, analysis = report["work"], report["analysis"]
     assert [j["status"] for j in work["jobs"]] == ["succeeded", "cancelled", "succeeded", "succeeded"]
