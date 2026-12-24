@@ -111,7 +111,7 @@ def test_the_bin_wrappers_are_relocatable():
     assert "unset PYTHONHOME PYTHONPATH" in posix
     assert '"$root/runtime/python/bin/python3" -s -P -m os_optics "$@"' in posix
     windows = oso_bundle.WINDOWS_WRAPPER.format(name="os-optics", module="os_optics")
-    assert '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m os_optics %*' in windows
+    assert '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m os_optics %*' in windows
     assert 'set "PYTHONHOME="' in windows
     assert oso_bundle.crlf(windows).count(b"\r\n") == windows.count("\n")
     assert b"\r\r\n" not in oso_bundle.crlf(windows)
@@ -130,7 +130,7 @@ def test_the_engines_wrapper_hands_its_command_line_to_the_kits_live_feed_where_
         'set "OSO_BIN_MODULE=os_optics"',
         'if defined OS_OPTICS_KIT_LIVE_AUTO if exist "%OSO_BIN_ROOT%\\runtime\\python\\Lib\\site-packages'
         '\\os_optics_kit\\live\\auto.py" set "OSO_BIN_MODULE=os_optics_kit.live.auto"',
-        '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m %OSO_BIN_MODULE% %*',
+        '"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m %OSO_BIN_MODULE% %*',
         "exit /b %ERRORLEVEL%"]
     posix = oso_bundle.wrapper_text("os-optics", "os_optics", windows=False)
     assert posix.endswith(

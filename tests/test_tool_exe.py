@@ -162,7 +162,7 @@ def test_the_exe_is_the_launcher_the_line_that_names_python_and_the_program(root
     stub = (site / oso_bundle.TOOL_EXE_STUB).read_bytes()
     for name, module in oso_bundle.TOOLS.items():
         data = (root / "bin" / f"{name}.exe").read_bytes()
-        assert data.startswith(stub + b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -s -P\nPK\x03\x04")
+        assert data.startswith(stub + b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -X utf8 -s -P\nPK\x03\x04")
         assert data == oso_bundle.tool_exe(stub, module)
         assert (root / "bin" / f"{name}.cmd").is_file()  # still there for who calls it
         assert str(root).encode() not in data
@@ -196,7 +196,7 @@ def test_the_caller_s_python_folders_stay_out_and_the_bundle_s_data_is_used(root
     seen = echo(env)
     assert str(foreign) not in seen["path"]
     assert not [p for p in seen["path"] if p.lower().endswith(".exe") or p in ("", str(cwd))]
-    assert seen["flags"][:2] == [1, True]
+    assert seen["flags"] == [1, True, 1]  # UTF-8 mode, for output sent to a file or a program
     got, data = seen["env"], root / "data"
     assert "PYTHONPATH" not in got and "PYTHONHOME" not in got and got["PYTHONNOUSERSITE"] == "1"
     assert got["MPLBACKEND"] == "svg" and got["OPENBLAS_NUM_THREADS"] == "1"

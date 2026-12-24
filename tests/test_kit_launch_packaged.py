@@ -1,7 +1,7 @@
 """The Harness starts the packaged Kit on Windows the way the bundle's own wrappers do.
 
 A Windows bundle runs the Kit through ``bin\\os-optics-kit.exe`` (tool_exe; tests/test_tool_exe.py) or
-``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER), which starts ``runtime\\python\\python.exe -s -P -m os_optics_kit`` after
+``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER), which starts ``runtime\\python\\python.exe -X utf8 -s -P -m os_optics_kit`` after
 clearing PYTHONHOME and PYTHONPATH. pip's own ``os-optics-kit.exe`` launcher is removed at build time (it embeds absolute
 paths). The Harness plugin's host-started review starts the bundle's Python directly in the packaged app (the launcher
 sets OS_OPTICS_ROOT): ``resolveKitCommand`` in the plugin's ``src/team-observer.ts``.

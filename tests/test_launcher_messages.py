@@ -179,8 +179,26 @@ def test_an_error_code_that_is_not_a_string_cannot_break_the_report(code):
 
 def test_the_hint_names_this_platforms_launcher():
     text = oso_launcher.error_report("WORKBENCH_FAILED", "the runtime did not start", language="en")
-    assert f'"{oso_launcher.launcher_command()} --check"' in text
+    assert f'{oso_launcher.launcher_command()} --check' in text
     assert oso_launcher.launcher_command() in ("launch.cmd", "launch.sh", "launch.command")
+
+
+def test_the_desktop_apps_hint_names_the_whole_command(monkeypatch, capsys, tmp_path):
+    """The app's program folder is not one a person opens, and a check without --desktop would read the data folder of
+    a portable installation there."""
+    monkeypatch.setattr(oso_launcher, "_desktop_root", None)  # put back after the test
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path / "app"))
+    monkeypatch.setenv("OSO_LANG", "en")
+
+    def fail(bundle, args):
+        raise oso_launcher.LaunchError("WORKBENCH_FAILED", "the runtime did not start")
+
+    monkeypatch.setattr(oso_launcher, "launch", fail)
+    assert oso_launcher.main(["--desktop", "--data-dir", str(tmp_path / "data")]) == 3
+    name = oso_launcher._launch_script()
+    assert f'run "{(tmp_path / "app").resolve() / name}" --desktop --check to verify' in capsys.readouterr().err
+    assert oso_launcher.main(["--data-dir", str(tmp_path / "data")]) == 3
+    assert f"run {name} --check to verify" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("language, words", [("en", "could not start"), ("zh-CN", "无法启动")])
@@ -242,7 +260,7 @@ def test_a_missing_program_points_to_the_installation_check(monkeypatch, capsys,
     assert oso_launcher.main([]) == 1
     lines = capsys.readouterr().err.splitlines()
     assert lines[0] == "OS Optics could not start: a file that OS Optics needs is missing."
-    assert f'"{oso_launcher.launcher_command()} --check"' in lines[1]
+    assert f'{oso_launcher.launcher_command()} --check' in lines[1]
     assert lines[2].startswith("Technical details [MISSING_FILE]: FileNotFoundError: [Errno 2]")
 
 

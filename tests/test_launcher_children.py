@@ -7,6 +7,7 @@ import hashlib
 import os
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import time
@@ -616,6 +617,18 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
                                  exit_after_ready=False)
     FakeChild.script = {"workbench": {"returncode": 0}}
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
+
+
+def test_a_childs_log_says_when_each_run_started(tmp_path):
+    for _ in range(2):
+        child = oso_launcher.Child("viewer", [sys.executable, "-c", "print('ready')"], env=None, cwd=tmp_path,
+                                   log=tmp_path / "viewer.log")
+        child.wait_for(lambda line: line or None, 30)
+        child.stop()
+    lines = [line for line in (tmp_path / "viewer.log").read_text(encoding="utf-8").splitlines() if "no job" not in line]
+    assert [bool(re.fullmatch(r"--- \d{4}-\d\d-\d\d \d\d:\d\d:\d\d viewer starts", line)) for line in lines] == [
+        True, False, True, False]
+    assert lines[1] == lines[3] == "[viewer] ready"
 
 
 # ------------------------------------------------------------------------------------------------- stop signals

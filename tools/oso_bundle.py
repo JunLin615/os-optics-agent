@@ -1952,7 +1952,8 @@ if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"
 if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"
 if not defined OS_OPTICS_USER_SETTINGS set "OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"
 set "PYTHONNOUSERSITE=1"
-"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*
+rem UTF-8 for output sent to a file or a program, as inside the workbench; the ANSI code page has no sign for many characters.
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m {module} %*
 exit /b %ERRORLEVEL%
 """
 #: The Engine's wrapper inside OS Optics: where the launcher's environment asks for it (OS_OPTICS_KIT_LIVE_AUTO) and
@@ -1971,7 +1972,7 @@ exec "$root/runtime/python/bin/python3" -s -P -m "$module" "$@"
 """
 WINDOWS_LIVE_FEED = """set "OSO_BIN_MODULE={module}"
 if defined {env} if exist "%OSO_BIN_ROOT%\\runtime\\python\\Lib\\site-packages\\os_optics_kit\\live\\auto.py" set "OSO_BIN_MODULE={feed}"
-"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m %OSO_BIN_MODULE% %*
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m %OSO_BIN_MODULE% %*
 """
 
 
@@ -1982,7 +1983,7 @@ def wrapper_text(name: str, module: str, *, windows: bool) -> str:
     if module != "os_optics":
         return text
     if windows:
-        plain = f'"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*\n'
+        plain = f'"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m {module} %*\n'
         feed = WINDOWS_LIVE_FEED
     else:
         plain = f'exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"\n'
@@ -1999,7 +2000,7 @@ TOOL_MAIN = "tool_main.py"
 TOOL_EXE_STUB = "pip/_vendor/distlib/t64.exe"
 #: The launcher resolves <launcher_dir> to its own folder, so the bundle can move; Python then runs the .exe itself,
 #: whose appended zip archive holds __main__.py.
-TOOL_EXE_START = b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -s -P\n"
+TOOL_EXE_START = b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -X utf8 -s -P\n"
 
 
 def tool_exe(stub: bytes, module: str) -> bytes:

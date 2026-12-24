@@ -1,7 +1,7 @@
 """OS Optics on Windows: the program inside ``bin\\os-optics.exe``, ``bin\\os-optics-kit.exe`` and ``bin\\os-optics-lens.exe``.
 
 Each of them is a small launcher with this file appended (tools/oso_bundle.py tool_exe, which adds the last line: the
-call of ``run`` with the tool's module). The launcher starts ``runtime\\python\\python.exe -s -P <the .exe> <arguments>``
+call of ``run`` with the tool's module). The launcher starts ``runtime\\python\\python.exe -X utf8 -s -P <the .exe> <arguments>``
 and passes the caller's arguments on as they were typed; cmd.exe, which reads the ``%*`` of the ``.cmd`` wrappers again
 and changes ``& | < > ^ %`` and line breaks, takes no part. The rest of what the ``.cmd`` wrappers do is done here:
 the bundled Python alone, and the folder's data unless the caller named other.
