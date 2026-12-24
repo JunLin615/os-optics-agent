@@ -137,7 +137,7 @@ def _dumps(payload: Any) -> str:
 
 
 def emit(payload: dict[str, Any], *, overflow_name: str = "last-output") -> None:
-    """Print ``payload`` as one JSON line; above the budget, keep it in results/ and print a pointer instead."""
+    """Print ``payload`` as one UTF-8 JSON line; above the budget, keep it in results/ and print a pointer instead."""
     line = _dumps(payload)
     if len(line.encode("utf-8")) > MAX_LINE_BYTES:
         RESULTS.mkdir(parents=True, exist_ok=True)
@@ -146,6 +146,8 @@ def emit(payload: dict[str, Any], *, overflow_name: str = "last-output") -> None
         brief = {k: payload[k] for k in ("status", "requirement_outcome", "node", "best") if k in payload}
         brief.update({"truncated": True, "full": rel(full)})
         line = _dumps(brief)
+    if hasattr(sys.stdout, "reconfigure"):  # Windows gives a pipe the ANSI code page: not every name can be written
+        sys.stdout.reconfigure(encoding="utf-8")
     print(line, flush=True)
 
 
