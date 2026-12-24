@@ -1048,6 +1048,55 @@ def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(deg
     assert not lock.exists()
 
 
+def viewer_at(number, returncode=None):
+    """A Viewer as start_viewer returns it: its process (ended already with ``returncode``) and its record."""
+    child = types.SimpleNamespace(proc=FakeProc(returncode=returncode), stop=lambda grace=8.0: None)
+    return child, {"url": f"http://127.0.0.1:4100{number}/", "instance_id": f"i{number}", "reused": False}
+
+
+@pytest.fixture()
+def running_launch(children, monkeypatch, tmp_path):
+    """launch() up to its loop, which ends after ``polls`` looks at the workbench. ``viewers``: what each start of
+    the Viewer gives (an exception is raised); ``recorded``: what launcher.json was given."""
+    bundle, _fake = children
+    state = types.SimpleNamespace(bundle=bundle, viewers=[], starts=0, recorded=[], write_error=None)
+
+    def viewer(*_args, **_kwargs):
+        state.starts += 1
+        given = state.viewers.pop(0)
+        if isinstance(given, Exception):
+            raise given
+        return given
+
+    real_write = oso_launcher.write_private
+
+    def write(path, payload):
+        if path.name == "launcher.json":
+            state.recorded.append(payload)
+            if state.write_error and len(state.recorded) > 1:
+                raise state.write_error
+        real_write(path, payload)
+
+    def run(polls):
+        looks = iter([None] * (polls - 1) + [0])
+        proc = FakeProc()
+        proc.poll = lambda: next(looks)
+        workbench = types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None)
+        monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: workbench)
+        args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                     exit_after_ready=False)
+        return oso_launcher.launch(bundle, args)
+
+    state.run = run
+    monkeypatch.setattr(oso_launcher, "write_private", write)
+    monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:41000/?t")
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
+    return state
+
+
 @pytest.mark.parametrize("failure, disabled, told", [
     (LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the viewer endpoint "
                  "private at /x/.os-optics/run: its ancestor /x belongs to another user"),
@@ -1056,52 +1105,24 @@ def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(deg
      "could not be restarted (viewer did not become ready within 60 s)"),
     (OSError(28, "No space left on device"), "VIEWER_FAILED", "No space left on device"),
     (ImportError("no module os_optics_kit"), "VIEWER_FAILED", "no module os_optics_kit")])
-def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(children, monkeypatch, tmp_path,
-                                                                                capsys, failure, disabled, told):
+def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(running_launch, capsys, failure,
+                                                                                disabled, told):
     """The restart loop: a Viewer that stopped is started again; a failure then turns it off (recorded in
     launcher.json, if the disk takes it) instead of ending OS Optics."""
-    bundle, fake = children
-    lock = bundle.data / "oso" / "run" / "launcher.json"
-    starts = []
-
-    class Dead:
-        proc = FakeProc(returncode=1)
-
-        def stop(self, grace=8.0):
-            pass
-
-    def viewer(bundle_, workspace, origin, env):
-        starts.append(origin)
-        if len(starts) == 1:
-            return Dead(), {"url": "http://127.0.0.1:41001/"}
-        raise failure
-
-    workbench_proc = FakeProc()
-    polls = iter([None, None, 0])
-    workbench_proc.poll = lambda: next(polls)
-    workbench = types.SimpleNamespace(proc=workbench_proc, stop=lambda grace=8.0: None)
-    recorded = []
-    real_write = oso_launcher.write_private
-
-    def write(path, payload):
-        recorded.append(payload)
-        if isinstance(failure, OSError) and payload.get("viewer", {}).get("disabled"):
-            raise failure
-        real_write(path, payload)
-
-    monkeypatch.setattr(oso_launcher, "write_private", write)
-    monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
-    monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: workbench)
-    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:41000/?t")
-    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
-    monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
-    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
-    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
-                                 exit_after_ready=False)
-    assert oso_launcher.launch(bundle, args) == 0
-    assert len(starts) == 2
-    assert recorded[-1]["viewer"]["disabled"] == disabled
+    running_launch.viewers += [viewer_at(1, returncode=1), failure]
+    running_launch.write_error = failure if isinstance(failure, OSError) else None
+    assert running_launch.run(polls=3) == 0
+    assert running_launch.starts == 2
+    assert running_launch.recorded[-1]["viewer"]["disabled"] == disabled
     assert told in capsys.readouterr().err
+
+
+def test_a_restarted_viewer_is_the_one_launcher_json_names(running_launch):
+    """launcher.json said where the first Viewer was for as long as OS Optics ran."""
+    running_launch.viewers += [viewer_at(1, returncode=1), viewer_at(2)]
+    assert running_launch.run(polls=3) == 0
+    assert [doc["viewer"]["instance_id"] for doc in running_launch.recorded] == ["i1", "i2"]
+    assert running_launch.recorded[0]["url"] == running_launch.recorded[1]["url"]  # the rest of the record stays
 
 
 def test_a_message_nobody_can_read_ends_nothing(monkeypatch):

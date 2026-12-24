@@ -3729,9 +3729,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                 viewer.stop()  # ended already: closes its log and removes its record
                 together([functools.partial(retract_stopped, viewer, viewer_info, wait_s=0.5)], RETRACT_LIMIT_S)
                 viewer, viewer_info = restart_viewer_or_off(bundle, workspace, origin, env, warned)
-                if viewer_info.get("disabled"):
-                    with contextlib.suppress(OSError):  # a full disk: the record only informs
-                        write_private(lock_file, ready | {"viewer": viewer_info})
+                with contextlib.suppress(OSError):  # a full disk: the record only informs
+                    write_private(lock_file, ready | {"viewer": viewer_info})
             projects.tick()
             time.sleep(1.0)
         say("workbench_stopped", file=sys.stderr, product=PRODUCT, code=workbench.proc.returncode,
