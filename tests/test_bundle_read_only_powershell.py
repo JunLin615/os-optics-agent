@@ -1,16 +1,20 @@
 """Read-only PowerShell on Windows (os-optics-harness#51). PowerShell writes its script-policy probe to temp at startup;
 the runtime's read-only sandbox refused that, so it started in ConstrainedLanguage: the executor's UTF-8 preamble
 failed, and cmdlets printed in the console's code page. The build changes the packaged sandbox runner (the
-dsh-sandbox-windows-acl edits of packaging/identity/overlay.json, packaging/runtime/oso-probe-dir.js). Here the pinned
-runtime is installed as the build installs it, the overlay's edits are applied and the real runner is run."""
+dsh-sandbox-windows-acl edits of packaging/identity/overlay.json, packaging/runtime/oso-probe-dir.js). Here the
+overlay's edits are applied to the pinned package and the real runner is run."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -75,23 +79,46 @@ class Sandbox:
         return [p.name for p in self.temp.iterdir() if p.name != "dsh-acl-locks"]
 
 
+def install(packages: dict, roots: list[str], app: Path) -> None:
+    """The packages ``roots`` and what they need on win-x64, as the app lockfile pins them. No package lies in
+    another's node_modules. (All of the runtime is some 400 packages; npm took over 10 minutes on a hosted runner.)"""
+    todo, seen = list(roots), set()
+    while todo:
+        name = todo.pop()
+        entry = packages[f"node_modules/{name}"]
+        if name in seen or "win32" not in entry.get("os", ["win32"]) or "x64" not in entry.get("cpu", ["x64"]):
+            continue
+        seen.add(name)
+        for kind in ("dependencies", "optionalDependencies", "peerDependencies"):
+            todo += entry.get(kind, {})
+        with urllib.request.urlopen(entry["resolved"], timeout=60) as response:
+            data = response.read()
+        assert "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode() == entry["integrity"], name
+        folder = app / "node_modules" / name
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        archive = app / "package.tgz"
+        archive.write_bytes(data)
+        oso_bundle.extract_single_root(archive, folder)
+
+
 @pytest.fixture(scope="module")
 def runtime(tmp_path_factory):
-    """(node, app, published runner): the pinned runtime with the overlay's edits, and the runner before them."""
+    """(node, app, published runner): the bundle's Node.js, the sandbox and the PowerShell executor of its runtime with
+    the overlay's edits, and the runner before them."""
     if sys.platform != "win32":
         pytest.skip("Windows only")
-    node, npm = shutil.which("node"), shutil.which("npm.cmd")
-    if node is None or npm is None:
-        pytest.skip("needs Node.js and npm")
     app = tmp_path_factory.mktemp("app")
-    shutil.copy2(REPO / LOCK["dsh"]["manifest"], app / "package.json")
-    shutil.copy2(REPO / LOCK["dsh"]["lockfile"], app / "package-lock.json")
-    subprocess.run([npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=app, check=True,
-                   stdin=subprocess.DEVNULL, timeout=600)
+    node, archive = LOCK["node"], LOCK["node"]["archives"]["win-x64"]
+    path = oso_bundle.fetch(node["url"].format(version=node["version"], archive=archive), node["sha256"]["win-x64"],
+                            app, archive)
+    with zipfile.ZipFile(path) as zf:
+        exe = zf.extract(f"{archive.removesuffix('.zip')}/node.exe", app)
+    packages = json.loads((REPO / LOCK["dsh"]["lockfile"]).read_text(encoding="utf-8"))["packages"]
+    install(packages, ["@deepseek-ai/dsh-sandbox-windows-acl", "@deepseek-ai/dsh-pwsh-local"], app)
     package = app / RUNNER.parents[1]
     shutil.copytree(package, package.with_name("published"))
-    oso_bundle.overlay_edits(app, EDITS)
-    return node, app, package.with_name("published") / "lib" / "runner.js"
+    oso_bundle.overlay_edits(app, [edit for edit in EDITS if "dsh-sandbox-windows-acl" in edit["file"]])
+    return exe, app, package.with_name("published") / "lib" / "runner.js"
 
 
 @pytest.fixture
