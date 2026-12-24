@@ -49,6 +49,11 @@ def main():
         sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])
         sys.stderr.write("on stderr")
         return 4
+    if mode == "leave":  # a process that writes its file seconds after this one has ended
+        import subprocess
+        subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(5); open(sys.argv[1], 'w').close()",
+                          os.environ["ECHO_OUT"] + ".left"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
     if mode == "worker":
         import multiprocessing
         from os_optics_kit import work
@@ -202,6 +207,19 @@ def test_the_caller_s_python_folders_stay_out_and_the_bundle_s_data_is_used(root
     assert echo(env)["env"]["MPLCONFIGDIR"] == str(tmp_path / "data elsewhere" / "mpl")
 
 
+def test_the_working_folder_stays_out_whatever_pythonpath_says(root, environ):
+    """An empty entry of PYTHONPATH (a stray separator) is the working folder; an agent's lies inside the bundle."""
+    work = root / "data" / "workspace"
+    work.mkdir(parents=True)
+    (work / "os_optics_kit.py").write_text("raise SystemExit('the wrong kit')", encoding="utf-8")
+    for foreign in (os.pathsep + str(root / "nowhere"), str(root / "nowhere") + os.pathsep, str(work)):
+        env = {**environ, "PYTHONPATH": foreign}
+        done = start(root, "os-optics-kit", env=env, cwd=work)
+        assert done.returncode == 0, done.stderr
+        here = os.path.normcase(work)
+        assert not [p for p in echo(env)["path"] if os.path.normcase(os.path.abspath(p)) == here or not p], foreign
+
+
 def test_the_engine_s_command_line_goes_to_the_live_feed_where_the_launcher_asks(tmp_path, cwd, environ):
     fed, plain = bundle(tmp_path / "fed"), bundle(tmp_path / "plain", live=False)
     asked = {**environ, "OS_OPTICS_KIT_LIVE_AUTO": "1"}
@@ -323,6 +341,17 @@ def test_ending_the_exe_ends_the_tool(root, cwd, environ):
     proc.kill()
     proc.communicate(timeout=30)
     assert time.monotonic() - started < 20
+
+
+@windows_only
+def test_a_process_the_tool_leaves_running_outlives_the_exe(root, cwd, environ, tmp_path):
+    """The launcher ends the tool with itself, not what the tool started to run on (a viewer, an Agent's job)."""
+    done = start(root, "os-optics-kit", "leave", env=environ, cwd=cwd)
+    assert done.returncode == 0, done.stderr
+    left, end = tmp_path / "echo.json.left", time.monotonic() + 60
+    while not left.exists() and time.monotonic() < end:
+        time.sleep(0.2)
+    assert left.exists()
 
 
 @windows_only

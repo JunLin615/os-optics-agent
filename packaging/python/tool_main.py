@@ -43,11 +43,11 @@ def prepare(environ, root):
 
 def import_path(entries, exe, foreign, root):
     """``sys.path`` as ``-s -P -m`` has it: without the .exe, which Python puts first, and without the folders of the
-    caller's PYTHONPATH (``foreign``), unless they are the bundle's own."""
+    caller's PYTHONPATH (``foreign``; an empty entry there is the working folder), unless they are the bundled Python's."""
     def key(path):
         return os.path.normcase(os.path.abspath(path))
-    inside = key(root) + os.sep
-    dropped = {key(path) for path in foreign.split(os.pathsep) if path}
+    inside = key(os.path.join(root, "runtime")) + os.sep
+    dropped = {key(path) for path in foreign.split(os.pathsep)} if foreign else set()
     return [path for path in entries
             if key(path) != key(exe) and (key(path) not in dropped or key(path).startswith(inside))]
 
