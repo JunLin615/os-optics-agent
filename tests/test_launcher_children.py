@@ -544,9 +544,8 @@ def test_an_existing_store_is_left_alone(kit_bundle, monkeypatch):
 
 @pytest.fixture()
 def target(monkeypatch, tmp_path):
-    """viewer_target with the Kit calls replaced: state['tree'] (--tree support), state['store'] (store support),
-    state['kit_workspace'] (the Kit's workspace_of)."""
-    state = {"tree": True, "store": True, "kit_workspace": None}
+    """viewer_target with the Kit calls replaced: state['store'] (store support)."""
+    state = {"store": True}
     workspace = (tmp_path / "ws").resolve()
     workspace.mkdir()
 
@@ -557,8 +556,6 @@ def target(monkeypatch, tmp_path):
         return state["store"]
 
     monkeypatch.setattr(oso_launcher, "ensure_tree_store", ensure)
-    monkeypatch.setattr(oso_launcher, "viewer_supports_tree", lambda bundle, env: state["tree"])
-    monkeypatch.setattr(oso_launcher, "kit_workspace_of", lambda bundle, path: state["kit_workspace"])
     monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b"{}")
     state["bundle"], state["workspace"] = oso_launcher.Bundle(tmp_path), workspace
     return state
@@ -581,18 +578,6 @@ def test_a_kit_with_tree_and_no_delivery_views_the_starter_at_the_root(target):
     ws = target["workspace"]
     assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json"),
                                                                     "--tree", str(ws)]
-
-
-def test_a_kit_without_tree_views_the_delivery_only_when_it_resolves_to_the_workspace(target):
-    ws = target["workspace"]
-    delivered = deliver(ws)
-    target["tree"] = False
-    target["kit_workspace"] = ws  # the pinned Kit: nearest folder holding .os-optics/VERSION
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(delivered)]
-    target["kit_workspace"] = ws / "deliverable"  # would publish under deliverable/: keep the input at the root
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
-    target["kit_workspace"] = None
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
 
 
 def test_a_kit_without_stores_keeps_the_input_at_the_root(target):
@@ -1455,20 +1440,17 @@ time.sleep(0.5)  # the read is pending
 launcher.Bundle.python = property(lambda self: Path(sys.executable))
 bundle = launcher.Bundle(workspace.parent / "OSO")
 env = dict(os.environ, PYTHONPATH=sys.argv[3])
-print(json.dumps({"tree": launcher.viewer_supports_tree(bundle, env),
-                  "store": launcher.ensure_tree_store(bundle, workspace, env),
+print(json.dumps({"store": launcher.ensure_tree_store(bundle, workspace, env),
                   "alive": launcher._alive(os.getpid())}), flush=True)
 os._exit(0)  # the thread still reads stdin
 """
 
 
 def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_path):
-    """The desktop supervisor's helper processes (the Kit's ``view --help``, the design-tree store, the process
-    list) run to their end while another thread of the supervisor is blocked reading its stdin, an open pipe as the
-    desktop app gives it. With the supervisor's stdin handed down, each of them hangs on Windows until its timeout
-    (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
+    """The desktop supervisor's helper processes (the one that makes the design-tree store) run to their end while
+    another thread of the supervisor is blocked reading its stdin, an open pipe as the desktop app gives it. With the
+    supervisor's stdin handed down, each of them hangs on Windows until its timeout (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
     kit = fake_kit(tmp_path)
-    (Path(kit["PYTHONPATH"]) / "os_optics_kit" / "__main__.py").write_text("print('usage: view [--tree DIR]')\n")
     workspace = tmp_path / "project"
     workspace.mkdir()
     driver = tmp_path / "supervisor_stdin.py"
@@ -1488,7 +1470,7 @@ def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_
         err.seek(0)
         text, errors = out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
     assert code == 0, errors[-2000:]
-    assert json.loads(text.strip().splitlines()[-1]) == {"tree": True, "store": True, "alive": True}
+    assert json.loads(text.strip().splitlines()[-1]) == {"store": True, "alive": True}
     assert (workspace / ".os-optics" / "VERSION").is_file()
 
 

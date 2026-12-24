@@ -2722,12 +2722,6 @@ def descriptor_file(workspace: Path) -> Path:
     return workspace.joinpath(*DESCRIPTOR_REL)
 
 
-def viewer_supports_tree(bundle: Bundle, env: dict) -> bool:
-    out = subprocess.run(bundle.tool("os-optics-kit") + ["view", "--help"], env=env, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
-    return "--tree" in out.stdout
-
-
 def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     """Whether the workspace holds a design-tree store (``.os-optics/VERSION``), creating one through the bundled
     Kit's API when there is none. False only for a Kit without design trees; a store the Kit refuses (another
@@ -2748,39 +2742,19 @@ def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     return created
 
 
-def kit_workspace_of(bundle: Bundle, path: Path) -> Path | None:
-    """The workspace the bundled Kit's Viewer assigns to the input ``path`` (where it publishes its descriptor), or
-    None when this Kit does not say."""
-    sys.path.insert(0, str(_site_packages(bundle)))
-    try:
-        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
-    except ImportError:
-        return None
-    finally:
-        sys.path.pop(0)
-    workspace_of = getattr(endpoint, "workspace_of", None)
-    return Path(workspace_of(path)).resolve() if workspace_of is not None else None
-
-
 def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
     """The Viewer's input, chosen so that its descriptor is ``<workspace>/.os-optics/run/viewer.json``, the file the
     workbench plugin reads. The workspace gets a design-tree store first (created with the Kit's API when missing).
 
-    A Kit with the design-tree source views the delivered Project (else a starter Project at the workspace root)
-    with ``--tree <workspace>`` (os-optics-kit#161, the pinned Kit), which publishes the descriptor in that workspace
-    and records it as the descriptor's ``tree_root``. An older Kit without ``--tree`` (os-optics-kit#162 alone)
-    publishes it in the workspace of its input - the nearest folder holding ``.os-optics/VERSION`` - so the delivered
-    Project is viewed only when the Kit resolves it to the workspace; otherwise the input stays at the workspace root
-    (the starter Project)."""
+    The delivered Project (else a starter Project at the workspace root) is viewed with ``--tree <workspace>``
+    (os-optics-kit#161), which publishes the descriptor in that workspace and records it as the descriptor's
+    ``tree_root``. A Kit without design trees gets the starter Project alone."""
     workspace = workspace.resolve()
-    has_store = ensure_tree_store(bundle, workspace, env)
+    if not ensure_tree_store(bundle, workspace, env):
+        return [str(starter_file(bundle, workspace, env))]
     delivered = workspace / "deliverable" / "project.json"
-    if has_store and viewer_supports_tree(bundle, env):
-        project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
-        return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
-    if delivered.is_file() and kit_workspace_of(bundle, delivered) == workspace:
-        return [str(delivered)]
-    return [str(starter_file(bundle, workspace, env))]
+    project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
+    return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
 
 
 def starter_file(bundle: Bundle, workspace: Path, env: dict) -> Path:
@@ -3316,8 +3290,7 @@ def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[st
     publishes its descriptor at ``<workspace>/.os-optics/run/viewer.json``. Embedded for a conversation, the Live page
     never presents the home Project as that conversation's design (the Kit's scope rule)."""
     workspace = workspace.resolve()
-    has_store = ensure_tree_store(bundle, workspace, env)
-    if not (has_store and viewer_supports_tree(bundle, env)):
+    if not ensure_tree_store(bundle, workspace, env):
         return viewer_target(bundle, workspace, env)
     delivered = workspace / "deliverable" / "project.json"
     if delivered.is_file():
