@@ -1160,6 +1160,21 @@ def test_the_caches_are_filled_in_a_separate_data_folder_once_for_each_build(pyt
     assert not oso_launcher.python_caches_filled(b.bundle)
 
 
+def test_a_font_installed_later_is_listed_at_the_next_start(python_bundle, monkeypatch, tmp_path):
+    """Matplotlib keeps a saved list for good, and FONT_MISSING tells the user to install a font."""
+    b = python_bundle
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    b.fill()
+    fonts = b.data / "mpl" / "fontlist-v9.json"
+    fonts.write_text("without the new font", encoding="utf-8")
+    assert oso_launcher.python_caches_filled(b.bundle)
+    (oso_launcher.font_folders()[-1] / "noto").mkdir(parents=True)
+    assert not oso_launcher.python_caches_filled(b.bundle)
+    assert b.fill().startswith("filled in ") and fonts.read_text() == "{}"
+    assert oso_launcher.python_caches_filled(b.bundle)
+
+
 def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
     """Shipped unchecked-hash bytecode: only the font list is made. A data folder inside the program folder: the
     bytecode goes beside the modules, not under a mirrored path (Windows MAX_PATH)."""

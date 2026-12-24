@@ -73,7 +73,7 @@ macOS 上办公文档预览的字体缓存（`~/Library/Caches/libreoffice-kit`�
 （见[升级与卸载](upgrade-uninstall.md#桌面应用)）。
 数据文件夹位于 OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`），程序文件夹从不被写入。每个版本首次启动后，
 OS Optics 会在后台填好这个缓存和 Matplotlib 的字体列表（`mpl`），因为智能体的命令只能读取它们，不能写入；删除这两个文件夹
-是安全的，下次启动会重新填好。
+是安全的，下次启动会重新填好。安装新字体后请重新启动 OS Optics，图形才能使用它。
 
 ## 技能
 

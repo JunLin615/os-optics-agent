@@ -2197,14 +2197,39 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
 # import, and each command compiled it again. The launcher fills both, outside the sandbox: the sandbox must not write
 # them, because an unconfined process (the Viewer) would later run what was put there.
 
+def font_folders() -> list[Path]:
+    """Where a font a person installs goes, in the folders Matplotlib searches; the user's own folder last."""
+    home = Path.home()
+    if sys.platform == "win32":
+        return [Path(os.environ.get("WINDIR") or "C:\\Windows", "Fonts"),
+                home / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+    if sys.platform == "darwin":
+        return [Path("/Library/Fonts"), home / "Library" / "Fonts"]
+    return [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts",
+            home / ".local" / "share" / "fonts"]
+
+
+def fonts_changed_at() -> int:
+    """The newest change of a font folder: installing or removing a font changes the folder it lies in. Matplotlib
+    never looks again once it has a list, and the agent's commands cannot renew it."""
+    newest = 0
+    with contextlib.suppress(OSError, RuntimeError):  # RuntimeError: no home folder
+        for top in font_folders():
+            for folder, _names, _files in os.walk(top):
+                with contextlib.suppress(OSError):
+                    newest = max(newest, os.stat(folder).st_mtime_ns)
+    return newest
+
+
 def python_caches_key(bundle: Bundle) -> dict:
-    """What the caches were filled for: another version, build, installation or folder needs them filled again."""
+    """What the caches were filled for: another version, build, installation or folder, or a font installed since,
+    needs them filled again."""
     try:
         built = (bundle.root / "SHA256SUMS").stat()
         stamp = [built.st_size, built.st_mtime_ns]
     except OSError:
         stamp = []
-    return {"version": bundle.version, "root": str(bundle.root), "build": stamp}
+    return {"version": bundle.version, "root": str(bundle.root), "build": stamp, "fonts": fonts_changed_at()}
 
 
 def python_caches_filled(bundle: Bundle) -> bool:
@@ -2266,7 +2291,7 @@ def fill_python_caches(bundle: Bundle) -> int:
     warnings.simplefilter("ignore")  # other projects' code
     if hasattr(os, "nice"):
         os.nice(19)
-    launcher, began, files = os.getppid(), time.monotonic(), []
+    launcher, began, files, key = os.getppid(), time.monotonic(), [], python_caches_key(bundle)
     lock = bundle.data / "oso" / "run" / "python-caches.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, "a", encoding="utf-8") as handle:
@@ -2286,10 +2311,13 @@ def fill_python_caches(bundle: Bundle) -> int:
                 with contextlib.suppress(OSError):
                     if time.time() - left.stat().st_mtime > 60:
                         left.unlink()
+            for old in (bundle.data / "mpl").glob("fontlist-*.json"):  # Matplotlib would keep it as it is
+                with contextlib.suppress(OSError):
+                    old.unlink()
             import matplotlib  # noqa: PLC0415
             from matplotlib.font_manager import FontManager  # noqa: PLC0415 - importing it saves the list
             files.append(os.path.join(matplotlib.get_cachedir(), f"fontlist-v{FontManager.__version__}.json"))
-        write_private(bundle.data / PYTHON_CACHES_RECORD, {"bundle": python_caches_key(bundle), "files": files})
+        write_private(bundle.data / PYTHON_CACHES_RECORD, {"bundle": key, "files": files})
     print(f"filled in {time.monotonic() - began:.1f} s", flush=True)
     return 0
 
