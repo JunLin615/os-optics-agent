@@ -3884,7 +3884,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
         workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-        lan_only = args.lan_only or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]

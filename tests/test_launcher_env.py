@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -446,6 +447,26 @@ def test_headless_is_the_private_os_optics_driver_with_or_without_an_assignment(
         assert "OS_OPTICS_FAREMA" in text and "dsh --profile" not in text
         assert text.count(oso_launcher.launcher_command() + " --headless") == 2
     assert not list(foreign.iterdir())
+
+
+@pytest.mark.parametrize("switch", ["option", "file", "variable", None])
+def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch, switch):
+    folder = tmp_path / "app" / "composition"
+    folder.mkdir(parents=True)
+    for name in ("os-optics.patch.yml", oso_launcher.HEADLESS_PATCH, oso_launcher.HEADLESS_DRIVER):
+        (folder / name).write_text("fixture", encoding="utf-8")
+    (folder / "lan-only.patch.yml").write_text("fixture", encoding="utf-8")
+    monkeypatch.delenv("OSO_LAN_ONLY", raising=False)
+    if switch == "file":
+        (tmp_path / "data" / "oso").mkdir(parents=True)
+        (tmp_path / "data" / "oso" / "lan-only").touch()
+    elif switch == "variable":
+        monkeypatch.setenv("OSO_LAN_ONLY", "1")
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: seen.append(argv) or types.SimpleNamespace(returncode=0))
+    args = types.SimpleNamespace(workspace=str(tmp_path), lan_only=switch == "option")
+    assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0
+    assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)
 
 
 @pytest.mark.parametrize("missing", ["overlay", "driver", "contract"])
