@@ -1,5 +1,7 @@
 """The starter helpers against the pinned engine and kit: one JSON line each, results under results/."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -101,6 +103,29 @@ def test_post_writes_evidence(workspace):
     assert {"summary", "monitors"} <= set(roles)
     manifest = json.loads((workspace / "results" / "post" / "p" / "manifest.json").read_text(encoding="utf-8"))
     assert all(len(entry["sha256"]) == 64 for entry in manifest["files"])
+
+
+def test_post_names_every_mtf_file_with_a_role_the_design_tree_takes(workspace):
+    write_project(workspace, designs.galilean(), "results/p.json")
+    script(workspace, "evaluate.py", "results/p.json", "--no-commit")
+    _, out, text = script(workspace, "post.py", "results/runs/p", "--no-snapshot", "--mtf", "output")
+    pairs = [item.split("=", 1) for item in out["artifacts"]]
+    written = {p.relative_to(workspace).as_posix() for p in (workspace / "results/post/p/mtf-output").iterdir()}
+    assert {name.rsplit(".", 1)[1] for name in written} >= {"csv", "json"}, text  # mtf.csv beside mtf.json
+    assert written <= {file for _, file in pairs}
+    assert len({role for role, _ in pairs}) == len(pairs)
+    assert all(re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", role) for role, _ in pairs), pairs
+
+
+def test_artifact_roles_of_awkward_names(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "workspace" / "scripts"))
+    from post import role_of  # noqa: PLC0415
+    taken: dict = {}
+    for name, file in (("mtf-IMG-SRC-0", "a.png"), ("mtf-IMG-SRC-0", "a.svg"), ("mtf-img-src-0", "b.svg"),
+                       ("mtf-像面-mtf", "c.csv"), ("x" * 70, "d.csv"), ("x" * 70, "e.csv")):
+        taken[role_of(name, Path(file), taken)] = file
+    assert list(taken) == ["mtf-img-src-0", "mtf-img-src-0-svg", "mtf-img-src-0-2", "mtf---mtf", "x" * 64,
+                           "x" * 60 + "-csv"]
 
 
 def test_outcome_refuses_an_inconsistent_claim(workspace):

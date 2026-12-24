@@ -355,9 +355,11 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
     """Commit ``project`` as a design-tree node, or record the commit for later when ``node`` is not available.
 
     The arguments follow kit#137: ``node commit P.json [--branch B] [--parent REF]... [-m MSG]
-    [--metrics M.json | --run RUN] [--artifact ROLE=FILE]...``. Never raises: a failed commit is reported, not fatal.
+    [--metrics M.json | --run RUN] [--artifact ROLE=FILE]...``; a relative artifact file is relative to the data root,
+    as ``post.py`` prints it. Never raises: a failed commit is reported, not fatal.
     """
     parents, artifacts = list(parents), list(artifacts)
+    has_node = node_available()
     args: list[Any] = ["node", "commit", project]
     if branch:
         args += ["--branch", branch]
@@ -369,8 +371,11 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
     elif metrics is not None:
         args += ["--metrics", metrics]
     for artifact in artifacts:
+        role, equals, file = artifact.partition("=")
+        if has_node and equals:  # the kit runs in the workspace, not in the data root
+            artifact = f"{role}={DATA_ROOT / file}"
         args += ["--artifact", artifact]
-    if not node_available():
+    if not has_node:
         record = {
             "t": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "status": "PENDING_KIT_NODE",
