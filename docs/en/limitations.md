@@ -59,6 +59,21 @@
 - **Team role names.** The portable web workbench shows the team presets' names (OS Optics lead, staff, commander,
   secretary) in English, also when the workbench is in Chinese; the desktop app shows them in its language.
 
+## Command line and metered jobs
+
+- **Metering is opt-in.** Only a command-line run with a run manifest has a CPU budget for its numerical jobs. It runs on
+  Linux, not on Windows, and has not been run on macOS.
+- **A job is charged as a whole.** The charge is not divided between its commands: the nominal check that a tolerance
+  command makes by itself has no charge of its own.
+- **Measured, not contained.** On an ordinary system the CPU limits are passed on and measured. The operating system does
+  not enforce them, and nothing contains a job that wants to escape.
+
+## Bundled runtime
+
+- On Windows, the runtime's computer-use helpers use System.Text.Json 11.0.0, which has denial-of-service advisories.
+  They parse only the app's own local messages
+  ([os-optics-harness issue 30](https://github.com/JunLin615/os-optics-harness/issues/30)).
+
 ## Workspace
 
 - One OS Optics folder runs one instance at a time.

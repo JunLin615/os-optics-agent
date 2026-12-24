@@ -14,7 +14,8 @@ hashes are in `versions.lock.json`, `packaging/constraints.txt`, `packaging/whee
 - os-optics 0.19.0, os-optics-kit 0.10.0, os-optics-lens 0.4.0: <https://github.com/JunLin615/os-optics>, <https://github.com/JunLin615/os-optics-kit>, <https://github.com/JunLin615/os-optics-lens>. os-optics-lens carries the attributions of its optical prescription sources in its `licenses/` files.
 <!-- oso-notices:components end -->
 - The workbench plugin and composition of <https://github.com/JunLin615/os-optics-harness> (its built module bundles `yaml`, ISC),
-  and a prompt section adapted from `@deepseek-ai/dsh-progress-updates` (MIT, Copyright (c) 2026 DeepSeek,
+  a prompt section adapted from `@deepseek-ai/dsh-progress-updates`, and a command-line driver and JSON event projection
+  adapted from `@deepseek-ai/dsh-headless` (both MIT, Copyright (c) 2026 DeepSeek,
   <https://github.com/deepseek-ai/deepseek-harness>).
 
 ## Runtimes
