@@ -9,6 +9,7 @@ import os
 import importlib.util
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -618,6 +619,21 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
                                  exit_after_ready=False)
     FakeChild.script = {"workbench": {"returncode": 0}}
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
+
+
+def test_a_restart_keeps_the_address_the_browser_knows(tmp_path):
+    """The workbench stops while a browser tab is connected: its closed connection keeps the port for a minute."""
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"workbench_port": port}))
+    tab = socket.create_connection(("127.0.0.1", port))
+    connection, _ = server.accept()
+    assert oso_launcher.choose_port(state) != port  # a running workbench has it
+    connection.close()  # the server's side first, as when the workbench ends
+    server.close()
+    tab.close()
+    assert oso_launcher.choose_port(state) == port
 
 
 def test_a_childs_log_says_when_each_run_started(tmp_path):

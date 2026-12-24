@@ -2112,6 +2112,10 @@ def port_free(port: int) -> bool:
     if not 1024 <= port <= 65535:
         return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if sys.platform != "win32":
+            # as the runtime binds it: closed connections of the start that just stopped (TIME_WAIT, a minute) do not
+            # count, else a restart moves to another address. On Windows they never do, and the option means more.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((LOOPBACK, port))
         except OSError:
