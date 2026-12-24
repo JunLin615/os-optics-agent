@@ -248,6 +248,8 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
 - **检查：**构建会拒绝 SHA-256、名称或版本与锁定文件不符的 wheel；发行包以 `--require-hashes` 安装每个 Python 包；
   冒烟测试把已安装的引擎、Kit 和 Lens 版本以及 `bin/os-optics`、`bin/os-optics-kit` 的 `--version` 与锁定文件逐字比较，
   并把已安装的引擎查看器资源与随附的引擎 wheel 比较（`engine-assets`）。`build-info.json` 记录资源摘要。
+- **从发布的 wheel 改为首个 git 构建：**没有 `builds.<name>` 的锁定文件不含构建后端的哈希。请先加入该条目，然后在 `sources` 之前运行
+  `python tools/oso_bundle.py lock-refresh --wheels --only-backend --write`。
 - **改回发布的 wheel：**删除 `builds.<name>`（做法见 `builds.note`），然后运行
   `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] [--lens-wheel W] --write`（每个
   仍从 git 构建的包给出一个 wheel；对于 Lens，还要恢复它在 `packaging/constraints.txt` 中的行并运行

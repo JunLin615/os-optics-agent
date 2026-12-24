@@ -365,6 +365,8 @@ class Check:
         sources, dist = self.work / "sources", self.work / "dist"
         repos = [arg for name in COMPONENTS if self.repos[name]
                  for arg in (f"--{OPTION[name]}-repo", str(self.repos[name]))]
+        # a lock whose packages are all published hashes no build backend
+        self.tool("repin-backend", "lock-refresh", "--wheels", "--only-backend", "--write")
         self.tool("sources", "sources", "--dev", "--out", sources, "--cache", self.cache, *repos)
         record = json.loads((sources / "sources.json").read_text(encoding="utf-8"))
 

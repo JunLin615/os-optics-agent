@@ -307,6 +307,22 @@ def test_a_development_check_resolves_one_target_and_a_release_refuses_its_file(
     assert oso_bundle.development_problems(lock, repo) == []
 
 
+def test_the_build_backend_is_hashed_before_the_first_git_build(tmp_path):
+    """A lock whose packages were all published hashes no build backend, and `sources` needs it before a wheel exists."""
+    pins = {"os-optics-lens": "0.2.0", "numpy": "2.5.5", "hatchling": "1.0"}
+    lock, repo = mini_repo(tmp_path, "os-optics-lens==0.2.0\nnumpy==2.5.5\n", built=("os-optics", "os-optics-kit"))
+    row = {"version": "1", "file": "x", "sha256": "0" * 64}
+    before = {"schema": oso_bundle.WHEEL_HASHES_SCHEMA, "schema_version": 1, "index": oso_bundle.PYPI_INDEX,
+              "runtime": {t: {"numpy": row} for t in oso_bundle.TARGETS}, "build": {t: {} for t in oso_bundle.TARGETS}}
+    path = repo / lock["wheels"]["hashes"]
+    path.write_text(json.dumps(before), encoding="utf-8")
+    oso_bundle.refresh_wheel_hashes(lock, {}, write=True, repo=repo, release=fake_pypi({}, pins), only_backend=True)
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert {key: after[key] for key in before if key != "build"} == {k: v for k, v in before.items() if k != "build"}
+    assert oso_bundle.wheel_hash_problems(after, {}, {"hatchling": "1.0"}, targets=list(oso_bundle.TARGETS),
+                                          all_targets=True, sections=("build",)) == []
+
+
 @pytest.mark.parametrize("version, wanted", [("0.18.2+git.abc1234", None), ("0.19.0+git.abc1234", "0.19.0+git.abc1234")])
 def test_only_a_range_that_leaves_the_engine_out_follows_it(tmp_path, version, wanted):
     path = tmp_path / "pyproject.toml"

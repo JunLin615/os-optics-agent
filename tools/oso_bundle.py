@@ -719,13 +719,15 @@ def build_pin_table(lock: dict, repo: Path = REPO) -> dict[str, str]:
 
 
 def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[str, Path] | None = None,
-                         release=pypi_release, only_target: str | None = None) -> dict:
+                         release=pypi_release, only_target: str | None = None, only_backend: bool = False) -> dict:
     """The wheel hash file: for every target, the exact PyPI wheel (file and SHA-256) of every package the target
     installs, from the dependency closure of os-optics, os-optics-lens and os-optics-kit[extras] at the pinned
     versions (markers evaluated for the target), and of the build backend. A package built from git (builds.<name>) is
     not hashed here; its requirements come from its built wheel (``built_wheels``, which must be the pinned one).
     ``only_target`` resolves one target (a development check on one host): the other tables stay those of the file, less
-    the packages built from git, and the document's ``resolved`` says so, which a release build refuses."""
+    the packages built from git, and the document's ``resolved`` says so, which a release build refuses.
+    ``only_backend`` resolves the build backend alone and keeps the rest of the file: a lock without git builds hashes
+    none, and ``sources`` needs it to build the first wheel."""
     _markers, requirements_mod, tags_mod, utils_mod = _packaging_modules()
     wheels, python_version = lock["wheels"], lock["python"]["version"]
     built = git_builds(lock)
@@ -744,7 +746,7 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
         return releases[(name, version)]
 
     built_requires: dict[str, list[str]] = {}
-    for name, entry in built.items():
+    for name, entry in {} if only_backend else built.items():
         path = (built_wheels or {}).get(name)
         if path is None:
             raise BuildError(f"{name} is built from git: pass {GIT_WHEEL_OPTIONS[name]} (the wheel of builds.{name}, "
@@ -785,8 +787,8 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
         env = marker_environment(target, python_version, lock)
         priority = target_wheel_tags(target, python_version, tags_mod, lock)
         wanted: dict[str, set] = {}
-        queue = [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
-                 ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
+        queue = [] if only_backend else [("os-optics", frozenset()), ("os-optics-lens", frozenset()),
+                                         ("os-optics-kit", frozenset(wheels.get("kit_extras", [])))]
         while queue:
             name, extras = queue.pop(0)
             if name in wanted and extras <= wanted[name]:
@@ -813,6 +815,8 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
                     raise BuildError(f"PyPI has no wheel of {name} {pins[name]} for {target}")
                 table[name] = {"version": pins[name], **choice}
             doc[section][target] = table
+    if only_backend:
+        return json.loads((repo / wheels["hashes"]).read_text(encoding="utf-8")) | {"build": doc["build"]}
     return doc
 
 
@@ -2758,9 +2762,10 @@ def repo_file_refresh(lock: dict, repo: Path = REPO) -> dict[str, tuple]:
 
 
 def refresh_wheel_hashes(lock: dict, built_wheels: dict[str, Path] | None, *, write: bool, repo: Path = REPO,
-                         release=pypi_release, only_target: str | None = None) -> dict:
+                         release=pypi_release, only_target: str | None = None, only_backend: bool = False) -> dict:
     """Regenerate the wheel hash file (and, with ``write``, its pin wheels.hashes_sha256 in the lock)."""
-    doc = compute_wheel_hashes(lock, repo, built_wheels=built_wheels, release=release, only_target=only_target)
+    doc = compute_wheel_hashes(lock, repo, built_wheels=built_wheels, release=release, only_target=only_target,
+                               only_backend=only_backend)
     path = repo / lock["wheels"]["hashes"]
     old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     for section in ("runtime", "build"):
@@ -3449,8 +3454,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--engine-wheel", type=Path, help="with --wheels: the os-optics wheel of builds.os-optics")
     p.add_argument("--kit-wheel", type=Path, help="with --wheels: the os-optics-kit wheel of builds.os-optics-kit")
     p.add_argument("--lens-wheel", type=Path, help="with --wheels: the os-optics-lens wheel of builds.os-optics-lens")
-    p.add_argument("--only-target", metavar="TARGET",
-                   help="with --wheels: resolve this platform only (a development check; a release build refuses the file)")
+    only = p.add_mutually_exclusive_group()
+    only.add_argument("--only-target", metavar="TARGET",
+                      help="with --wheels: resolve this platform only (a development check; a release build refuses the file)")
+    only.add_argument("--only-backend", action="store_true",
+                      help="with --wheels: resolve the build backend of the git builds only, before `sources` built any")
     p.add_argument("--mark-released", action="store_true",
                    help="the release commit only: add skill.history_sha256 to skill.released_history_sha256")
     p.add_argument("--write", action="store_true")
@@ -3567,7 +3575,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_wheels = {name: path for name, path in (("os-optics", args.engine_wheel),
                                                               ("os-optics-kit", args.kit_wheel),
                                                               ("os-optics-lens", args.lens_wheel)) if path is not None}
-                refresh_wheel_hashes(lock, built_wheels, write=args.write, only_target=args.only_target)
+                refresh_wheel_hashes(lock, built_wheels, write=args.write, only_target=args.only_target,
+                                     only_backend=args.only_backend)
             if args.build_info:
                 changes.update(lock_refresh(lock, json.loads(args.build_info.read_text(encoding="utf-8"))))
             if args.repo_files:

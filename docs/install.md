@@ -306,6 +306,8 @@ wheel's own requirements must resolve to the pinned versions.
   every Python package with `--require-hashes`; the smoke test compares the installed versions of the engine, Kit and
   Lens and the `--version` of `bin/os-optics` and `bin/os-optics-kit` exactly with the lock, and compares the installed
   engine Viewer assets with the shipped engine wheel (`engine-assets`). `build-info.json` records the asset digest.
+- **From published wheels to the first git build:** a lock without `builds.<name>` hashes no build backend. Add the entry,
+  then run `python tools/oso_bundle.py lock-refresh --wheels --only-backend --write` before `sources`.
 - **Back to the published wheel:** delete `builds.<name>` (`builds.note` says how), then run
   `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] [--lens-wheel W] --write` (one
   wheel for each remaining git build; for Lens also restore its line in `packaging/constraints.txt` and run
