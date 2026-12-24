@@ -453,11 +453,13 @@ class Smoke:
         for path in doc.get("paths", []):
             if (doc.get("headers") or {}).get(path) != header:
                 problems.append(f"session-headers read {(doc.get('headers') or {}).get(path)} from {Path(path).name}")
+        # a helper outside the bundle (another drive, on Windows) is shown by its full path
+        helper, root = Path(doc["tools"][1]).resolve(), self.root.resolve()
         yaml_manifest = self.root / "app" / "node_modules" / "yaml" / "package.json"
         yaml_version = json.loads(yaml_manifest.read_text(encoding="utf-8")).get("version")
         self.record("import-helper", "FAIL" if problems else "PASS",
-                    detail=problems or {"helper": Path(os.path.relpath(Path(doc["tools"][1]).resolve(),
-                                                                         self.root.resolve())).as_posix(),
+                    detail=problems or {"helper": (helper.relative_to(root) if helper.is_relative_to(root)
+                                                   else helper).as_posix(),
                                         "yaml": yaml_version, "ops": ["parse-profiles", "session-headers"]})
 
     def check_catalog(self) -> None:
