@@ -275,6 +275,27 @@ def test_the_supervisor_admits_the_origin_the_app_names_and_runs_without_a_viewe
     assert "url" not in viewer
 
 
+def test_the_supervisor_tries_a_viewer_that_failed_at_the_start_again(supervised, monkeypatch):
+    """A slow first start (STARTUP_TIMEOUT) left the app without a Viewer until it was started again."""
+    bundle, started = supervised
+    working, tries = oso_launcher.start_viewer_or_off, []
+
+    def start(*args, **kwargs):
+        tries.append(args)
+        if len(tries) == 1:
+            raise LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 120 s")
+        return working(*args, **kwargs)
+
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", start)
+    out = io.StringIO()
+    args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out, '"url"'), out=out) == 0
+    said = [json.loads(line.partition(" ")[2]) for line in out.getvalue().splitlines()
+            if line.startswith("OSO_DESKTOP_VIEWER ")]
+    assert said[0]["disabled"] == "STARTUP_TIMEOUT" and said[1]["instance_id"] == "abc" and len(said) == 2
+    assert started[0]["viewer"].stopped >= 1
+
+
 #: Workbench origins and how a browser serializes each (event.origin): the desktop app's and a Web workbench's.
 WORKBENCH_ORIGINS = {oso_launcher.DESKTOP_PARENT_ORIGIN: oso_launcher.DESKTOP_PARENT_ORIGIN,
                      "http://127.0.0.1:5173": "http://127.0.0.1:5173", "http://localhost:05173": "http://localhost:5173"}

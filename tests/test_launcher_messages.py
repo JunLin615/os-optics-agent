@@ -291,7 +291,7 @@ def _fake_start(monkeypatch, tmp_path, *, viewer_info=None, busy=0):
     calls = []
     starts = iter([True] * busy + [False])
 
-    def viewer(bundle, workspace, origin, env):
+    def viewer(bundle, workspace, origin, env, target_of=None, on_spawn=None):
         calls.append("viewer")
         return None, viewer_info or {"url": "http://127.0.0.1:41001/"}
 

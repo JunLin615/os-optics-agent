@@ -34,7 +34,7 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
   （`EMBED_ENDPOINT_UNPROTECTED`）。这时 OS Optics 会在不带嵌入式 3D 查看器的情况下启动：启动器输出一条指明该文件夹的警告，
   在 `data/oso/run/launcher.json` 中记录 `"viewer": {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": ..., "folder": ...}`，
   工作台也会显示该工作区没有运行查看器。把 OS Optics 文件夹（以及工作区）移到只属于你的文件夹中再重新启动，即可打开查看器。
-  其他查看器错误仍会使启动停止。
+  其他查看器错误仍会使启动停止，但不会停止已在运行的 OS Optics：它会继续运行，并自动重试启动查看器。
 - **一个模型。** 在工作台的 **设置 -> 模型**（Settings -> Models）中添加服务商、API 密钥或局域网模型端点。
 
 <a id="windows"></a>

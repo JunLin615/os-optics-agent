@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -761,7 +762,7 @@ root = Path(sys.argv[2])
 sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
 pids = {}
 
-def viewer(bundle, workspace, origin, env):
+def viewer(bundle, workspace, origin, env, target_of=None, on_spawn=None):
     child = m.Child("viewer", sleeper, env=None, cwd=workspace, log=root / "viewer.log")
     pids["viewer"] = child.proc.pid
     return child, {"url": "http://127.0.0.1:1/"}
@@ -1056,8 +1057,8 @@ def viewer_at(number, returncode=None):
 
 @pytest.fixture()
 def running_launch(children, monkeypatch, tmp_path):
-    """launch() up to its loop, which ends after ``polls`` looks at the workbench. ``viewers``: what each start of
-    the Viewer gives (an exception is raised); ``recorded``: what launcher.json was given."""
+    """launch() up to its loop, which ends once ``until()`` holds (or after 10 s). ``viewers``: what each start of the
+    Viewer gives (an exception is raised); ``recorded``: what launcher.json was given."""
     bundle, _fake = children
     state = types.SimpleNamespace(bundle=bundle, viewers=[], starts=0, recorded=[], write_error=None)
 
@@ -1077,10 +1078,10 @@ def running_launch(children, monkeypatch, tmp_path):
                 raise state.write_error
         real_write(path, payload)
 
-    def run(polls):
-        looks = iter([None] * (polls - 1) + [0])
+    def run(until):
+        deadline = time.monotonic() + 10
         proc = FakeProc()
-        proc.poll = lambda: next(looks)
+        proc.poll = lambda: 0 if until() or time.monotonic() > deadline else None
         workbench = types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None)
         monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: workbench)
         args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
@@ -1093,7 +1094,7 @@ def running_launch(children, monkeypatch, tmp_path):
     monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:41000/?t")
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
-    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: None)
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s, sleep=time.sleep: sleep(0.002))
     return state
 
 
@@ -1111,7 +1112,7 @@ def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(
     launcher.json, if the disk takes it) instead of ending OS Optics."""
     running_launch.viewers += [viewer_at(1, returncode=1), failure]
     running_launch.write_error = failure if isinstance(failure, OSError) else None
-    assert running_launch.run(polls=3) == 0
+    assert running_launch.run(until=lambda: running_launch.recorded[-1]["viewer"].get("disabled")) == 0
     assert running_launch.starts == 2
     assert running_launch.recorded[-1]["viewer"]["disabled"] == disabled
     assert told in capsys.readouterr().err
@@ -1120,9 +1121,121 @@ def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(
 def test_a_restarted_viewer_is_the_one_launcher_json_names(running_launch):
     """launcher.json said where the first Viewer was for as long as OS Optics ran."""
     running_launch.viewers += [viewer_at(1, returncode=1), viewer_at(2)]
-    assert running_launch.run(polls=3) == 0
+    assert running_launch.run(until=lambda: len(running_launch.recorded) == 2) == 0
     assert [doc["viewer"]["instance_id"] for doc in running_launch.recorded] == ["i1", "i2"]
     assert running_launch.recorded[0]["url"] == running_launch.recorded[1]["url"]  # the rest of the record stays
+
+
+def test_the_pauses_between_the_tries_grow_and_a_viewer_that_ran_well_starts_counting_again():
+    tries, now, pauses = oso_launcher.ViewerTries(0.0), 1000.0, []
+    for _ in range(10):
+        tries.ready(now)
+        tries.failed(now + 1)
+        pauses.append(tries.next - now - 1)
+    assert pauses == [0, 5, 60, 120, 240, 480, 960, 1800, 1800, 1800]
+    tries.ready(now)
+    tries.failed(now + oso_launcher.VIEWER_STEADY_S)
+    assert tries.failures == 1 and tries.next == now + oso_launcher.VIEWER_STEADY_S
+
+
+@pytest.fixture()
+def kept(monkeypatch, tmp_path):
+    """A WorkspaceViewer on a clock of the test's own. ``plan``: what each start gives (viewer_at, an exception)."""
+    state = types.SimpleNamespace(now=1000.0, plan=[], starts=0, published=[], retracted=[])
+
+    def start(bundle, workspace, origin, env, warned=None, target_of=None, on_spawn=None):
+        state.starts += 1
+        given = state.plan.pop(0)
+        if isinstance(given, Exception):
+            raise given
+        return given
+
+    def passes(seconds=0.0):
+        """``seconds`` later the loop ticks until it has nothing to do."""
+        state.now += seconds
+        for _ in range(4):
+            state.viewer.tick()
+            if state.viewer._worker is not None:
+                state.viewer._worker.join(10)
+
+    state.passes = passes
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", start)
+    monkeypatch.setattr(oso_launcher, "retract_descriptor",
+                        lambda bundle, info, wait_s=2.0: state.retracted.append(info.get("instance_id")) or True)
+    state.viewer = oso_launcher.WorkspaceViewer(oso_launcher.Bundle(tmp_path), tmp_path, ORIGIN, {}, set(),
+                                                publish=state.published.append, clock=lambda: state.now)
+    yield state
+    state.viewer.stop()
+
+
+def test_a_viewer_that_dies_after_each_start_is_not_restarted_without_limit(kept, capsys):
+    kept.plan = [viewer_at(number, returncode=1) for number in range(1, 7)]
+    kept.viewer.start()
+    kept.passes()
+    assert kept.starts == 2  # once at once
+    kept.passes(oso_launcher.VIEWER_RETRY_S)
+    assert kept.starts == 3
+    assert kept.published[-1]["disabled"] == "VIEWER_FAILED"
+    assert kept.published[-1]["reason"] == oso_launcher.VIEWER_ENDS_AGAIN
+    told = capsys.readouterr().err
+    assert told.count("restarting it") == 2 and told.count("could not be restarted") == 1
+    for number, pause in enumerate((60, 120, 240), start=4):
+        kept.passes(pause - 1)
+        assert kept.starts == number - 1
+        kept.passes(1)
+        assert kept.starts == number
+        assert [doc.get("instance_id") for doc in kept.published[-2:]] == [f"i{number}", None]
+    assert capsys.readouterr().err == ""  # the later tries are silent
+    assert kept.retracted == ["i1", "i2", "i3", "i4", "i5", "i6"]
+
+
+def test_a_viewer_that_could_not_start_again_comes_back_later(kept, capsys):
+    slow = LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 120 s")
+    kept.plan = [viewer_at(1, returncode=1), slow, slow, slow, viewer_at(2)]
+    kept.viewer.start()
+    kept.passes()
+    assert kept.published[-1]["disabled"] == "STARTUP_TIMEOUT"
+    for pause in (5, 60, 120):
+        kept.passes(pause)
+    assert kept.starts == 5 and kept.published[-1]["instance_id"] == "i2"
+    told = capsys.readouterr().err
+    assert told.count("could not be restarted (viewer did not become ready within 120 s)") == 2
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    assert capsys.readouterr().err.count("runs again") == 1 and kept.starts == 5
+
+
+def test_a_viewer_the_kit_refuses_in_this_folder_stays_off(kept):
+    kept.plan = [viewer_at(1, returncode=1), (None, {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"})]
+    kept.viewer.start()
+    kept.passes()
+    kept.passes(100000)
+    assert kept.starts == 2 and kept.published == [{"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"}]
+
+
+def test_a_slow_restart_holds_up_neither_the_loop_nor_the_end(kept, monkeypatch):
+    spawned, release = FakeChild("viewer", [], env=None, cwd=None, log=None), threading.Event()
+
+    def slow(bundle, workspace, origin, env, warned=None, target_of=None, on_spawn=None):
+        on_spawn(spawned)
+        release.wait(30)
+        raise LaunchError("VIEWER_FAILED", "it was stopped")
+
+    kept.plan = [viewer_at(1, returncode=1)]
+    kept.viewer.start()
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", slow)
+    monkeypatch.setattr(spawned, "stop", lambda grace=8.0: release.set() or FakeChild.stop(spawned, grace))
+    began = time.monotonic()
+    for _ in range(3):
+        kept.viewer.tick()
+    deadline = time.monotonic() + 10
+    while kept.viewer._spawned is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    kept.viewer.stop()
+    assert time.monotonic() - began < 10 and spawned.stopped == 1
+    assert not kept.viewer._worker.is_alive()
+    kept.passes(1000)
+    assert kept.published == []  # nothing is started or reported after the end
 
 
 def test_a_message_nobody_can_read_ends_nothing(monkeypatch):
@@ -1247,7 +1360,7 @@ def test_launch_retracts_only_the_viewers_it_started_after_they_exit(children, m
 
     names = iter("ab")
 
-    def viewer(bundle_, workspace, origin, env):
+    def viewer(bundle_, workspace, origin, env, target_of=None, on_spawn=None):
         name = next(names)
         info = {"instance_id": name, "endpoint_file": str(tmp_path / "viewer.json"), "reused": reused}
         return (None, info) if reused else (Started(name), info)
