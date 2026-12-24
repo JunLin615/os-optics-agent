@@ -1724,6 +1724,20 @@ def set_project_version(pyproject: Path, base: str, local: str, where: str) -> N
     pyproject.write_bytes(data.replace(old, new))
 
 
+#: The Kit's packaged indexes, which state its version too; its `skills index --check` and `cases index --check` compare
+#: it with the installed one.
+KIT_INDEXES = ("skills.json", "cases.json")
+
+
+def set_index_version(index: Path, base: str, local: str, where: str) -> None:
+    """Give a Kit index (``  "kit_version": "<base>",``, exactly one such top-level line) the local version, as bytes."""
+    data = index.read_bytes() if index.is_file() else b""
+    old, new = f'\n  "kit_version": "{base}"'.encode(), f'\n  "kit_version": "{local}"'.encode()
+    if data.count(old) != 1:
+        raise BuildError(f"{where} is not version {base} (it must have exactly one line {old.decode().strip()})")
+    index.write_bytes(data.replace(old, new))
+
+
 def pin_first_party(pyproject: Path, versions: dict[str, str]) -> dict[str, dict[str, str]]:
     """Development builds: a requirement of ``pyproject`` on a package of ``versions`` ({name: the version built beside
     it}) whose range leaves that version out becomes ``name==version``, as bytes, so the wheel's metadata say what it is
@@ -1785,6 +1799,10 @@ def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, d
                       f"{entry['version_file']} at {entry['commit'][:12]}")
     set_project_version(src / "pyproject.toml", lock["wheels"][name], entry["version"],
                         f"pyproject.toml of {name} at {entry['commit'][:12]}")
+    if name == "os-optics-kit":
+        for index in KIT_INDEXES:
+            set_index_version(src / index, lock["wheels"][name], entry["version"],
+                              f"{index} of {name} at {entry['commit'][:12]}")
     replaced = pin_first_party(src / "pyproject.toml", entry["first_party"]) if entry.get("first_party") else {}
     wheel_dir = work / f"wheel-{name}"
     run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=clean_env())

@@ -287,14 +287,16 @@ def review_problems(review: Any, *, variant: Any = None, run_hash: Any = None) -
         if review["unreviewed_scope"]:
             found.append("review REVIEWED, yet it names unreviewed scope")
         for kind in REVIEW_KINDS:
-            if not any(r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
-                       and intact(r) and evidenced(r) and design_changes(r) == 0 and r["mandate_changes_since_start"] == 0
-                       and applies(r, here, design) and scope_gap(r, design, variant, run_hash) is None
-                       for r in reviews):
+            claimed = [r for r in reviews
+                       if r.get("kind") == kind and r.get("stage") == "final" and r.get("independent") is True
+                       and evidenced(r) and design_changes(r) == 0 and r["mandate_changes_since_start"] == 0
+                       and applies(r, here, design) and scope_gap(r, design, variant, run_hash) is None]
+            if not any(intact(r) for r in claimed):
                 where = (", started for design " + design if isinstance(design, str) else
                          ", started in conversation " + here if isinstance(here, str) else "")
                 found.append(f"review REVIEWED needs a final, independent {kind} review of the delivered scope with "
-                             "no design commit changing the Project and no mandate change after it started" + where)
+                             "no design commit changing the Project and no mandate change after it started" + where
+                             + "".join("; " + altered(r) for r in claimed))
     return found
 
 
@@ -461,6 +463,12 @@ def intact(review: dict[str, Any]) -> bool:
     return review.get(INPUT_STATE) != "invalid"
 
 
+def altered(review: dict[str, Any]) -> str:
+    """How messages name a review that is not ``intact``."""
+    return (f"{review['kind']} review {review.get('id')}: its brief, inputs or a judgement changed after they were "
+            f"recorded (os-optics-kit team review audit {review.get('id')}); not counted")
+
+
 def design_changes(review: dict[str, Any]) -> int:
     """How many design commits after the start of an ``evidenced`` review changed what it reviewed: the kit's
     project_changes_since_start (commits whose Project hash differs from the review's basis) when it reports a count,
@@ -560,8 +568,7 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
             if any(r is g for g in good):
                 continue  # named above with the scope it reviewed
             if not intact(r):
-                scope.append(f"{kind} review {r['id']}: its brief, inputs or a judgement changed after they were "
-                             f"recorded (os-optics-kit team review audit {r['id']}); not counted")
+                scope.append(altered(r))
             elif r.get("stage") != "final":
                 scope.append(f"{kind} review {r['id']} not finished ({r.get('stage')})")
             elif r.get("independent") is False:

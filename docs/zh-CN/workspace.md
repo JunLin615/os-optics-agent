@@ -144,6 +144,7 @@ macOS 上办公文档预览的字体缓存（`~/Library/Caches/libreoffice-kit`�
   的历史。结果与物理结果分开报告：`deliverable/outcome.json` 中的 `review` 部分给出评审状态（`REVIEWED`、`PARTIAL`、
   `UNREVIEWED`、`NOT_REQUIRED` 或 `WAIVED`）和未评审的范围。只有当团队记录表明评审由本对话中新启动、且在记录中没有做过其他
   工作的参谋完成时，评审才算数，而且只覆盖它所评审的目标：设计改动或你的需求变更之后，先前的评审不再覆盖这些工作。
+  简报、输入或评审结论在记录之后被改动或缺失的评审一律不算数（Kit 将其报告为 `input_state: invalid`）。
   多个对话可以共用一个工作区：评审只对启动它的对话算数（重启后仍是同一对话），交付结果会把其他对话的评审，以及记录中
   看不出所属对话的评审，列为不计入。缺少评审不会改变 `DELIVERED`、`INFEASIBLE` 或 `BLOCKED`，智能体也绝不会把未评审的
   工作说成已评审。
