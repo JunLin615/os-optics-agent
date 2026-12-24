@@ -76,7 +76,7 @@ jobs:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     needs: [plan, sources]
     # also when the sources job is skipped (no git build); a failed sources job fails this job's first step instead
-    # of skipping it. In the docs scope this job is skipped on purpose: "ci result" is the job to require.
+    # of skipping it. In the docs scope this job is skipped on purpose: "ci result" is the result of the run.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.scope != 'docs' }}
     runs-on: ${{ matrix.os }}
     defaults:
