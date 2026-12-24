@@ -46,9 +46,9 @@ def test_evaluate_refuses_a_missing_project(workspace):
 
 
 def test_the_line_is_utf8_whatever_the_code_page(workspace):
-    code, out, text = script(workspace, "evaluate.py", "results/镜头 é.json",
+    code, out, text = script(workspace, "evaluate.py", "镜头 é.json",
                              env_extra={"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})
-    assert code == 4 and out["error"]["message"] == "results/镜头 é.json is not a file", text
+    assert code == 4 and out["error"]["message"] == "镜头 é.json is not a file", text
 
 
 def test_evaluate_reports_unmet_targets(workspace):
