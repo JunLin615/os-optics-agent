@@ -1914,7 +1914,8 @@ def engine_asset_problems(wheel: Path, site_packages: Path, prefix: str = ENGINE
 POSIX_WRAPPER = """#!/bin/sh
 # OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
 # folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
-# settings such as the design mode) unless they are set; inside the installed desktop app, the app's data.
+# settings such as the design mode) unless they are set; inside the installed desktop app, the app's data; with
+# OSO_DATA_DIR, the data folder the launcher made there.
 unset PYTHONHOME PYTHONPATH
 self=$(realpath -- "$0" 2>/dev/null || printf '%s' "$0")
 root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd -P)
@@ -1927,6 +1928,8 @@ if [ -z "$data" ]; then
     else
       case "${{XDG_DATA_HOME:-}}" in /*) data=$XDG_DATA_HOME/os-optics ;; *) data=$HOME/.local/share/os-optics ;; esac
     fi
+  elif [ -n "${{OSO_DATA_DIR:-}}" ] && [ -d "$OSO_DATA_DIR/opensci/catalog" ]; then
+    data=$OSO_DATA_DIR
   fi
 fi
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
@@ -1939,7 +1942,8 @@ exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"
 WINDOWS_WRAPPER = """@echo off
 rem OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
 rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
-rem settings such as the design mode) unless they are set; inside the installed desktop app, the app's data.
+rem settings such as the design mode) unless they are set; inside the installed desktop app, the app's data; with
+rem OSO_DATA_DIR, the data folder the launcher made there.
 rem The folder may be named like "OS Optics (1)": every path is quoted, and none is expanded inside a ( ... ) block.
 rem Delayed expansion stays off whatever the registry says, so a "!" in a path or an argument is kept.
 rem A program that runs this file through cmd with a quoted path and quoted arguments uses cmd /d /s /c and quotes
@@ -1952,6 +1956,7 @@ set "PYTHONPATH="
 set "OSO_BIN_ROOT=%~dp0.."
 set "OSO_BIN_DATA=%OS_OPTICS_DATA%"
 if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..\\app.asar" set "OSO_BIN_DATA=%LOCALAPPDATA%\\OS Optics"
+if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
 if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
 if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
 if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"

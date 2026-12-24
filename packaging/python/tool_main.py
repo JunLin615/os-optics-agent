@@ -32,9 +32,13 @@ def defaults(root, data):
 
 def default_data(environ, root):
     """The folder's data; inside the installed desktop app (``resources\\payload`` beside ``app.asar``) the app's
-    per-user data, the same folder as oso_launcher.default_desktop_data."""
+    per-user data, the same folder as oso_launcher.default_desktop_data; with ``OSO_DATA_DIR``, the data folder the
+    launcher made there."""
     if environ.get("LOCALAPPDATA") and os.path.exists(os.path.join(os.path.dirname(root), "app.asar")):
         return os.path.join(environ["LOCALAPPDATA"], "OS Optics")
+    chosen = environ.get("OSO_DATA_DIR")
+    if chosen and os.path.exists(os.path.join(chosen, "opensci", "catalog")):
+        return chosen
     return os.path.join(root, "data")
 
 
