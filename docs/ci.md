@@ -6,6 +6,8 @@ review or rerun. Report known failures honestly. Fix new defects that prevent th
 and file useful follow-ups separately. Finish at the confirmed merge without waiting on CI.
 External contributions retain maintainer review. Publication needs separate authorization.
 
+Owner-authorized Developers can [manage issues within their assignment](../AGENTS.md#github-issues) without further approval.
+
 Request a run in Actions by choosing a workflow and the branch to check. For example,
 `gh workflow run ci.yml --ref my-branch` checks that ref once the workflow is available on
 the default branch. The result is advisory. Use heavy suites for owner-requested inspections
