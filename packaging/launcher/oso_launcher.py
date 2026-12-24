@@ -106,6 +106,11 @@ SCRUBBED_PREFIXES = ("DSH_", "NPM_CONFIG_", "PNPM_")
 FOREIGN_HOMES = {"CLAUDE_CONFIG_DIR": "oso/foreign/claude", "CODEX_HOME": "oso/foreign/codex"}
 #: The bytecode cache of a separate data folder (PYTHONPYCACHEPREFIX, see child_environment): short, for MAX_PATH.
 PYCACHE_DIR = "pyc"
+#: Which OS Optics the Python caches were filled for, and a file of each cache (start_python_caches).
+PYTHON_CACHES_RECORD = "oso/python-caches.json"
+#: Folders of the bundled Python that no tool imports from; site-packages is its own entry of sys.path.
+PYTHON_CACHES_SKIPPED = frozenset({"__pycache__", "site-packages", "test", "tests", "idlelib", "turtledemo", "lib2to3",
+                                   "ensurepip", "pip"})
 IDENTITY_PATCH = "os-optics-identity.patch.yml"
 #: Folders of the data directory that every start creates (the child environment points into them).
 PRIVATE_DIRS = ("tmp", "mpl", "oso/run", "oso/logs", "dsh", "agents", "agents/skills", "xdg/data", "xdg/cache",
@@ -2096,13 +2101,16 @@ def write_private(path: Path, payload: dict) -> None:
 # never starts: VIEWER_FAILED, TimeoutExpired). tests/test_launcher_children.py checks every call in this file.
 
 class Child:
-    """A managed child process whose output goes to a log file; ``first_line`` / ``match`` read its stdout."""
+    """A managed child process whose output goes to a log file; ``first_line`` / ``match`` read its stdout.
+    ``idle`` runs it only with processor time nothing else wants (Windows; elsewhere the child calls os.nice)."""
 
-    def __init__(self, name: str, argv: list[str], *, env: dict, cwd: Path, log: Path) -> None:
+    def __init__(self, name: str, argv: list[str], *, env: dict, cwd: Path, log: Path, idle: bool = False) -> None:
         self.name = name
         log.parent.mkdir(parents=True, exist_ok=True)
         self.log = open(log, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+        if idle and sys.platform == "win32":
+            flags |= subprocess.IDLE_PRIORITY_CLASS
         self.proc = subprocess.Popen(argv, env=env, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=flags,
                                      start_new_session=sys.platform != "win32")
@@ -2180,6 +2188,110 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
     except BaseException:
         child.stop()
         raise
+
+
+# ------------------------------------------------------------------------------------------------- Python's caches
+
+# The agent's commands run in the runtime's sandbox, which lets them read the data and program folders but not write
+# them. Python's bytecode cache and Matplotlib's font list therefore never got filled for what only those commands
+# import, and each command compiled it again. The launcher fills both, outside the sandbox: the sandbox must not write
+# them, because an unconfined process (the Viewer) would later run what was put there.
+
+def python_caches_key(bundle: Bundle) -> dict:
+    """What the caches were filled for: another version, build, installation or folder needs them filled again."""
+    try:
+        built = (bundle.root / "SHA256SUMS").stat()
+        stamp = [built.st_size, built.st_mtime_ns]
+    except OSError:
+        stamp = []
+    return {"version": bundle.version, "root": str(bundle.root), "build": stamp}
+
+
+def python_caches_filled(bundle: Bundle) -> bool:
+    record = read_json(bundle.data / PYTHON_CACHES_RECORD)
+    files = record.get("files")
+    return record.get("bundle") == python_caches_key(bundle) and isinstance(files, list) and \
+        all(isinstance(name, str) and os.path.exists(name) for name in files)  # a deleted cache is filled again
+
+
+def start_python_caches(bundle: Bundle, env: dict) -> Child | None:
+    """Start filling Python's caches in the background (fill_python_caches in a process of its own, which the caller
+    stops with its other children); None when they are filled already or it cannot start. Never an error: without the
+    caches every command still works, only slower."""
+    try:
+        if not bundle.python.is_file() or python_caches_filled(bundle):
+            return None
+        argv = [str(bundle.python), "-I", "-B", str(Path(__file__).resolve()), "--fill-python-caches",
+                "--data-dir", str(bundle.data)]
+        return Child("python-caches", argv, env=env | {"OSO_ROOT": str(bundle.root)}, cwd=bundle.root,
+                     log=bundle.data / "oso" / "logs" / "python-caches.log", idle=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def python_sources():
+    """The modules of this Python (sys.path of ``python -I``), OS Optics' own packages first."""
+    folders = [Path(entry) for entry in sys.path if os.path.isdir(entry)]
+    own = [package for folder in folders for package in sorted(folder.glob("os_optics*")) if package.is_dir()]
+    for top in own + folders:
+        for folder, names, files in os.walk(top):
+            names[:] = sorted(name for name in names if name not in PYTHON_CACHES_SKIPPED)
+            for name in sorted(files):
+                if name.endswith(".py"):
+                    yield os.path.join(folder, name)
+
+
+def _try_lock(handle) -> bool:
+    """Lock an open file without waiting; the system releases it when the process ends, however it ends."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt  # noqa: PLC0415
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def fill_python_caches(bundle: Bundle) -> int:
+    """--fill-python-caches, run by start_python_caches with the bundled Python: compile the modules the tools can
+    import, where own_bytecode's rule puts them (nothing when the bundle ships its bytecode), and save Matplotlib's
+    font list. Each compiled file is written whole and an up-to-date one is kept, so a run that was cut short goes on at
+    the next start. A module whose cache cannot be written (a path past MAX_PATH) is left out, as Python itself does."""
+    import compileall  # noqa: PLC0415
+    import importlib.util  # noqa: PLC0415
+    import warnings  # noqa: PLC0415
+    warnings.simplefilter("ignore")  # other projects' code
+    if hasattr(os, "nice"):
+        os.nice(19)
+    launcher, began, files = os.getppid(), time.monotonic(), []
+    lock = bundle.data / "oso" / "run" / "python-caches.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a", encoding="utf-8") as handle:
+        if not _try_lock(handle) or python_caches_filled(bundle):  # another start is filling them, or just has
+            return 0
+        for source in python_sources() if not sys.dont_write_bytecode else ():
+            if os.getppid() != launcher:  # the launcher was killed (POSIX)
+                return 0
+            compileall.compile_file(source, quiet=2)
+            if not files:
+                files.append(importlib.util.cache_from_source(source))
+                if not os.path.exists(files[0]):
+                    print(f"the bytecode cache cannot be written: {files[0]}", flush=True)
+                    return 0
+        if importlib.util.find_spec("matplotlib") is not None:
+            for left in (bundle.data / "mpl").glob("*.matplotlib-lock"):  # by a process killed while it saved the list
+                with contextlib.suppress(OSError):
+                    if time.time() - left.stat().st_mtime > 60:
+                        left.unlink()
+            import matplotlib  # noqa: PLC0415
+            from matplotlib.font_manager import FontManager  # noqa: PLC0415 - importing it saves the list
+            files.append(os.path.join(matplotlib.get_cachedir(), f"fontlist-v{FontManager.__version__}.json"))
+        write_private(bundle.data / PYTHON_CACHES_RECORD, {"bundle": python_caches_key(bundle), "files": files})
+    print(f"filled in {time.monotonic() - began:.1f} s", flush=True)
+    return 0
 
 
 # ------------------------------------------------------------------------------------------------- the Viewer
@@ -3078,7 +3190,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
     workspace.mkdir(parents=True, exist_ok=True)
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
-    viewer = workbench = None
+    viewer = workbench = caches = None
     viewer_info: dict = {}
     warned: set[str] = set()
     projects: ProjectViewers | None = None  # the Viewers of the projects the workbench shows (ProjectViewers)
@@ -3096,6 +3208,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
 
     def stop_children(grace: float = 8.0) -> None:
         # reads the current viewer and workbench (a restarted Viewer included)
+        if caches is not None:
+            caches.stop(0)  # it has nothing to finish: every file is written whole
         if projects is not None:
             projects.close(wait_s=2.0 if grace < 8.0 else 10.0)
         for child in (workbench, viewer):
@@ -3145,6 +3259,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             return 0
         _open(url, args)
         say("stop_hint")
+        caches = start_python_caches(bundle, env)
         while workbench.proc.poll() is None:
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
@@ -3390,6 +3505,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
     heartbeat = threading.Event()
     viewer: Child | None = None
+    caches: Child | None = None
     info: dict = {}
     warned: set[str] = set()
     projects: ProjectViewers | None = None  # the Viewers of the projects the workbench shows (ProjectViewers)
@@ -3426,7 +3542,9 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             done.set()
             beating.join(2.0)
 
-    def stop_viewer() -> None:
+    def stop_children() -> None:
+        if caches is not None:
+            caches.stop(0)  # it has nothing to finish: every file is written whole
         if projects is not None:
             projects.close(wait_s=2.0)
         if viewer is not None:
@@ -3447,7 +3565,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
             return None, {"disabled": "VIEWER_FAILED", "reason": technical}
 
-    restore_signals = install_stop_handlers(on_console_close=stop_viewer)
+    restore_signals = install_stop_handlers(on_console_close=stop_children)
     try:
         try:
             recovered = recover_at_start(bundle, hold, file=sys.stderr)  # before prepare_data (see there)
@@ -3493,6 +3611,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             closed.set()
 
         threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
+        caches = start_python_caches(bundle, env)
         while not closed.wait(1.0):
             pending = import_request_key(bundle.data)  # an in-app import or rollback: the app restarts for it
             if pending is not None and pending == deferred and not data_users(bundle.data) and \
@@ -3516,7 +3635,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         ignore_stop_signals()
         try:
             heartbeat.set()
-            stop_viewer()
+            stop_children()
             with contextlib.suppress(OSError):
                 marker.unlink()
         finally:
@@ -3578,6 +3697,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         # data_in_use: refreshes and imports wait while the record is fresh; the heartbeat keeps it so
         write_private(marker, {"pid": os.getpid(), "started_at": time_stamp()})
     stop = threading.Event()
+    caches: Child | None = None
     _keep_touching(marker, stop)
     try:
         # Only format explicit help. Never transform a task or its JSON events,
@@ -3598,9 +3718,12 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         # DSH decides when to read it (piped input or "-"). Desktop supervision
         # uses a separate entry point and always keeps its own control pipe.
         task_input = sys.stdin if sys.stdin is not None else subprocess.DEVNULL
+        caches = start_python_caches(bundle, env)
         return subprocess.run(argv, env=env, cwd=str(workspace), stdin=task_input).returncode
     finally:
         stop.set()
+        if caches is not None:
+            caches.stop(0)  # it has nothing to finish: every file is written whole
         with contextlib.suppress(OSError):
             marker.unlink()
 
@@ -6537,6 +6660,7 @@ def main(argv: list[str] | None = None) -> int:
                         "folder and the Viewer, print OSO_DESKTOP_READY <json>, run until stdin closes")
     parser.add_argument("--parent-origin", help=f"the desktop app's origin the Viewer admits (default "
                         f"{DESKTOP_PARENT_ORIGIN})")
+    parser.add_argument("--fill-python-caches", action="store_true", help=argparse.SUPPRESS)  # start_python_caches
     args = parser.parse_args(argv)
     args.desktop = args.desktop or args.desktop_supervisor
     root = launcher_root(dict(os.environ), args.desktop_supervisor)
@@ -6550,6 +6674,8 @@ def main(argv: list[str] | None = None) -> int:
     if __name__ == "__main__":  # this process, not a test that imports the module
         own_bytecode(bundle)
     try:
+        if args.fill_python_caches:
+            return fill_python_caches(bundle)
         if args.desktop and _same_or_nested(bundle.data, root):
             raise LaunchError("DESKTOP_DATA_IN_INSTALL", f"the desktop data folder {bundle.data} lies in the "
                               f"installed program folder {root}, which an update or uninstall replaces")
