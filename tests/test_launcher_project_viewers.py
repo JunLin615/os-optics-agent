@@ -454,7 +454,6 @@ def test_a_request_left_by_an_earlier_start_is_dropped_and_a_bad_one_ignored(tmp
 
 def test_the_project_target_keeps_the_home_project_out_of_the_users_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(oso_launcher, "ensure_tree_store", lambda bundle, workspace, env: True)
-    monkeypatch.setattr(oso_launcher, "viewer_supports_tree", lambda bundle, env: True)
     monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b'{"starter": 1}')
     bundle = oso_launcher.Bundle(tmp_path / "root", tmp_path / "data")
     a = project(tmp_path, "a")

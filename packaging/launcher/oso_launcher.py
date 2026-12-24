@@ -126,6 +126,8 @@ USER_SKILL_DIRS = ("dsh/skills", "agents/skills")
 #: Where the Kit writes the user's own private skills (``os-optics-kit team skill new --scope user``, os-optics-agent
 #: #12): the runtime's user skill folder, so the runtime lists them and every upgrade keeps them.
 KIT_USER_SKILLS = "dsh/skills"
+#: Linux: a link to the user's own font folder (link_user_fonts), in the children's XDG_DATA_HOME.
+USER_FONTS = "xdg/data/fonts"
 #: The Kit's user settings file (``os-optics-kit mode``: the design mode, os-optics-agent#12), which the workbench
 #: header's Design mode setting also writes: in the data folder, so every upgrade and --import-data keeps it.
 KIT_USER_SETTINGS = "oso/settings.json"
@@ -1885,6 +1887,7 @@ class Bundle:
         Returns what the start should tell the user (announce_data)."""
         for sub in PRIVATE_DIRS:
             (self.data / sub).mkdir(parents=True, exist_ok=True)
+        link_user_fonts(self.data, os.environ)
         report: dict = {"refreshed": None, "deferred": False, "moved": [], "dropped_plugins": [],
                         "refresh_failed": [], "retired": [], "retire_failed": [], "retire_deferred": [],
                         "user_copies": []}
@@ -2553,7 +2556,28 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
 # import, and each command compiled it again. The launcher fills both, outside the sandbox: the sandbox must not write
 # them, because an unconfined process (the Viewer) would later run what was put there.
 
-def font_folders() -> list[Path]:
+def link_user_fonts(data: Path, environ: dict[str, str]) -> None:
+    """Linux: make the fonts the user installed for themselves visible to the children. Fontconfig, Matplotlib, Pillow
+    and LibreOffice look for them in XDG_DATA_HOME/fonts, and the children's XDG_DATA_HOME is a folder of the data
+    folder (child_environment). Without the link a figure with Chinese labels shows boxes although a font is installed.
+    A folder that holds fonts already is left alone, and so is a data folder on a drive that cannot hold links."""
+    if not sys.platform.startswith("linux"):
+        return
+    link = data.joinpath(*USER_FONTS.split("/"))
+    with contextlib.suppress(OSError, RuntimeError):  # RuntimeError: no home folder
+        base = environ.get("XDG_DATA_HOME") or ""
+        fonts = (Path(base) if os.path.isabs(base) else Path.home() / ".local" / "share") / "fonts"
+        if os.path.realpath(fonts) == os.path.realpath(link):  # linked already, or started by a child of OS Optics
+            return
+        if link.is_symlink():
+            link.unlink()
+        elif link.is_dir():
+            link.rmdir()  # only an empty one
+        if fonts.is_dir():
+            link.symlink_to(fonts)
+
+
+def font_folders(data: Path) -> list[Path]:
     """Where a font a person installs goes, in the folders Matplotlib searches; the user's own folder last."""
     home = Path.home()
     if sys.platform == "win32":
@@ -2562,15 +2586,15 @@ def font_folders() -> list[Path]:
     if sys.platform == "darwin":
         return [Path("/Library/Fonts"), home / "Library" / "Fonts"]
     return [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts",
-            home / ".local" / "share" / "fonts"]
+            data.joinpath(*USER_FONTS.split("/"))]
 
 
-def fonts_changed_at() -> int:
+def fonts_changed_at(data: Path) -> int:
     """The newest change of a font folder: installing or removing a font changes the folder it lies in. Matplotlib
     never looks again once it has a list, and the agent's commands cannot renew it."""
     newest = 0
     with contextlib.suppress(OSError, RuntimeError):  # RuntimeError: no home folder
-        for top in font_folders():
+        for top in font_folders(data):
             for folder, _names, _files in os.walk(top):
                 with contextlib.suppress(OSError):
                     newest = max(newest, os.stat(folder).st_mtime_ns)
@@ -2585,7 +2609,7 @@ def python_caches_key(bundle: Bundle) -> dict:
         stamp = [built.st_size, built.st_mtime_ns]
     except OSError:
         stamp = []
-    return {"version": bundle.version, "root": str(bundle.root), "build": stamp, "fonts": fonts_changed_at()}
+    return {"version": bundle.version, "root": str(bundle.root), "build": stamp, "fonts": fonts_changed_at(bundle.data)}
 
 
 def python_caches_filled(bundle: Bundle) -> bool:
@@ -2698,12 +2722,6 @@ def descriptor_file(workspace: Path) -> Path:
     return workspace.joinpath(*DESCRIPTOR_REL)
 
 
-def viewer_supports_tree(bundle: Bundle, env: dict) -> bool:
-    out = subprocess.run(bundle.tool("os-optics-kit") + ["view", "--help"], env=env, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL)
-    return "--tree" in out.stdout
-
-
 def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     """Whether the workspace holds a design-tree store (``.os-optics/VERSION``), creating one through the bundled
     Kit's API when there is none. False only for a Kit without design trees; a store the Kit refuses (another
@@ -2724,39 +2742,19 @@ def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     return created
 
 
-def kit_workspace_of(bundle: Bundle, path: Path) -> Path | None:
-    """The workspace the bundled Kit's Viewer assigns to the input ``path`` (where it publishes its descriptor), or
-    None when this Kit does not say."""
-    sys.path.insert(0, str(_site_packages(bundle)))
-    try:
-        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
-    except ImportError:
-        return None
-    finally:
-        sys.path.pop(0)
-    workspace_of = getattr(endpoint, "workspace_of", None)
-    return Path(workspace_of(path)).resolve() if workspace_of is not None else None
-
-
 def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
     """The Viewer's input, chosen so that its descriptor is ``<workspace>/.os-optics/run/viewer.json``, the file the
     workbench plugin reads. The workspace gets a design-tree store first (created with the Kit's API when missing).
 
-    A Kit with the design-tree source views the delivered Project (else a starter Project at the workspace root)
-    with ``--tree <workspace>`` (os-optics-kit#161, the pinned Kit), which publishes the descriptor in that workspace
-    and records it as the descriptor's ``tree_root``. An older Kit without ``--tree`` (os-optics-kit#162 alone)
-    publishes it in the workspace of its input - the nearest folder holding ``.os-optics/VERSION`` - so the delivered
-    Project is viewed only when the Kit resolves it to the workspace; otherwise the input stays at the workspace root
-    (the starter Project)."""
+    The delivered Project (else a starter Project at the workspace root) is viewed with ``--tree <workspace>``
+    (os-optics-kit#161), which publishes the descriptor in that workspace and records it as the descriptor's
+    ``tree_root``. A Kit without design trees gets the starter Project alone."""
     workspace = workspace.resolve()
-    has_store = ensure_tree_store(bundle, workspace, env)
+    if not ensure_tree_store(bundle, workspace, env):
+        return [str(starter_file(bundle, workspace, env))]
     delivered = workspace / "deliverable" / "project.json"
-    if has_store and viewer_supports_tree(bundle, env):
-        project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
-        return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
-    if delivered.is_file() and kit_workspace_of(bundle, delivered) == workspace:
-        return [str(delivered)]
-    return [str(starter_file(bundle, workspace, env))]
+    project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
+    return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
 
 
 def starter_file(bundle: Bundle, workspace: Path, env: dict) -> Path:
@@ -3040,6 +3038,8 @@ VIEWER_RETRY_S = 5.0
 VIEWER_PAUSE_S = 60.0
 VIEWER_PAUSE_MAX_S = 1800.0
 VIEWER_STEADY_S = 300.0
+#: How often a reused Viewer (one this launcher did not start) is checked to be still running.
+REUSED_CHECK_S = 10.0
 #: The reason given for a Viewer that starts and then ends each time.
 VIEWER_ENDS_AGAIN = "the Viewer stopped again after each start"
 
@@ -3082,9 +3082,10 @@ class WorkspaceViewer:
 
     ``info`` is the record of the Viewer that runs, or says why none does (viewer_off); ``publish`` gets each new one,
     from ``tick``. People read of the first VIEWER_TRIES failures in a row, and that it runs again; after that only
-    the record changes. A Viewer the Kit refuses in this folder (VIEWER_OPTIONAL_ERRORS) stays off, and one the Kit
-    reused is not this launcher's: neither is started again. ``stop``: from any thread, more than once; nothing is
-    started after it."""
+    the record changes. A Viewer the Kit refuses in this folder (VIEWER_OPTIONAL_ERRORS) stays off. One the Kit reused
+    is not this launcher's and never stopped by it, but once it has ended the same rule applies: ``--ensure`` then
+    finds the one its owner started again, or starts one. ``stop``: from any thread, more than once; nothing is started
+    after it."""
 
     def __init__(self, bundle: Bundle, workspace: Path, parent_origin: str, env: dict, warned: set | None = None,
                  publish=lambda info: None, clock=time.monotonic) -> None:
@@ -3094,6 +3095,8 @@ class WorkspaceViewer:
         self.info: dict = {}
         self.tries = ViewerTries(clock())
         self._waiting = False  # none runs, and it is to be started again
+        self._reused: dict | None = None  # the process of a reused Viewer, as own_record names one
+        self._checked = 0.0  # when it was last seen running
         self._spawned: Child | None = None  # the Kit process of the start under way
         self._worker: threading.Thread | None = None
         self._failure: Exception | None = None
@@ -3103,10 +3106,13 @@ class WorkspaceViewer:
     def start(self) -> dict:
         child, info = start_viewer_or_off(self.bundle, self.workspace, self.parent_origin, self.env, self.warned,
                                           on_spawn=self._on_spawn)
+        reused = {"pid": info.get("pid"), "process": process_marker(info.get("pid") or 0)} \
+            if info.get("reused") else None
         with self._lock:
             self.child, self.info, self._spawned = child, info, None
+            self._reused, self._checked = reused, self.clock()
             closed = self._closed
-        if child is not None:
+        if child is not None or reused is not None:
             self.tries.ready(self.clock())
         if closed:  # ``stop`` came between the Viewer's start and its record here
             self.stop(2.0)
@@ -3130,8 +3136,8 @@ class WorkspaceViewer:
                 self._say_failed()
             self.publish(self.info)
         now = self.clock()
-        if self.child is not None:
-            if self.child.proc.poll() is None:
+        if self.child is not None or self._reused is not None:
+            if self._runs(now):
                 if self.tries.exhausted and self.tries.steady(now):
                     self.tries.failures = 0
                     say("viewer_back", file=sys.stderr)
@@ -3144,10 +3150,18 @@ class WorkspaceViewer:
             self._worker = threading.Thread(target=self._start_again, name="oso-viewer", daemon=True)
             self._worker.start()
 
+    def _runs(self, now: float) -> bool:
+        if self.child is not None:
+            return self.child.proc.poll() is None
+        if now - self._checked < REUSED_CHECK_S:
+            return True
+        self._checked = now
+        return _record_alive(self._reused)
+
     def _ended(self, now: float) -> None:
         """The Viewer ended by itself."""
         self._discard(2.0)
-        self.child, self._waiting = None, True
+        self.child, self._reused, self._waiting = None, None, True
         self.tries.failed(now)
         if self.tries.exhausted:
             self.info = viewer_off(LaunchError("VIEWER_FAILED", VIEWER_ENDS_AGAIN))
@@ -3209,8 +3223,6 @@ VIEWER_STATUS_SCHEMA = "os-optics-agent.viewer-status"
 #: At most this many project Viewers run at once, besides the OS Optics workspace's (the Host asks for no more; the
 #: newest requests win).
 PROJECT_VIEWERS_MAX = 3
-#: How often a reused Viewer (one this launcher did not start) is checked to be still running.
-PROJECT_REUSED_CHECK_S = 10.0
 #: The Viewer's home Project in a project without a delivery: in the project's private OS Optics folder, never at its
 #: root (the user's own files).
 PROJECT_HOME_REL = (".os-optics", "run", "viewer-home.json")
@@ -3278,8 +3290,7 @@ def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[st
     publishes its descriptor at ``<workspace>/.os-optics/run/viewer.json``. Embedded for a conversation, the Live page
     never presents the home Project as that conversation's design (the Kit's scope rule)."""
     workspace = workspace.resolve()
-    has_store = ensure_tree_store(bundle, workspace, env)
-    if not (has_store and viewer_supports_tree(bundle, env)):
+    if not ensure_tree_store(bundle, workspace, env):
         return viewer_target(bundle, workspace, env)
     delivered = workspace / "deliverable" / "project.json"
     if delivered.is_file():
@@ -3389,7 +3400,7 @@ class ProjectViewers:
             tries.failed(now)
             if tries.failures <= VIEWER_TRIES:
                 put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
-        elif state == "reused" and now - entry["checked"] >= PROJECT_REUSED_CHECK_S:
+        elif state == "reused" and now - entry["checked"] >= REUSED_CHECK_S:
             entry["checked"] = now
             if not _record_alive({"pid": entry["info"].get("pid"), "process": entry["process"]}):
                 entry["state"], tries.next = "exited", now

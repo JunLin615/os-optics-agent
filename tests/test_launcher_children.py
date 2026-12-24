@@ -544,9 +544,8 @@ def test_an_existing_store_is_left_alone(kit_bundle, monkeypatch):
 
 @pytest.fixture()
 def target(monkeypatch, tmp_path):
-    """viewer_target with the Kit calls replaced: state['tree'] (--tree support), state['store'] (store support),
-    state['kit_workspace'] (the Kit's workspace_of)."""
-    state = {"tree": True, "store": True, "kit_workspace": None}
+    """viewer_target with the Kit calls replaced: state['store'] (store support)."""
+    state = {"store": True}
     workspace = (tmp_path / "ws").resolve()
     workspace.mkdir()
 
@@ -557,8 +556,6 @@ def target(monkeypatch, tmp_path):
         return state["store"]
 
     monkeypatch.setattr(oso_launcher, "ensure_tree_store", ensure)
-    monkeypatch.setattr(oso_launcher, "viewer_supports_tree", lambda bundle, env: state["tree"])
-    monkeypatch.setattr(oso_launcher, "kit_workspace_of", lambda bundle, path: state["kit_workspace"])
     monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b"{}")
     state["bundle"], state["workspace"] = oso_launcher.Bundle(tmp_path), workspace
     return state
@@ -581,18 +578,6 @@ def test_a_kit_with_tree_and_no_delivery_views_the_starter_at_the_root(target):
     ws = target["workspace"]
     assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json"),
                                                                     "--tree", str(ws)]
-
-
-def test_a_kit_without_tree_views_the_delivery_only_when_it_resolves_to_the_workspace(target):
-    ws = target["workspace"]
-    delivered = deliver(ws)
-    target["tree"] = False
-    target["kit_workspace"] = ws  # the pinned Kit: nearest folder holding .os-optics/VERSION
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(delivered)]
-    target["kit_workspace"] = ws / "deliverable"  # would publish under deliverable/: keep the input at the root
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
-    target["kit_workspace"] = None
-    assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
 
 
 def test_a_kit_without_stores_keeps_the_input_at_the_root(target):
@@ -1213,6 +1198,29 @@ def test_a_viewer_the_kit_refuses_in_this_folder_stays_off(kept):
     assert kept.starts == 2 and kept.published == [{"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"}]
 
 
+def test_a_reused_viewer_that_ends_is_replaced_and_never_stopped(kept, monkeypatch, capsys):
+    """It ran before OS Optics started (another OS Optics on the same workspace, a Viewer the user opened)."""
+    running = {4242}
+    monkeypatch.setattr(oso_launcher, "_alive", running.__contains__)
+    monkeypatch.setattr(oso_launcher, "process_marker", lambda pid: f"start of {pid}")
+    kept.plan = [(None, {"instance_id": "theirs", "pid": 4242, "reused": True}), viewer_at(2)]
+    kept.viewer.start()
+    for _ in range(3):
+        kept.passes(oso_launcher.REUSED_CHECK_S)
+    assert kept.starts == 1 and kept.published == []
+    running.clear()
+    kept.passes(oso_launcher.REUSED_CHECK_S)
+    assert kept.starts == 2 and [info["instance_id"] for info in kept.published] == ["i2"]
+    assert capsys.readouterr().err.count("restarting it") == 1
+    # again one that is not ours, which is still there when OS Optics ends
+    kept.viewer.child.proc.returncode = 1
+    kept.plan = [(None, {"instance_id": "theirs", "pid": 4242, "reused": True})]
+    running.add(4242)
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    kept.viewer.stop()
+    assert kept.starts == 3 and kept.retracted == ["i2"]
+
+
 def test_a_slow_restart_holds_up_neither_the_loop_nor_the_end(kept, monkeypatch):
     spawned, release = FakeChild("viewer", [], env=None, cwd=None, log=None), threading.Event()
 
@@ -1432,20 +1440,17 @@ time.sleep(0.5)  # the read is pending
 launcher.Bundle.python = property(lambda self: Path(sys.executable))
 bundle = launcher.Bundle(workspace.parent / "OSO")
 env = dict(os.environ, PYTHONPATH=sys.argv[3])
-print(json.dumps({"tree": launcher.viewer_supports_tree(bundle, env),
-                  "store": launcher.ensure_tree_store(bundle, workspace, env),
+print(json.dumps({"store": launcher.ensure_tree_store(bundle, workspace, env),
                   "alive": launcher._alive(os.getpid())}), flush=True)
 os._exit(0)  # the thread still reads stdin
 """
 
 
 def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_path):
-    """The desktop supervisor's helper processes (the Kit's ``view --help``, the design-tree store, the process
-    list) run to their end while another thread of the supervisor is blocked reading its stdin, an open pipe as the
-    desktop app gives it. With the supervisor's stdin handed down, each of them hangs on Windows until its timeout
-    (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
+    """The desktop supervisor's helper processes (the one that makes the design-tree store) run to their end while
+    another thread of the supervisor is blocked reading its stdin, an open pipe as the desktop app gives it. With the
+    supervisor's stdin handed down, each of them hangs on Windows until its timeout (120 s), and the Viewer of every project but the OS Optics workspace's reports VIEWER_FAILED."""
     kit = fake_kit(tmp_path)
-    (Path(kit["PYTHONPATH"]) / "os_optics_kit" / "__main__.py").write_text("print('usage: view [--tree DIR]')\n")
     workspace = tmp_path / "project"
     workspace.mkdir()
     driver = tmp_path / "supervisor_stdin.py"
@@ -1465,7 +1470,7 @@ def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_
         err.seek(0)
         text, errors = out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
     assert code == 0, errors[-2000:]
-    assert json.loads(text.strip().splitlines()[-1]) == {"tree": True, "store": True, "alive": True}
+    assert json.loads(text.strip().splitlines()[-1]) == {"store": True, "alive": True}
     assert (workspace / ".os-optics" / "VERSION").is_file()
 
 
@@ -1553,10 +1558,42 @@ def test_a_font_installed_later_is_listed_at_the_next_start(python_bundle, monke
     fonts = b.data / "mpl" / "fontlist-v9.json"
     fonts.write_text("without the new font", encoding="utf-8")
     assert oso_launcher.python_caches_filled(b.bundle)
-    (oso_launcher.font_folders()[-1] / "noto").mkdir(parents=True)
+    (oso_launcher.font_folders(b.data)[-1] / "noto").mkdir(parents=True)
     assert not oso_launcher.python_caches_filled(b.bundle)
     assert b.fill().startswith("filled in ") and fonts.read_text() == "{}"
     assert oso_launcher.python_caches_filled(b.bundle)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux finds the user's fonts in XDG_DATA_HOME")
+def test_programs_in_os_optics_find_the_fonts_the_user_installed(python_bundle, monkeypatch, tmp_path):
+    b, home = python_bundle, tmp_path / "home"
+    installed, seen = home / ".local/share/fonts/hei.ttf", Path(b.data, "xdg/data/fonts/hei.ttf")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    b.bundle.prepare_data()
+    assert not os.path.lexists(seen.parent)
+    installed.parent.mkdir(parents=True)
+    installed.write_text("font")
+    b.bundle.prepare_data()
+    env = b.bundle.environment()
+    assert Path(env["XDG_DATA_HOME"], "fonts", "hei.ttf") == seen and seen.read_text() == "font"
+    before = oso_launcher.fonts_changed_at(b.data)
+    os.utime(installed.parent, ns=(before + 10**9,) * 2)
+    assert oso_launcher.fonts_changed_at(b.data) == before + 10**9  # Matplotlib's list is renewed
+    # a start by one of the children (its XDG_DATA_HOME is ours) keeps the link; another folder of the user's replaces it
+    monkeypatch.setenv("XDG_DATA_HOME", env["XDG_DATA_HOME"])
+    b.bundle.prepare_data()
+    assert seen.read_text() == "font"
+    (tmp_path / "share/fonts").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    b.bundle.prepare_data()
+    assert seen.parent.resolve() == tmp_path / "share/fonts" and installed.is_file()
+    # fonts put into the data folder itself stay
+    seen.parent.unlink()
+    seen.parent.mkdir()
+    seen.write_text("own")
+    b.bundle.prepare_data()
+    assert seen.read_text() == "own" and not seen.parent.is_symlink()
 
 
 def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
