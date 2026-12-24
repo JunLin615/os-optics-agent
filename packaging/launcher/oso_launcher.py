@@ -3064,6 +3064,8 @@ VIEWER_RETRY_S = 5.0
 VIEWER_PAUSE_S = 60.0
 VIEWER_PAUSE_MAX_S = 1800.0
 VIEWER_STEADY_S = 300.0
+#: How often a reused Viewer (one this launcher did not start) is checked to be still running.
+REUSED_CHECK_S = 10.0
 #: The reason given for a Viewer that starts and then ends each time.
 VIEWER_ENDS_AGAIN = "the Viewer stopped again after each start"
 
@@ -3106,9 +3108,10 @@ class WorkspaceViewer:
 
     ``info`` is the record of the Viewer that runs, or says why none does (viewer_off); ``publish`` gets each new one,
     from ``tick``. People read of the first VIEWER_TRIES failures in a row, and that it runs again; after that only
-    the record changes. A Viewer the Kit refuses in this folder (VIEWER_OPTIONAL_ERRORS) stays off, and one the Kit
-    reused is not this launcher's: neither is started again. ``stop``: from any thread, more than once; nothing is
-    started after it."""
+    the record changes. A Viewer the Kit refuses in this folder (VIEWER_OPTIONAL_ERRORS) stays off. One the Kit reused
+    is not this launcher's and never stopped by it, but once it has ended the same rule applies: ``--ensure`` then
+    finds the one its owner started again, or starts one. ``stop``: from any thread, more than once; nothing is started
+    after it."""
 
     def __init__(self, bundle: Bundle, workspace: Path, parent_origin: str, env: dict, warned: set | None = None,
                  publish=lambda info: None, clock=time.monotonic) -> None:
@@ -3118,6 +3121,8 @@ class WorkspaceViewer:
         self.info: dict = {}
         self.tries = ViewerTries(clock())
         self._waiting = False  # none runs, and it is to be started again
+        self._reused: dict | None = None  # the process of a reused Viewer, as own_record names one
+        self._checked = 0.0  # when it was last seen running
         self._spawned: Child | None = None  # the Kit process of the start under way
         self._worker: threading.Thread | None = None
         self._failure: Exception | None = None
@@ -3127,10 +3132,13 @@ class WorkspaceViewer:
     def start(self) -> dict:
         child, info = start_viewer_or_off(self.bundle, self.workspace, self.parent_origin, self.env, self.warned,
                                           on_spawn=self._on_spawn)
+        reused = {"pid": info.get("pid"), "process": process_marker(info.get("pid") or 0)} \
+            if info.get("reused") else None
         with self._lock:
             self.child, self.info, self._spawned = child, info, None
+            self._reused, self._checked = reused, self.clock()
             closed = self._closed
-        if child is not None:
+        if child is not None or reused is not None:
             self.tries.ready(self.clock())
         if closed:  # ``stop`` came between the Viewer's start and its record here
             self.stop(2.0)
@@ -3154,8 +3162,8 @@ class WorkspaceViewer:
                 self._say_failed()
             self.publish(self.info)
         now = self.clock()
-        if self.child is not None:
-            if self.child.proc.poll() is None:
+        if self.child is not None or self._reused is not None:
+            if self._runs(now):
                 if self.tries.exhausted and self.tries.steady(now):
                     self.tries.failures = 0
                     say("viewer_back", file=sys.stderr)
@@ -3168,10 +3176,18 @@ class WorkspaceViewer:
             self._worker = threading.Thread(target=self._start_again, name="oso-viewer", daemon=True)
             self._worker.start()
 
+    def _runs(self, now: float) -> bool:
+        if self.child is not None:
+            return self.child.proc.poll() is None
+        if now - self._checked < REUSED_CHECK_S:
+            return True
+        self._checked = now
+        return _record_alive(self._reused)
+
     def _ended(self, now: float) -> None:
         """The Viewer ended by itself."""
         self._discard(2.0)
-        self.child, self._waiting = None, True
+        self.child, self._reused, self._waiting = None, None, True
         self.tries.failed(now)
         if self.tries.exhausted:
             self.info = viewer_off(LaunchError("VIEWER_FAILED", VIEWER_ENDS_AGAIN))
@@ -3233,8 +3249,6 @@ VIEWER_STATUS_SCHEMA = "os-optics-agent.viewer-status"
 #: At most this many project Viewers run at once, besides the OS Optics workspace's (the Host asks for no more; the
 #: newest requests win).
 PROJECT_VIEWERS_MAX = 3
-#: How often a reused Viewer (one this launcher did not start) is checked to be still running.
-PROJECT_REUSED_CHECK_S = 10.0
 #: The Viewer's home Project in a project without a delivery: in the project's private OS Optics folder, never at its
 #: root (the user's own files).
 PROJECT_HOME_REL = (".os-optics", "run", "viewer-home.json")
@@ -3413,7 +3427,7 @@ class ProjectViewers:
             tries.failed(now)
             if tries.failures <= VIEWER_TRIES:
                 put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
-        elif state == "reused" and now - entry["checked"] >= PROJECT_REUSED_CHECK_S:
+        elif state == "reused" and now - entry["checked"] >= REUSED_CHECK_S:
             entry["checked"] = now
             if not _record_alive({"pid": entry["info"].get("pid"), "process": entry["process"]}):
                 entry["state"], tries.next = "exited", now

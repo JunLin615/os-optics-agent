@@ -1213,6 +1213,29 @@ def test_a_viewer_the_kit_refuses_in_this_folder_stays_off(kept):
     assert kept.starts == 2 and kept.published == [{"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": "shared"}]
 
 
+def test_a_reused_viewer_that_ends_is_replaced_and_never_stopped(kept, monkeypatch, capsys):
+    """It ran before OS Optics started (another OS Optics on the same workspace, a Viewer the user opened)."""
+    running = {4242}
+    monkeypatch.setattr(oso_launcher, "_alive", running.__contains__)
+    monkeypatch.setattr(oso_launcher, "process_marker", lambda pid: f"start of {pid}")
+    kept.plan = [(None, {"instance_id": "theirs", "pid": 4242, "reused": True}), viewer_at(2)]
+    kept.viewer.start()
+    for _ in range(3):
+        kept.passes(oso_launcher.REUSED_CHECK_S)
+    assert kept.starts == 1 and kept.published == []
+    running.clear()
+    kept.passes(oso_launcher.REUSED_CHECK_S)
+    assert kept.starts == 2 and [info["instance_id"] for info in kept.published] == ["i2"]
+    assert capsys.readouterr().err.count("restarting it") == 1
+    # again one that is not ours, which is still there when OS Optics ends
+    kept.viewer.child.proc.returncode = 1
+    kept.plan = [(None, {"instance_id": "theirs", "pid": 4242, "reused": True})]
+    running.add(4242)
+    kept.passes(oso_launcher.VIEWER_STEADY_S)
+    kept.viewer.stop()
+    assert kept.starts == 3 and kept.retracted == ["i2"]
+
+
 def test_a_slow_restart_holds_up_neither_the_loop_nor_the_end(kept, monkeypatch):
     spawned, release = FakeChild("viewer", [], env=None, cwd=None, log=None), threading.Event()
 
