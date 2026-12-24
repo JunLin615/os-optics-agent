@@ -2920,13 +2920,12 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
         record_child(bundle, child)
         if on_spawn is not None:
             on_spawn(child)
-        record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
+        record = child.wait_for(_json_line, VIEWER_START_TIMEOUT_S)
         if record is None or record.get("error"):
             _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
             error = record.get("error") if record else None
             if error is None:
                 error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
-            child.stop()
             code = (error or {}).get("code", "VIEWER_FAILED")
             message = (error or {}).get("message", "the Viewer exited before it was ready")
             hint = " (IPv4 loopback 127.0.0.1 is required)" \
