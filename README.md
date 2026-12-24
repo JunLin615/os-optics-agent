@@ -7,15 +7,15 @@ Connect a supported third-party API or local/LAN model through OS Optics setting
 ## Download
 
 <!-- oso-release:downloads begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
-OS Optics 1.1.1. Click a file name to start the download ([`SHA256SUMS`](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/SHA256SUMS) covers every file of the release):
+OS Optics 1.2.0. Click a file name to start the download ([`SHA256SUMS`](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/SHA256SUMS) covers every file of the release):
 
 | Platform | Minimum | Download | Checksum |
 | --- | --- | --- | --- |
-| Windows x64 | Windows 10 or newer | [OSO-1.1.1-win-x64.zip](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-win-x64.zip) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-win-x64.zip.sha256) |
-| Linux x86_64 | glibc 2.28 or newer | [OSO-1.1.1-linux-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-linux-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-linux-x64.tar.gz.sha256) |
-| macOS, Apple silicon | macOS 13.5 or newer | [OSO-1.1.1-darwin-arm64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-darwin-arm64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-darwin-arm64.tar.gz.sha256) |
-| macOS, Intel | macOS 13.5 or newer | [OSO-1.1.1-darwin-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-darwin-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-darwin-x64.tar.gz.sha256) |
-| Windows x64, desktop app | Windows 10 or newer | [OSO-1.1.1-win-x64-setup.exe](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-win-x64-setup.exe) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.1.1/OSO-1.1.1-win-x64-setup.exe.sha256) |
+| Windows x64 | Windows 10 or newer | [OSO-1.2.0-win-x64.zip](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-win-x64.zip) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-win-x64.zip.sha256) |
+| Linux x86_64 | glibc 2.28 or newer | [OSO-1.2.0-linux-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-linux-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-linux-x64.tar.gz.sha256) |
+| macOS, Apple silicon | macOS 13.5 or newer | [OSO-1.2.0-darwin-arm64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-darwin-arm64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-darwin-arm64.tar.gz.sha256) |
+| macOS, Intel | macOS 13.5 or newer | [OSO-1.2.0-darwin-x64.tar.gz](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-darwin-x64.tar.gz) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-darwin-x64.tar.gz.sha256) |
+| Windows x64, desktop app | Windows 10 or newer | [OSO-1.2.0-win-x64-setup.exe](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-win-x64-setup.exe) | [.sha256](https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-win-x64-setup.exe.sha256) |
 <!-- oso-release:downloads end -->
 
 Newer versions appear on the [latest release](https://github.com/JunLin615/os-optics-agent/releases/latest) page; its downloadable files are listed under **Assets** at the bottom of that page.
