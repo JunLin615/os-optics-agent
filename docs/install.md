@@ -246,8 +246,10 @@ python tools/oso_sources.py env --sources run/wheels/build.json --venv run/env
   Third-party requirements are never changed. `env` resolves them with pip, under this repository's constraints unless
   you pass `--unconstrained`, and stops when `pip check` finds a problem.
 - **Preview a manifest:** `python tools/oso_sources.py preview --sources run/wheels/build.json --out run/preview.json
-  --target linux-x64` lists the components, revisions, wheels, digests, runtime and catalog. `--build-info` adds a bundle
-  that `oso_mains.py` built from the same commits, `--artifact` a file, `--host-inputs` what the Harness's `scripts/host-inputs.mjs` prints.
+  --target linux-x64` lists the components, revisions, wheels, digests, runtime and catalog. `--artifact` adds a file,
+  `--host-inputs` what the Harness's `scripts/host-inputs.mjs` prints, and `--build-info` a bundle that `oso_mains.py`
+  built: pass the `mains-report.json` of that run as `--sources`, because a Lens wheel that another Python built can
+  have another digest.
   It has a schema of its own, names no URL or tag, and names a version only when you pass `--version`. The release
   manifest itself is still written by `tools/oso_bundle.py release` alone.
 
