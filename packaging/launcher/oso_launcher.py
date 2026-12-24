@@ -360,6 +360,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
         "viewer_restart": "The Viewer stopped; restarting it.",
+        "viewer_restart_failed": "The 3D viewer could not be restarted ({reason}). Everything else goes on without it; "
+                                 "to get it back, start {product} again. [{code}]",
         "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
         "open_manual": "Open this link in a browser: {url}",
         "workspace_not_opened": "{product}: the workbench could not open the workspace {workspace} by itself "
@@ -619,6 +621,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
+        "viewer_restart_failed": "3D 查看器无法重新启动（{reason}）。其余功能继续运行；若要恢复查看器，请重新启动 {product}。"
+                                 "[{code}]",
         "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
         "open_manual": "请在浏览器中打开此链接：{url}",
         "workspace_not_opened": "{product}：工作台未能自动打开工作区 {workspace}（{reason}）。OS Optics 仍在运行：请在工作台中"
@@ -3008,6 +3012,20 @@ def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env
         return None, info
 
 
+def restart_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
+                          warned: set | None = None) -> tuple[Child | None, dict]:
+    """``start_viewer_or_off`` while the workbench runs: whatever keeps the Viewer from starting again turns it off
+    with a line on stderr, and never ends the workbench with its running conversations."""
+    try:
+        return start_viewer_or_off(bundle, workspace, parent_origin, env, warned)
+    except LaunchError as exc:
+        info = viewer_off(exc)
+    except (OSError, subprocess.SubprocessError) as exc:
+        info = viewer_off(LaunchError("VIEWER_FAILED", f"{type(exc).__name__}: {exc}"))
+    say("viewer_restart_failed", file=sys.stderr, product=PRODUCT, reason=info["reason"], code=info["disabled"])
+    return None, info
+
+
 # ------------------------------------------------------------------------------------------------- project Viewers
 
 #: The projects (workspaces other than the OS Optics workspace) whose Viewer the workbench wants now: written only by
@@ -3673,9 +3691,12 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         while workbench.proc.poll() is None:
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
-                viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
+                viewer.stop()  # ended already: closes its log and removes its record
+                together([functools.partial(retract_stopped, viewer, viewer_info, wait_s=0.5)], RETRACT_LIMIT_S)
+                viewer, viewer_info = restart_viewer_or_off(bundle, workspace, origin, env, warned)
                 if viewer_info.get("disabled"):
-                    write_private(lock_file, ready | {"viewer": viewer_info})
+                    with contextlib.suppress(OSError):  # a full disk: the record only informs
+                        write_private(lock_file, ready | {"viewer": viewer_info})
             projects.tick()
             time.sleep(1.0)
         return workbench.proc.returncode or 0

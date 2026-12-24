@@ -978,10 +978,17 @@ def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(deg
     assert not lock.exists()
 
 
-def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(children, monkeypatch, tmp_path,
-                                                                             capsys):
-    """The restart loop: a Viewer that stopped is started again; a refusal then turns it off (recorded in
-    launcher.json) instead of ending OS Optics."""
+@pytest.mark.parametrize("failure, disabled, told", [
+    (LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the viewer endpoint "
+                 "private at /x/.os-optics/run: its ancestor /x belongs to another user"),
+     "EMBED_ENDPOINT_UNPROTECTED", "3D viewer is off"),
+    (LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 60 s"), "STARTUP_TIMEOUT",
+     "could not be restarted (viewer did not become ready within 60 s)"),
+    (OSError(28, "No space left on device"), "VIEWER_FAILED", "No space left on device")])
+def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(children, monkeypatch, tmp_path,
+                                                                                capsys, failure, disabled, told):
+    """The restart loop: a Viewer that stopped is started again; a failure then turns it off (recorded in
+    launcher.json, if the disk takes it) instead of ending OS Optics."""
     bundle, fake = children
     lock = bundle.data / "oso" / "run" / "launcher.json"
     starts = []
@@ -996,8 +1003,7 @@ def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(chi
         starts.append(origin)
         if len(starts) == 1:
             return Dead(), {"url": "http://127.0.0.1:41001/"}
-        raise LaunchError("EMBED_ENDPOINT_UNPROTECTED", "the OS Optics Viewer could not start: cannot keep the "
-                          "viewer endpoint private at /x/.os-optics/run: its ancestor /x belongs to another user")
+        raise failure
 
     workbench_proc = FakeProc()
     polls = iter([None, None, 0])
@@ -1005,8 +1011,14 @@ def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(chi
     workbench = types.SimpleNamespace(proc=workbench_proc, stop=lambda grace=8.0: None)
     recorded = []
     real_write = oso_launcher.write_private
-    monkeypatch.setattr(oso_launcher, "write_private", lambda path, payload: recorded.append(payload) or
-                        real_write(path, payload))
+
+    def write(path, payload):
+        recorded.append(payload)
+        if isinstance(failure, OSError) and payload.get("viewer", {}).get("disabled"):
+            raise failure
+        real_write(path, payload)
+
+    monkeypatch.setattr(oso_launcher, "write_private", write)
     monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
     monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: (workbench, "http://127.0.0.1:41000/?t"))
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
@@ -1016,8 +1028,8 @@ def test_a_viewer_that_dies_and_is_then_refused_leaves_the_workbench_running(chi
                                  exit_after_ready=False)
     assert oso_launcher.launch(bundle, args) == 0
     assert len(starts) == 2
-    assert recorded[-1]["viewer"]["disabled"] == "EMBED_ENDPOINT_UNPROTECTED" and recorded[-1]["viewer"]["folder"] == "/x"
-    assert "3D viewer is off" in capsys.readouterr().err
+    assert recorded[-1]["viewer"]["disabled"] == disabled
+    assert told in capsys.readouterr().err
 
 
 DEGRADED_SCRIPT = r"""
