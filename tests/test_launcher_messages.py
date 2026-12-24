@@ -343,6 +343,14 @@ def test_a_port_retry_and_the_browser_are_progress_steps_too(monkeypatch, tmp_pa
     assert opened == ["http://127.0.0.1:41000/?token=t"]
 
 
+def test_a_workbench_that_ends_by_itself_is_said(monkeypatch, tmp_path, capsys):
+    bundle, _calls = _fake_start(monkeypatch, tmp_path)
+    monkeypatch.setattr(_Proc, "returncode", 7)
+    assert oso_launcher.launch(bundle, _args(tmp_path)) == 7
+    err = capsys.readouterr().err
+    assert "The workbench stopped by itself (exit code 7)" in err and "workbench.log" in err
+
+
 def test_progress_and_ready_lines_in_chinese(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(oso_launcher, "_LANGUAGE", "zh-CN")
     bundle, _calls = _fake_start(monkeypatch, tmp_path, viewer_info={"disabled": "EMBED_ENDPOINT_UNPROTECTED",

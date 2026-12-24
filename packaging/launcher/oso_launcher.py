@@ -362,6 +362,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "viewer_restart": "The Viewer stopped; restarting it.",
         "viewer_restart_failed": "The 3D viewer could not be restarted ({reason}). Everything else goes on without it; "
                                  "to get it back, start {product} again. [{code}]",
+        "workbench_stopped": "The workbench stopped by itself (exit code {code}), so {product} ends. Start {product} "
+                             "again to go on; the end of {log} may say why.",
         "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
         "open_manual": "Open this link in a browser: {url}",
         "workspace_not_opened": "{product}: the workbench could not open the workspace {workspace} by itself "
@@ -623,6 +625,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
         "viewer_restart_failed": "3D 查看器无法重新启动（{reason}）。其余功能继续运行；若要恢复查看器，请重新启动 {product}。"
                                  "[{code}]",
+        "workbench_stopped": "工作台自行停止（退出代码 {code}），{product} 随之结束。请重新启动 {product} 以继续；原因可能记录在 "
+                             "{log} 的末尾。",
         "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
         "open_manual": "请在浏览器中打开此链接：{url}",
         "workspace_not_opened": "{product}：工作台未能自动打开工作区 {workspace}（{reason}）。OS Optics 仍在运行：请在工作台中"
@@ -3704,6 +3708,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                         write_private(lock_file, ready | {"viewer": viewer_info})
             projects.tick()
             time.sleep(1.0)
+        say("workbench_stopped", file=sys.stderr, product=PRODUCT, code=workbench.proc.returncode,
+            log=bundle.data / "oso" / "logs" / "workbench.log")
         return workbench.proc.returncode or 0
     except KeyboardInterrupt:
         return 0
