@@ -646,6 +646,21 @@ def test_launch_sh_merges_no_proxy_and_drops_pythonhome(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+def test_launch_sh_finds_its_folder_through_symbolic_links(tmp_path):
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    places = tmp_path / "bin", tmp_path / "desk top"
+    for place in places:
+        place.mkdir()
+    (places[0] / "oso").symlink_to(root / "launch.sh")
+    (places[1] / "OS Optics").symlink_to(Path("..") / "bin" / "oso")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1"}
+    for link in (places[0] / "oso", places[1] / "OS Optics", Path("OS Optics")):
+        out = subprocess.run(["sh", str(link)], env=env, capture_output=True, text=True, check=True, cwd=places[1])
+        assert Path(dry_run_output(out.stdout)["OSO_ROOT"]) == root.resolve()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
 def test_launch_sh_keeps_wildcards_literal(tmp_path):
     root = fake_root(tmp_path, hosts="")
     shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")

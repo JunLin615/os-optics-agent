@@ -12,7 +12,15 @@
 set -eu
 set -f  # no pathname expansion: NO_PROXY may hold '*'
 
-OSO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+oso_self=$0
+while [ -L "$oso_self" ]; do  # called through a symbolic link; macOS before 12.3 has no readlink -f
+    oso_link=$(readlink "$oso_self")
+    case "$oso_link" in
+        /*) oso_self=$oso_link ;;
+        *) oso_self=$(dirname -- "$oso_self")/$oso_link ;;
+    esac
+done
+OSO_ROOT=$(CDPATH= cd -- "$(dirname -- "$oso_self")" && pwd -P)
 export OSO_ROOT
 
 # Message language, as the Python launcher chooses it: the first of these that is set and not C or POSIX decides;
