@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -33,6 +34,20 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def role_of(name: str, path: Path, taken: dict[str, Path]) -> str:
+    """The artifact role of ``path``: ``name`` in the characters the design tree takes (1-64 of a-z, 0-9, ``_.-``), with
+    the file's type, then a number, where another file has that role."""
+    def fit(text: str, end: str = "") -> str:
+        return re.sub(r"[^a-z0-9_.-]+", "-", text.lower())[:64 - len(end)] + end
+    role = fit(name)
+    if role in taken:
+        role = fit(name, f"-{path.suffix[1:].lower()}")
+    number = 2
+    while role in taken:
+        role, number = fit(name, f"-{number}"), number + 1
+    return role
 
 
 def monitors(run: Path, out: Path) -> Path:
@@ -77,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             pngs = sorted((out / "snapshot").glob("*.png")) if code == 0 else []
             if pngs:
                 for png in pngs:
-                    roles[f"layout-{png.stem}"] = png
+                    roles[role_of(f"layout-{png.stem}", png, roles)] = png
             else:
                 failed.append({"artifact": "snapshot", "log": rel(out / "snapshot.log")})
         for plane in args.mtf:
@@ -90,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                    "not_converged_curves") if k in counts}}
             if files:
                 for path in files:
-                    roles[f"mtf-{plane}-{path.stem}"] = path
+                    roles[role_of(f"mtf-{plane}-{path.stem}", path, roles)] = path
             else:
                 failed.append({"artifact": f"mtf-{plane}", "log": rel(out / f"mtf-{plane}.log")})
         manifest = {"schema": "os-optics-agent.post-manifest", "schema_version": 1, "run": rel(run),

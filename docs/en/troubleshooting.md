@@ -64,15 +64,29 @@ of 178 characters, for example, leaves a folder of at most 80 characters). The m
 
 ## After an import: older conversations
 
-`--import-data` points the workspace list at the new workspace and merges duplicate entries. Each conversation still
-remembers the folder it started in, and the workbench does not change that record. So:
+Each conversation remembers the folder it started in, and the workbench does not change that record. An import
+therefore copies the older conversations as they are and, when OS Optics starts, continues each one that was started in
+the older folder in this workspace: a new conversation that carries the whole history. **Continue here** does the same
+for one that was not continued. The older folder is only read.
 
-- while the older OS Optics folder still exists, its conversations stay out of the new workspace's list;
-- once you delete or move the older folder, they are listed in the new workspace. You can read them, but you cannot
-  continue them, because their folder no longer exists. Start a new conversation instead: the new workspace has the
-  same files.
+- **"... conversations were copied but no workspace lists them here"**, or **"... were started outside the older
+  workspace".** They were started in another folder, for example in the OS Optics folder around `data/`. In a new data
+  folder the workbench lists them under that folder if it still exists. To continue them in this workspace, import
+  again and name that folder:
 
-To continue an older conversation, keep the older folder and use it there.
+  ```sh
+  ./launch.sh --import-data OLD_FOLDER --import-conversations-from FOLDER
+  ```
+
+  Repeat the option for more folders, and add `--desktop` for the desktop app. FOLDER does not have to exist any more:
+  only the history is carried over, and OS Optics gets no access to the folder.
+- **"... conversations of the older folder were left out".** The workbench reads its conversations as one store, and a
+  single log it cannot load would leave the sidebar empty. The import leaves such logs out, so everything else works.
+  Copies are in `data/oso/i/<n>/c/dsh/sessions/`, and `sessions_left_out` in `data/oso/i/<n>/report.json` gives the
+  reason for each (`encoding`: not compressed; `header`: damaged; `identity`, `version`, `layout`, `duplicate`: not
+  stored where or as its content says; `unreadable`: the system refused to read it).
+- **The sidebar is empty and the workspace selector keeps loading** after an import with an earlier version: such a
+  log was imported. Undo that import, then import again with this version.
 
 ## The 3D viewer is off
 
@@ -104,7 +118,8 @@ runs.
   prints the address without the sign-in token; the full sign-in link is in `data/oso/run/launcher.json`. On a server
   without a desktop, forward the port: `ssh -L <port>:127.0.0.1:<port> host`.
 - **"already running from this folder".** OS Optics runs once per folder; starting it again opens the running
-  workbench. If the earlier start crashed, the stale record is detected and a new start begins.
+  workbench, after waiting for one that is still starting. If the earlier start crashed, the stale record is detected
+  and a new start begins.
 - **"the workbench could not open the workspace ... by itself".** OS Optics runs, but the workbench did not get the
   workspace. In the workbench, use **Choose workspace** and select the folder the message names (normally
   `data/workspace`); read `workbench.log`.

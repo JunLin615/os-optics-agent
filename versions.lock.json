@@ -351,7 +351,7 @@
   },
   "identity": {
     "overlay": "packaging/identity/overlay.json",
-    "overlay_sha256": "f6cc3de1a93e30514daa21a87ab5434c92f92795168b133fbf1308bc6b5b6fc5",
+    "overlay_sha256": "5441fbe8ee88d6d9de71f8aed1817e325b2bf027ec38807dd4971efa1670875b",
     "patch": "packaging/identity/os-optics-identity.patch.yml",
     "patch_sha256": "a6ecf3ab642a0ff155de56b033f1bd2af1e768a1ae1a6b38e8b0c13145c8b962"
   }

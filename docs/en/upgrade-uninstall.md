@@ -51,9 +51,8 @@ another start or a `--headless` run uses the data folder.
    `OSO_DATA_DIR`. It copies your files (the list above) into the new data folder, prints a short summary and exits;
    it does not start the workbench.
 4. Start the new version and check that your models, skills and workspace are there.
-5. Delete the old folder once the new one works and you no longer need to continue a conversation you started there:
-   after the old folder is gone, those conversations are listed in the new workspace and can be read, but not
-   continued (see [Older conversations](troubleshooting.md#after-an-import-older-conversations)). You can also
+5. Delete the old folder once the new one works and the conversations you still need are continued in it (see
+   [Older conversations](troubleshooting.md#after-an-import-older-conversations)). You can also
    delete `data/oso/backup/` (the replaced product files and retired official skills) and `data/oso/i/` (the import
    folders, see below) once you no longer need them.
 

@@ -3,11 +3,13 @@ verification, and the installation check (os-optics-agent#1)."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import os
 import importlib.util
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -51,8 +53,8 @@ class FakeChild:
     instances: list["FakeChild"] = []
     script: dict = {}
 
-    def __init__(self, name, argv, *, env, cwd, log):
-        self.name, self.argv = name, argv
+    def __init__(self, name, argv, *, env, cwd, log, idle=False):
+        self.name, self.argv, self.idle = name, argv, idle
         plan = FakeChild.script.get(name, {})
         self.lines = list(plan.get("lines", []))
         self.stderr = list(plan.get("stderr", []))
@@ -619,6 +621,62 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
 
 
+def test_a_start_beside_one_that_is_still_starting_opens_that_one(children, monkeypatch, tmp_path, capsys, http_origin):
+    """Two double-clicks in a row: one workbench, not two on the same data folder."""
+    import threading
+    bundle, _fake = children
+    run_dir = bundle.data / "oso" / "run"
+    run_dir.mkdir(parents=True)
+    lock = write_lock(run_dir / oso_launcher.DATA_LOCK, pid=os.getppid(), kind="start")  # the other start
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: pytest.fail("a second Viewer was started"))
+    opened = []
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: opened.append(url))
+
+    def ready():
+        write_lock(run_dir / "launcher.json", pid=os.getppid(), workbench_pid=os.getppid(), origin=http_origin,
+                   url=f"{http_origin}/?token=t")
+        lock.unlink()
+
+    timer = threading.Timer(0.7, ready)
+    timer.start()
+    args = types.SimpleNamespace(workspace=None, no_browser=True, lan_only=False, exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    timer.join()
+    assert opened == [f"{http_origin}/?token=t"] and not lock.exists()
+    out = capsys.readouterr().out
+    assert out.count("already starting from this folder") == 1 and "already running from this folder" in out
+
+
+@pytest.mark.parametrize("lock", [{"pid": 0}, {"kind": "start"}])
+def test_a_start_does_not_wait_for_ever(monkeypatch, tmp_path, lock):
+    """A lock that names no process, or a start that never gets ready: this start goes on without the lock."""
+    hold = oso_launcher.DataLock(tmp_path)
+    hold.path.parent.mkdir(parents=True)
+    write_lock(hold.path, **{"pid": os.getppid()} | lock)
+    clock = [0.0]
+    monkeypatch.setattr(oso_launcher.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    oso_launcher.take_turn(hold)
+    assert not hold.holding and hold.path.exists()
+    assert clock[0] == (1.0 if lock.get("kind") is None else oso_launcher.OTHER_START_WAIT_S)
+
+
+def test_a_restart_keeps_the_address_the_browser_knows(tmp_path):
+    """The workbench stops while a browser tab is connected: its closed connection keeps the port for a minute."""
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"workbench_port": port}))
+    tab = socket.create_connection(("127.0.0.1", port))
+    connection, _ = server.accept()
+    assert oso_launcher.choose_port(state) != port  # a running workbench has it
+    connection.close()  # the server's side first, as when the workbench ends
+    server.close()
+    tab.close()
+    assert oso_launcher.choose_port(state) == port
+
+
 def test_a_childs_log_says_when_each_run_started(tmp_path):
     for _ in range(2):
         child = oso_launcher.Child("viewer", [sys.executable, "-c", "print('ready')"], env=None, cwd=tmp_path,
@@ -634,7 +692,7 @@ def test_a_childs_log_says_when_each_run_started(tmp_path):
 # ------------------------------------------------------------------------------------------------- stop signals
 
 SIGNAL_SCRIPT = r"""
-import importlib.util, json, sys
+import importlib.util, json, signal, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
@@ -656,8 +714,27 @@ def workbench(bundle, workspace, port, env, *, lan_only):
 m.check_ipv4_loopback = lambda: None
 m.start_viewer, m.start_workbench = viewer, workbench
 m._open = lambda url, args: print("READY " + json.dumps(pids), flush=True)
+if sys.argv[3:]:
+    signal.signal(signal.SIGHUP, getattr(signal, sys.argv[3]))  # what the shell hands to a program it starts
 sys.exit(m.main(["--no-browser", "--workspace", str(root / "ws")]))
 """
+
+
+def start_signalled(tmp_path, *hangup):
+    """SIGNAL_SCRIPT's launcher, ready: its process, its data folder and the IDs of its two children."""
+    root = tmp_path / "OSO"
+    (root / "data").mkdir(parents=True)
+    script = tmp_path / "run_launcher.py"
+    script.write_text(SIGNAL_SCRIPT)
+    # PYTHONDONTWRITEBYTECODE: loading the launcher as a module must not leave a __pycache__ in the source tree
+    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+    proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), *hangup],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    line = ""
+    while not line.startswith("READY "):
+        line = proc.stdout.readline()
+        assert line, proc.stderr.read()
+    return proc, root / "data", json.loads(line[len("READY "):])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -666,21 +743,9 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, cod
     """Closing the Terminal behind launch.command sends SIGHUP; the children, in their own sessions, would not get
     it: the launcher's handler stops them and removes launcher.json."""
     import signal
-    root = tmp_path / "OSO"
-    (root / "data").mkdir(parents=True)
-    script = tmp_path / "run_launcher.py"
-    script.write_text(SIGNAL_SCRIPT)
-    # PYTHONDONTWRITEBYTECODE: loading the launcher as a module must not leave a __pycache__ in the source tree
-    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
-    proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root)],
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc, data, pids = start_signalled(tmp_path, "SIG_DFL")
     try:
-        line = ""
-        while not line.startswith("READY "):
-            line = proc.stdout.readline()
-            assert line, proc.stderr.read()
-        pids = json.loads(line[len("READY "):])
-        assert (root / "data" / "oso" / "run" / "launcher.json").is_file()
+        assert (data / "oso" / "run" / "launcher.json").is_file()
         proc.send_signal(getattr(signal, signame))
         assert proc.wait(30) == code
     finally:
@@ -689,7 +754,71 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, cod
     for name, pid in pids.items():
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)  # stopped and reaped by the launcher
-    assert not (root / "data" / "oso" / "run" / "launcher.json").exists()
+    assert not (data / "oso" / "run" / "launcher.json").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_start_with_nohup_outlives_its_terminal(tmp_path):
+    import signal
+    proc, data, pids = start_signalled(tmp_path, "SIG_IGN")
+    try:
+        proc.send_signal(signal.SIGHUP)
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(1.5)
+        os.kill(pids["workbench"], 0)  # still running
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(30) == 128 + signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+TASK_SCRIPT = r"""
+import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.TASK_STOP_S = 1.0
+sys.exit(m.run_task([sys.executable, "-c", sys.argv[2]], stdin=None))
+"""
+#: A task that says it runs, then ends itself on SIGTERM ("tidy"), or takes no notice of anything ("deaf").
+TASK = r"""
+import os, signal, sys, time
+def end(signum, frame):
+    os.write(1, b"tidied up\n")  # print fails while the print below is still flushing
+    sys.exit(0)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, end if %r == "tidy" else signal.SIG_IGN)
+print(os.getpid(), flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signame, kind", [("SIGTERM", "tidy"), ("SIGTERM", "deaf"), ("SIGINT", "tidy")])
+def test_a_stopped_headless_launcher_ends_its_task(tmp_path, signame, kind):
+    import signal
+    script = tmp_path / "run_task.py"
+    script.write_text(TASK_SCRIPT)
+    proc = subprocess.Popen([sys.executable, "-B", str(script), str(LAUNCHER_DIR / "oso_launcher.py"), TASK % kind],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    task = int(proc.stdout.readline())
+    try:
+        proc.send_signal(getattr(signal, signame))
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 128 + getattr(signal, signame) and err == ""
+        assert out == ("tidied up\n" if kind == "tidy" else "")
+        with pytest.raises(ProcessLookupError):
+            os.kill(task, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(task, 9)
+
+
+def test_a_headless_task_keeps_its_exit_code():
+    assert oso_launcher.run_task([sys.executable, "-c", "raise SystemExit(17)"], stdin=subprocess.DEVNULL) == 17
 
 
 def test_stop_handlers_are_restored(monkeypatch):
@@ -1101,3 +1230,168 @@ def test_a_projects_viewer_helpers_run_while_the_supervisor_reads_its_stdin(tmp_
     assert code == 0, errors[-2000:]
     assert json.loads(text.strip().splitlines()[-1]) == {"tree": True, "store": True, "alive": True}
     assert (workspace / ".os-optics" / "VERSION").is_file()
+
+
+# ------------------------------------------------------------------------------------------------- Python's caches
+
+FILL = """
+import compileall, contextlib, importlib.util, json, sys, tempfile, warnings
+try:
+    import fcntl
+except ImportError:
+    import msvcrt
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+bundle = launcher.Bundle(launcher.Path(sys.argv[2]), launcher.Path(sys.argv[3]))
+sys.path[:] = [str(bundle.root / "lib"), str(bundle.root / "lib" / "site-packages")]  # the "bundled Python"
+launcher.own_bytecode(bundle)
+if sys.argv[4] == "shipped":
+    sys.dont_write_bytecode = True
+sys.exit(launcher.fill_python_caches(bundle))
+"""
+
+
+@pytest.fixture()
+def python_bundle(tmp_path):
+    """A program folder with a small Python library (a Matplotlib that saves its font list when it is imported) and a
+    separate data folder, and a function that fills the caches in a process of its own."""
+    root, data = tmp_path / "程序 (1)", tmp_path / "data"
+    files = {"lib/json_like.py": "A = 1\n", "lib/test/test_x.py": "A = 1\n",
+             "lib/site-packages/os_optics/__init__.py": "", "lib/site-packages/os_optics/lazy/late.py": "B = 2\n",
+             "lib/site-packages/numpy/tests/test_y.py": "A = 1\n", "lib/site-packages/numpy/broken.py": "def (\n",
+             "lib/site-packages/matplotlib/__init__.py": "import os\n\ndef get_cachedir():\n    return "
+                                                         "os.environ['MPLCONFIGDIR']\n",
+             "lib/site-packages/matplotlib/font_manager.py":
+                 "import os\n\nclass FontManager:\n    __version__ = '9'\n\n"
+                 "with open(os.path.join(os.environ['MPLCONFIGDIR'], 'fontlist-v9.json'), 'a') as f:\n"
+                 "    f.write('{}')\n",
+             "SHA256SUMS": "0  x\n"}
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+
+    def fill(folder=data, bytecode="own", expect=0):
+        (folder / "mpl").mkdir(parents=True, exist_ok=True)
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", FILL, str(LAUNCHER_DIR / "oso_launcher.py"), str(root),
+                              str(folder), bytecode], env=os.environ | {"MPLCONFIGDIR": str(folder / "mpl")},
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        assert out.returncode == expect and not out.stderr, out.stderr
+        return out.stdout
+    return types.SimpleNamespace(root=root, data=data, fill=fill, bundle=oso_launcher.Bundle(root, data))
+
+
+def compiled(folder: Path) -> set[str]:
+    return {path.name.split(".")[0] for path in folder.rglob("*.pyc")}
+
+
+MODULES = {"json_like", "__init__", "late", "font_manager"}
+
+
+def test_the_caches_are_filled_in_a_separate_data_folder_once_for_each_build(python_bundle):
+    """Lazily imported modules too, no test suites; a module that does not compile is left out. The program folder is
+    not written. A second run does nothing until the build changes or a cache is deleted."""
+    b = python_bundle
+    assert not oso_launcher.python_caches_filled(b.bundle)
+    assert b.fill().startswith("filled in ")
+    assert compiled(b.data / oso_launcher.PYCACHE_DIR) == MODULES and not list(b.root.rglob("*.pyc"))
+    fonts = b.data / "mpl" / "fontlist-v9.json"
+    assert fonts.read_text() == "{}" and oso_launcher.python_caches_filled(b.bundle)
+    assert b.fill() == "" and fonts.read_text() == "{}"
+    fonts.unlink()
+    assert not oso_launcher.python_caches_filled(b.bundle)
+    assert b.fill().startswith("filled in ") and fonts.is_file()
+    (b.root / "SHA256SUMS").write_text("1  another build\n", encoding="utf-8")
+    assert not oso_launcher.python_caches_filled(b.bundle)
+    (b.data / oso_launcher.PYTHON_CACHES_RECORD).write_text('{"files": 3, "bundle"', encoding="utf-8")  # damaged
+    assert not oso_launcher.python_caches_filled(b.bundle)
+
+
+def test_a_font_installed_later_is_listed_at_the_next_start(python_bundle, monkeypatch, tmp_path):
+    """Matplotlib keeps a saved list for good, and FONT_MISSING tells the user to install a font."""
+    b = python_bundle
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    b.fill()
+    fonts = b.data / "mpl" / "fontlist-v9.json"
+    fonts.write_text("without the new font", encoding="utf-8")
+    assert oso_launcher.python_caches_filled(b.bundle)
+    (oso_launcher.font_folders()[-1] / "noto").mkdir(parents=True)
+    assert not oso_launcher.python_caches_filled(b.bundle)
+    assert b.fill().startswith("filled in ") and fonts.read_text() == "{}"
+    assert oso_launcher.python_caches_filled(b.bundle)
+
+
+def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
+    """Shipped unchecked-hash bytecode: only the font list is made. A data folder inside the program folder: the
+    bytecode goes beside the modules, not under a mirrored path (Windows MAX_PATH)."""
+    b = python_bundle
+    b.fill(bytecode="shipped")
+    assert not compiled(b.root) | compiled(b.data) and (b.data / "mpl" / "fontlist-v9.json").is_file()
+    b.fill(folder=b.root / "data")
+    assert compiled(b.root / "lib") == MODULES and not compiled(b.root / "data")
+
+
+def test_a_fill_that_was_cut_short_goes_on_at_the_next_start(python_bundle):
+    """What is there is kept; a lock left by a process killed while it saved the font list does not stay in the way."""
+    b = python_bundle
+    b.fill()
+    (b.data / oso_launcher.PYTHON_CACHES_RECORD).unlink()  # as after a kill: written last
+    [late] = b.data.rglob("late.*.pyc")
+    [kept] = b.data.rglob("json_like.*.pyc")
+    late.unlink()
+    before = kept.stat().st_mtime_ns
+    left = b.data / "mpl" / "fontlist-v9.json.matplotlib-lock"
+    left.touch()
+    os.utime(left, (1, 1))
+    assert b.fill().startswith("filled in ")
+    assert late.is_file() and kept.stat().st_mtime_ns == before and not left.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="holds the lock with flock")
+def test_only_one_of_two_starts_fills_the_caches(python_bundle):
+    import fcntl
+    b = python_bundle
+    (b.data / "oso" / "run").mkdir(parents=True)
+    with open(b.data / "oso" / "run" / "python-caches.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        assert b.fill() == "" and not compiled(b.data)
+    assert b.fill().startswith("filled in ")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a folder this user cannot write")
+def test_a_cache_that_cannot_be_written_is_no_error(python_bundle):
+    b = python_bundle
+    (b.data / oso_launcher.PYCACHE_DIR).mkdir(parents=True)
+    (b.data / oso_launcher.PYCACHE_DIR).chmod(0o555)
+    assert "cannot be written" in b.fill() and not oso_launcher.python_caches_filled(b.bundle)
+
+
+def test_starting_the_fill_never_fails_a_start(children, monkeypatch, tmp_path):
+    bundle, fake = children
+    assert oso_launcher.start_python_caches(bundle, {}) is None and not fake.instances  # no bundled Python
+    bundle.python.parent.mkdir(parents=True)
+    bundle.python.write_text("")
+    child = oso_launcher.start_python_caches(bundle, {"A": "1"})
+    assert child.name == "python-caches" and child.idle and child.argv[1:3] == ["-I", "-B"]
+    assert child.argv[-3:] == ["--fill-python-caches", "--data-dir", str(bundle.data)]
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("no more processes")
+    monkeypatch.setattr(oso_launcher, "Child", refuse)
+    assert oso_launcher.start_python_caches(bundle, {}) is None
+
+
+def test_a_portable_start_fills_the_caches_after_it_is_ready_and_stops_with_it(degraded_launch, monkeypatch, tmp_path,
+                                                                               capsys):
+    bundle, fake = degraded_launch
+    bundle.python.parent.mkdir(parents=True)
+    bundle.python.write_text("")
+    order = []
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: order.append([c.name for c in fake.instances]))
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    assert order == [["viewer", "workbench"]]
+    assert fake.instances[-1].name == "python-caches" and fake.instances[-1].stopped == 1

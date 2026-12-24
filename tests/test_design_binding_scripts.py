@@ -270,6 +270,18 @@ def test_evaluate_in_a_variant_with_the_installed_kit(workspace):
     assert "--- live publication ---" in (folder / "results" / "runs" / "p.log").read_text(encoding="utf-8")
 
 
+def test_a_bound_evaluate_commits_the_evidence_of_its_own_folder(workspace):
+    """The kit runs in the workspace, but an artifact file is named from the working folder, as post.py prints it."""
+    folder = _folder(workspace, "p-0123")
+    write_project(folder, designs.galilean(), "p.json")
+    write_project(folder, {"note": "evidence"}, "results/post/p/note.json")
+    code, out, text = script(workspace, "evaluate.py", folder / "p.json", "--artifact",
+                             "note=results/post/p/note.json",
+                             env_extra={"OS_OPTICS_NODE": "1", "DSH_OSO_DESIGN_ID": DESIGN,
+                                        "DSH_OSO_DESIGN_WORKSPACE": str(workspace), "DSH_OSO_DESIGN_DIR": str(folder)})
+    assert code == 0 and out["node"]["status"] == "COMMITTED", text
+
+
 def test_evaluate_refuses_a_malformed_binding(workspace):
     write_project(workspace, designs.galilean(), "results/p.json")
     code, out, _ = script(workspace, "evaluate.py", "results/p.json", env_extra={"DSH_OSO_DESIGN_ID": "Bad Id"})

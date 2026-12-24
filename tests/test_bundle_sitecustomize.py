@@ -255,3 +255,25 @@ def test_the_smoke_check_fails_a_windows_python_without_it(tmp_path):
     assert result["status"] == ("FAIL" if WINDOWS else "PASS")
     for doc in result["detail"].values():
         assert doc["wrote"] is True and doc["inherit"] is False
+
+
+@pytest.mark.parametrize("saved_is_writable", [False, True])
+def test_a_saved_font_list_is_used_from_a_folder_that_can_only_be_read(tmp_path, saved_is_writable):
+    """Matplotlib takes a new temporary folder when MPLCONFIGDIR cannot be written (the agent's sandbox on Linux): the
+    saved list is there before its font manager looks for one. A stand-in for Matplotlib decides as the real one."""
+    saved, own, package = tmp_path / "saved", tmp_path / "own", tmp_path / "lib" / "matplotlib"
+    for folder in (saved, own, package):
+        folder.mkdir(parents=True)
+    (saved / "fontlist-v9.json").write_text("[1]", encoding="utf-8")
+    chosen = saved if saved_is_writable else own
+    (package / "__init__.py").write_text(f"import os\nos.environ['MPLCONFIGDIR'] = {str(chosen)!r}\n"
+                                         f"def get_cachedir():\n    return {str(chosen)!r}\n", encoding="utf-8")
+    (package / "font_manager.py").write_text(
+        f"import os\nfound = os.path.exists(os.path.join({str(chosen)!r}, 'fontlist-v9.json'))\n", encoding="utf-8")
+    code = (f"import json, sys\nsys.path.insert(0, {str(package.parent)!r})\nfrom matplotlib import font_manager\n"
+            "print(json.dumps(font_manager.found))\n")
+    assert python(code, env={"MPLCONFIGDIR": str(saved)}) is True
+    if not saved_is_writable:
+        (own / "fontlist-v9.json").unlink()
+        assert python(code, env={"MPLCONFIGDIR": str(saved)}, customize=False) is False
+        assert python(code, env={"MPLCONFIGDIR": str(tmp_path / "missing")}) is False  # never an error

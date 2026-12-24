@@ -146,7 +146,8 @@ running start.
 Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
 Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console
 window do the same. When the launcher itself is killed, Windows ends both with it; on Linux and macOS the next start
-of the same data folder stops them first.
+of the same data folder stops them first. A headless task ends with its launcher in the same ways. To keep
+OS Optics running on a server after you close the terminal, start it with `nohup`.
 
 These paths differ on purpose from the `paths` block of the harness contract
 (`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
@@ -173,7 +174,7 @@ uninstall](en/upgrade-uninstall.md).
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
 launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
-launch.sh --import-data OLD_FOLDER
+launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 ```
 
 Run `./launch.sh --headless "Task"` or `.\launch.cmd --headless "Task"` in the portable root for one task.
