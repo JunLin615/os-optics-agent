@@ -9,9 +9,11 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -201,7 +203,7 @@ def test_a_finished_run_is_offered_to_the_live_channel_with_the_binding(tmp_path
     assert run_dir == folder / "results" / "runs" / "p"
     # quiet: the Kit's answer goes to the run's log, never into the script's result
     assert "live" not in json.dumps(result)
-    log = run_dir.with_suffix(".log").read_text(encoding="utf-8")
+    log = mod.log_of(run_dir).read_text(encoding="utf-8")
     assert log.startswith("engine output") and '"status":"PUBLISHED"' in log
 
 
@@ -252,7 +254,99 @@ def test_publication_never_fails_the_script(tmp_path, monkeypatch, mode):
     assert mod.run_project(project, run_dir)["status"] == "PASS"
     answer = mod.publish_run(run_dir, project)
     assert answer["status"] == "SKIPPED" and answer["reason"]
-    assert '"status":"SKIPPED"' in run_dir.with_suffix(".log").read_text(encoding="utf-8")
+    assert '"status":"SKIPPED"' in mod.log_of(run_dir).read_text(encoding="utf-8")
+
+
+def test_runs_whose_names_differ_after_a_dot_keep_their_own_logs(tmp_path, monkeypatch):
+    mod = _common(tmp_path / "ws", monkeypatch)
+    _runnable(mod, monkeypatch, exit_code=3)
+    project = write_project(tmp_path / "ws", {"name": "p"}, "results/p.json")
+    for name in ("f2.8", "f2.5", "f2"):
+        mod.run_project(project, mod.RESULTS / "runs" / name)
+    assert sorted(p.name for p in (mod.RESULTS / "runs").glob("*.log")) == ["f2.5.log", "f2.8.log", "f2.log"]
+
+
+STEP = """
+    import os, sys
+    word = sys.argv[1] if len(sys.argv) > 1 else ""
+    if word == "die":
+        os.write(2, b"gone")
+        os._exit(7)
+    if word == "stray":
+        os.write(1, b"not an answer\\n")
+    if word == "raise":
+        raise ValueError("no")
+    print(os.getpid(), os.getcwd(), sys.argv[1:], repr(sys.stdin.read()), "\\u00e9")
+    print("quiet", file=sys.stderr)
+    sys.exit({"two": 2, "words": "a reason"}.get(word))
+"""
+
+
+def test_kit_steps_answer_as_processes_of_their_own(tmp_path, monkeypatch):
+    """Steps share one process and still give the exit code, output, folder and arguments of ``python -m``; a step
+    that ends the process is reported, and the next one runs in a new process."""
+    (tmp_path / "fake").mkdir()
+    (tmp_path / "fake" / "a_step.py").write_text(textwrap.dedent(STEP), encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fake"))
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    mod = _common(tmp_path / "ws", monkeypatch)
+    (tmp_path / "elsewhere").mkdir()
+    pids = []
+    for args, cwd in ((["镜 头"], tmp_path / "elsewhere"), (["two"], None), (["words"], None), (["stray"], None),
+                      (["raise"], None), (["die"], None), ([], None)):
+        step = mod.KIT_STEPS.run("a_step", args, cwd=cwd)
+        alone = subprocess.run([sys.executable, "-m", "a_step", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8")
+        assert step.returncode == alone.returncode, args
+        assert step.stdout.split()[1:] == alone.stdout.replace("not an answer\n", "").split()[1:], args
+        assert step.stderr.splitlines()[-1:] == alone.stderr.splitlines()[-1:], args
+        assert "\r" not in step.stdout + step.stderr, args  # Windows line ends are translated, as subprocess.run does
+        pids += step.stdout.split()[:1]
+    assert len(set(pids[:-1])) == 1 and pids[-1] != pids[0]
+    proc = mod.KIT_STEPS.proc
+    mod.KIT_STEPS.close()
+    assert proc.returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
+def test_ctrl_c_lets_a_step_clean_up(tmp_path):
+    """Ctrl-C reaches the helper as well: a step that is writing removes its staged files before the helper ends."""
+    staged = tmp_path / "staged"
+    (tmp_path / "a_step.py").write_text(textwrap.dedent(f"""
+        import pathlib, time
+        staged = pathlib.Path({str(staged)!r})
+        try:
+            staged.write_text("")
+            time.sleep(60)
+        finally:
+            time.sleep(0.05)
+            staged.unlink()
+        """), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, "-c", "import _common; _common.KIT_STEPS.run('a_step', [])"],
+                            cwd=tmp_path, stderr=subprocess.PIPE, start_new_session=True,
+                            env={**os.environ, "PYTHONPATH": str(REPO / "workspace" / "scripts")})
+    deadline = time.monotonic() + 60
+    while not staged.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert staged.exists()
+    os.killpg(proc.pid, signal.SIGINT)
+    proc.communicate(timeout=60)
+    assert proc.returncode != 0 and not staged.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
+def test_an_interrupted_evaluate_leaves_no_process(workspace):
+    """Ctrl-C while the Engine runs and the helper loads: the script ends, and its helper with it."""
+    write_project(workspace, designs.galilean(), "results/p.json")
+    proc = subprocess.Popen([sys.executable, "scripts/evaluate.py", "results/p.json"], cwd=workspace,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.communicate(timeout=0.5)
+    os.killpg(proc.pid, signal.SIGINT)
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode != 0 and out == b""
+    with pytest.raises(ProcessLookupError):  # nothing of its session is left
+        os.killpg(proc.pid, 0)
 
 
 def test_evaluate_in_a_variant_with_the_installed_kit(workspace):

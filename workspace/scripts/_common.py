@@ -14,12 +14,16 @@ module (best effort, never fatal).
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -171,13 +175,127 @@ def tail(text: str) -> str:
     return text if len(text) <= TAIL_BYTES else "..." + text[-TAIL_BYTES:]
 
 
-def _tool(module: str, args: Iterable[Any], *, log: Path | None = None, cwd: Path | None = None) -> tuple[int, Any, str]:
+#: One OpenBLAS thread for this script and the processes it starts, unless the environment names a count (the bundled
+#: Python does the same): the Engine is as fast, and each process spares about a second of CPU and most of its memory.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+#: What the helper process of ``KitSteps`` runs. It reads one request a line on stdin, ``[module, args, folder]``, runs
+#: it as ``python -m module args`` in that folder, and answers one line on stdout, ``[exit code, stdout, stderr]``.
+_STEPS = """
+import contextlib, io, json, os, runpy, sys, traceback
+requests, answers = os.fdopen(os.dup(0)), os.fdopen(os.dup(1), "w")
+os.dup2(os.open(os.devnull, os.O_RDWR), 0)  # a step has no input, and only its answer goes to the script
+os.dup2(2, 1)
+for name in sys.argv[1:]:
+    try:
+        __import__(name)
+    except Exception:
+        pass  # the step that needs it reports it
+for line in requests:
+    module, args, folder = json.loads(line)
+    out, err = (io.TextIOWrapper(io.BytesIO(), "utf-8", "backslashreplace", "\\n", write_through=True)
+                for _ in range(2))
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            os.chdir(folder)
+            sys.argv[:] = [module, *args]
+            runpy.run_module(module, run_name="__main__", alter_sys=True)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 0 if exc.code is None else 1
+            if code and code is not exc.code:
+                print(exc.code, file=err)
+        except Exception:
+            code = 1
+            traceback.print_exc()
+    texts = [text.buffer.getvalue().decode("utf-8", "replace") for text in (out, err)]
+    print(json.dumps([code, *texts]), file=answers, flush=True)
+"""
+
+
+class KitSteps:
+    """Runs short Kit commands one after another in one helper process, so that the Engine (more than a second to
+    import) is loaded once for all of them. ``run`` answers as ``subprocess.run([python, "-m", module, *args])`` does,
+    also when a step ends the process: the next step then gets a new one. The process ends with the script."""
+
+    #: Loaded when the process starts, while the script does something else (an Engine run).
+    PRELOAD = ("os_optics.local", "os_optics.results")
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.errors: Any = None
+
+    def start(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.close()
+        # what a step that ends the process leaves on stderr
+        self.errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+        self.proc = subprocess.Popen([sys.executable, "-c", _STEPS, *self.PRELOAD], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=self.errors)
+
+    def close(self, *, kill: bool = False) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        if kill:
+            proc.kill()
+        try:
+            proc.stdin.close()  # the end of its requests: it exits
+        except OSError:
+            pass
+        proc.wait()
+        proc.stdout.close()
+        self.errors.close()
+
+    def run(self, module: str, args: Iterable[str], *, cwd: Path | None = None,
+            timeout: float | None = None) -> subprocess.CompletedProcess:
+        self.start()
+        proc, cmd, late = self.proc, [sys.executable, "-m", module, *args], threading.Event()
+        timer = threading.Timer(timeout or 0, lambda: (late.set(), proc.kill()))
+        if timeout is not None:
+            timer.start()
+        try:
+            proc.stdin.write(json.dumps([module, cmd[3:], os.path.abspath(cwd or os.curdir)]).encode() + b"\n")
+            proc.stdin.flush()
+            answer = proc.stdout.readline()
+        except OSError:  # the process is gone
+            answer = b""
+        except BaseException:  # Ctrl-C reaches the step too: a moment to clean up, as subprocess.run gives it
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(0.25)
+            self.close(kill=True)
+            raise
+        finally:
+            timer.cancel()
+        if late.is_set():
+            self.close(kill=True)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if answer.endswith(b"\n"):
+            return subprocess.CompletedProcess(cmd, *json.loads(answer))
+        code = proc.wait()
+        self.errors.seek(0)
+        errors = self.errors.read()
+        self.close()
+        return subprocess.CompletedProcess(cmd, code, "", errors)
+
+
+KIT_STEPS = KitSteps()
+atexit.register(KIT_STEPS.close)
+
+
+def _own_process(module: str, args: Iterable[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", module, *args], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", cwd=cwd)
+
+
+def _tool(module: str, args: Iterable[Any], *, log: Path | None = None, cwd: Path | None = None,
+          run: Any = _own_process) -> tuple[int, Any, str]:
     """Run ``python -m MODULE ARGS``; return (exit code, parsed stdout JSON or None, stderr tail).
 
     ``python -m`` keeps the call on the interpreter that runs this script (Windows and Linux alike).
     """
-    cmd = [sys.executable, "-m", module, *[str(a) for a in args]]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
+    proc = run(module, [str(a) for a in args], cwd=cwd)
     if log is not None:
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(proc.stdout + ("\n--- stderr ---\n" + proc.stderr if proc.stderr else ""), encoding="utf-8")
@@ -199,8 +317,18 @@ def kit(*args: Any, **kw: Any) -> tuple[int, Any, str]:
     return _tool("os_optics_kit", args, **kw)
 
 
+def kit_step(*args: Any, **kw: Any) -> tuple[int, Any, str]:
+    """``kit`` for a short command that needs no process of its own (``KitSteps``)."""
+    return _tool("os_optics_kit", args, run=KIT_STEPS.run, **kw)
+
+
 def engine(*args: Any, **kw: Any) -> tuple[int, Any, str]:
     return _tool("os_optics", args, **kw)
+
+
+def log_of(out_dir: Path) -> Path:
+    """The log beside an output folder: NAME.log for NAME, also when the name has a dot (f2.8: f2.8.log)."""
+    return out_dir.with_name(out_dir.name + ".log")
 
 
 def fresh_dir(path: Path, overwrite: bool) -> Path:
@@ -250,20 +378,21 @@ def _worst(values: Iterable[Any]) -> Any:
     return next((v for v in STATUS_ORDER if v in values), None)
 
 
-def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
+def run_summary(run_dir: Path, *, project_identity: bool = True, **kw: Any) -> tuple[int, Any, str]:
     """``os-optics-kit summary`` of a run directory.
 
     A run of a Project with configurations keeps each configuration's results in ``configurations/<id>/`` and the kit
     summarizes those, not the whole run. Such a run is summarized per configuration and merged: every target appears
     as ``<configuration>/<target>``, the status and requirement outcome are the worst of the configurations, and the
-    identity's project hash is the hash of the Project that was run (the run's own ``project.json``)."""
-    code, summary, err = kit("summary", run_dir, **kw)
+    identity's project hash is the hash of the Project that was run (the run's own ``project.json``; None without
+    ``project_identity``, which spares a caller that does not read it from loading the Engine)."""
+    code, summary, err = kit_step("summary", run_dir, **kw)
     configs = run_dir / "configurations"
     if isinstance(summary, dict) or not configs.is_dir():
         return code, summary, err
     parts = {}
     for sub in sorted(p for p in configs.iterdir() if (p / "manifest.json").is_file()):
-        sub_code, part, sub_err = kit("summary", sub)
+        sub_code, part, sub_err = kit_step("summary", sub)
         if not isinstance(part, dict):
             return sub_code, None, sub_err
         parts[sub.name] = part
@@ -272,8 +401,8 @@ def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
     first = next(iter(parts.values()))
     executions = [((p.get("outcome") or {}).get("execution") or {}).get("outcome") for p in parts.values()]
     identity = {k: v for k, v in (first.get("identity") or {}).items() if k != "configuration_id"}
-    identity.update({"project_hash": project_hash(run_dir / "project.json"), "result_hash": None,
-                     "configuration_ids": list(parts)})
+    identity.update({"project_hash": project_hash(run_dir / "project.json") if project_identity else None,
+                     "result_hash": None, "configuration_ids": list(parts)})
     merged = {
         "status": _worst(p.get("status") for p in parts.values()),
         "requirement_outcome": _worst(p.get("requirement_outcome") for p in parts.values()),
@@ -290,14 +419,19 @@ def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
 
 
 def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
-    """One engine run of ``project`` into ``run_dir`` (its stdout goes to RUN.log), then the kit summary."""
-    log = run_dir.with_suffix(".log")
+    """One engine run of ``project`` into ``run_dir`` (its stdout goes to RUN.log), then the kit summary.
+
+    The run keeps a process of its own: the Live channel ends a run's attempt when its process exits. The process for
+    the Kit's steps loads the Engine meanwhile."""
+    log = log_of(run_dir)
+    KIT_STEPS.start()
     code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
     if not (run_dir / "manifest.json").exists():
+        KIT_STEPS.close(kill=True)  # nothing to summarize: do not wait for what it is loading
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
     if code in (0, 1, 2):  # the calculation completed (targets met, unmet or undetermined): a result to show
         publish_run(run_dir, project, log=log)
-    code, summary, err = run_summary(run_dir)
+    code, summary, err = run_summary(run_dir, project_identity=False)
     if not isinstance(summary, dict):
         raise ScriptError("SUMMARY_FAILED", f"os-optics-kit summary exited {code}", stderr=err)
     return compact_summary(summary)
@@ -310,9 +444,8 @@ def publish_run(run_dir: Path, project: Path, *, log: Path | None = None) -> dic
     without the module, a failure or a timeout only means nothing was published. Never raises."""
     answer: dict[str, Any] | None = None
     try:
-        proc = subprocess.run([sys.executable, "-m", ADOPT_MODULE, str(run_dir), "--project", str(project)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=WORKSPACE,
-                              stdin=subprocess.DEVNULL, timeout=ADOPT_TIMEOUT_S)
+        proc = KIT_STEPS.run(ADOPT_MODULE, [str(run_dir), "--project", str(project)], cwd=WORKSPACE,
+                             timeout=ADOPT_TIMEOUT_S)
         lines = proc.stdout.strip().splitlines()
         parsed = json.loads(lines[-1]) if lines else None
         answer = parsed if isinstance(parsed, dict) else None
@@ -347,7 +480,7 @@ def node_available() -> bool:
     if os.environ.get("OS_OPTICS_NODE") == "0":
         return False
     if _NODE_AVAILABLE is None:
-        code, _, _ = kit("node", "--help")
+        code, _, _ = kit_step("node", "--help")
         _NODE_AVAILABLE = code == 0
     return _NODE_AVAILABLE
 
@@ -395,7 +528,7 @@ def commit_node(project: Path, *, message: str, run: Path | None = None, metrics
         with PENDING_NODES.open("a", encoding="utf-8") as fh:
             fh.write(_dumps(record) + "\n")
         return {"id": None, "status": "PENDING_KIT_NODE", "branch": branch, "pending": rel(PENDING_NODES)}
-    code, out, err = kit(*args, cwd=WORKSPACE)
+    code, out, err = kit_step(*args, cwd=WORKSPACE)
     node_id = None
     if isinstance(out, dict):
         node_id = out.get("node_id") or (out.get("node") or {}).get("node_id") or out.get("id")
