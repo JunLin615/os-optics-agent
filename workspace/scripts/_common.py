@@ -15,6 +15,7 @@ module (best effort, never fatal).
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import re
@@ -192,7 +193,8 @@ for name in sys.argv[1:]:
         pass  # the step that needs it reports it
 for line in requests:
     module, args, folder = json.loads(line)
-    out, err = (io.TextIOWrapper(io.BytesIO(), "utf-8", "backslashreplace", write_through=True) for _ in range(2))
+    out, err = (io.TextIOWrapper(io.BytesIO(), "utf-8", "backslashreplace", "\\n", write_through=True)
+                for _ in range(2))
     code = 0
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
@@ -227,7 +229,8 @@ class KitSteps:
         if self.proc is not None and self.proc.poll() is None:
             return
         self.close()
-        self.errors = tempfile.TemporaryFile()  # what a step that ends the process leaves on stderr
+        # what a step that ends the process leaves on stderr
+        self.errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen([sys.executable, "-c", _STEPS, *self.PRELOAD], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self.errors)
 
@@ -258,7 +261,9 @@ class KitSteps:
             answer = proc.stdout.readline()
         except OSError:  # the process is gone
             answer = b""
-        except BaseException:  # Ctrl-C
+        except BaseException:  # Ctrl-C reaches the step too: a moment to clean up, as subprocess.run gives it
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(0.25)
             self.close(kill=True)
             raise
         finally:
@@ -270,7 +275,7 @@ class KitSteps:
             return subprocess.CompletedProcess(cmd, *json.loads(answer))
         code = proc.wait()
         self.errors.seek(0)
-        errors = self.errors.read().decode("utf-8", "replace")
+        errors = self.errors.read()
         self.close()
         return subprocess.CompletedProcess(cmd, code, "", errors)
 

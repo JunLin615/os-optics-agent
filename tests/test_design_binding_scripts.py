@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -299,11 +300,38 @@ def test_kit_steps_answer_as_processes_of_their_own(tmp_path, monkeypatch):
         assert step.returncode == alone.returncode, args
         assert step.stdout.split()[1:] == alone.stdout.replace("not an answer\n", "").split()[1:], args
         assert step.stderr.splitlines()[-1:] == alone.stderr.splitlines()[-1:], args
+        assert "\r" not in step.stdout + step.stderr, args  # Windows line ends are translated, as subprocess.run does
         pids += step.stdout.split()[:1]
     assert len(set(pids[:-1])) == 1 and pids[-1] != pids[0]
     proc = mod.KIT_STEPS.proc
     mod.KIT_STEPS.close()
     assert proc.returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
+def test_ctrl_c_lets_a_step_clean_up(tmp_path):
+    """Ctrl-C reaches the helper as well: a step that is writing removes its staged files before the helper ends."""
+    staged = tmp_path / "staged"
+    (tmp_path / "a_step.py").write_text(textwrap.dedent(f"""
+        import pathlib, time
+        staged = pathlib.Path({str(staged)!r})
+        try:
+            staged.write_text("")
+            time.sleep(60)
+        finally:
+            time.sleep(0.05)
+            staged.unlink()
+        """), encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, "-c", "import _common; _common.KIT_STEPS.run('a_step', [])"],
+                            cwd=tmp_path, stderr=subprocess.PIPE, start_new_session=True,
+                            env={**os.environ, "PYTHONPATH": str(REPO / "workspace" / "scripts")})
+    deadline = time.monotonic() + 60
+    while not staged.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert staged.exists()
+    os.killpg(proc.pid, signal.SIGINT)
+    proc.communicate(timeout=60)
+    assert proc.returncode != 0 and not staged.exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
