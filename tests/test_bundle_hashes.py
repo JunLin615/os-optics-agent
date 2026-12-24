@@ -591,6 +591,52 @@ def test_a_static_project_version_gets_the_local_version(tmp_path):
     assert path.read_bytes() == dynamic
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_a_kit_index_gets_the_local_version(tmp_path, newline):
+    """Only the index's own kit_version line changes, not one inside an entry; anything but one such line is refused."""
+    path = tmp_path / "cases.json"
+    index = (b'{\n  "schema": "x",\n  "kit_version": "0.10.0",\n  "cases": [\n    {\n'
+             b'      "kit_version": "0.10.0"\n    }\n  ]\n}\n').replace(b"\n", newline)
+    path.write_bytes(index)
+    oso_bundle.set_index_version(path, "0.10.0", "0.10.0+git.ab", "cases.json")
+    assert path.read_bytes() == index.replace(b'"0.10.0"', b'"0.10.0+git.ab"', 1)
+    for data in (b"{}", index.replace(b"0.10.0", b"0.9.0"), index + index):
+        path.write_bytes(data)
+        with pytest.raises(oso_bundle.BuildError, match="cases.json is not version 0.10.0 .*exactly one line"):
+            oso_bundle.set_index_version(path, "0.10.0", "0.10.0+git.ab", "cases.json")
+        assert path.read_bytes() == data
+    path.unlink()
+    with pytest.raises(oso_bundle.BuildError, match="cases.json is not version 0.10.0"):
+        oso_bundle.set_index_version(path, "0.10.0", "0.10.0+git.ab", "cases.json")
+
+
+@pytest.mark.parametrize("name, indexes", [("os-optics-kit", "0.10.0+git.ab"), ("os-optics", "0.10.0")])
+def test_a_git_build_states_the_local_version_in_the_kits_indexes_only(tmp_path, monkeypatch, name, indexes):
+    wheel, seen = "x-0.10.0+git.ab-py3-none-any.whl", {}
+
+    def export(repo, commit, src, cache):
+        src.mkdir()
+        (src / "_version.py").write_text('__version__ = "0.10.0"\n', encoding="utf-8")
+        (src / "pyproject.toml").write_text('[project]\nname = "x"\ndynamic = ["version"]\n', encoding="utf-8")
+        for index in ("skills.json", "cases.json"):
+            (src / index).write_text('{\n  "kit_version": "0.10.0"\n}\n', encoding="utf-8")
+
+    def pip_wheel(argv, **kw):
+        folder, src = argv[-2:]
+        seen.update({i: json.loads((src / i).read_text(encoding="utf-8"))["kit_version"]
+                     for i in ("skills.json", "cases.json")})
+        folder.mkdir()
+        zipfile.ZipFile(folder / wheel, "w").close()
+
+    monkeypatch.setattr(oso_bundle, "git_export", export)
+    monkeypatch.setattr(oso_bundle, "run", pip_wheel)
+    (tmp_path / "out").mkdir()
+    entry = {"repo": "r", "commit": "ab" * 20, "version": "0.10.0+git.ab", "version_file": "_version.py", "wheel": wheel}
+    oso_bundle.build_git_wheel({"wheels": {name: "0.10.0"}}, name, entry, tmp_path / "python", tmp_path,
+                               tmp_path / "out", tmp_path / "cache", None, True)
+    assert seen == {"skills.json": indexes, "cases.json": indexes}
+
+
 def test_the_constraints_pin_only_a_published_lens(tmp_path):
     for rel in ("packaging", "workspace/requirements.txt", oso_bundle.NOTICES):
         dest = tmp_path / rel
