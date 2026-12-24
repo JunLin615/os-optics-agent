@@ -29,7 +29,9 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
 - **IPv4 loopback.** The workbench and the Viewer listen on `127.0.0.1` only. A machine where `127.0.0.1` is
   unavailable (IPv6-only loopback, a firewall that blocks loopback) cannot run the v1 workbench: the launcher stops
   with `IPV4_LOOPBACK_UNAVAILABLE` or an `EMBED_*` error naming the problem.
-- **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Linux and macOS
+- **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Windows, the other
+  accounts of the computer can read a new folder such as `C:\OSO`, with the API keys in its `data` folder; on a shared
+  computer use a folder in your user profile. On Linux and macOS
   the Viewer keeps its private endpoint in the workspace and refuses to start (`EMBED_ENDPOINT_UNPROTECTED`) when a
   parent folder belongs to another user or is writable by others without the sticky bit. OS Optics then starts
   without the embedded 3D viewer: the launcher prints a warning that names the folder, records
