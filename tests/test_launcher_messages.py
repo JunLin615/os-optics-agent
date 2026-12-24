@@ -297,13 +297,17 @@ def _fake_start(monkeypatch, tmp_path, *, viewer_info=None, busy=0):
 
     def workbench(bundle, workspace, port, env, *, lan_only):
         calls.append("workbench")
+        return types.SimpleNamespace(proc=_Proc(), stop=lambda grace=8.0: None)
+
+    def ready(child, port):
         if next(starts):
             raise LaunchError("WORKBENCH_PORT_BUSY", "busy")
-        return types.SimpleNamespace(proc=_Proc(), stop=lambda grace=8.0: None), "http://127.0.0.1:41000/?token=t"
+        return "http://127.0.0.1:41000/?token=t"
 
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: calls.append("loopback"))
     monkeypatch.setattr(oso_launcher, "start_viewer", viewer)
     monkeypatch.setattr(oso_launcher, "start_workbench", workbench)
+    monkeypatch.setattr(oso_launcher, "workbench_url", ready)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)
     monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200, "title": "OS Optics"})
     return oso_launcher.Bundle(tmp_path), calls
@@ -323,7 +327,7 @@ def test_progress_lines_name_the_real_steps_in_order(monkeypatch, tmp_path, caps
                      f"-> Preparing the data folder: {bundle.data}",
                      "-> Starting the 3D viewer...",
                      "-> Starting the workbench (the first start can take a minute)..."]
-    assert calls == ["loopback", "viewer", "workbench"]
+    assert calls == ["loopback", "workbench", "viewer"]
     assert not any("%" in line for line in steps)  # no invented percentages
     assert out[-2] == f"OS Optics : workbench http://127.0.0.1:41000/ (Viewer http://127.0.0.1:41001/); workspace " \
                       f"{(tmp_path / 'ws').resolve()}"  # unchanged in English (no version in this bundle)

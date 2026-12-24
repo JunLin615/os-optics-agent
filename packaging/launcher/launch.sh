@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS Optics launcher for Linux (launch.sh) and macOS (launch.command): starts the OS Optics Viewer, then the
+# OS Optics launcher for Linux (launch.sh) and macOS (launch.command): starts the OS Optics Viewer and the
 # private runtime with the OS Optics workbench. Every setting below applies to OS Optics' own child processes
 # only; the calling shell and the system proxy settings are left as they are.
 #

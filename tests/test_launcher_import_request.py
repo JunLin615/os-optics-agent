@@ -590,12 +590,13 @@ def test_the_portable_launcher_honours_the_request_before_the_workbench_starts(o
         [status] = (bundle.data / "oso" / "i").glob("*/status.json")  # the import is done before the Host runs
         seen.update(status=json.loads(status.read_text(encoding="utf-8")), env=env)
         proc = types.SimpleNamespace(pid=os.getpid(), poll=lambda: None, wait=lambda timeout=None: 0)
-        return types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None), "http://127.0.0.1:1/"
+        return types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None)
 
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
                         lambda bundle, workspace, origin, env, warned=None, **k: (None, {"disabled": "VIEWER_FAILED"}))
     monkeypatch.setattr(oso_launcher, "start_workbench", start_workbench)
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:1/")
     monkeypatch.setattr(oso_launcher, "register_workspace_or_warn", lambda url, workspace: None)
     monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: 200)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state_file: 1)

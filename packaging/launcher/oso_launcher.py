@@ -1,4 +1,4 @@
-"""OS Optics launcher: starts the Viewer, then the private runtime with the OS Optics workbench.
+"""OS Optics launcher: starts the Viewer and the private runtime with the OS Optics workbench.
 
 The platform scripts (launch.sh, launch.command, launch.cmd) clear PYTHONHOME and PYTHONPATH, merge the proxy bypass
 list and run this file with the bundled Python (``python -I``). It uses only the standard library, plus the bundled
@@ -3418,13 +3418,19 @@ class ProjectViewers:
 _URL = re.compile(r"dsh web: (http://\S+)")
 
 
-def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, lan_only: bool) -> tuple[Child, str]:
+def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, lan_only: bool) -> Child:
+    """Start the workbench's process; workbench_url waits until it is ready."""
     patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile="web", lan_only=lan_only)
     argv = [str(bundle.node), str(bundle.dsh), "--profile", "web",
             *[arg for patch in patches for arg in ("--patch", str(patch))],
             "--no-open", "--host", LOOPBACK, "--port", str(port)]
     child = Child("workbench", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "workbench.log")
     record_child(bundle, child)
+    return child
+
+
+def workbench_url(child: Child, port: int) -> str:
+    """The sign-in link of the workbench ``start_workbench`` started, once it is ready."""
     url = _wait_or_stop(child, lambda line: (m := _URL.search(line)) and m.group(1), WORKBENCH_START_TIMEOUT_S)
     if url is None:
         child.stop()
@@ -3435,7 +3441,7 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
     if origin != f"http://{LOOPBACK}:{port}":
         child.stop()
         raise LaunchError("WORKBENCH_ORIGIN", f"the runtime serves {origin}, expected http://{LOOPBACK}:{port}")
-    return child, url
+    return url
 
 
 #: The runtime's API for callers outside the browser (@deepseek-ai/dsh-client-connection, "Browser authentication and
@@ -3664,10 +3670,13 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             port = choose_port(state_file)
             origin = f"http://{LOOPBACK}:{port}"
             step("step.viewer")
-            viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)  # Viewer first
+            step("step.workbench")
+            # Side by side: the Viewer needs only the workbench's address, and the workbench nothing of the Viewer
+            # (its page reads the Viewer's descriptor, and the browser opens once both are ready).
+            workbench = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
+            viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
             try:
-                step("step.workbench")
-                workbench, url = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
+                url = workbench_url(workbench, port)
                 break
             except LaunchError as exc:
                 if viewer is not None:
@@ -3884,7 +3893,7 @@ def workbench_plugin(bundle: Bundle) -> Path | None:
 
 
 def desktop_viewer_info(info: dict, parent_origin: str) -> dict:
-    """The ``viewer`` of OSO_DESKTOP_READY: where the Viewer runs, the origin the app's page must have
+    """What OSO_DESKTOP_VIEWER says: where the Viewer runs, the origin the app's page must have
     (``parent_origin_required``) and the parent sources the Viewer admits for it (``parent_origins``, the Kit's
     spelling, see kit_parent_origin), or why it is off (``disabled``: the error code, ``reason``)."""
     shown = {"parent_origin_required": parent_origin}
@@ -3897,10 +3906,11 @@ def desktop_viewer_info(info: dict, parent_origin: str) -> dict:
 def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out=None) -> int:
     """--desktop-supervisor: prepare the data folder, the environment and the Kit Viewer for the desktop app, print
     one line ``OSO_DESKTOP_READY <json>`` (schema os-optics-agent.desktop-ready: the full environment the app gives its
-    runtime Host, the overlays of the desktop profile, the workbench plugin's package, the Viewer, the workspace, the
-    data folder, the message language, and ``import``: the in-app import or rollback this start honoured, see
-    process_import_request, else null), then keep the Viewer running (restarting it when it stops, each time with a
-    line ``OSO_DESKTOP_VIEWER <json>``) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
+    runtime Host, the overlays of the desktop profile, the workbench plugin's package, the workspace, the data folder,
+    the message language, and ``import``: the in-app import or rollback this start honoured, see
+    process_import_request, else null), then start the Viewer while the app starts its Host (``viewer`` says
+    ``starting``; a line ``OSO_DESKTOP_VIEWER <json>`` follows once it runs or is off) and keep it running
+    (restarting it when it stops, with another such line) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
     exit 0 (either is the app's way to stop it). The end of ``stdin`` stops everything from the thread that sees it: the
     app waits only 5 s, which the main thread may spend in a Viewer's restart or a file call. A new in-app import
     request (oso/run/import-request.json, written by the plugin's Host while the app runs) gives one line
@@ -3915,8 +3925,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     The app never starts the workbench through the launcher: it starts its own Host with ``env``. While the
     supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
     and imports of the data folder wait for it. Every message for people goes to stderr; stdout carries only the
-    machine-readable lines. A Viewer that cannot start is reported in ``viewer`` (``disabled``) rather than stopping
-    the app.
+    machine-readable lines. A Viewer that cannot start is reported (``disabled``) rather than stopping the app.
 
     Next to the OS Optics workspace's Viewer, the supervisor keeps the Viewers of the projects the workbench shows
     (ProjectViewers: VIEWER_REQUESTS from the plugin's Host, at most PROJECT_VIEWERS_MAX, each stopped once no window
@@ -4034,7 +4043,6 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             hold.release()
         _keep_touching(marker, heartbeat)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
-        viewer, info = viewer_or_off(workspace, env)
         projects = ProjectViewers(bundle, parent_origin, env, workspace, warned)
         plugin = workbench_plugin(bundle)
         patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile=DESKTOP_PROFILE,
@@ -4042,7 +4050,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         emit("OSO_DESKTOP_READY", {
             "schema": "os-optics-agent.desktop-ready", "schema_version": 1, "product": PRODUCT,
             "version": bundle.version, "pid": os.getpid(), "env": env, "patch_files": [str(p) for p in patches],
-            "plugin": str(plugin) if plugin else None, "viewer": desktop_viewer_info(info, parent_origin),
+            "plugin": str(plugin) if plugin else None, "viewer": {"parent_origin_required": parent_origin, "starting": True},
             "workspace": str(workspace), "data_dir": str(bundle.data), "lang": current_language(),
             "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}, "import": imported})
 
@@ -4059,7 +4067,11 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                     os._exit(0)
 
         threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
-        caches = start_python_caches(bundle, env)
+        if not closed.is_set():
+            viewer, info = viewer_or_off(workspace, env)
+        if not closed.is_set():
+            emit("OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin))
+            caches = start_python_caches(bundle, env)
         while not closed.wait(1.0):
             pending = import_request_key(bundle.data)  # an in-app import or rollback: the app restarts for it
             if pending is not None and pending == deferred and not data_users(bundle.data) and \

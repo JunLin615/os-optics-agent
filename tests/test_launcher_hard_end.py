@@ -102,6 +102,7 @@ def desktop(tmp_path):
         started.append((proc, root))
         line = proc.stdout.readline()
         assert line.startswith(b"OSO_DESKTOP_READY "), (root / "stderr.txt").read_text(encoding="utf-8")
+        assert proc.stdout.readline().startswith(b"OSO_DESKTOP_VIEWER ")
         return proc, json.loads((root / "pids-1.json").read_text(encoding="utf-8"))
 
     start.data, start.roots = data, started
