@@ -2436,8 +2436,7 @@ class Child:
         self.name = name
         log.parent.mkdir(parents=True, exist_ok=True)
         self.log = open(log, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
-        self.log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts\n")
-        self.log.flush()
+        self._log(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts")
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         if idle and sys.platform == "win32":
             flags |= subprocess.IDLE_PRIORITY_CLASS
@@ -2445,19 +2444,24 @@ class Child:
                                      stderr=subprocess.PIPE, creationflags=flags,
                                      start_new_session=sys.platform != "win32")
         if not end_with_launcher(self.proc, tree=name != "workbench") and sys.platform == "win32":
-            self.log.write(f"[{name}] no job object: this process may outlive a launcher that is killed\n")
+            self._log(f"[{name}] no job object: this process may outlive a launcher that is killed")
         self.lines: list[str] = []
         self.stderr: list[str] = []
         self._event = threading.Event()
         threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
         threading.Thread(target=self._pump, args=(self.proc.stderr, self.stderr), daemon=True).start()
 
+    def _log(self, line: str) -> None:
+        """Without a log when the disk is full: a pipe nobody reads any more would block the child at its next line."""
+        with contextlib.suppress(OSError, ValueError):  # ValueError: closed by ``stop``
+            self.log.write(line + "\n")
+            self.log.flush()
+
     def _pump(self, stream, sink: list[str]) -> None:
         for raw in iter(stream.readline, b""):
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             sink.append(line)
-            self.log.write(f"[{self.name}] {redact_token(line)}\n")
-            self.log.flush()
+            self._log(f"[{self.name}] {redact_token(line)}")
             self._event.set()
         self._event.set()
 
@@ -2498,7 +2502,8 @@ class Child:
                         os.killpg(self.proc.pid, signal.SIGKILL)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.proc.wait(5)
-        self.log.close()
+        with contextlib.suppress(OSError):  # what a full disk did not take
+            self.log.close()
         if self.record is not None and self.proc.poll() is not None:
             with contextlib.suppress(OSError):
                 self.record.unlink()

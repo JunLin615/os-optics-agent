@@ -689,6 +689,18 @@ def test_a_childs_log_says_when_each_run_started(tmp_path):
     assert lines[1] == lines[3] == "[viewer] ready"
 
 
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_a_full_disk_does_not_block_a_child(tmp_path):
+    """The child writes more than a pipe holds: its output must be read although no line of it can be logged."""
+    script = "for _ in range(5000): print('x' * 99)\nprint('done', flush=True)"
+    child = oso_launcher.Child("workbench", [sys.executable, "-c", script], env=None, cwd=tmp_path,
+                               log=Path("/dev/full"))
+    try:
+        assert child.wait_for(lambda line: line if line == "done" else None, 30) == "done"
+    finally:
+        child.stop()
+
+
 # ------------------------------------------------------------------------------------------------- stop signals
 
 SIGNAL_SCRIPT = r"""
