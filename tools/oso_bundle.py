@@ -2520,7 +2520,8 @@ class BundleBuilder:
             path = self.out / f"{self.name}.tar.gz"
             write_tar_gz(self.stage, path, epoch)
         digest = sha256_file(path)
-        (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+        (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8",
+                                                       newline="\n")
         log(f"wrote {path} ({path.stat().st_size / 1e6:.0f} MB, sha256 {digest})")
         return path
 
