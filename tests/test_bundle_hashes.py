@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -628,3 +629,20 @@ def test_a_checksum_file_ends_its_line_with_lf_on_every_host(tmp_path, target):
     packed = builder.archive()
     assert (tmp_path / f"{packed.name}.sha256").read_bytes() == \
         f"{oso_bundle.sha256_file(packed)}  {packed.name}\n".encode()
+
+
+def test_a_build_names_the_tracked_files_edited_after_its_commit(tmp_path):
+    """build-info.json: ``agent_commit`` alone does not describe a build of a locally edited lock (#25)."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True)
+    git("init", "-q")
+    for name in ("versions.lock.json", "staged.txt", "kept.txt"):
+        (tmp_path / name).write_text("1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    assert oso_bundle.git_edits(tmp_path) == []
+    for name in ("versions.lock.json", "staged.txt", "untracked.txt"):
+        (tmp_path / name).write_text("2\n", encoding="utf-8")
+    git("add", "staged.txt")
+    assert oso_bundle.git_edits(tmp_path) == ["staged.txt", "versions.lock.json"]

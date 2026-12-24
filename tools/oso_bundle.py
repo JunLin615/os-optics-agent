@@ -2495,6 +2495,8 @@ class BundleBuilder:
             "product": "OS Optics", "name": self.name, "version": self.version, "target": self.target,
             "release_grade": not self.dev, "unpinned": unpinned(self.lock, self.target) if self.dev else [],
             "lock_sha256": sha256_file(LOCK_FILE), "agent_commit": git_head(),
+            # tracked files that differ from that commit: a lock edited locally is not the commit's
+            **({"agent_local_edits": edits} if (edits := git_edits()) else {}),
             "host": {"platform": sys.platform, "machine": platform.machine(),
                      "glibc": ".".join(map(str, glibc_version())) if glibc_version() else None},
             "sources": self.sources, "computed": self.computed,
@@ -2630,6 +2632,13 @@ def materialize_links(root: Path) -> list[str]:
 def git_head() -> str | None:
     out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True)
     return out.stdout.strip() or None
+
+
+def git_edits(repo: Path = REPO) -> list[str]:
+    """The tracked files of ``repo`` that differ from HEAD, staged or not (none outside a git checkout)."""
+    out = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--no-renames", "-z", "HEAD"],
+                         capture_output=True)
+    return sorted(os.fsdecode(name) for name in out.stdout.split(b"\0") if name)
 
 
 def source_date_epoch() -> int:
