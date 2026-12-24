@@ -3021,7 +3021,7 @@ class ProjectViewers:
                             return
                 self._wake.clear()
                 continue
-            if entry is None:
+            if entry is None or entry["state"] != "starting":  # done already: it was listed twice before its turn
                 continue
             child, info, outcome = None, {}, "running"
             try:

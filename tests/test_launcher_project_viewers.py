@@ -279,6 +279,23 @@ def test_close_stops_every_viewer_and_a_start_still_running(projects):
     assert not (projects.bundle.data / oso_launcher.VIEWER_REQUESTS).exists()
 
 
+def test_a_project_listed_again_before_its_turn_gets_one_viewer(projects):
+    """The worker is busy with another project (its folder may be unreachable) while the user leaves and returns: a
+    second start would find the first one's Viewer, count it as another launcher's, and never stop it."""
+    a, b = project(projects.tmp, "a"), project(projects.tmp, "b")
+    projects.starts.gate = threading.Event()
+    request(projects.bundle, a)
+    settle(projects.pv, lambda: projects.starts.calls)
+    for listed in ((a, b), (a,), (a, b)):
+        request(projects.bundle, *listed)
+        projects.pv.tick()
+    projects.starts.gate.set()
+    settle(projects.pv, lambda: (state_of(projects.bundle, b) or {}).get("state") == "running")
+    settle(projects.pv, lambda: not projects.pv._jobs)
+    time.sleep(0.2)
+    assert [call["workspace"] for call in projects.starts.calls] == [a, b]
+
+
 def test_an_unexpected_start_failure_is_this_projects_failure_and_its_kit_process_is_stopped(projects, monkeypatch):
     """Any error of a start (not only LaunchError/OSError) is reported for that project and retried a few times: the
     worker thread survives, the project never stays 'starting', and a Kit process the failed start spawned is stopped."""
