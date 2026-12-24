@@ -621,6 +621,47 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
 
 
+def test_a_start_beside_one_that_is_still_starting_opens_that_one(children, monkeypatch, tmp_path, capsys, http_origin):
+    """Two double-clicks in a row: one workbench, not two on the same data folder."""
+    import threading
+    bundle, _fake = children
+    run_dir = bundle.data / "oso" / "run"
+    run_dir.mkdir(parents=True)
+    lock = write_lock(run_dir / oso_launcher.DATA_LOCK, pid=os.getppid(), kind="start")  # the other start
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: pytest.fail("a second Viewer was started"))
+    opened = []
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: opened.append(url))
+
+    def ready():
+        write_lock(run_dir / "launcher.json", pid=os.getppid(), workbench_pid=os.getppid(), origin=http_origin,
+                   url=f"{http_origin}/?token=t")
+        lock.unlink()
+
+    timer = threading.Timer(0.7, ready)
+    timer.start()
+    args = types.SimpleNamespace(workspace=None, no_browser=True, lan_only=False, exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    timer.join()
+    assert opened == [f"{http_origin}/?token=t"] and not lock.exists()
+    out = capsys.readouterr().out
+    assert out.count("already starting from this folder") == 1 and "already running from this folder" in out
+
+
+@pytest.mark.parametrize("lock", [{"pid": 0}, {"kind": "start"}])
+def test_a_start_does_not_wait_for_ever(monkeypatch, tmp_path, lock):
+    """A lock that names no process, or a start that never gets ready: this start goes on without the lock."""
+    hold = oso_launcher.DataLock(tmp_path)
+    hold.path.parent.mkdir(parents=True)
+    write_lock(hold.path, **{"pid": os.getppid()} | lock)
+    clock = [0.0]
+    monkeypatch.setattr(oso_launcher.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    oso_launcher.take_turn(hold)
+    assert not hold.holding and hold.path.exists()
+    assert clock[0] == (1.0 if lock.get("kind") is None else oso_launcher.OTHER_START_WAIT_S)
+
+
 def test_a_restart_keeps_the_address_the_browser_knows(tmp_path):
     """The workbench stops while a browser tab is connected: its closed connection keeps the port for a minute."""
     server = socket.create_server(("127.0.0.1", 0))

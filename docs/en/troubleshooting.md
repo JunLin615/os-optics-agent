@@ -104,7 +104,8 @@ runs.
   prints the address without the sign-in token; the full sign-in link is in `data/oso/run/launcher.json`. On a server
   without a desktop, forward the port: `ssh -L <port>:127.0.0.1:<port> host`.
 - **"already running from this folder".** OS Optics runs once per folder; starting it again opens the running
-  workbench. If the earlier start crashed, the stale record is detected and a new start begins.
+  workbench, after waiting for one that is still starting. If the earlier start crashed, the stale record is detected
+  and a new start begins.
 - **"the workbench could not open the workspace ... by itself".** OS Optics runs, but the workbench did not get the
   workspace. In the workbench, use **Choose workspace** and select the folder the message names (normally
   `data/workspace`); read `workbench.log`.

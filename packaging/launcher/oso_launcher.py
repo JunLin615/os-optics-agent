@@ -349,6 +349,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "Viewer {url}",
         "ready.viewer_reused": "Viewer {url}, reused",
         "already_running": "{product} is already running from this folder.",
+        "step.other_start": "{product} is already starting from this folder; waiting for it...",
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
@@ -586,6 +587,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "3D 查看器 {url}",
         "ready.viewer_reused": "3D 查看器 {url}，沿用已在运行的实例",
         "already_running": "{product} 已经在从此文件夹运行。",
+        "step.other_start": "{product} 正在从此文件夹启动，正在等待其完成……",
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
@@ -1663,14 +1665,18 @@ class DataLock:
         self.kind = kind
         self.holding = False
 
-    def held_by_import(self) -> bool:
-        """Whether another live process holds this lock for an import (a start must not run beside one)."""
+    def holder(self) -> str | None:
+        """What another live process holds this lock for ("start", "import"), None when none does."""
         try:
             doc = json.loads(self.path.read_text(encoding="utf-8"))
             pid = int(doc.get("pid", 0))
         except (OSError, ValueError, TypeError, AttributeError):
-            return False
-        return doc.get("kind") == "import" and pid > 0 and pid != os.getpid() and _record_alive(doc)
+            return None
+        return (doc.get("kind") or "start") if pid > 0 and pid != os.getpid() and _record_alive(doc) else None
+
+    def held_by_import(self) -> bool:
+        """Whether another live process holds this lock for an import (a start must not run beside one)."""
+        return self.holder() == "import"
 
     def acquire(self) -> bool:
         if self.holding:
@@ -3355,14 +3361,39 @@ def choose_port(state_file: Path) -> int:
     return preferred if port_free(preferred) else os_assigned_port()
 
 
+#: How long a start waits for an earlier one of the same data folder to be ready: as long as that one may take.
+OTHER_START_WAIT_S = VIEWER_START_TIMEOUT_S + WORKBENCH_START_TIMEOUT_S + 30.0
+
+
+def take_turn(hold: DataLock) -> None:
+    """Take the data folder's lock for a workbench start, waiting while another start holds it: started twice in a row
+    (a second double-click while the first still loads), the second then finds the workbench running and opens it
+    instead of running another one on the same sessions. Without the lock the start goes on as well: the other start
+    took longer than OTHER_START_WAIT_S, or the lock names no running process and is not ours to take."""
+    deadline = time.monotonic() + OTHER_START_WAIT_S
+    waiting, unnamed = False, 0
+    while not hold.acquire():
+        holder = hold.holder()
+        if holder == "import":
+            raise LaunchError("IMPORTING", f"an import into the data folder {hold.path.parents[2]} is running")
+        unnamed = 0 if holder else unnamed + 1  # None: released just now, being written, or it cannot be made
+        if unnamed > 2 or time.monotonic() >= deadline:
+            return
+        if holder and not waiting:
+            waiting = True
+            step("step.other_start", product=PRODUCT)
+        time.sleep(0.5)
+
+
 def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     step("step.checking")
     check_ipv4_loopback()
     hold = DataLock(bundle.data)  # until this start has recorded itself in launcher.json (data_in_use)
-    if not hold.acquire() and hold.held_by_import():
-        raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
     try:
+        take_turn(hold)
         return _launch(bundle, args, hold)
+    except KeyboardInterrupt:  # before _launch has its own stop handlers
+        return 0
     finally:
         hold.release()
 
