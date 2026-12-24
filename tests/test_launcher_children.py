@@ -3,11 +3,13 @@ verification, and the installation check (os-optics-agent#1)."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import os
 import importlib.util
 import json
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -619,6 +621,62 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
 
 
+def test_a_start_beside_one_that_is_still_starting_opens_that_one(children, monkeypatch, tmp_path, capsys, http_origin):
+    """Two double-clicks in a row: one workbench, not two on the same data folder."""
+    import threading
+    bundle, _fake = children
+    run_dir = bundle.data / "oso" / "run"
+    run_dir.mkdir(parents=True)
+    lock = write_lock(run_dir / oso_launcher.DATA_LOCK, pid=os.getppid(), kind="start")  # the other start
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: pytest.fail("a second Viewer was started"))
+    opened = []
+    monkeypatch.setattr(oso_launcher, "_open", lambda url, args: opened.append(url))
+
+    def ready():
+        write_lock(run_dir / "launcher.json", pid=os.getppid(), workbench_pid=os.getppid(), origin=http_origin,
+                   url=f"{http_origin}/?token=t")
+        lock.unlink()
+
+    timer = threading.Timer(0.7, ready)
+    timer.start()
+    args = types.SimpleNamespace(workspace=None, no_browser=True, lan_only=False, exit_after_ready=False)
+    assert oso_launcher.launch(bundle, args) == 0
+    timer.join()
+    assert opened == [f"{http_origin}/?token=t"] and not lock.exists()
+    out = capsys.readouterr().out
+    assert out.count("already starting from this folder") == 1 and "already running from this folder" in out
+
+
+@pytest.mark.parametrize("lock", [{"pid": 0}, {"kind": "start"}])
+def test_a_start_does_not_wait_for_ever(monkeypatch, tmp_path, lock):
+    """A lock that names no process, or a start that never gets ready: this start goes on without the lock."""
+    hold = oso_launcher.DataLock(tmp_path)
+    hold.path.parent.mkdir(parents=True)
+    write_lock(hold.path, **{"pid": os.getppid()} | lock)
+    clock = [0.0]
+    monkeypatch.setattr(oso_launcher.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    oso_launcher.take_turn(hold)
+    assert not hold.holding and hold.path.exists()
+    assert clock[0] == (1.0 if lock.get("kind") is None else oso_launcher.OTHER_START_WAIT_S)
+
+
+def test_a_restart_keeps_the_address_the_browser_knows(tmp_path):
+    """The workbench stops while a browser tab is connected: its closed connection keeps the port for a minute."""
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"workbench_port": port}))
+    tab = socket.create_connection(("127.0.0.1", port))
+    connection, _ = server.accept()
+    assert oso_launcher.choose_port(state) != port  # a running workbench has it
+    connection.close()  # the server's side first, as when the workbench ends
+    server.close()
+    tab.close()
+    assert oso_launcher.choose_port(state) == port
+
+
 def test_a_childs_log_says_when_each_run_started(tmp_path):
     for _ in range(2):
         child = oso_launcher.Child("viewer", [sys.executable, "-c", "print('ready')"], env=None, cwd=tmp_path,
@@ -634,7 +692,7 @@ def test_a_childs_log_says_when_each_run_started(tmp_path):
 # ------------------------------------------------------------------------------------------------- stop signals
 
 SIGNAL_SCRIPT = r"""
-import importlib.util, json, sys
+import importlib.util, json, signal, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
@@ -656,8 +714,27 @@ def workbench(bundle, workspace, port, env, *, lan_only):
 m.check_ipv4_loopback = lambda: None
 m.start_viewer, m.start_workbench = viewer, workbench
 m._open = lambda url, args: print("READY " + json.dumps(pids), flush=True)
+if sys.argv[3:]:
+    signal.signal(signal.SIGHUP, getattr(signal, sys.argv[3]))  # what the shell hands to a program it starts
 sys.exit(m.main(["--no-browser", "--workspace", str(root / "ws")]))
 """
+
+
+def start_signalled(tmp_path, *hangup):
+    """SIGNAL_SCRIPT's launcher, ready: its process, its data folder and the IDs of its two children."""
+    root = tmp_path / "OSO"
+    (root / "data").mkdir(parents=True)
+    script = tmp_path / "run_launcher.py"
+    script.write_text(SIGNAL_SCRIPT)
+    # PYTHONDONTWRITEBYTECODE: loading the launcher as a module must not leave a __pycache__ in the source tree
+    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+    proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root), *hangup],
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    line = ""
+    while not line.startswith("READY "):
+        line = proc.stdout.readline()
+        assert line, proc.stderr.read()
+    return proc, root / "data", json.loads(line[len("READY "):])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -666,21 +743,9 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, cod
     """Closing the Terminal behind launch.command sends SIGHUP; the children, in their own sessions, would not get
     it: the launcher's handler stops them and removes launcher.json."""
     import signal
-    root = tmp_path / "OSO"
-    (root / "data").mkdir(parents=True)
-    script = tmp_path / "run_launcher.py"
-    script.write_text(SIGNAL_SCRIPT)
-    # PYTHONDONTWRITEBYTECODE: loading the launcher as a module must not leave a __pycache__ in the source tree
-    env = {"PATH": os.environ.get("PATH", ""), "OSO_ROOT": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
-    proc = subprocess.Popen([sys.executable, str(script), str(LAUNCHER_DIR / "oso_launcher.py"), str(root)],
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc, data, pids = start_signalled(tmp_path, "SIG_DFL")
     try:
-        line = ""
-        while not line.startswith("READY "):
-            line = proc.stdout.readline()
-            assert line, proc.stderr.read()
-        pids = json.loads(line[len("READY "):])
-        assert (root / "data" / "oso" / "run" / "launcher.json").is_file()
+        assert (data / "oso" / "run" / "launcher.json").is_file()
         proc.send_signal(getattr(signal, signame))
         assert proc.wait(30) == code
     finally:
@@ -689,7 +754,71 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, cod
     for name, pid in pids.items():
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)  # stopped and reaped by the launcher
-    assert not (root / "data" / "oso" / "run" / "launcher.json").exists()
+    assert not (data / "oso" / "run" / "launcher.json").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_start_with_nohup_outlives_its_terminal(tmp_path):
+    import signal
+    proc, data, pids = start_signalled(tmp_path, "SIG_IGN")
+    try:
+        proc.send_signal(signal.SIGHUP)
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(1.5)
+        os.kill(pids["workbench"], 0)  # still running
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(30) == 128 + signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+TASK_SCRIPT = r"""
+import importlib.util, signal, sys
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.TASK_STOP_S = 1.0
+sys.exit(m.run_task([sys.executable, "-c", sys.argv[2]], stdin=None))
+"""
+#: A task that says it runs, then ends itself on SIGTERM ("tidy"), or takes no notice of anything ("deaf").
+TASK = r"""
+import os, signal, sys, time
+def end(signum, frame):
+    os.write(1, b"tidied up\n")  # print fails while the print below is still flushing
+    sys.exit(0)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, end if %r == "tidy" else signal.SIG_IGN)
+print(os.getpid(), flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("signame, kind", [("SIGTERM", "tidy"), ("SIGTERM", "deaf"), ("SIGINT", "tidy")])
+def test_a_stopped_headless_launcher_ends_its_task(tmp_path, signame, kind):
+    import signal
+    script = tmp_path / "run_task.py"
+    script.write_text(TASK_SCRIPT)
+    proc = subprocess.Popen([sys.executable, "-B", str(script), str(LAUNCHER_DIR / "oso_launcher.py"), TASK % kind],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    task = int(proc.stdout.readline())
+    try:
+        proc.send_signal(getattr(signal, signame))
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 128 + getattr(signal, signame) and err == ""
+        assert out == ("tidied up\n" if kind == "tidy" else "")
+        with pytest.raises(ProcessLookupError):
+            os.kill(task, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(task, 9)
+
+
+def test_a_headless_task_keeps_its_exit_code():
+    assert oso_launcher.run_task([sys.executable, "-c", "raise SystemExit(17)"], stdin=subprocess.DEVNULL) == 17
 
 
 def test_stop_handlers_are_restored(monkeypatch):
