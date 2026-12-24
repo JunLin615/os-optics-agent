@@ -4,6 +4,7 @@ here the wheel build is replaced."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -147,6 +148,22 @@ def test_the_tree_is_the_one_the_checkouts_own_git_settings_give(tmp_path, repos
     assert run_git(kit, "diff", "--cached", "--name-only") == ""  # the checkout was only read
     run_git(kit, "config", "core.safecrlf", "false")
     assert entry["tree"] == git_gives(kit)
+
+
+def test_an_edit_of_the_same_size_right_after_a_commit_is_seen(tmp_path, repos):
+    """The file keeps its size and, to the second, its time: git sees such an edit by the time of the index alone."""
+    kit, moment = repos["os-optics-kit"], (1_700_000_000, 1_700_000_000)
+    run_git(kit, "config", "core.trustctime", "false")  # a test cannot set that time
+    (kit / "a.txt").write_bytes(b"one\n")
+    os.utime(kit / "a.txt", moment)
+    run_git(kit, "add", "a.txt")
+    run_git(kit, "commit", "-qm", "file")
+    (kit / "a.txt").write_bytes(b"two\n")
+    for path in (kit / "a.txt", kit / ".git" / "index"):
+        os.utime(path, moment)
+    _, document = selection(tmp_path, f"kit={kit}")
+    entry = document["commits"]["os-optics-kit"]
+    assert entry.get("local_edits") == ["a.txt"] and entry["tree"] == git_gives(kit)
 
 
 def test_bare_commits_are_a_selection(tmp_path, repos):

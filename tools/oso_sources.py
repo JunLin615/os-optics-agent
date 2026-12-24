@@ -109,7 +109,7 @@ def staged_checkout(checkout: Path, dest: Path) -> dict:
     git("init", "-q", "--bare", dest)
     (dest / "objects" / "info" / "alternates").write_text(objects + "\n", encoding="utf-8", newline="\n")
     if Path(index).is_file():
-        shutil.copyfile(index, dest / "index")
+        shutil.copy2(index, dest / "index")  # with its time: git compares it to find an edit made right after a commit
     env = {"GIT_INDEX_FILE": str(dest / "index"), "GIT_OBJECT_DIRECTORY": str(dest / "objects")}
     git("-c", "core.safecrlf=false", "add", "--all", cwd=checkout, env=env)  # safecrlf only warns or fails
     tree = git("write-tree", cwd=checkout, env=env).strip()
