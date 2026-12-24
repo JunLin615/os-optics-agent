@@ -169,8 +169,11 @@ cp -R OSO-<version>-linux-x64/workspace ~/designs/collimator   # Windows：roboc
 `bin/` 中的工具不需要工作台和模型也能使用，例如：
 
 ```sh
-bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows：bin\os-optics-kit.cmd ...
+bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows：bin\os-optics-kit.exe ...
 bin/os-optics-kit view data/workspace/deliverable/project.json --evaluate
 ```
 
 `view --evaluate` 会在浏览器中打开一个本地只读查看器，并把工程计算一次到临时文件夹，不会修改工程文件。按 Ctrl+C 停止查看器。
+
+在 Windows 上请直接用工具名或 `.exe` 调用：参数会原样传给工具。旁边的 `.cmd` 文件功能相同，但命令提示符会再次解析它们的参数，
+改变换行和 `& | < > ^ %`。只有为其他 Python 设置了 `PYTHONHOME`（它会使 `.exe` 无法启动）时才需要使用 `.cmd`。

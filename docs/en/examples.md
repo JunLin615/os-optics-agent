@@ -142,7 +142,7 @@ Declare the requirements as Project targets and report each one by its id (R1, R
 ## Worked cases that open without a model
 
 The design tools ship validated worked cases. You can open them in the 3D viewer with the tools in the `bin/`
-folder, without the workbench and without a model (on Windows use `bin\os-optics-kit.cmd`):
+folder, without the workbench and without a model (on Windows use `bin\os-optics-kit.exe`):
 
 ```sh
 bin/os-optics-kit cases list --catalog none           # the cases that need no online catalog, as JSON

@@ -204,9 +204,13 @@ One OS Optics folder runs one start at a time; stop it before switching workspac
 The tools in `bin/` work without the workbench and without a model, for example:
 
 ```sh
-bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows: bin\os-optics-kit.cmd ...
+bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows: bin\os-optics-kit.exe ...
 bin/os-optics-kit view data/workspace/deliverable/project.json --evaluate
 ```
 
 `view --evaluate` opens a local, read-only viewer in the browser and evaluates the Project once into a temporary
 folder, without changing it. Press Ctrl+C to stop the viewer.
+
+On Windows call the tools by name or as `.exe`: they get your arguments unchanged. The `.cmd` files beside them do the
+same work, but Command Prompt reads their arguments a second time and changes line breaks and `& | < > ^ %`. Use a
+`.cmd` only when `PYTHONHOME` is set for another Python, which stops the `.exe`.

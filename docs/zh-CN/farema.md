@@ -15,7 +15,7 @@ $data = Join-Path $env:LOCALAPPDATA ('oso-' + [guid]::NewGuid().ToString('N').Su
 New-Item -ItemType Directory -Path $data -ErrorAction Stop | Select-Object -ExpandProperty FullName
 $env:OS_OPTICS_FAREMA = '{"mission_review":"full_history"}'
 try {
-    .\bin\os-optics-kit.cmd mode farema
+    .\bin\os-optics-kit.exe mode farema
     if ($LASTEXITCODE) { throw '配置检查失败' }
     .\launch.cmd --data-dir $data
 } finally {

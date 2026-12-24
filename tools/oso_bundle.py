@@ -187,7 +187,7 @@ def layout_problems(stage: Path, target: str, plugin_version: str, lock: dict | 
     specs = target_specs(lock) if lock is not None else TARGETS
     windows = specs[target]["os"] == "win32"
     wanted = list(LAYOUT_COMMON) + list(specs[target]["launchers"])
-    wanted += [f"bin/{name}{'.cmd' if windows else ''}" for name in TOOLS]
+    wanted += [f"bin/{name}{suffix}" for name in TOOLS for suffix in ((".exe", ".cmd") if windows else ("",))]
     wanted += [f"plugins/dsh-plugin-os-optics-{plugin_version}.tgz"]
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
         ["runtime/node/bin/node", "runtime/python/bin/python3"]
@@ -1916,6 +1916,8 @@ rem The folder may be named like "OS Optics (1)": every path is quoted, and none
 rem Delayed expansion stays off whatever the registry says, so a "!" in a path or an argument is kept.
 rem A program that runs this file through cmd with a quoted path and quoted arguments uses cmd /d /s /c and quotes
 rem the whole command once more: plain cmd /c strips the first and the last quote of the line.
+rem cmd reads the arguments a second time here and changes some of them (line breaks, redirections, percent signs):
+rem {name}.exe beside this file passes them on unchanged, and is the one Windows finds by name.
 setlocal EnableExtensions DisableDelayedExpansion
 set "PYTHONHOME="
 set "PYTHONPATH="
@@ -1970,6 +1972,28 @@ def wrapper_text(name: str, module: str, *, windows: bool) -> str:
     if text.count(plain) != 1:
         raise ValueError(f"the wrapper template of {name} no longer ends in the command the live feed replaces")
     return text.replace(plain, feed.format(module=module, feed=LIVE_FEED_MODULE, env=LIVE_FEED_ENV))
+
+
+#: What ``bin\\<name>.exe`` runs (packaging/python/tool_main.py), and the launcher it is appended to: the one pip puts
+#: in front of every console script on Windows (x64, console), from the pip of the bundled Python, whose archive the lock
+#: pins. A Windows target of another machine needs the launcher of that machine (t64-arm.exe).
+TOOL_MAIN = "tool_main.py"
+TOOL_EXE_STUB = "pip/_vendor/distlib/t64.exe"
+#: The launcher resolves <launcher_dir> to its own folder, so the bundle can move; Python then runs the .exe itself,
+#: whose appended zip archive holds __main__.py.
+TOOL_EXE_START = b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -s -P\n"
+
+
+def tool_exe(stub: bytes, module: str) -> bytes:
+    """``bin\\<name>.exe``: the launcher ``stub``, the line that names the bundled Python, and a zip archive of the
+    program that prepares the environment and runs ``module``. The same bytes on every build host."""
+    source = (PACKAGING / "python" / TOOL_MAIN).read_text(encoding="utf-8") + f"\n\nrun({module!r})\n"
+    entry = zipfile.ZipInfo("__main__.py", (1980, 1, 1, 0, 0, 0))
+    entry.create_system = 0
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr(entry, source.encode("utf-8"))
+    return stub + TOOL_EXE_START + packed.getvalue()
 
 
 DOTENV = """# OS Optics runtime environment file ($DSH_HOME/.env of the private runtime).
@@ -2218,8 +2242,15 @@ class BundleBuilder:
     def wrappers(self) -> None:
         bin_dir = self.stage / "bin"
         bin_dir.mkdir()
+        if self.windows:
+            stub = self.site_packages() / TOOL_EXE_STUB
+            if not stub.is_file():
+                raise BuildError(f"the bundled Python's pip has no {TOOL_EXE_STUB}: bin/*.exe cannot be made")
+            self.computed["tool_exe_stub"] = {"path": stub.relative_to(self.stage).as_posix(),
+                                              "sha256": sha256_file(stub)}
         for name, module in TOOLS.items():
             if self.windows:
+                (bin_dir / f"{name}.exe").write_bytes(tool_exe(stub.read_bytes(), module))
                 (bin_dir / f"{name}.cmd").write_bytes(crlf(wrapper_text(name, module, windows=True)))
             else:
                 path = bin_dir / name

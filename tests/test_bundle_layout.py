@@ -32,7 +32,8 @@ def fake_bundle(root, target):
         (root / name).write_text("x", encoding="utf-8")
     (root / "bin").mkdir(exist_ok=True)
     for name in oso_bundle.TOOLS:
-        (root / "bin" / (f"{name}.cmd" if windows else name)).write_text("x", encoding="utf-8")
+        for suffix in (".exe", ".cmd") if windows else ("",):
+            (root / "bin" / (name + suffix)).write_text("x", encoding="utf-8")
     (root / "plugins").mkdir(exist_ok=True)
     (root / "plugins" / f"dsh-plugin-os-optics-{LOCK['harness']['plugin']['version']}.tgz").write_bytes(b"x")
     for rel in (["runtime/node/node.exe", "runtime/python/python.exe"] if windows
