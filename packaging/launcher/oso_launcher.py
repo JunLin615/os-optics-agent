@@ -3175,14 +3175,14 @@ class WorkspaceViewer:
         if closed:
             child.stop(2.0)
 
-    def _discard(self, grace: float, wait_s: float = 0.5) -> None:
+    def _discard(self, grace: float) -> None:
         """Stop the Viewer, and retract its descriptor only once its process has exited: a Viewer that survived its
         stop keeps the descriptor that lets the next --ensure find it."""
         child, info = self.child, self.info
         if child is not None:
             child.stop(grace)  # one that has ended: closes its log and removes its record
             if child.proc.poll() is not None:
-                together([lambda: retract_descriptor(self.bundle, info, wait_s=wait_s)], RETRACT_LIMIT_S)
+                together([lambda: retract_descriptor(self.bundle, info, wait_s=0.5)], RETRACT_LIMIT_S)
 
     def stop(self, grace: float = 8.0) -> None:
         with self._lock:
@@ -3209,11 +3209,6 @@ VIEWER_STATUS_SCHEMA = "os-optics-agent.viewer-status"
 #: At most this many project Viewers run at once, besides the OS Optics workspace's (the Host asks for no more; the
 #: newest requests win).
 PROJECT_VIEWERS_MAX = 3
-#: Starts of one project's Viewer that may fail (or end on their own) in a row before it is reported ``failed`` and
-#: left alone until the project is asked for again.
-PROJECT_VIEWER_TRIES = 3
-#: Wait before the next try, after a failed start or an exit.
-PROJECT_VIEWER_RETRY_S = 5.0
 #: How often a reused Viewer (one this launcher did not start) is checked to be still running.
 PROJECT_REUSED_CHECK_S = 10.0
 #: The Viewer's home Project in a project without a delivery: in the project's private OS Optics folder, never at its
@@ -3319,8 +3314,9 @@ class ProjectViewers:
     Viewer the Kit reused (``--ensure`` found a healthy one of the same project and input that this launcher did not
     start) is used but never stopped. Starts run one at a time on a worker thread, so the loop never waits for one, nor
     for a file call on a project folder (a network drive may be unreachable): the worker makes those too.
-    At most PROJECT_VIEWERS_MAX run; a project whose Viewer fails PROJECT_VIEWER_TRIES times in a row is reported
-    ``failed`` until it is listed afresh. ``close`` (the app quits, or the portable start ends) stops them all.
+    At most PROJECT_VIEWERS_MAX run; a project whose Viewer fails VIEWER_TRIES times in a row is reported ``failed``
+    until a later try succeeds (ViewerTries); one that is listed afresh is tried at once.
+    ``close`` (the app quits, or the portable start ends) stops them all.
 
     What the plugin reads (VIEWER_STATUS): per listed project ``starting``, ``running``, ``reused``, ``off`` (the Kit
     refused the folder, e.g. EMBED_ENDPOINT_UNPROTECTED), ``refused`` (project_refusal) or ``failed``, with a code and
@@ -3372,7 +3368,7 @@ class ProjectViewers:
             for key, path in keys.items():
                 entry = self.entries.get(key)
                 if entry is None:
-                    entry = self.entries[key] = {"path": path, "state": "new", "tries": 0, "next": now,
+                    entry = self.entries[key] = {"path": path, "state": "new", "tries": ViewerTries(now),
                                                  "child": None, "info": {}, "checked": now, "admitted": False}
                 self._advance(key, entry, now)
             self._write_status()
@@ -3384,23 +3380,20 @@ class ProjectViewers:
 
     def _advance(self, key: str, entry: dict, now: float) -> None:
         state = entry["state"]
-        if state in ("refused", "off", "failed", "starting", "startup"):
+        if state in ("refused", "off", "starting", "startup"):
             return
-        child = entry["child"]
+        child, tries = entry["child"], entry["tries"]
         if state == "running" and child is not None and child.proc.poll() is not None:
-            put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
             self._stop(entry)
-            entry.update(child=None, state="exited", next=now + PROJECT_VIEWER_RETRY_S)
-            entry["tries"] += 1
+            entry.update(child=None, state="exited", code="VIEWER_FAILED", reason=VIEWER_ENDS_AGAIN)
+            tries.failed(now)
+            if tries.failures <= VIEWER_TRIES:
+                put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
         elif state == "reused" and now - entry["checked"] >= PROJECT_REUSED_CHECK_S:
             entry["checked"] = now
             if not _record_alive({"pid": entry["info"].get("pid"), "process": entry["process"]}):
-                entry.update(state="exited", next=now)
-        if entry["state"] in ("new", "exited") and now >= entry["next"]:
-            if entry["tries"] >= PROJECT_VIEWER_TRIES:
-                entry.update(state="failed", code=entry.get("code") or "VIEWER_FAILED",
-                             reason=entry.get("reason") or "the Viewer stopped again after each start")
-                return
+                entry["state"], tries.next = "exited", now
+        if entry["state"] in ("new", "exited") and now >= tries.next:
             entry["state"] = "starting"
             self._jobs.append(key)
             self._ensure_worker()
@@ -3454,14 +3447,15 @@ class ProjectViewers:
                     if outcome in ("running", "reused"):
                         entry["process"] = process_marker(info.get("pid") or 0) if outcome == "reused" else None
                         entry.update(child=child, info=info, state=outcome, checked=now, code=None, reason=None)
+                        entry["tries"].ready(now)
                     elif outcome == "off":
                         entry.update(state="off", code=info.get("disabled"), reason=info.get("reason"))
                     else:
-                        entry["tries"] += 1
-                        entry.update(state="exited", next=now + PROJECT_VIEWER_RETRY_S, code=info.get("disabled"),
-                                     reason=info.get("reason"))
-                        put_line(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
-                                 sys.stderr)
+                        entry["tries"].failed(now)
+                        entry.update(state="exited", code=info.get("disabled"), reason=info.get("reason"))
+                        if entry["tries"].failures <= VIEWER_TRIES:
+                            put_line(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
+                                     sys.stderr)
                     self._write_status()
             if orphan is not None:
                 self._stop(orphan)
@@ -3553,6 +3547,8 @@ class ProjectViewers:
             if entry["state"] == "startup":  # the OS Optics workspace under another name: its own Viewer serves it
                 continue
             state = {"new": "starting", "exited": "starting"}.get(entry["state"], entry["state"])
+            if state == "starting" and entry["tries"].exhausted:  # also while a later try is under way
+                state = "failed"
             item = {"path": str(entry["path"]), "state": state}
             if state in ("running", "reused"):
                 item |= {k: entry["info"][k] for k in ("url", "instance_id") if k in entry["info"]}

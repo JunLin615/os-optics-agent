@@ -1246,11 +1246,11 @@ def test_a_message_nobody_can_read_ends_nothing(monkeypatch):
     monkeypatch.setattr(sys, "stderr", Full())
     oso_launcher.say("viewer_restart", file=sys.stderr)
     projects = oso_launcher.ProjectViewers.__new__(oso_launcher.ProjectViewers)
-    entry = {"path": "/p", "state": "running", "tries": 0, "next": 0, "info": {},
+    entry = {"path": "/p", "state": "running", "tries": oso_launcher.ViewerTries(0.0), "info": {},
              "child": types.SimpleNamespace(proc=FakeProc(returncode=1), stop=lambda grace=8.0: None)}
     monkeypatch.setattr(projects, "_retract", lambda entry: None, raising=False)
     projects._advance("p", entry, 1.0)
-    assert entry["state"] == "exited" and entry["tries"] == 1
+    assert entry["state"] == "exited" and entry["tries"].failures == 1
 
 
 DEGRADED_SCRIPT = r"""

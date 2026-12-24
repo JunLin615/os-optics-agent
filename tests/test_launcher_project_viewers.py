@@ -226,12 +226,12 @@ def test_a_kit_refusal_is_reported_off_and_not_retried(projects):
 
 
 def test_a_failing_start_is_tried_a_few_times_then_reported_failed(projects, monkeypatch):
-    monkeypatch.setattr(oso_launcher, "PROJECT_VIEWER_RETRY_S", 0.0)
+    monkeypatch.setattr(oso_launcher, "VIEWER_RETRY_S", 0.0)
     a = project(projects.tmp, "a")
     projects.starts.plan["a"] = LaunchError("VIEWER_FAILED", "the OS Optics Viewer could not start: boom")
     request(projects.bundle, a)
     settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "failed")
-    assert len(projects.starts.calls) == oso_launcher.PROJECT_VIEWER_TRIES
+    assert len(projects.starts.calls) == oso_launcher.VIEWER_TRIES
     assert state_of(projects.bundle, a)["code"] == "VIEWER_FAILED"
     request(projects.bundle)  # taken off the list, then asked for afresh: tried again
     projects.pv.tick()
@@ -241,7 +241,7 @@ def test_a_failing_start_is_tried_a_few_times_then_reported_failed(projects, mon
 
 
 def test_a_viewer_that_stops_is_started_again(projects, monkeypatch):
-    monkeypatch.setattr(oso_launcher, "PROJECT_VIEWER_RETRY_S", 0.0)
+    monkeypatch.setattr(oso_launcher, "VIEWER_RETRY_S", 0.0)
     a = project(projects.tmp, "a")
     request(projects.bundle, a)
     settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "running")
@@ -249,6 +249,49 @@ def test_a_viewer_that_stops_is_started_again(projects, monkeypatch):
     settle(projects.pv, lambda: len(projects.starts.viewers) == 2
            and (state_of(projects.bundle, a) or {}).get("state") == "running")
     assert projects.retracted[0]["instance_id"] == "i1"
+
+
+def test_a_failed_project_viewer_is_tried_again_after_growing_pauses_and_stays_reported(projects, capsys):
+    now = [1000.0]
+    projects.pv.clock = lambda: now[0]
+    a = project(projects.tmp, "a")
+    projects.starts.plan["a"] = LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 120 s")
+    request(projects.bundle, a)
+    calls = projects.starts.calls
+
+    def tried(count):
+        settle(projects.pv, lambda: len(calls) == count and projects.pv.entries and
+               all(entry["state"] == "exited" for entry in projects.pv.entries.values()))
+
+    tried(2)  # at once, and again at once
+    now[0] += oso_launcher.VIEWER_RETRY_S
+    tried(3)
+    for number, pause in enumerate((60, 120, 240), start=4):
+        assert state_of(projects.bundle, a) == {"path": str(a), "state": "failed", "code": "STARTUP_TIMEOUT",
+                                                "reason": "viewer did not become ready within 120 s"}
+        now[0] += pause - 1
+        for _ in range(3):
+            projects.pv.tick()
+        assert len(calls) == number - 1
+        now[0] += 1
+        tried(number)
+    assert capsys.readouterr().err.count("[STARTUP_TIMEOUT]") == 3  # the later tries are silent
+    projects.starts.plan.pop("a")
+    now[0] += 480
+    settle(projects.pv, lambda: state_of(projects.bundle, a)["state"] == "running")
+    assert "code" not in state_of(projects.bundle, a)
+
+
+def test_a_project_viewer_that_ran_well_for_a_while_starts_counting_again(projects):
+    now = [1000.0]
+    projects.pv.clock = lambda: now[0]
+    a = project(projects.tmp, "a")
+    request(projects.bundle, a)
+    for number in range(1, 7):  # twice as often as a Viewer that keeps failing is started quickly
+        settle(projects.pv, lambda: len(projects.starts.viewers) == number and
+               state_of(projects.bundle, a)["state"] == "running")
+        now[0] += oso_launcher.VIEWER_STEADY_S
+        projects.starts.viewers[-1].proc.code = 1
 
 
 def test_a_reused_viewer_is_used_but_never_stopped(projects):
@@ -299,7 +342,7 @@ def test_a_project_listed_again_before_its_turn_gets_one_viewer(projects):
 def test_an_unexpected_start_failure_is_this_projects_failure_and_its_kit_process_is_stopped(projects, monkeypatch):
     """Any error of a start (not only LaunchError/OSError) is reported for that project and retried a few times: the
     worker thread survives, the project never stays 'starting', and a Kit process the failed start spawned is stopped."""
-    monkeypatch.setattr(oso_launcher, "PROJECT_VIEWER_RETRY_S", 0.0)
+    monkeypatch.setattr(oso_launcher, "VIEWER_RETRY_S", 0.0)
     a, b = project(projects.tmp, "a"), project(projects.tmp, "b")
     spawned: list[FakeViewer] = []
     plain = projects.starts
@@ -318,7 +361,7 @@ def test_an_unexpected_start_failure_is_this_projects_failure_and_its_kit_proces
     settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "failed")
     assert state_of(projects.bundle, a)["code"] == "VIEWER_FAILED"
     assert "KeyError" in state_of(projects.bundle, a)["reason"]
-    assert len(spawned) == oso_launcher.PROJECT_VIEWER_TRIES and all(v.stopped == 1 for v in spawned)
+    assert len(spawned) == oso_launcher.VIEWER_TRIES and all(v.stopped == 1 for v in spawned)
     request(projects.bundle, b, a)  # the worker still serves the next project
     settle(projects.pv, lambda: (state_of(projects.bundle, b) or {}).get("state") == "running")
 
