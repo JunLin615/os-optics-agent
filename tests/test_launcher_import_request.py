@@ -616,10 +616,11 @@ def test_the_portable_launcher_honours_the_request_before_the_workbench_starts(o
 # ------------------------------------------------------------------------------------------------- the real order
 
 def read_line(proc: subprocess.Popen, timeout: float) -> str:
-    """The next stdout line of ``proc`` within ``timeout`` seconds (bounded: a reader thread, never a loop)."""
+    """The next stdout line of ``proc`` within ``timeout`` seconds, OSO_DESKTOP_VIEWER left out (a reader thread)."""
     import threading  # noqa: PLC0415
     box: list[bytes] = []
-    reader = threading.Thread(target=lambda: box.append(proc.stdout.readline()), daemon=True)
+    reader = threading.Thread(target=lambda: box.append(next(
+        (line for line in proc.stdout if not line.startswith(b"OSO_DESKTOP_VIEWER ")), b"")), daemon=True)
     reader.start()
     reader.join(timeout)
     assert box, f"no line within {timeout} s"

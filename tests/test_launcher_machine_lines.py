@@ -166,7 +166,7 @@ def test_the_supervisor_ready_line_is_exact_under_a_gbk_locale(gbk_locale, insta
     proc = supervisor(installed, data, tmp_path, gbk_locale | {"OSO_LANG": "zh-CN"})
     out, err, code = finish(proc)
     assert code == 0, err.decode("gbk", "replace")
-    [(kind, ready)] = machine_lines(out)
+    (kind, ready), *_viewer = machine_lines(out)
     assert kind == "OSO_DESKTOP_READY"
     assert ready["data_dir"].encode("gbk") == data and ready["data_dir"].endswith(name)
     assert ready["env"]["DSH_HOME"] == ready["data_dir"] + "/dsh"
@@ -212,7 +212,7 @@ def test_a_stale_oso_root_never_points_the_desktop_app_at_another_folder(install
                                            "OSO_LANG": "en"}))
     out, err, code = finish(proc)
     assert code == 0, err.decode("utf-8", "replace")
-    [(_kind, ready)] = machine_lines(out)
+    (_kind, ready), *_viewer = machine_lines(out)
     assert ready["version"] == "1.1.0" and ready["data_dir"] == str((tmp_path / "用户 数据").resolve())
     assert not any(str(other) in str(value) for value in ready["env"].values())
     assert not (other / "data" / "dsh" / "sessions").exists() and not (other / "data" / "oso" / "run").exists()
