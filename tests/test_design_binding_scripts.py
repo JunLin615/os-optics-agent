@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
@@ -262,6 +263,62 @@ def test_runs_whose_names_differ_after_a_dot_keep_their_own_logs(tmp_path, monke
     for name in ("f2.8", "f2.5", "f2"):
         mod.run_project(project, mod.RESULTS / "runs" / name)
     assert sorted(p.name for p in (mod.RESULTS / "runs").glob("*.log")) == ["f2.5.log", "f2.8.log", "f2.log"]
+
+
+STEP = """
+    import os, sys
+    word = sys.argv[1] if len(sys.argv) > 1 else ""
+    if word == "die":
+        os.write(2, b"gone")
+        os._exit(7)
+    if word == "stray":
+        os.write(1, b"not an answer\\n")
+    if word == "raise":
+        raise ValueError("no")
+    print(os.getpid(), os.getcwd(), sys.argv[1:], repr(sys.stdin.read()), "\\u00e9")
+    print("quiet", file=sys.stderr)
+    sys.exit({"two": 2, "words": "a reason"}.get(word))
+"""
+
+
+def test_kit_steps_answer_as_processes_of_their_own(tmp_path, monkeypatch):
+    """Steps share one process and still give the exit code, output, folder and arguments of ``python -m``; a step
+    that ends the process is reported, and the next one runs in a new process."""
+    (tmp_path / "fake").mkdir()
+    (tmp_path / "fake" / "a_step.py").write_text(textwrap.dedent(STEP), encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fake"))
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    mod = _common(tmp_path / "ws", monkeypatch)
+    (tmp_path / "elsewhere").mkdir()
+    pids = []
+    for args, cwd in ((["镜 头"], tmp_path / "elsewhere"), (["two"], None), (["words"], None), (["stray"], None),
+                      (["raise"], None), (["die"], None), ([], None)):
+        step = mod.KIT_STEPS.run("a_step", args, cwd=cwd)
+        alone = subprocess.run([sys.executable, "-m", "a_step", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8")
+        assert step.returncode == alone.returncode, args
+        assert step.stdout.split()[1:] == alone.stdout.replace("not an answer\n", "").split()[1:], args
+        assert step.stderr.splitlines()[-1:] == alone.stderr.splitlines()[-1:], args
+        pids += step.stdout.split()[:1]
+    assert len(set(pids[:-1])) == 1 and pids[-1] != pids[0]
+    proc = mod.KIT_STEPS.proc
+    mod.KIT_STEPS.close()
+    assert proc.returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
+def test_an_interrupted_evaluate_leaves_no_process(workspace):
+    """Ctrl-C while the Engine runs and the helper loads: the script ends, and its helper with it."""
+    write_project(workspace, designs.galilean(), "results/p.json")
+    proc = subprocess.Popen([sys.executable, "scripts/evaluate.py", "results/p.json"], cwd=workspace,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.communicate(timeout=0.5)
+    os.killpg(proc.pid, signal.SIGINT)
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode != 0 and out == b""
+    with pytest.raises(ProcessLookupError):  # nothing of its session is left
+        os.killpg(proc.pid, 0)
 
 
 def test_evaluate_in_a_variant_with_the_installed_kit(workspace):
