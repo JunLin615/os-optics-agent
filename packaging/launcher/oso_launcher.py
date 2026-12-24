@@ -820,8 +820,14 @@ def message(key: str, language: str | None = None, **values) -> str:
     return table.get(key, MESSAGES["en"][key]).format_map(_Values(values))
 
 
+def put_line(text: str, file=None) -> None:
+    """Print to ``file`` (stdout). A text nobody can read (a full disk, a closed pipe) never ends what is running."""
+    with contextlib.suppress(OSError):
+        print(text, file=file or sys.stdout, flush=True)
+
+
 def say(key: str, *, file=None, **values) -> None:
-    print(message(key, **values), file=file or sys.stdout, flush=True)
+    put_line(message(key, **values), file)
 
 
 def step(key: str, **values) -> None:
@@ -3015,7 +3021,7 @@ def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env
             raise
         info = viewer_off(exc)
         if warned is None or info["reason"] not in warned:
-            print(viewer_off_warning(info, bundle), file=sys.stderr, flush=True)
+            put_line(viewer_off_warning(info, bundle), sys.stderr)
         if warned is not None:
             warned.add(info["reason"])
         return None, info
@@ -3227,7 +3233,7 @@ class ProjectViewers:
             return
         child = entry["child"]
         if state == "running" and child is not None and child.proc.poll() is not None:
-            print(f"The Viewer of the project {entry['path']} stopped.", file=sys.stderr, flush=True)
+            put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
             self._stop(entry)
             entry.update(child=None, state="exited", next=now + PROJECT_VIEWER_RETRY_S)
             entry["tries"] += 1
@@ -3299,8 +3305,8 @@ class ProjectViewers:
                         entry["tries"] += 1
                         entry.update(state="exited", next=now + PROJECT_VIEWER_RETRY_S, code=info.get("disabled"),
                                      reason=info.get("reason"))
-                        print(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
-                              file=sys.stderr, flush=True)
+                        put_line(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
+                                 sys.stderr)
                     self._write_status()
             if orphan is not None:
                 self._stop(orphan)
@@ -4010,12 +4016,11 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         except LaunchError as exc:  # the app runs without the Viewer and shows why
             if closed.is_set():  # stopped by the quit
                 return None, {"disabled": exc.code, "reason": str(exc)}
-            print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values),
-                  file=sys.stderr, flush=True)
+            put_line(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values), sys.stderr)
             return None, {"disabled": exc.code, "reason": str(exc)}
         except Exception as exc:  # noqa: BLE001 - a missing or broken Kit: likewise
             technical = f"the OS Optics Viewer could not start: {type(exc).__name__}: {exc}"
-            print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
+            put_line(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), sys.stderr)
             return None, {"disabled": "VIEWER_FAILED", "reason": technical}
 
     restore_signals = install_stop_handlers(on_console_close=shut_down)

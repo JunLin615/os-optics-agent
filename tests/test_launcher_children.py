@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import io
 import os
 import importlib.util
 import json
@@ -1077,6 +1078,21 @@ def test_a_viewer_that_dies_and_cannot_start_again_leaves_the_workbench_running(
     assert len(starts) == 2
     assert recorded[-1]["viewer"]["disabled"] == disabled
     assert told in capsys.readouterr().err
+
+
+def test_a_message_nobody_can_read_ends_nothing(monkeypatch):
+    class Full(io.StringIO):
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sys, "stderr", Full())
+    oso_launcher.say("viewer_restart", file=sys.stderr)
+    projects = oso_launcher.ProjectViewers.__new__(oso_launcher.ProjectViewers)
+    entry = {"path": "/p", "state": "running", "tries": 0, "next": 0, "info": {},
+             "child": types.SimpleNamespace(proc=FakeProc(returncode=1), stop=lambda grace=8.0: None)}
+    monkeypatch.setattr(projects, "_retract", lambda entry: None, raising=False)
+    projects._advance("p", entry, 1.0)
+    assert entry["state"] == "exited" and entry["tries"] == 1
 
 
 DEGRADED_SCRIPT = r"""
