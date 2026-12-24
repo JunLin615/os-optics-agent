@@ -1,7 +1,7 @@
 """The Harness starts the packaged Kit on Windows the way the bundle's own wrappers do.
 
 A Windows bundle runs the Kit through ``bin\\os-optics-kit.exe`` (tool_exe; tests/test_tool_exe.py) or
-``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER), which starts ``runtime\\python\\python.exe -s -P -m os_optics_kit`` after
+``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER), which starts ``runtime\\python\\python.exe -X utf8 -s -P -m os_optics_kit`` after
 clearing PYTHONHOME and PYTHONPATH. pip's own ``os-optics-kit.exe`` launcher is removed at build time (it embeds absolute
 paths). The Harness plugin's host-started review starts the bundle's Python directly in the packaged app (the launcher
 sets OS_OPTICS_ROOT): ``resolveKitCommand`` in the plugin's ``src/team-observer.ts``.
@@ -131,7 +131,7 @@ def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path)
     root = windows_bundle(tmp_path)
     cmd = wrapper(root)
     assert cmd["file"] == str(root / "runtime" / "python" / "python.exe")
-    assert cmd["flags"] == ["-s", "-P", "-m", "os_optics_kit"]
+    assert cmd["flags"] == ["-X", "utf8", "-s", "-P", "-m", "os_optics_kit"]
     assert cmd["cleared"] == ["PYTHONHOME", "PYTHONPATH"]
     assert cmd["set"] == {"PYTHONNOUSERSITE": "1"}
     assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "OPENSCI_CATALOG_CHECK_INTERVAL", "MPLBACKEND",

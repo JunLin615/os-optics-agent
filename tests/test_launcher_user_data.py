@@ -10,6 +10,7 @@ import json
 import os
 import argparse
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -751,6 +752,41 @@ def test_a_missing_managed_path_is_restored(tmp_path, new_bundle):
     report = oso_launcher.Bundle(new_bundle, data).prepare_data()
     assert listing(data / "dsh/profiles/web/node_modules") == listing(new_bundle / "data/dsh/profiles/web/node_modules")
     assert report["moved"] == [] and report["refresh_failed"] == []
+
+
+def test_read_only_files_are_removed_with_their_folder_and_by_an_undo(tmp_path):
+    """Windows refuses to remove a file with the read-only attribute, which git's objects and packs carry."""
+    objects = tmp_path / "repo" / ".git" / "objects"
+    objects.mkdir(parents=True)
+    (objects / "pack").write_bytes(b"x")
+    (objects / "pack").chmod(0o444)
+    oso_launcher.remove_any(tmp_path / "repo")
+    assert not (tmp_path / "repo").exists()
+
+    data, folder = tmp_path / "data", tmp_path / "import"
+    placed = data / "workspace" / "pack"
+    placed.parent.mkdir(parents=True)
+    folder.mkdir()
+    placed.write_bytes(b"imported")
+    placed.chmod(0o444)
+    report = {"files": [{"path": "workspace/pack", "sha256": hashlib.sha256(b"imported").hexdigest()}]}
+    assert oso_launcher.undo_import_files(data, folder, report)["removed"] == ["workspace/pack"]
+    assert not placed.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a Windows network share")
+def test_a_database_on_a_network_share_is_read(tmp_path):
+    drive, rest = os.path.splitdrive(str(tmp_path.resolve()))
+    share = Path(f"\\\\localhost\\{drive[0]}${rest}")
+    if not share.is_dir():
+        pytest.skip("this computer has no administrative share")
+    for name, rows in (("empty.sqlite", 0), ("used.sqlite", 1)):
+        connection = sqlite3.connect(tmp_path / name)
+        connection.execute("CREATE TABLE nodes (id TEXT)")
+        connection.executemany("INSERT INTO nodes VALUES (?)", [("n",)] * rows)
+        connection.commit()
+        connection.close()
+        assert oso_launcher.empty_database(share / name) is (rows == 0), name
 
 
 def test_plugins_added_to_the_web_profile_are_reported(tmp_path, old_bundle, new_bundle, capsys):

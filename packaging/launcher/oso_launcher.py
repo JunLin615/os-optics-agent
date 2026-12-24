@@ -318,8 +318,19 @@ def current_language() -> str:
     return _LANGUAGE or detect_language(dict(os.environ))
 
 
+#: The program folder when the desktop app started this launcher (main() sets it): the app has no folder with launch
+#: files that the person knows, and a check without --desktop reads the data folder of a portable installation.
+_desktop_root: Path | None = None
+
+
 def launcher_command() -> str:
-    """The file name of this platform's launcher, for the "what to try" hints."""
+    """How a person runs this installation's launcher, for the "what to try" hints."""
+    if _desktop_root is not None:
+        return f'"{_desktop_root / _launch_script()}" --desktop'
+    return _launch_script()
+
+
+def _launch_script() -> str:
     return "launch.cmd" if sys.platform == "win32" else "launch.command" if sys.platform == "darwin" else "launch.sh"
 
 
@@ -389,7 +400,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "WORKBENCH_PORT_BUSY.hint": "close programs you do not need, or restart the computer, then start OS Optics "
                                     "again.",
         "WORKBENCH_FAILED.what": "the workbench did not start.",
-        "WORKBENCH_FAILED.hint": "run \"{check} --check\" to verify the installation, then look at workbench.log in "
+        "WORKBENCH_FAILED.hint": "run {check} --check to verify the installation, then look at workbench.log in "
                                  "the logs folder. Extracting the archive again into a new folder often helps.",
         "WORKBENCH_ORIGIN.what": "the workbench answered on an unexpected address.",
         "WORKBENCH_ORIGIN.hint": "start OS Optics again; if it keeps happening, report it with the logs.",
@@ -399,7 +410,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "VIEWER_INPUT.what": "the 3D viewer's starting design could not be prepared.",
         "VIEWER.what": "the 3D viewer did not start or could not be verified.",
         "VIEWER.hint": "start OS Optics again. If it keeps happening, check that the workspace folder is yours and "
-                       "writable, run \"{check} --check\", and look at viewer.log in the logs folder.",
+                       "writable, run {check} --check, and look at viewer.log in the logs folder.",
         "EMBED.what": "the 3D viewer could not open its private local connection.",
         "EMBED.hint": "check that no firewall or security software blocks 127.0.0.1 and that the workspace folder is "
                       "yours, then start OS Optics again.",
@@ -407,10 +418,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
         "MISSING_FILE.what": "a file that OS Optics needs is missing.",
-        "MISSING_FILE.hint": "run \"{check} --check\" to list missing or changed files, then extract the whole archive "
+        "MISSING_FILE.hint": "run {check} --check to list missing or changed files, then extract the whole archive "
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
-        "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
+        "UNKNOWN.hint": "run {check} --check to verify the installation, then look at the logs.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -1295,7 +1306,9 @@ def empty_database(path: Path) -> bool:
             if handle.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
                 return False
         import sqlite3  # noqa: PLC0415
-        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        # SQLite takes no host in a file URI: a network share (file://server/share/...) is a path with four slashes
+        uri = re.sub(r"^file://(?=[^/])", "file:////", path.resolve().as_uri())
+        connection = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
     except (OSError, ImportError, ValueError):
         return False
     try:
@@ -1378,6 +1391,23 @@ def new_numbered_folder(parent: Path) -> Path:
             number += 1
 
 
+def _writable_again(function, path, error: BaseException) -> None:
+    """Windows refuses to remove what carries the read-only attribute (git's objects and packs do): clear it and call
+    ``function`` once more. Elsewhere, and for any other error, the error stands. The ``onexc`` of shutil.rmtree."""
+    if sys.platform != "win32" or not isinstance(error, PermissionError):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
+
+
+def remove_file(path: Path) -> None:
+    """Remove one file or link to a file, read-only or not."""
+    try:
+        os.unlink(path)
+    except PermissionError as exc:
+        _writable_again(os.unlink, path, exc)
+
+
 def remove_any(path: Path) -> None:
     if is_link(path):
         try:
@@ -1385,9 +1415,9 @@ def remove_any(path: Path) -> None:
         except (IsADirectoryError, PermissionError):
             os.rmdir(path)  # a Windows junction or directory link
     elif path.is_file():
-        path.unlink()
+        remove_file(path)
     elif path.is_dir():
-        shutil.rmtree(path)
+        shutil.rmtree(path, onexc=_writable_again)
 
 
 def copy_any(src: Path, dest: Path) -> None:
@@ -2350,6 +2380,8 @@ class Child:
         self.name = name
         log.parent.mkdir(parents=True, exist_ok=True)
         self.log = open(log, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
+        self.log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts\n")
+        self.log.flush()
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         self.proc = subprocess.Popen(argv, env=env, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=flags,
@@ -6014,7 +6046,7 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
             result["kept_changed"].append({"path": rel, "aside": aside})
             continue
         if there:
-            target.unlink()
+            remove_file(target)
         if earlier_there:
             target.parent.mkdir(parents=True, exist_ok=True)
             os.rename(earlier, target)
@@ -6830,6 +6862,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         data = Path(os.environ["OSO_DATA_DIR"]).resolve() if os.environ.get("OSO_DATA_DIR") else None
     bundle = Bundle(root, data, shell="desktop" if args.desktop else "portable")
+    global _desktop_root
+    _desktop_root = root if args.desktop else None
     if __name__ == "__main__":  # this process, not a test that imports the module
         own_bytecode(bundle)
     try:
