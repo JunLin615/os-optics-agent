@@ -91,6 +91,18 @@ def content_text(content) -> str:
     return ""
 
 
+#: Lines the workbench writes into a conversation as user-role text, which are no brief: a row of the requirement list,
+#: the line naming the conversation's requirement and its switch marker (HOST_LINE of the harness mock). A requirement
+#: named from the first message quotes that message, marker included.
+HOST_LINE = re.compile(r'^(?:\d+\. d-[0-9a-f]{12} "|Requirement: d-[0-9a-f]{12} '
+                       r'|OS Optics requirement(?: switch| choice)?: ).*$', re.MULTILINE)
+
+
+def prompt_text(message) -> str:
+    """The text of a message in which markers are looked for: its content without the workbench's own lines."""
+    return HOST_LINE.sub("", content_text(message.get("content")))
+
+
 def offered_tools(body) -> list[str]:
     """The names of the tools a chat-completions request offers (``tools``: function entries or bare names)."""
     tools = body.get("tools") if isinstance(body, dict) else None
@@ -157,7 +169,7 @@ def classify(body, steps=None) -> dict:
     if brief < 0:
         brief = None
     else:
-        text = content_text(messages[brief].get("content"))
+        text = prompt_text(messages[brief])
         found = TAG_MARKER.search(text)
         tag = found.group(1).lower() if found else None
         hold, fail_once, progress = HOLD_MARKER in text, FAIL_ONCE_MARKER in text, PROGRESS_MARKER in text
@@ -170,7 +182,7 @@ def classify(body, steps=None) -> dict:
     kind = "final" if answered or (brief is None and last_role == "tool") else "tool-call"
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
     tags = [f.group(1).lower() for m in messages if isinstance(m, dict) and m.get("role") == "user"
-            for f in TAG_MARKER.finditer(content_text(m.get("content")))]
+            for f in TAG_MARKER.finditer(prompt_text(m))]
     trailing = len(roles) - 1 - max((i for i, r in enumerate(roles) if r == "tool"), default=len(roles) - 1)
     out = {"classification": kind, "tag": tag, "hold": hold, "fail_once": fail_once, "progress": progress,
            "last_role": last_role, "roles": "".join((r or "?")[0] for r in roles)[-40:], "user_tags": tags}
@@ -186,7 +198,7 @@ def brief_index(messages) -> int:
     for i in range(len(messages) - 1, -1, -1) if isinstance(messages, list) else ():
         m = messages[i]
         if isinstance(m, dict) and m.get("role") == "user":
-            text = content_text(m.get("content"))
+            text = prompt_text(m)
             if TAG_MARKER.search(text) or any(k in text for k in (HOLD_MARKER, FAIL_ONCE_MARKER, PROGRESS_MARKER)):
                 return i
     return -1
