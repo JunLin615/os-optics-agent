@@ -367,7 +367,7 @@ def test_the_portable_start_clears_an_earlier_list_before_the_workbench_runtime_
         request(bundle, fresh)  # the Host lists the project a window shows
         proc = FakeProc()
         proc.code = 0
-        return types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None), "http://127.0.0.1:41000/?t"
+        return types.SimpleNamespace(proc=proc, stop=lambda grace=8.0: None)
 
     class Recording(oso_launcher.ProjectViewers):
         def __init__(self, *args, **kwargs):
@@ -377,6 +377,7 @@ def test_the_portable_start_clears_an_earlier_list_before_the_workbench_runtime_
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
                         lambda *a, **k: (None, {"url": "http://127.0.0.1:41001/", "reused": True}))
     monkeypatch.setattr(oso_launcher, "start_workbench", workbench)
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:41000/?t")
     monkeypatch.setattr(oso_launcher, "ProjectViewers", Recording)
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: 41000)

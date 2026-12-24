@@ -469,6 +469,17 @@ def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch,
     assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)
 
 
+def test_a_headless_task_in_a_new_workspace_folder_creates_it(tmp_path, monkeypatch):
+    folder = tmp_path / "app" / "composition"
+    folder.mkdir(parents=True)
+    for name in ("os-optics.patch.yml", oso_launcher.HEADLESS_PATCH, oso_launcher.HEADLESS_DRIVER):
+        (folder / name).write_text("fixture", encoding="utf-8")
+    workspace = tmp_path / "designs" / "new"
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, cwd, **kwargs: 0 if Path(cwd).is_dir() else 1)
+    args = types.SimpleNamespace(workspace=str(workspace), lan_only=False)
+    assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0 and workspace.is_dir()
+
+
 @pytest.mark.parametrize("missing", ["overlay", "driver", "contract"])
 def test_incomplete_headless_bundle_never_starts_the_generic_runner(tmp_path, missing):
     folder = tmp_path / "app" / "composition"
@@ -632,6 +643,24 @@ def test_launch_sh_merges_no_proxy_and_drops_pythonhome(tmp_path):
     assert shown["NO_PROXY"] == shown["no_proxy"] == expected
     assert shown["PYTHONHOME"] == "<unset>"
     assert Path(shown["OSO_ROOT"]) == root.resolve()
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")
+def test_launch_sh_finds_its_folder_through_symbolic_links(tmp_path):
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.sh", root / "launch.sh")
+    places = tmp_path / "bin", tmp_path / "desk top"
+    for place in places:
+        place.mkdir()
+    (places[0] / "oso").symlink_to(root / "launch.sh")
+    (places[1] / "OS Optics").symlink_to(Path("..") / "bin" / "oso")
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1"}
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "bin").symlink_to(places[0])  # a relative link in a linked folder, as in /bin
+    (places[0] / "near").symlink_to(Path("..") / root.name / "launch.sh")
+    for link in (places[0] / "oso", places[1] / "OS Optics", Path("OS Optics"), tmp_path / "home" / "bin" / "near"):
+        out = subprocess.run(["sh", str(link)], env=env, capture_output=True, text=True, check=True, cwd=places[1])
+        assert Path(dry_run_output(out.stdout)["OSO_ROOT"]) == root.resolve()
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("sh"), reason="POSIX shell launcher")

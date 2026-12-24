@@ -13,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -206,11 +207,25 @@ def ready_line(text: str, kind: str = "OSO_DESKTOP_READY") -> dict:
     return json.loads(line[len(kind) + 1:])
 
 
+class AppStdin(io.BytesIO):
+    """The app's pipe: it closes once the supervisor has printed ``last`` (or after 30 s)."""
+
+    def __init__(self, out: io.StringIO, last: str = "OSO_DESKTOP_VIEWER ") -> None:
+        super().__init__()
+        self.out, self.last = out, last
+
+    def read1(self, size=-1):
+        deadline = time.monotonic() + 30
+        while self.last not in self.out.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return b""
+
+
 def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_when_stdin_closes(supervised):
     bundle, started = supervised
     out = io.StringIO()
     args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
-    assert oso_launcher.desktop_supervisor(bundle, args, stdin=io.BytesIO(b""), out=out) == 0
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
     ready = ready_line(out.getvalue())
     assert ready["schema"] == "os-optics-agent.desktop-ready" and ready["schema_version"] == 1
     assert ready["data_dir"] == str(bundle.data) and ready["workspace"] == str(bundle.data / "workspace")
@@ -219,7 +234,9 @@ def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_
         "data_dir"]
     assert ready["import"] is None  # no import was asked for
     assert ready["plugin"] == str((bundle.root / "plugins" / "dsh-plugin-os-optics-0.1.0.tgz").resolve())
-    assert ready["viewer"] == {"parent_origin_required": oso_launcher.DESKTOP_PARENT_ORIGIN,
+    assert ready["viewer"] == {"parent_origin_required": oso_launcher.DESKTOP_PARENT_ORIGIN, "starting": True}
+    viewer = ready_line(out.getvalue(), "OSO_DESKTOP_VIEWER")
+    assert viewer == {"parent_origin_required": oso_launcher.DESKTOP_PARENT_ORIGIN,
                                "url": "http://127.0.0.1:41001/", "instance_id": "abc", "reused": False}
     assert started[0]["origin"] == oso_launcher.DESKTOP_PARENT_ORIGIN
     expected = oso_launcher.overlay_files(bundle.root / "app" / "composition", bundle.contract,
@@ -228,7 +245,7 @@ def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_
     assert ready["lang"] in oso_launcher.LANGUAGES
     assert started[0]["viewer"].stopped >= 1  # stdin closed: the Viewer is stopped
     assert not list((bundle.data / "oso" / "run").glob("headless-*.json"))  # its run record is gone
-    assert out.getvalue().count("\n") == 1  # stdout carries only the machine-readable line
+    assert out.getvalue().count("\n") == 2  # stdout carries only the machine-readable lines
 
 
 def test_the_supervisor_fills_pythons_caches_after_ready_and_stops_that_too(supervised, monkeypatch):
@@ -238,7 +255,7 @@ def test_the_supervisor_fills_pythons_caches_after_ready_and_stops_that_too(supe
     monkeypatch.setattr(oso_launcher, "start_python_caches",
                         lambda bundle, env: seen.append((out.getvalue()[:18], env)) or filling)
     args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
-    assert oso_launcher.desktop_supervisor(bundle, args, stdin=io.BytesIO(b""), out=out) == 0
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
     assert seen == [("OSO_DESKTOP_READY ", bundle.environment(shell="desktop"))] and filling.stopped == 1
 
 
@@ -252,8 +269,8 @@ def test_the_supervisor_admits_the_origin_the_app_names_and_runs_without_a_viewe
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off", refuse)
     out = io.StringIO()
     args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin="dsh-app:")
-    assert oso_launcher.desktop_supervisor(bundle, args, stdin=io.BytesIO(b""), out=out) == 0
-    viewer = ready_line(out.getvalue())["viewer"]
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
+    viewer = ready_line(out.getvalue(), "OSO_DESKTOP_VIEWER")
     assert viewer["parent_origin_required"] == "dsh-app:" and viewer["disabled"] == "EMBED_ORIGIN_INVALID"
     assert "url" not in viewer
 
@@ -306,6 +323,9 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
             self.proc = types.SimpleNamespace(pid=0, poll=lambda: None, wait=lambda timeout=None: 0)
             self.stderr: list = []
 
+        def wait_for(self, predicate, timeout):
+            return {"instance_id": "abc"}
+
         def stop(self, grace=8.0):
             pass
 
@@ -316,19 +336,18 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
         return {"url": "http://127.0.0.1:41001/", "instance_id": "abc", "parent_origins": [parent_origin]}
 
     monkeypatch.setattr(oso_launcher, "Child", FakeViewer)
-    monkeypatch.setattr(oso_launcher, "_wait_or_stop", lambda child, predicate, timeout: {"instance_id": "abc"})
     monkeypatch.setattr(oso_launcher, "viewer_target", lambda bundle, workspace, env: [str(workspace)])
     monkeypatch.setattr(oso_launcher, "verify_viewer", verify)
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     bundle = oso_launcher.Bundle(installed, tmp_path / "用户 数据" / "OS Optics")
     out = io.StringIO()
     args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
-    assert oso_launcher.desktop_supervisor(bundle, args, stdin=io.BytesIO(b""), out=out) == 0
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
     [argv] = runs
     given = argv[argv.index("--parent-origin") + 1]
     assert embed.origin_allowed(oso_launcher.DESKTOP_PARENT_ORIGIN, embed.parent_origins([given]))
     assert verified == [given]
-    viewer = ready_line(out.getvalue())["viewer"]
+    viewer = ready_line(out.getvalue(), "OSO_DESKTOP_VIEWER")
     assert "disabled" not in viewer and viewer["url"] == "http://127.0.0.1:41001/"
     assert viewer["parent_origin_required"] == oso_launcher.DESKTOP_PARENT_ORIGIN and viewer["parent_origins"] == [given]
 
@@ -374,7 +393,8 @@ def test_the_supervisor_process_runs_until_stdin_closes_or_a_stop_signal(install
     try:
         line = proc.stdout.readline().decode("utf-8")
         ready = ready_line(line)
-        assert ready["data_dir"] == str(data.resolve()) and ready["viewer"]["disabled"]
+        assert ready["data_dir"] == str(data.resolve()) and ready["viewer"]["starting"]
+        assert ready_line(proc.stdout.readline().decode("utf-8"), "OSO_DESKTOP_VIEWER")["disabled"]
         [record] = (data / "oso" / "run").glob("headless-*.json")
         assert json.loads(record.read_text(encoding="utf-8"))["kind"] == "desktop"
         assert oso_launcher.data_in_use(data)  # an import or refresh waits for the app

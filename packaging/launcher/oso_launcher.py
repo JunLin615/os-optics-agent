@@ -1,4 +1,4 @@
-"""OS Optics launcher: starts the Viewer, then the private runtime with the OS Optics workbench.
+"""OS Optics launcher: starts the Viewer and the private runtime with the OS Optics workbench.
 
 The platform scripts (launch.sh, launch.command, launch.cmd) clear PYTHONHOME and PYTHONPATH, merge the proxy bypass
 list and run this file with the bundled Python (``python -I``). It uses only the standard library, plus the bundled
@@ -360,6 +360,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
         "viewer_restart": "The Viewer stopped; restarting it.",
+        "viewer_restart_failed": "The 3D viewer could not be restarted ({reason}). Everything else goes on without it; "
+                                 "to get it back, start {product} again. [{code}]",
+        "workbench_stopped": "The workbench stopped by itself (exit code {code}), so {product} ends. Start {product} "
+                             "again to go on; the end of {log} may say why.",
         "open_printed": "Open {url} (the full sign-in link is in {product}'s data/oso/run/launcher.json).",
         "open_manual": "Open this link in a browser: {url}",
         "workspace_not_opened": "{product}: the workbench could not open the workspace {workspace} by itself "
@@ -619,6 +623,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
+        "viewer_restart_failed": "3D 查看器无法重新启动（{reason}）。其余功能继续运行；若要恢复查看器，请重新启动 {product}。"
+                                 "[{code}]",
+        "workbench_stopped": "工作台自行停止（退出代码 {code}），{product} 随之结束。请重新启动 {product} 以继续；原因可能记录在 "
+                             "{log} 的末尾。",
         "open_printed": "请打开 {url}（完整的登录链接见 {product} 的 data/oso/run/launcher.json）。",
         "open_manual": "请在浏览器中打开此链接：{url}",
         "workspace_not_opened": "{product}：工作台未能自动打开工作区 {workspace}（{reason}）。OS Optics 仍在运行：请在工作台中"
@@ -812,8 +820,14 @@ def message(key: str, language: str | None = None, **values) -> str:
     return table.get(key, MESSAGES["en"][key]).format_map(_Values(values))
 
 
+def put_line(text: str, file=None) -> None:
+    """Print to ``file`` (stdout). A text nobody can read (a full disk, a closed pipe) never ends what is running."""
+    with contextlib.suppress(OSError):
+        print(text, file=file or sys.stdout, flush=True)
+
+
 def say(key: str, *, file=None, **values) -> None:
-    print(message(key, **values), file=file or sys.stdout, flush=True)
+    put_line(message(key, **values), file)
 
 
 def step(key: str, **values) -> None:
@@ -2432,8 +2446,7 @@ class Child:
         self.name = name
         log.parent.mkdir(parents=True, exist_ok=True)
         self.log = open(log, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
-        self.log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts\n")
-        self.log.flush()
+        self._log(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts")
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         if idle and sys.platform == "win32":
             flags |= subprocess.IDLE_PRIORITY_CLASS
@@ -2441,19 +2454,24 @@ class Child:
                                      stderr=subprocess.PIPE, creationflags=flags,
                                      start_new_session=sys.platform != "win32")
         if not end_with_launcher(self.proc, tree=name != "workbench") and sys.platform == "win32":
-            self.log.write(f"[{name}] no job object: this process may outlive a launcher that is killed\n")
+            self._log(f"[{name}] no job object: this process may outlive a launcher that is killed")
         self.lines: list[str] = []
         self.stderr: list[str] = []
         self._event = threading.Event()
         threading.Thread(target=self._pump, args=(self.proc.stdout, self.lines), daemon=True).start()
         threading.Thread(target=self._pump, args=(self.proc.stderr, self.stderr), daemon=True).start()
 
+    def _log(self, line: str) -> None:
+        """Without a log when the disk is full: a pipe nobody reads any more would block the child at its next line."""
+        with contextlib.suppress(OSError, ValueError):  # ValueError: closed by ``stop``
+            self.log.write(line + "\n")
+            self.log.flush()
+
     def _pump(self, stream, sink: list[str]) -> None:
         for raw in iter(stream.readline, b""):
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             sink.append(line)
-            self.log.write(f"[{self.name}] {redact_token(line)}\n")
-            self.log.flush()
+            self._log(f"[{self.name}] {redact_token(line)}")
             self._event.set()
         self._event.set()
 
@@ -2494,7 +2512,8 @@ class Child:
                         os.killpg(self.proc.pid, signal.SIGKILL)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.proc.wait(5)
-        self.log.close()
+        with contextlib.suppress(OSError):  # what a full disk did not take
+            self.log.close()
         if self.record is not None and self.proc.poll() is not None:
             with contextlib.suppress(OSError):
                 self.record.unlink()
@@ -2897,31 +2916,30 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
-    record_child(bundle, child)
-    if on_spawn is not None:
-        on_spawn(child)
-    record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
-    if record is None or record.get("error"):
-        _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
-        error = record.get("error") if record else None
-        if error is None:
-            error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
-        child.stop()
-        code = (error or {}).get("code", "VIEWER_FAILED")
-        message = (error or {}).get("message", "the Viewer exited before it was ready")
-        hint = " (IPv4 loopback 127.0.0.1 is required)" \
-            if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
-        raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
-                          "\n".join(child.stderr[-20:]))
-    if record.get("reused"):
-        _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
-        child.stop()
-        return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
     try:
+        record_child(bundle, child)
+        if on_spawn is not None:
+            on_spawn(child)
+        record = child.wait_for(_json_line, VIEWER_START_TIMEOUT_S)
+        if record is None or record.get("error"):
+            _wait_exit(child, 10, "the OS Optics Viewer reported an error but did not exit")
+            error = record.get("error") if record else None
+            if error is None:
+                error = next((doc.get("error") for doc in map(_json_line, child.stderr) if doc and doc.get("error")), None)
+            code = (error or {}).get("code", "VIEWER_FAILED")
+            message = (error or {}).get("message", "the Viewer exited before it was ready")
+            hint = " (IPv4 loopback 127.0.0.1 is required)" \
+                if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
+            raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
+                              "\n".join(child.stderr[-20:]))
+        if record.get("reused"):
+            _wait_exit(child, 30, "the OS Optics Viewer's reuse check did not exit", raise_error=True)
+            child.stop()
+            return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
         info = verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": False}
         record_child(bundle, child, info)
         return child, info
-    except LaunchError:
+    except BaseException:  # any failure, or a stop signal: the caller never learns of this process
         child.stop()
         raise
 
@@ -3002,10 +3020,24 @@ def start_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env
             raise
         info = viewer_off(exc)
         if warned is None or info["reason"] not in warned:
-            print(viewer_off_warning(info, bundle), file=sys.stderr, flush=True)
+            put_line(viewer_off_warning(info, bundle), sys.stderr)
         if warned is not None:
             warned.add(info["reason"])
         return None, info
+
+
+def restart_viewer_or_off(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
+                          warned: set | None = None) -> tuple[Child | None, dict]:
+    """``start_viewer_or_off`` while the workbench runs: whatever keeps the Viewer from starting again turns it off
+    with a line on stderr, and never ends the workbench with its running conversations."""
+    try:
+        return start_viewer_or_off(bundle, workspace, parent_origin, env, warned)
+    except LaunchError as exc:
+        info = viewer_off(exc)
+    except Exception as exc:  # noqa: BLE001 - an error of the Kit's own code, too
+        info = viewer_off(LaunchError("VIEWER_FAILED", f"{type(exc).__name__}: {exc}"))
+    say("viewer_restart_failed", file=sys.stderr, product=PRODUCT, reason=info["reason"], code=info["disabled"])
+    return None, info
 
 
 # ------------------------------------------------------------------------------------------------- project Viewers
@@ -3200,7 +3232,7 @@ class ProjectViewers:
             return
         child = entry["child"]
         if state == "running" and child is not None and child.proc.poll() is not None:
-            print(f"The Viewer of the project {entry['path']} stopped.", file=sys.stderr, flush=True)
+            put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
             self._stop(entry)
             entry.update(child=None, state="exited", next=now + PROJECT_VIEWER_RETRY_S)
             entry["tries"] += 1
@@ -3272,8 +3304,8 @@ class ProjectViewers:
                         entry["tries"] += 1
                         entry.update(state="exited", next=now + PROJECT_VIEWER_RETRY_S, code=info.get("disabled"),
                                      reason=info.get("reason"))
-                        print(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
-                              file=sys.stderr, flush=True)
+                        put_line(error_report(info["disabled"], info["reason"], "", _logs_folder(self.bundle)),
+                                 sys.stderr)
                     self._write_status()
             if orphan is not None:
                 self._stop(orphan)
@@ -3391,13 +3423,19 @@ class ProjectViewers:
 _URL = re.compile(r"dsh web: (http://\S+)")
 
 
-def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, lan_only: bool) -> tuple[Child, str]:
+def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, lan_only: bool) -> Child:
+    """Start the workbench's process; workbench_url waits until it is ready."""
     patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile="web", lan_only=lan_only)
     argv = [str(bundle.node), str(bundle.dsh), "--profile", "web",
             *[arg for patch in patches for arg in ("--patch", str(patch))],
             "--no-open", "--host", LOOPBACK, "--port", str(port)]
     child = Child("workbench", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "workbench.log")
     record_child(bundle, child)
+    return child
+
+
+def workbench_url(child: Child, port: int) -> str:
+    """The sign-in link of the workbench ``start_workbench`` started, once it is ready."""
     url = _wait_or_stop(child, lambda line: (m := _URL.search(line)) and m.group(1), WORKBENCH_START_TIMEOUT_S)
     if url is None:
         child.stop()
@@ -3408,7 +3446,7 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
     if origin != f"http://{LOOPBACK}:{port}":
         child.stop()
         raise LaunchError("WORKBENCH_ORIGIN", f"the runtime serves {origin}, expected http://{LOOPBACK}:{port}")
-    return child, url
+    return url
 
 
 #: The runtime's API for callers outside the browser (@deepseek-ai/dsh-client-connection, "Browser authentication and
@@ -3637,10 +3675,13 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             port = choose_port(state_file)
             origin = f"http://{LOOPBACK}:{port}"
             step("step.viewer")
-            viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)  # Viewer first
+            step("step.workbench")
+            # Side by side: the Viewer needs only the workbench's address, and the workbench nothing of the Viewer
+            # (its page reads the Viewer's descriptor, and the browser opens once both are ready).
+            workbench = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
+            viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
             try:
-                step("step.workbench")
-                workbench, url = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
+                url = workbench_url(workbench, port)
                 break
             except LaunchError as exc:
                 if viewer is not None:
@@ -3673,11 +3714,16 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         while workbench.proc.poll() is None:
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
-                viewer, viewer_info = start_viewer_or_off(bundle, workspace, origin, env, warned)
+                viewer.stop()  # ended already: closes its log and removes its record
+                together([functools.partial(retract_stopped, viewer, viewer_info, wait_s=0.5)], RETRACT_LIMIT_S)
+                viewer, viewer_info = restart_viewer_or_off(bundle, workspace, origin, env, warned)
                 if viewer_info.get("disabled"):
-                    write_private(lock_file, ready | {"viewer": viewer_info})
+                    with contextlib.suppress(OSError):  # a full disk: the record only informs
+                        write_private(lock_file, ready | {"viewer": viewer_info})
             projects.tick()
             time.sleep(1.0)
+        say("workbench_stopped", file=sys.stderr, product=PRODUCT, code=workbench.proc.returncode,
+            log=bundle.data / "oso" / "logs" / "workbench.log")
         return workbench.proc.returncode or 0
     except KeyboardInterrupt:
         return 0
@@ -3852,7 +3898,7 @@ def workbench_plugin(bundle: Bundle) -> Path | None:
 
 
 def desktop_viewer_info(info: dict, parent_origin: str) -> dict:
-    """The ``viewer`` of OSO_DESKTOP_READY: where the Viewer runs, the origin the app's page must have
+    """What OSO_DESKTOP_VIEWER says: where the Viewer runs, the origin the app's page must have
     (``parent_origin_required``) and the parent sources the Viewer admits for it (``parent_origins``, the Kit's
     spelling, see kit_parent_origin), or why it is off (``disabled``: the error code, ``reason``)."""
     shown = {"parent_origin_required": parent_origin}
@@ -3865,10 +3911,11 @@ def desktop_viewer_info(info: dict, parent_origin: str) -> dict:
 def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out=None) -> int:
     """--desktop-supervisor: prepare the data folder, the environment and the Kit Viewer for the desktop app, print
     one line ``OSO_DESKTOP_READY <json>`` (schema os-optics-agent.desktop-ready: the full environment the app gives its
-    runtime Host, the overlays of the desktop profile, the workbench plugin's package, the Viewer, the workspace, the
-    data folder, the message language, and ``import``: the in-app import or rollback this start honoured, see
-    process_import_request, else null), then keep the Viewer running (restarting it when it stops, each time with a
-    line ``OSO_DESKTOP_VIEWER <json>``) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
+    runtime Host, the overlays of the desktop profile, the workbench plugin's package, the workspace, the data folder,
+    the message language, and ``import``: the in-app import or rollback this start honoured, see
+    process_import_request, else null), then start the Viewer while the app starts its Host (``viewer`` says
+    ``starting``; a line ``OSO_DESKTOP_VIEWER <json>`` follows once it runs or is off) and keep it running
+    (restarting it when it stops, with another such line) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
     exit 0 (either is the app's way to stop it). The end of ``stdin`` stops everything from the thread that sees it: the
     app waits only 5 s, which the main thread may spend in a Viewer's restart or a file call. A new in-app import
     request (oso/run/import-request.json, written by the plugin's Host while the app runs) gives one line
@@ -3883,8 +3930,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     The app never starts the workbench through the launcher: it starts its own Host with ``env``. While the
     supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
     and imports of the data folder wait for it. Every message for people goes to stderr; stdout carries only the
-    machine-readable lines. A Viewer that cannot start is reported in ``viewer`` (``disabled``) rather than stopping
-    the app.
+    machine-readable lines. A Viewer that cannot start is reported (``disabled``) rather than stopping the app.
 
     Next to the OS Optics workspace's Viewer, the supervisor keeps the Viewers of the projects the workbench shows
     (ProjectViewers: VIEWER_REQUESTS from the plugin's Host, at most PROJECT_VIEWERS_MAX, each stopped once no window
@@ -3969,12 +4015,11 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         except LaunchError as exc:  # the app runs without the Viewer and shows why
             if closed.is_set():  # stopped by the quit
                 return None, {"disabled": exc.code, "reason": str(exc)}
-            print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values),
-                  file=sys.stderr, flush=True)
+            put_line(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values), sys.stderr)
             return None, {"disabled": exc.code, "reason": str(exc)}
-        except (OSError, subprocess.SubprocessError) as exc:  # a missing or broken Kit: likewise
+        except Exception as exc:  # noqa: BLE001 - a missing or broken Kit: likewise
             technical = f"the OS Optics Viewer could not start: {type(exc).__name__}: {exc}"
-            print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
+            put_line(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), sys.stderr)
             return None, {"disabled": "VIEWER_FAILED", "reason": technical}
 
     restore_signals = install_stop_handlers(on_console_close=shut_down)
@@ -4002,7 +4047,6 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             hold.release()
         _keep_touching(marker, heartbeat)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
-        viewer, info = viewer_or_off(workspace, env)
         projects = ProjectViewers(bundle, parent_origin, env, workspace, warned)
         plugin = workbench_plugin(bundle)
         patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile=DESKTOP_PROFILE,
@@ -4010,7 +4054,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
         emit("OSO_DESKTOP_READY", {
             "schema": "os-optics-agent.desktop-ready", "schema_version": 1, "product": PRODUCT,
             "version": bundle.version, "pid": os.getpid(), "env": env, "patch_files": [str(p) for p in patches],
-            "plugin": str(plugin) if plugin else None, "viewer": desktop_viewer_info(info, parent_origin),
+            "plugin": str(plugin) if plugin else None, "viewer": {"parent_origin_required": parent_origin, "starting": True},
             "workspace": str(workspace), "data_dir": str(bundle.data), "lang": current_language(),
             "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}, "import": imported})
 
@@ -4027,7 +4071,11 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                     os._exit(0)
 
         threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
-        caches = start_python_caches(bundle, env)
+        if not closed.is_set():
+            viewer, info = viewer_or_off(workspace, env)
+        if not closed.is_set():
+            emit("OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin))
+            caches = start_python_caches(bundle, env)
         while not closed.wait(1.0):
             pending = import_request_key(bundle.data)  # an in-app import or rollback: the app restarts for it
             if pending is not None and pending == deferred and not data_users(bundle.data) and \
@@ -4132,6 +4180,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
         workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
+        workspace.mkdir(parents=True, exist_ok=True)  # as a workbench start does
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
@@ -7180,11 +7229,18 @@ DATA_CODE = re.compile(r"^data/dsh/profiles/[^/]+/node_modules/"
 
 def check(bundle: Bundle) -> int:
     """Verify the shipped files against SHA256SUMS - the program files, and under data/ the installed plugin code
-    (in the data directory in use, OSO_DATA_DIR included) - and report the versions."""
+    (in the data directory in use, OSO_DATA_DIR included) - and report the versions. A separate data directory that this
+    version has not started from yet has no plugin code of its own to check: the next start installs it from the
+    bundle's data/, which is checked instead."""
     import hashlib  # noqa: PLC0415
     sums = bundle.root / "SHA256SUMS"
     problems: list[str] = []
     checked = {"files": 0, "data_files": 0}
+    data = bundle.data
+    record = read_json(data / MANAGED_RECORD)
+    if data.resolve() != (bundle.root / "data").resolve() and \
+            (record.get("version"), record.get("fingerprint")) != (bundle.version, bundle.managed_fingerprint()):
+        data = bundle.root / "data"
     if not sums.is_file():
         problems.append("SHA256SUMS is missing")
     else:
@@ -7195,7 +7251,7 @@ def check(bundle: Bundle) -> int:
             if rel.startswith("data/"):
                 if not DATA_CODE.match(rel):
                     continue
-                path = bundle.data / rel[len("data/"):]
+                path = data / rel[len("data/"):]
                 checked["data_files"] += 1
             else:
                 path = bundle.root / rel

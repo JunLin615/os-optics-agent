@@ -1,5 +1,5 @@
 @echo off
-rem OS Optics launcher for Windows: starts the OS Optics Viewer, then the private runtime with the OS Optics
+rem OS Optics launcher for Windows: starts the OS Optics Viewer and the private runtime with the OS Optics
 rem workbench. Every setting below applies to OS Optics' own child processes only; the calling console and the
 rem system proxy settings are left as they are.
 rem
