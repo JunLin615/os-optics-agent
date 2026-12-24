@@ -293,3 +293,6 @@ def test_main_is_read_from_the_repository_of_the_lock_and_not_from_a_named_clone
     selection.write_text(json.dumps(document), encoding="utf-8")
     commit, report = resolved("f", "--sources", str(selection))
     assert commit is None and "no commit of os-optics-kit" in report["error"]
+    selection.write_text('{"commits": {}}', encoding="utf-8")
+    commit, report = resolved("g", "--sources", str(selection))
+    assert commit is None and "no commit of os-optics" in report["error"]

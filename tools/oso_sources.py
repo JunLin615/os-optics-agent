@@ -102,7 +102,7 @@ def staged_checkout(checkout: Path, dest: Path) -> dict:
     record = oso_mains.copy_repository(dest, checkout)
     if not record["local_edits"]:
         return record | {"staged": record["commit"], "tree": git("rev-parse", "HEAD^{tree}", cwd=dest).strip()}
-    git("-c", "core.autocrlf=false", "add", "-A", cwd=dest)
+    git("-c", "core.autocrlf=false", "add", "-A", "-f", cwd=dest)  # -f: a file staged against .gitignore is an edit too
     tree = git("write-tree", cwd=dest).strip()
     staged = git("-c", "user.name=staged", "-c", "user.email=staged@example.invalid", "-c", "commit.gpgsign=false",
                  "commit-tree", tree, "-p", "HEAD", "-m", "local edits", cwd=dest).strip()
@@ -140,7 +140,8 @@ def select(choices: list[str]) -> dict:
 def read_selection(path: Path) -> dict:
     """``commits`` of a selection or a mains-report.json, checked; ``builds``, every wheel holding the recorded file;
     ``agent``, this repository when the file was written; ``report``, the result of a mains-report.json."""
-    document = {"commits": oso_mains.read_commits(path)}
+    document = {"commits": {name: {"repo": repository(name), **entry}
+                            for name, entry in oso_mains.read_commits(path).items()}}
     text = json.loads(path.read_text(encoding="utf-8"))
     document["agent"] = {"repo": repository(AGENT), **text["agent"]} if (text.get("agent") or {}).get("commit") else None
     document["builds"] = text.get("builds") or {}
@@ -262,7 +263,7 @@ def build(document: dict, out: Path, names: list[str], versions: dict[str, str],
 
 
 PROBE = """import importlib, importlib.metadata as m, json, sys
-rows = {}
+rows = {"other": {d.name: d.version for d in m.distributions() if d.name in sys.argv[2:]}}
 for name, module in json.loads(sys.argv[1]).items():
     d = m.distribution(name)
     archive = json.loads(d.read_text("direct_url.json") or "{}").get("archive_info", {})
@@ -287,7 +288,12 @@ def environment(document: dict, venv: Path, python: str, constrained: bool) -> d
     run([vpy, "-m", "pip", "install", "-q", *limits, *(entry["path"] for entry in builds.values())])
     run([vpy, "-m", "pip", "check"])
     modules = json.dumps({name: MODULES[name] for name in builds})
-    rows = json.loads(run([vpy, "-P", "-c", PROBE, modules]).splitlines()[-1])
+    others = [name for name in VERSION_FILES if name not in builds]
+    rows = json.loads(run([vpy, "-P", "-c", PROBE, modules, *others]).splitlines()[-1])
+    if other := rows.pop("other"):
+        raise CheckError(f"{', '.join(f'{name} {version}' for name, version in other.items())} came from the package "
+                         f"index, because the selection holds no wheel of it: select and build it too ({venv} is no "
+                         "environment of this selection)")
     for name, entry in builds.items():
         if (rows[name]["version"], rows[name]["sha256"]) != (entry["version"], entry["sha256"]) \
                 or not Path(rows[name]["file"]).resolve().is_relative_to(venv):
@@ -327,6 +333,9 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
         other = [name for name, commit in used.items() if revisions(document).get(name, {}).get("commit") != commit]
         if other:
             raise CheckError(f"{path.name} was built from other commits of {', '.join(other)} than the selection names")
+        edited = [name for name in used if name != AGENT and document["commits"][name].get("local_edits")]
+        if edited:
+            raise CheckError(f"{path.name} was built from commits, the selection holds local edits of {', '.join(edited)}")
         bundles.append({key: info[key] for key in ("name", "version", "target", "release_grade")})
         targets = list(dict.fromkeys([*targets, info["target"]]))
         if not info["computed"].get("catalog_sha256"):
@@ -351,8 +360,9 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
         host = json.loads(host_inputs.read_text(encoding="utf-8"))
         described = (host.pop("commits", None) or {}).get(HARNESS) or {}
         selected = document["commits"].get(HARNESS) or {}
+        trees = {entry["tree"] for entry in (described, selected) if entry.get("tree")}
         if any(described.get(key) != selected.get(key) for key in ("commit", "local_edits") if described.get(key)
-               or selected.get(key)) or not described:
+               or selected.get(key)) or len(trees) > 1 or not described:
             raise CheckError(f"{host_inputs.name} describes another state of {HARNESS} than the selection names")
     return {
         "schema": PREVIEW_SCHEMA, "schema_version": 1, "preview": True, "created_at": now(),
@@ -376,23 +386,29 @@ def public(value):
     return [public(item) for item in value] if isinstance(value, list) else value
 
 
+def state(entry: dict) -> str:
+    """What an entry of ``revisions`` names: the commit, and the local edits on it."""
+    edits = f" with local edits (tree {entry.get('tree') or 'not recorded'})" if entry.get("local_edits") else ""
+    return entry["commit"] + edits
+
+
 def note(document: dict, *, basis: str, scenario: str, conditions: str | None, outcome: str | None, evidence: list[str],
          limitations: list[str], prior: list[Path]) -> dict:
     report = document["report"] if "result" in document["report"] else None
     outcome = outcome or (report and report["result"])
     if not outcome:
         raise CheckError("--outcome is needed: say what was observed")
-    commits = {name: entry["commit"] for name, entry in revisions(document).items()}
+    states = {name: state(entry) for name, entry in revisions(document).items()}
     cited = []
     for path in prior:
         old = json.loads(path.read_text(encoding="utf-8"))
         if old.get("schema") != NOTE_SCHEMA:
             raise CheckError(f"{path} is no inspection note")
-        was = {name: entry["commit"] for name, entry in old["revisions"].items()}
+        was = {name: state(entry) for name, entry in old["revisions"].items()}
         cited.append({"note": path.name, "sha256": oso_bundle.sha256_file(path)}
                      | {key: old[key] for key in ("recorded_at", "basis", "scenario", "outcome")}
-                     | {"moved_since": {name: {"then": was[name], "now": commits.get(name)}
-                                        for name in was if commits.get(name) != was[name]}})
+                     | {"moved_since": {name: {"then": was[name], "now": states.get(name)}
+                                        for name in was if states.get(name) != was[name]}})
     return {"schema": NOTE_SCHEMA, "schema_version": 1, "recorded_at": now(), "basis": basis,
             "revisions": {name: revision(entry) for name, entry in revisions(document).items()},
             "scenario": scenario, "conditions": conditions, "outcome": outcome,

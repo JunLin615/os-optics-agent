@@ -181,11 +181,10 @@ def copy_repository(dest: Path, source: Path | None = None) -> dict:
     edited = sorted(entry[3:] for entry in status.split("\0") if entry)
     for rel in edited:
         edit, target = source / rel, dest / rel
-        if edit.is_file():
+        target.unlink(missing_ok=True)
+        if edit.is_file() or edit.is_symlink():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(edit, target)
-        else:
-            target.unlink(missing_ok=True)
+            shutil.copy2(edit, target, follow_symlinks=False)
     return {"commit": head, "local_edits": edited}
 
 
@@ -313,7 +312,7 @@ class Check:
     def resolve(self, lock: dict) -> dict[str, str]:
         started, urls, commits = time.monotonic(), repositories(lock), {}
         selected = read_commits(self.args.sources) if self.args.sources else {}
-        for name in COMPONENTS if selected else ():
+        for name in COMPONENTS if self.args.sources else ():
             entry = selected.get(name)
             if entry is None:
                 raise CheckError(f"{self.args.sources} selects no commit of {name}")
@@ -322,13 +321,13 @@ class Check:
                                  "commit them, or use tools/oso_sources.py build")
             self.repos[name] = self.repos[name] or entry.get("path")
         for name in COMPONENTS:
-            named = selected[name]["commit"] if selected else getattr(self.args, f"{OPTION[name]}_commit")
+            named = selected[name]["commit"] if self.args.sources else getattr(self.args, f"{OPTION[name]}_commit")
             if named and not oso_bundle.HEX40.fullmatch(named):
                 raise CheckError(f"--{OPTION[name]}-commit needs the full 40-digit commit, not {named!r}")
             commits[name] = named or live_main(urls[name])
             self.mirrors[name] = oso_bundle.git_fetch(self.repos[name] or urls[name], commits[name], self.cache)
         self.report["commits"] = {name: {"repo": urls[name], "commit": commit,
-                                         "from": "--sources" if selected else
+                                         "from": "--sources" if self.args.sources else
                                          "--commit" if getattr(self.args, f"{OPTION[name]}_commit") else "main",
                                          **{k: v for k, v in selected.get(name, {}).items() if k == "path" and v}}
                                   for name, commit in commits.items()}
