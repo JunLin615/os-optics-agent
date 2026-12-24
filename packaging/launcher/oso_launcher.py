@@ -7207,11 +7207,18 @@ DATA_CODE = re.compile(r"^data/dsh/profiles/[^/]+/node_modules/"
 
 def check(bundle: Bundle) -> int:
     """Verify the shipped files against SHA256SUMS - the program files, and under data/ the installed plugin code
-    (in the data directory in use, OSO_DATA_DIR included) - and report the versions."""
+    (in the data directory in use, OSO_DATA_DIR included) - and report the versions. A separate data directory that this
+    version has not started from yet has no plugin code of its own to check: the next start installs it from the
+    bundle's data/, which is checked instead."""
     import hashlib  # noqa: PLC0415
     sums = bundle.root / "SHA256SUMS"
     problems: list[str] = []
     checked = {"files": 0, "data_files": 0}
+    data = bundle.data
+    record = read_json(data / MANAGED_RECORD)
+    if data.resolve() != (bundle.root / "data").resolve() and \
+            (record.get("version"), record.get("fingerprint")) != (bundle.version, bundle.managed_fingerprint()):
+        data = bundle.root / "data"
     if not sums.is_file():
         problems.append("SHA256SUMS is missing")
     else:
@@ -7222,7 +7229,7 @@ def check(bundle: Bundle) -> int:
             if rel.startswith("data/"):
                 if not DATA_CODE.match(rel):
                     continue
-                path = bundle.data / rel[len("data/"):]
+                path = data / rel[len("data/"):]
                 checked["data_files"] += 1
             else:
                 path = bundle.root / rel

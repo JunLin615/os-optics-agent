@@ -380,8 +380,27 @@ def test_check_verifies_the_installed_plugin_code_but_not_user_state(tmp_path, c
 def test_check_uses_the_data_directory_in_use(tmp_path, capsys):
     root = make_installed(tmp_path)
     elsewhere = tmp_path / "elsewhere"
+    oso_launcher.Bundle(root, elsewhere).prepare_data()
+    assert run_check(root, capsys, elsewhere)[0] == 0
+    (elsewhere / "dsh/profiles/web/node_modules/@os-optics/p/index.js").unlink()
     code, doc = run_check(root, capsys, elsewhere)
     assert code == 1 and doc["problems"] == ["missing: data/dsh/profiles/web/node_modules/@os-optics/p/index.js"]
+
+
+def test_check_before_the_first_start_verifies_what_that_start_will_install(tmp_path, capsys):
+    root = make_installed(tmp_path)
+    fresh = tmp_path / "fresh"
+    code, doc = run_check(root, capsys, fresh)
+    assert code == 0 and doc["checked"] == {"files": 1, "data_files": 1} and not fresh.exists()
+    plugin = root / "data/dsh/profiles/web/node_modules/@os-optics/p/index.js"
+    oso_launcher.Bundle(root, fresh).prepare_data()
+    plugin.write_bytes(b"plugin 2")  # an updated program folder, not started yet
+    sums = root / "SHA256SUMS"
+    sums.write_text(sums.read_text().replace(hashlib.sha256(b"plugin").hexdigest(),
+                                             hashlib.sha256(b"plugin 2").hexdigest()))
+    assert run_check(root, capsys, fresh)[0] == 0
+    plugin.write_bytes(b"tampered")
+    assert run_check(root, capsys, fresh)[0] == 1
 
 
 def test_children_keep_pnpm_and_xdg_state_in_data():
