@@ -12,7 +12,7 @@ def wrap(owner,name):
         try: return f(*a,**k)
         finally: rows.append((name,t-T0,time.perf_counter()-t,threading.current_thread().name))
     setattr(owner,name,g)
-for n in "take_turn stop_left_children recover_at_start announce_data verify_viewer start_viewer start_workbench workbench_url register_workspace_or_warn viewer_target ensure_tree_store viewer_supports_tree starter_file kit_parent_origin check_ipv4_loopback record_child python_caches_filled fonts_changed_at data_users choose_port running_instance process_import_request".split(): wrap(L,n)
+for n in "take_turn stop_left_children recover_at_start announce_data verify_viewer start_viewer start_workbench workbench_url register_workspace_or_warn _register_once python_caches_key viewer_target ensure_tree_store viewer_supports_tree starter_file kit_parent_origin check_ipv4_loopback record_child python_caches_filled fonts_changed_at data_users choose_port running_instance process_import_request".split(): wrap(L,n)
 for n in "prepare_data environment default_workspace refresh_managed _copy_missing retirable_legacy_skills user_skill_copies _remember_official_skills managed_fingerprint".split(): wrap(L.Bundle,n)
 def opened(url,args): rows.append(("OPEN",time.perf_counter()-T0,0,"main")); 
 L._open=lambda url,args:(opened(url,args),(_ for _ in ()).throw(KeyboardInterrupt()))

@@ -22,21 +22,14 @@ def start(name, script, *more, cwd=None, args="--exit-after-ready", **extra):
 def logs():
     for log in (root / "data/oso/logs").glob("*.log"):
         print("--- log", log.name, "\n", log.read_text("utf-8", "replace")[-3000:], flush=True)
-share = r"\\localhost\C$" + "\\" + root.name
-start("local", root / "launch.cmd", cwd=root)
-start("local again", root / "launch.cmd", cwd=root)
+name = os.environ["COMPUTERNAME"]
+share = rf"\\{name}\C$" + "\\" + root.name
+start("local", root / "launch.cmd")
 start("share", share + r"\launch.cmd", cwd=share)
-logs()
-subprocess.run(["net", "use", "Z:", r"\\localhost\C$"])
+start("share again", share + r"\launch.cmd")
+start("share, headless check", share + r"\launch.cmd", args="--check")
+subprocess.run(["net", "use", "Z:", rf"\\{name}\C$"])
 start("mapped drive", rf"Z:\{root.name}\launch.cmd")
 start("local data, program on the share", share + r"\launch.cmd", OSO_DATA_DIR=r"C:\oso data (2) & more")
+start("local program, workspace on the share", root / "launch.cmd", args=rf'--exit-after-ready --workspace "\\{name}\C$\my work (1)"')
 logs()
-os.makedirs(r"C:\d", exist_ok=True)
-os.symlink(root / "launch.cmd", r"C:\d\link.cmd")
-start("link", r"C:\d\link.cmd")
-prof = here / "tests/look_prof.py"
-for _ in range(3):
-    print("=== profile", flush=True)
-    out = subprocess.run([str(root / "runtime/python/python.exe"), "-I", str(prof), str(root / "app/launcher/oso_launcher.py"),
-                          str(root), str(root / "data")], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
-    print("\n".join(l for l in (out.stdout + out.stderr).decode("utf-8", "replace").splitlines() if " took " in l or "rror" in l))
