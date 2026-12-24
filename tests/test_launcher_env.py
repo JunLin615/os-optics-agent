@@ -404,7 +404,7 @@ def test_headless_is_the_private_os_optics_driver_with_or_without_an_assignment(
         calls.append((argv, kwargs))
         return SimpleNamespace(returncode=17)
 
-    monkeypatch.setattr(subprocess, "run", invoke)
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: invoke(argv, **kwargs).returncode)
     args, rest = Namespace(workspace=str(tmp_path), lan_only=True), ["--json", "--session-id", "s1", "-"]
     for raw in (None, '{"team_arch":"off"}'):
         if raw is None:
@@ -463,7 +463,7 @@ def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch,
     elif switch == "variable":
         monkeypatch.setenv("OSO_LAN_ONLY", "1")
     seen = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: seen.append(argv) or types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: seen.append(argv) or 0)
     args = types.SimpleNamespace(workspace=str(tmp_path), lan_only=switch == "option")
     assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0
     assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)

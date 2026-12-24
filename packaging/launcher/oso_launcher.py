@@ -3501,7 +3501,10 @@ def install_stop_handlers(on_console_close=None):
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
     previous: dict[int, object] = {}
+    hangup = getattr(signal, "SIGHUP", None)
     for sig in _stop_signals():
+        if sig == hangup and signal.getsignal(sig) == signal.SIG_IGN:  # started with nohup: outlives its terminal
+            continue
         with contextlib.suppress(OSError, ValueError, RuntimeError):
             previous[sig] = signal.signal(sig, _exit_on_signal)
     console = _console_close_handler(on_console_close) if sys.platform == "win32" and on_console_close else None
@@ -3875,6 +3878,34 @@ def headless_overlays(bundle: Bundle, *, lan_only: bool) -> list[Path]:
     return patches
 
 
+#: How long a stopped headless task may take to end by itself (the runtime ends its tools first, within 5 s).
+TASK_STOP_S = 8.0
+
+
+def run_task(argv: list[str], *, stdin, **kwargs) -> int:
+    """Run the headless task in the foreground and return its exit code. A stop signal to this process ends the task
+    too, which would otherwise work on without anybody reading it; the exit code is then 128 + the signal. Ctrl+C
+    reaches the task by itself (one terminal, one process group), and a second signal would cut its cleanup short, so
+    it is only waited for at first. On Windows the task also ends with a launcher that is terminated."""
+    restore_signals = install_stop_handlers()
+    task: subprocess.Popen | None = None
+    try:
+        task = subprocess.Popen(argv, stdin=stdin, **kwargs)
+        end_with_launcher(task, tree=False)
+        return task.wait()
+    except SystemExit as stop:  # _exit_on_signal
+        ignore_stop_signals()
+        if task is not None:
+            for end in (task.terminate, task.kill) if stop.code else (task.poll, task.terminate, task.kill):
+                end()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    task.wait(TASK_STOP_S)
+                    break
+        return stop.code or 128 + signal.SIGINT
+    finally:
+        restore_signals()
+
+
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
     lock = DataLock(bundle.data)
@@ -3911,7 +3942,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         # DSH decides when to read it (piped input or "-"). Desktop supervision
         # uses a separate entry point and always keeps its own control pipe.
         task_input = sys.stdin if sys.stdin is not None else subprocess.DEVNULL
-        return subprocess.run(argv, env=env, cwd=str(workspace), stdin=task_input).returncode
+        return run_task(argv, env=env, cwd=str(workspace), stdin=task_input)
     finally:
         stop.set()
         with contextlib.suppress(OSError):
