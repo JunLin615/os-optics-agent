@@ -5,7 +5,7 @@ mode, explicit user decisions, stops, tool permissions and optical evidence rule
 
 ## Run one assignment
 
-Use a portable build from this branch's [versions.lock.json](../../versions.lock.json). Older installations may
+Use a portable archive of OS Optics 1.2.0 or newer. Older installations may
 lack these controls. Give each run a fresh workspace, a new host process and a clean data directory. The example
 starts L3, giving mission reviewers history before their first judgement. Set the variable to the JSON contents.
 No workspace file activates a trial on its own.
@@ -26,7 +26,8 @@ try {
 }
 ```
 
-On Linux or macOS at the portable root, run
+On Linux or macOS at the portable root, run the commands below. On macOS the launcher is `./launch.command`,
+not `./launch.sh`, here and in the later examples.
 
 ```sh
 (
@@ -56,7 +57,7 @@ Autonomous mode enables full FAREMA by default. The lead can handle simple reque
 The driver waits for helpers and review follow-ups, prints the answer and exits without
 starting a workbench, HTTP server or Viewer.
 
-Run `launch.cmd` or `launch.sh` from the portable root. Configure the same provider and model
+Run `launch.cmd`, `launch.sh` or, on macOS, `launch.command` from the portable root. Configure the same provider and model
 in each trial's own data directory using `dsh/profiles/headless/cordis.patch.yml`.
 See the [provider examples](https://github.com/JunLin615/os-optics-harness/tree/main/dsh/examples/providers).
 Supply credentials through the provider's environment variable or that directory's `dsh/.env`.

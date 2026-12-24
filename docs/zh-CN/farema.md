@@ -5,7 +5,7 @@
 
 ## 运行一个实验
 
-使用按本分支 [versions.lock.json](../../versions.lock.json) 构建的便携版。旧安装包未必具有这些接口。
+使用 OS Optics 1.2.0 或更新版本的便携版。旧安装包未必具有这些接口。
 每一组使用独立工作区、新进程和空白用户数据目录。这里在便携版根目录用 PowerShell 启动 L3，提前向
 使命参谋披露历史。环境变量保存 JSON 内容，工作区文件不会自行触发实验。
 
@@ -23,7 +23,7 @@ try {
 }
 ```
 
-在 Linux 或 macOS 的便携版根目录可以运行以下命令。
+在 Linux 或 macOS 的便携版根目录可以运行以下命令。macOS 上的启动器是 `./launch.command`，本页示例中的 `./launch.sh` 需相应替换。
 
 ```sh
 (
@@ -49,7 +49,7 @@ try {
 默认自主设计模式启用完整架构，简单任务可以由主控独立完成。命令会等待助手和评审引发的后续工作结束，
 随后输出结果并退出。全程无需启动图形界面、网页服务或查看器。
 
-用便携版根目录下的 `launch.cmd` 或 `launch.sh` 启动。当前数据目录的 `dsh/profiles/headless/cordis.patch.yml`
+用便携版根目录下的 `launch.cmd`、`launch.sh` 或（macOS）`launch.command` 启动。当前数据目录的 `dsh/profiles/headless/cordis.patch.yml`
 决定命令行的服务商和默认模型，可参考 [配置示例](https://github.com/JunLin615/os-optics-harness/tree/main/dsh/examples/providers)。
 密钥通过服务商约定的环境变量或该数据目录的 `dsh/.env` 提供。工作台的网页模型设置和凭据不会自动复制。
 启动器使用程序自带的 Node 和 DSH，独立安装的 `dsh` 命令、用户目录和会话保持原样。

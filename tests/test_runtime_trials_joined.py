@@ -401,6 +401,28 @@ def test_a_folder_without_the_run_host_is_refused(tmp_path):
         joined.rehearse(tmp_path / "out", bundle=tmp_path / "b")
 
 
+def test_a_folder_names_its_engine_and_a_published_one_needs_its_commit(tmp_path):
+    root, built, stated = tmp_path / "b", "1" * 40, "2" * 40
+    for path in (design_work.Tools.python(root), root / "wheels/os_optics-0.19.0-py3-none-any.whl",
+                 root / "wheels/os_optics_kit-0.10.0-py3-none-any.whl"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    wheel = root.resolve() / "wheels/os_optics-0.19.0-py3-none-any.whl"
+    write_json(root / "build-info.json", {"sources": {"builds": {}}})
+    tools = design_work.Tools(root)
+    with pytest.raises(TrialError, match="state the commit of that release"):
+        tools.engine()
+    assert tools.engine(stated) == {"revision": stated, "wheel": wheel}
+    (root / "build-info.json").unlink()
+    write_json(root / "build-info.json", {"sources": {"builds": {"os-optics": {"commit": built}}}})
+    assert tools.engine() == tools.engine(built) == {"revision": built, "wheel": wheel}
+    with pytest.raises(TrialError, match="was built from"):
+        tools.engine(stated)
+    wheel.unlink()
+    with pytest.raises(TrialError, match="the one wheel"):
+        tools.engine()
+
+
 # ------------------------------------------------------------------------------------------------- the real commands
 
 def real_tools():
@@ -445,12 +467,19 @@ def test_the_joined_path_with_real_optics(tmp_path):
     if tools.root is None:
         lock = read_json(REPO / "versions.lock.json")
         build = (lock.get("builds") or {}).get("os-optics") or {}
-        engine = {"revision": os.environ.get("OSO_TRIAL_ENGINE_REVISION") or build.get("commit")}
+        # An Engine from the index names neither its commit nor its wheel: the variables give them.
+        engine = {"revision": os.environ.get("OSO_TRIAL_ENGINE_REVISION") or build.get("commit"),
+                  "wheel": os.environ.get("OSO_TRIAL_ENGINE_WHEEL")}
+        if not engine["revision"]:
+            pytest.skip("the installed Engine has no known commit: OSO_TRIAL_ENGINE_REVISION")
+        # Exit 1 is a machine without a catalog.
         status = tools.execute("catalog", tools.argv("os_optics", "catalog", "status"), cwd=tmp_path,
-                               env={**os.environ, **tools.variables()})[1]
+                               env={**os.environ, **tools.variables()}, exits=(0, 1))[1]
         # The Kit refuses to mix the glass data in the lens with those of another release.
-        if not engine["revision"] or (status["active"] or {}).get("catalog_version") != lock["catalog"]["release"]:
-            pytest.skip("the installed Engine has no known commit or another material release than the lens")
+        if (status.get("active") or {}).get("catalog_version") != lock["catalog"]["release"]:
+            pytest.skip("the installed Engine has another material release than the lens")
+    else:
+        engine = {"revision": os.environ.get("OSO_TRIAL_ENGINE_REVISION")}
     report = design_work.rehearse(tmp_path / "out", bundle=tools.root, **engine)
     work, analysis = report["work"], report["analysis"]
     assert [j["status"] for j in work["jobs"]] == ["succeeded", "cancelled", "succeeded", "succeeded"]
@@ -471,7 +500,7 @@ def test_a_managed_team_delivers_through_the_folders_own_runtime(tmp_path, arm):
     root = os.environ.get("OSO_TRIAL_BUNDLE")
     if not root or not (Path(root) / joined.HOST_FILE).is_file():
         pytest.skip("needs a portable folder whose runtime has the run host: OSO_TRIAL_BUNDLE")
-    report = joined.rehearse(tmp_path / "out", bundle=root, arm=arm)
+    report = joined.rehearse(tmp_path / "out", bundle=root, arm=arm, revision=os.environ.get("OSO_TRIAL_ENGINE_REVISION"))
     # A single designer of a managed run has no successor, so there is no handoff to see.
     unseen = [c["name"] for c in report["checks"] if c["scope"] == "behaviour" and c["result"] != "pass"]
     assert unseen == (["handoff_recovered"] if arm == "B0" else []) and report["observation"]["first_stop"] == "closed"

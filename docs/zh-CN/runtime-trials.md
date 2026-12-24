@@ -145,8 +145,11 @@ python tools/runtime_trials rehearse --out trial-c --teams 2 --arm B1 --rounds 3
 
 ```sh
 cd tools
-python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --out trial-d
+python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --engine-revision "$ENGINE_SHA" --out trial-d
 ```
+
+`ENGINE_SHA` 是便携版所含引擎的发布标签对应的完整提交号。OS Optics 1.2.0 对应 [os-optics](https://github.com/JunLin615/os-optics) 的标签
+`v0.19.0`，即 `e3a0f7dc13b72c06d41ee3602e4062ba37318d71`。已发布的 wheel 不记录提交号，因此需要写明。引擎由 git 构建的便携版会自行记录，可省略此选项。
 
 一支受管团队对公开镜头做两次修改，用计量的引擎作业测量每个设计，选入其中两个，移除起始镜头并关闭交付。运行时自带的宿主插件负责计量作业并维护
 Kit 的账本。通过清理的设计随后交给在独立目录中工作的评估者。该目录位于试运行目录之外，路径不会透露实验臂。在装有 bubblewrap 的 Linux 上，评估者使用独立的命名空间，看不到搜索过程的任何内容。
