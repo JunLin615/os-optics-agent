@@ -630,11 +630,15 @@ def wheel_hash_problems(doc: dict, runtime_pins: dict[str, str], build_pins: dic
 
 
 def _packaging_modules():
-    """packaging (markers, requirements, tags, utils), or pip's vendored copy: only lock-refresh --wheels needs it."""
+    """packaging (markers, requirements, tags, utils), or pip's vendored copy: only lock-refresh --wheels and builds of selected
+    sources need it."""
     try:
         from packaging import markers, requirements, tags, utils  # noqa: PLC0415
     except ImportError:
-        from pip._vendor.packaging import markers, requirements, tags, utils  # noqa: PLC0415
+        try:
+            from pip._vendor.packaging import markers, requirements, tags, utils  # noqa: PLC0415
+        except ImportError:
+            raise BuildError(f"{sys.executable} has no pip: run this with a Python that has it") from None
     return markers, requirements, tags, utils
 
 

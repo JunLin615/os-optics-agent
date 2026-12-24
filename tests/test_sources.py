@@ -145,6 +145,14 @@ def test_a_changed_wheel_is_refused(tmp_path, repos, built, capsys):
     assert "os-optics" in capsys.readouterr().err and not (tmp_path / "env").exists()
 
 
+def test_a_python_without_pip_is_named(tmp_path, repos, monkeypatch, capsys):
+    path, _ = selection(tmp_path, "kit")
+    for name in ("packaging", "pip", "pip._vendor", "pip._vendor.packaging"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert call("build", "--sources", path, "--out", tmp_path / "w") == 2
+    assert f"{sys.executable} has no pip" in capsys.readouterr().err
+
+
 def test_an_environment_with_a_published_sibling_is_refused(tmp_path, repos, built, monkeypatch, capsys):
     path, _ = selection(tmp_path, "kit")
     call("build", "--sources", path, "--out", tmp_path / "w")

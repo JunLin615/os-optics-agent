@@ -233,7 +233,7 @@ python tools/oso_sources.py build --sources run/sources.json --out run/wheels
 python tools/oso_sources.py env --sources run/wheels/build.json --venv run/env
 ```
 
-(`run` is a folder outside this repository.)
+(`run` is a folder outside this repository. Use a Python 3.12 that has pip.)
 
 - **One selection per run.** `select` resolves each source once: `main`, a full commit, or a checkout with its local
   edits, which the file lists. `build`, `env`, `export` and `oso_mains.py --sources` read the commits from that file.
