@@ -50,7 +50,7 @@
 | `data/workspace/` | 你的工作区 |
 | `data/dsh/` | 工作台设置、密钥、会话；`data/dsh/skills/` 存放你自己的技能 |
 | `data/agents/skills/` | 同样存放你自己的技能（随附时为空） |
-| `data/oso/logs/` | `viewer.log`、`workbench.log` |
+| `data/oso/logs/` | `viewer.log`、`workbench.log`、`python-caches.log` |
 | `data/oso/run/launcher.json` | 正在运行的实例：地址、登录链接、查看器状态 |
 | `data/oso/run/viewer-requests.json`、`viewer-status.json` | 工作台正在显示 3D 查看器的项目，以及这些查看器的状态 |
 | `app/skills/` | 官方技能（`optical-design`），每个新版本都会替换 |
@@ -71,8 +71,9 @@ macOS 上办公文档预览的字体缓存（`~/Library/Caches/libreoffice-kit`�
 
 数据文件夹是 OS Optics 文件夹中的 `data/`、`OSO_DATA_DIR` 指定的文件夹，或者对桌面应用而言，已安装程序之外的一个按用户区分的文件夹
 （见[升级与卸载](upgrade-uninstall.md#桌面应用)）。
-数据文件夹位于 OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`），程序文件夹从不被写入；删除 `pyc` 是安全的，只会让下次
-启动变慢。
+数据文件夹位于 OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`），程序文件夹从不被写入。每个版本首次启动后，
+OS Optics 会在后台填好这个缓存和 Matplotlib 的字体列表（`mpl`），因为智能体的命令只能读取它们，不能写入；删除这两个文件夹
+是安全的，下次启动会重新填好。安装新字体后请重新启动 OS Optics，图形才能使用它。
 
 ## 技能
 
