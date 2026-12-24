@@ -674,6 +674,19 @@ def test_launch_sh_keeps_wildcards_literal(tmp_path):
     assert dry_run_output(out.stdout)["NO_PROXY"] == "*,127.0.0.1,localhost"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows launcher")
+def test_launch_cmd_works_in_a_linked_folder(tmp_path):
+    """A junction (mklink /J, which needs no privilege) to the OS Optics folder is a folder like any other."""
+    root = fake_root(tmp_path)
+    shutil.copy2(LAUNCHER_DIR / "launch.cmd", root / "launch.cmd")
+    link = tmp_path / "linked OSO"
+    subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(root)], check=True, capture_output=True)
+    env = {name: value for name, value in os.environ.items() if not name.upper().startswith("OSO_")}
+    out = subprocess.run(["cmd", "/d", "/c", str(link / "launch.cmd")], env=env | {"OSO_LAUNCH_DRY_RUN": "1"},
+                         capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL)
+    assert Path(dry_run_output(out.stdout)["OSO_ROOT"]) == link
+
+
 #: A folder a user may extract to: spaces, parentheses (a browser's second download) and a CJK segment.
 AWKWARD = ("OS Optics (1)", "光学 设计", "OSO-0.1.0 (x64)")
 
