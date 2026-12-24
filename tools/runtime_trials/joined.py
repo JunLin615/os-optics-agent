@@ -105,11 +105,12 @@ def unplanned(first_stop, cuts: dict) -> str | None:
     return f"the cuts hold {cuts}, not the start lens at first and both designs without it in the end"
 
 
-def rehearse(out, *, bundle, arm="Full", isolate=True, wall_limit_s=600) -> dict:
+def rehearse(out, *, bundle, arm="Full", isolate=True, wall_limit_s=600, revision=None) -> dict:
     """One managed run, then the blind evaluation of what it delivered."""
     tools, out, began = Tools(bundle), clean_folder(out), time.monotonic()
     if not (tools.root / HOST_FILE).is_file():
         raise TrialError(f"this folder has no {HOST_FILE}: its runtime cannot meter a run")
+    engine = tools.engine(revision)
     probe = clean_folder(out / "probe")
     one = design_work.cost_probe(tools, probe, design_work.team_environment(tools, clean_folder(probe / "process"), arm))
     budget_us = round(one * MEASUREMENTS)
@@ -136,11 +137,11 @@ def rehearse(out, *, bundle, arm="Full", isolate=True, wall_limit_s=600) -> dict
     check = design_work.check_delivery(delivery, budget_us, receipts, view["view"]["snapshots"])
     if why := unplanned(observed.get("first_stop"), check["expected"]):
         raise TrialError(f"the team's edits did not all arrive: {why}")
-    after = blind.follow(tools, out, delivery, env=env, engine=tools.engine(), head=head, isolate=isolate,
+    after = blind.follow(tools, out, delivery, env=env, engine=engine, head=head, isolate=isolate,
                          private=[out / name for name in ("trial", "analyst", "process", "probe")])
     run, evaluation = trial["host"]["runs"]["t1"][0], after["evaluation"]
     document = {
-        "schema": "os-optics.trial-joined.v1", "arm": arm, "bundle": trial["host"]["bundle"], "engine_revision": tools.engine()["revision"],
+        "schema": "os-optics.trial-joined.v1", "arm": arm, "bundle": trial["host"]["bundle"], "engine_revision": engine["revision"],
         "steps": {"agent host, its policy, meter, ledger and observer": "real", "model": "synthetic: a script on loopback",
                   "optical measurements and their CPU time": "real",
                   "CPU limits": "measured and applied by the host at the local boundary, not strictly enforced",
@@ -165,9 +166,10 @@ def main(argv=None) -> int:
     parser.add_argument("--bundle", type=Path, required=True, help="a portable folder whose runtime has the run host")
     parser.add_argument("--out", type=Path, required=True, help="a new folder for all evidence")
     parser.add_argument("--arm", choices=tuple(launcher.MANAGED_ASSIGNMENT), default="Full")
+    parser.add_argument("--engine-revision", help="commit of the published Engine in the folder (the one of its release tag)")
     args = parser.parse_args(argv)
     try:
-        document = rehearse(args.out, bundle=args.bundle, arm=args.arm)
+        document = rehearse(args.out, bundle=args.bundle, arm=args.arm, revision=args.engine_revision)
     except (TrialError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

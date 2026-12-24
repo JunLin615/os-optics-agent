@@ -92,16 +92,24 @@ class Tools:
             raise Refused(label, done.returncode, document)
         return done.returncode, document
 
-    def engine(self) -> dict:
-        """Commit and wheel of the bundled Engine, as the folder's build record states them."""
+    def engine(self, revision: str | None = None, wheel=None) -> dict:
+        """Commit and wheel of the Engine. A portable folder has its wheel, and its build record names the commit of an
+        Engine built from git. A published wheel names no commit: ``revision`` states the one of its release tag."""
         if self.root is None:
-            raise TrialError("an installation does not record its source commit: state it")
+            if revision is None:
+                raise TrialError("an installation does not record its source commit: state it")
+            return {"revision": revision, "wheel": wheel}
         info = read_json(self.root / "build-info.json")
-        build = ((info.get("sources") or {}).get("builds") or {}).get("os-optics") or {}
-        wheel = self.root / "wheels" / str(build.get("wheel"))
-        if not isinstance(build.get("commit"), str) or not wheel.is_file():
-            raise TrialError("the portable folder does not name the commit and the wheel of its Engine")
-        return {"revision": build["commit"], "wheel": wheel}
+        commit = (((info.get("sources") or {}).get("builds") or {}).get("os-optics") or {}).get("commit")
+        if commit is not None and revision not in (None, commit):
+            raise TrialError(f"the portable folder's Engine was built from {commit}, not from {revision}")
+        wheels = sorted((self.root / "wheels").glob("os_optics-*.whl"))
+        if len(wheels) != 1:
+            raise TrialError("the portable folder does not have the one wheel of its Engine")
+        if commit is None and revision is None:
+            raise TrialError(f"the portable folder has a published Engine, {wheels[0].name}, which does not name its commit: "
+                             "state the commit of that release")
+        return {"revision": commit or revision, "wheel": wheels[0]}
 
 
 # ------------------------------------------------------------------------------------------------- one team
@@ -409,11 +417,12 @@ def children_cpu_s() -> float:
 def rehearse(out, *, bundle=None, revision=None, wheel=None, isolate=True, **options) -> dict:
     """The joined path without an agent host: work, cuts, hand-over, independent evaluation and analysis.
 
-    ``options`` go to ``design``. ``revision`` and ``wheel`` identify an installed Engine. A portable folder states its own."""
+    ``options`` go to ``design``. ``revision`` and ``wheel`` identify an installed Engine. A portable folder has its own wheel
+    and needs ``revision`` only for a published Engine."""
     from . import blind
 
     tools, out = Tools(bundle), clean_folder(out)
-    engine = {"revision": revision, "wheel": wheel} if revision else tools.engine()
+    engine = tools.engine(revision, wheel)
     began, wall = children_cpu_s(), time.monotonic()
     work = design(tools, out, **options)
     searched = children_cpu_s()
@@ -448,7 +457,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="runtime_trials.design_work", description=__doc__.split("\n")[0])
     parser.add_argument("--bundle", type=Path, help="a portable folder (default: the packages of this Python)")
     parser.add_argument("--out", type=Path, required=True, help="a new folder for all evidence")
-    parser.add_argument("--revision", help="commit of an installed Engine")
+    parser.add_argument("--revision", help="commit of an installed or published Engine")
     parser.add_argument("--wheel", type=Path, help="wheel of an installed Engine")
     parser.add_argument("--arm", choices=tuple(ASSIGNMENT), default="B0")
     parser.add_argument("--meter", choices=("synthetic", "host"), default="synthetic",

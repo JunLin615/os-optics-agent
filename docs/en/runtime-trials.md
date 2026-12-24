@@ -160,8 +160,12 @@ you import it. If you pass `--assignment` for `Full` to such a host, set `host_g
 
 ```sh
 cd tools
-python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --out trial-d
+python -B -m runtime_trials.joined --bundle ../OSO-<version>-linux-x64 --arm Full --engine-revision "$ENGINE_SHA" --out trial-d
 ```
+
+`ENGINE_SHA` is the full commit of the release tag of the folder's Engine: for OS Optics 1.2.0 the tag `v0.19.0` of
+[os-optics](https://github.com/JunLin615/os-optics), `e3a0f7dc13b72c06d41ee3602e4062ba37318d71`. A published wheel does not record
+it. A folder with an Engine built from git names its commit, and the option can be left out.
 
 One managed team edits a public lens twice, measures each design with a metered Engine job, selects two of them, drops the start
 lens and closes its delivery. The runtime's own host plugin meters the jobs and keeps the Kit's ledger. The cleared designs
