@@ -69,9 +69,10 @@ therefore copies the older conversations as they are and, when OS Optics starts,
 the older folder in this workspace: a new conversation that carries the whole history. **Continue here** does the same
 for one that was not continued. The older folder is only read.
 
-- **"... conversations were copied but no workspace lists them here".** They were started in a folder outside the older
-  workspace, for example in the OS Optics folder around `data/`. Import again and name that folder; its conversations
-  are then continued in this workspace too:
+- **"... conversations were copied but no workspace lists them here"**, or **"... were started outside the older
+  workspace".** They were started in another folder, for example in the OS Optics folder around `data/`. In a new data
+  folder the workbench lists them under that folder if it still exists. To continue them in this workspace, import
+  again and name that folder:
 
   ```sh
   ./launch.sh --import-data OLD_FOLDER --import-conversations-from FOLDER

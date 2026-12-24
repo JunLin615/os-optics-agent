@@ -184,17 +184,45 @@ def test_conversations_outside_the_older_workspace_are_named_and_continue_only_w
     assert {(s["id"], s["cwd"], s["listed"]) for s in report["sessions_elsewhere"]} == {
         (BAD, around, False), ("session-c", elsewhere, False)}
     out = capsys.readouterr().out
-    assert "2 conversations were copied but no workspace lists them here" in out and around in out and elsewhere in out
+    # this folder has no workspace list yet: the runtime makes one that lists them under their own folders
+    assert "2 conversations were started outside the older workspace" in out and around in out and elsewhere in out
+    assert "no workspace lists" not in out
     assert "--import-conversations-from" in out and "None" not in out
 
     report = import_from_the_command_line(new, older.root, monkeypatch, "--import-conversations-from", around)
     assert {(s["id"], s.get("chosen", False)) for s in report["sessions"]} == {(GOOD, False), (BAD, True)}
     assert [s["id"] for s in report["sessions_elsewhere"]] == ["session-c"]
     assert "1 conversations started in the folders you named" in capsys.readouterr().out
-    # nothing in this folder's workspace list names the older OS Optics folder
-    listed = new.data / oso_launcher.WORKSPACE_STORAGE
-    assert not listed.exists() or around not in listed.read_text(encoding="utf-8")
+    assert not (new.data / oso_launcher.WORKSPACE_STORAGE).exists()  # the import adds no workspace for them
     assert full_snapshot(older.root) == before
+
+
+def test_conversations_outside_the_older_workspace_stay_unlisted_in_an_app_with_a_workspace_list(tmp_path, no_viewer,
+                                                                                                  capsys):
+    older = older_folder(tmp_path, listed=False)
+    around = os.path.realpath(older.root)
+    write_tree(older.data, session_files(older.data, BAD, around, "around data", 1))
+    new = desktop_bundle(tmp_path, helper=False)
+    run_import(new, older.root)
+    assert "1 conversations were copied but no workspace lists them here" in capsys.readouterr().err
+    records = json.loads((new.data / oso_launcher.WORKSPACE_STORAGE).read_text(encoding="utf-8"))["tables"]["workspaces"]
+    assert [r["path"] for r in records.values()] == [os.path.realpath(new.data / "workspace")]
+
+
+@pytest.mark.parametrize("folder", ["workspace", "elsewhere"])
+def test_a_subagent_conversation_is_not_offered_for_continuing(tmp_path, monkeypatch, folder):
+    """It is part of the conversation that started it; the plugin refuses it, so the report must not promise it."""
+    older = older_folder(tmp_path)
+    cwd = os.path.realpath(older.data / "workspace") if folder == "workspace" else "/elsewhere"
+    log = f"{oso_launcher.SESSIONS_REL}/{oso_launcher.project_key(cwd)}/{BAD}/{stored_sessions.LOG}"
+    write_tree(older.data, session_files(older.data, BAD, cwd, "subagent", 1)
+               | {log: stored_sessions.session_log(BAD, cwd, origin="subagent")})
+    if payload_tools() is None:
+        pytest.skip(NO_HELPER)
+    new = oso_launcher.Bundle(make_bundle(tmp_path / "新版 OS Optics", "1.1.0", helper=True))
+    report = import_from_the_command_line(new, older.root, monkeypatch, "--import-conversations-from", "/elsewhere")
+    assert [s["id"] for s in report["sessions"]] == [GOOD] and report["sessions_elsewhere"] == []
+    assert (new.data / log).is_file()
 
 
 def test_a_conversation_of_a_listed_workspace_is_not_announced_as_missing(tmp_path, monkeypatch, capsys):

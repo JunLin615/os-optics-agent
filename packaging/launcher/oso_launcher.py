@@ -467,9 +467,9 @@ MESSAGES: dict[str, dict[str, str]] = {
                                        "older folder. Their logs were not found among the older folder's "
                                        "conversations, so they are not continued in this workspace.",
         "import.sessions_no_list": "{count} conversations were started in the older folder, which has no workspace "
-                                   "list, so no workspace lists the originals here. Each one can be continued in this "
-                                   "workspace as a new conversation that carries its whole history: when OS Optics "
-                                   "starts, or with Continue here. The older folder is only read, never changed.",
+                                   "list this version can read. Each one can be continued in this workspace as a new "
+                                   "conversation that carries its whole history: when OS Optics starts, or with "
+                                   "Continue here. The older folder is only read, never changed.",
         "import.sessions_chosen": "{count} conversations started in the folders you named ({folders}) are continued in "
                                   "this workspace too.",
         "import.sessions_left_out": "{count} conversations of the older folder were left out, because this version's "
@@ -482,6 +482,11 @@ MESSAGES: dict[str, dict[str, str]] = {
                                      "were started outside the older workspace: {folders}. To continue them in this "
                                      "workspace, import again and add --import-conversations-from with that folder. "
                                      "It carries over their history only and gives no access to the folder.",
+        "import.sessions_elsewhere_new": "{count} conversations were started outside the older workspace: {folders}. "
+                                         "The workbench lists them under that folder if it still exists; new work "
+                                         "there changes that folder. To continue them in this workspace instead, "
+                                         "import again and add --import-conversations-from with that folder. It "
+                                         "carries over their history only and gives no access to the folder.",
         "import.older_records": "The workspace \"{title}\" is the older folder's own; it stays listed so that its "
                                 "conversations can still be read. Work on in this workspace: a new conversation "
                                 "started in that entry would write into the older folder.",
@@ -687,7 +692,7 @@ MESSAGES: dict[str, dict[str, str]] = {
                                   "可以在本工作区把其中一个对话继续为一个带有完整历史的新对话。旧文件夹只会被读取，不会被修改。",
         "import.sessions_listed_only": "旧文件夹的工作区“{title}”下列有 {count} 个对话。在旧文件夹的对话记录中没有找到它们的日志，"
                                        "因此它们不会在本工作区中继续。",
-        "import.sessions_no_list": "有 {count} 个对话是在旧文件夹中开始的。旧文件夹没有工作区列表，因此这里没有工作区列出原对话。"
+        "import.sessions_no_list": "有 {count} 个对话是在旧文件夹中开始的。旧文件夹没有本版本可读取的工作区列表。"
                                    "每个对话都可以在本工作区继续为一个带有完整历史的新对话：在 OS Optics 启动时，或使用“在此继续”。"
                                    "旧文件夹只会被读取，不会被修改。",
         "import.sessions_chosen": "在你指定的文件夹（{folders}）中开始的 {count} 个对话也会在本工作区中继续。",
@@ -698,6 +703,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.sessions_elsewhere": "有 {count} 个对话已复制，但这里没有工作区列出它们，因为它们是在旧工作区之外开始的：{folders}。如需在"
                                      "本工作区继续它们，请重新导入，并用 --import-conversations-from 指定该文件夹。这只会带入对话历史，"
                                      "不会授予对该文件夹的访问权限。",
+        "import.sessions_elsewhere_new": "有 {count} 个对话是在旧工作区之外开始的：{folders}。如果该文件夹仍然存在，工作台会在它下面列出这些"
+                                         "对话；在那里进行的新工作会修改该文件夹。如需改为在本工作区继续它们，请重新导入，并用 "
+                                         "--import-conversations-from 指定该文件夹。这只会带入对话历史，不会授予对该文件夹的访问权限。",
         "import.older_records": "工作区“{title}”属于旧文件夹；保留它是为了仍能查看其中的对话。请在本工作区继续工作："
                                 "在那个条目中开始的新对话会写入旧文件夹。",
         "import.older_workspace_title": "{title}（旧 OS Optics 文件夹）",
@@ -4944,12 +4952,13 @@ def leave_out_sessions(source: Path, conflicts: Path, files: list[str], stored: 
     return left_out
 
 
-def listed_session_ids(data: Path) -> set[str]:
-    """The conversations the workspace list of ``data`` names (none for a list this version does not know)."""
+def listed_session_ids(data: Path) -> set[str] | None:
+    """The conversations the workspace list of ``data`` names; None without a list this version knows (the runtime
+    makes a missing one at its first start: a workspace for each conversation's folder that still exists)."""
     try:
         records, _order = _workspace_records(read_json(data / WORKSPACE_STORAGE))
     except UnknownStorageFormat:
-        return set()
+        return None
     return {sid for record in records.values() for sid in record.get("sessionIds") or [] if isinstance(sid, str)}
 
 
@@ -5782,16 +5791,18 @@ def summarize_import(report: dict, stored: list[dict], source: Path, data: Path)
     roots = listed.get("older_roots") or [os.path.realpath(source)]
     places = {_path_key(p) for p in [*(m[0] for m in listed.get("moves") or []), *(listed.get("missing_places") or [])]}
     chosen = _unique([p for f in report["conversation_folders"] for p in (os.path.abspath(f), os.path.realpath(f))])
-    here = listed_session_ids(data)
+    here = listed_session_ids(data) or set()
     for item in stored:
         if item["problem"] or not (data / item["log"]).is_file():
+            continue
+        if item["origin"] in ("subagent", "side"):  # part of the conversation that started it, never continued itself
             continue
         cwd, session = item["cwd"], {key: item[key] for key in SESSION_FIELDS}
         if cwd and (in_older_folder(cwd, roots) or _path_key(cwd) in places):
             report["sessions"].append(session)
         elif cwd and in_older_folder(cwd, chosen):
             report["sessions"].append(session | {"chosen": True})
-        elif item["origin"] not in ("subagent", "side"):  # those belong to the conversation that started them
+        else:
             report["sessions_elsewhere"].append(session | {"listed": item["id"] in here})
     credentials = report.get("credentials") or {"path": SECRET_FILES[0]}
     secret = data / SECRET_FILES[0]
@@ -6242,7 +6253,8 @@ def import_summary(bundle: Bundle, report: dict, source_data: Path, file=None) -
                  folder=Path(report["conflicts_folder"]) / Path(SESSIONS_REL))
     unlisted = [s for s in report.get("sessions_elsewhere") or [] if not s["listed"]]
     if unlisted:
-        tell("import.sessions_elsewhere", count=len(unlisted),
+        tell("import.sessions_elsewhere_new" if listed_session_ids(bundle.data) is None else
+             "import.sessions_elsewhere", count=len(unlisted),
              folders=_listed(_unique(s["cwd"] or s["title"] or s["id"] for s in unlisted)))
     for record in older:
         tell("import.older_records", title=record["title"])
