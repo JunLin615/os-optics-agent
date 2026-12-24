@@ -818,7 +818,7 @@ sys.exit(m.run_task([sys.executable, "-c", sys.argv[2]], stdin=None))
 TASK = r"""
 import os, signal, sys, time
 def end(signum, frame):
-    print("tidied up", flush=True)
+    os.write(1, b"tidied up\n")  # print fails while the print below is still flushing
     sys.exit(0)
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 signal.signal(signal.SIGTERM, end if %r == "tidy" else signal.SIG_IGN)

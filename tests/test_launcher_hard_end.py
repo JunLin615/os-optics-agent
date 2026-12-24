@@ -5,6 +5,7 @@ On Windows the children end with the launcher (a kill-on-close job object). Else
 only a process that is exactly the recorded one."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -115,7 +116,8 @@ def desktop(tmp_path):
         for record in root.glob("pids-*.json"):
             for pid in json.loads(record.read_text(encoding="utf-8")).values():
                 if running(pid):
-                    os.kill(pid, 9)
+                    with contextlib.suppress(OSError):  # Windows refuses it for a process that is just ending
+                        os.kill(pid, 9)
 
 
 def test_a_killed_supervisor_leaves_no_viewer_for_the_next_start(desktop):
