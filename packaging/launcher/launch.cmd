@@ -64,8 +64,19 @@ exit /b 0
 
 :oso_start
 if exist "%OSO_ROOT%\runtime\python\python.exe" goto :oso_run
+if not exist "%OSO_ROOT%\app" goto :oso_elsewhere
 echo OS Optics could not start: the bundled Python is missing. 1>&2
 echo What to try: extract the whole OS Optics archive again into a new, short folder such as C:\OSO. 1>&2
+set "OSO_RC=3"
+call :oso_pause
+exit /b 3
+:oso_elsewhere
+rem A copy of this file, a link to it (cmd gives the folder of the link, not of its target), or a start inside the ZIP.
+setlocal EnableDelayedExpansion
+echo OS Optics could not start: this launch.cmd is not in the OS Optics folder but in "!OSO_ROOT!". 1>&2
+endlocal
+echo What to try: start the launch.cmd in the OS Optics folder. To start it from another place, make a shortcut 1>&2
+echo to it, not a copy or a link. If you opened the ZIP archive, extract all of it first, for example to C:\OSO. 1>&2
 set "OSO_RC=3"
 call :oso_pause
 exit /b 3

@@ -1,6 +1,7 @@
 """The OS Optics launchers' child environment: private runtime paths, no PYTHONHOME, the merged proxy bypass list."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -685,6 +686,45 @@ def test_launch_cmd_works_in_a_linked_folder(tmp_path):
     out = subprocess.run(["cmd", "/d", "/c", str(link / "launch.cmd")], env=env | {"OSO_LAUNCH_DRY_RUN": "1"},
                          capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL)
     assert Path(dry_run_output(out.stdout)["OSO_ROOT"]) == link
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows launcher")
+def test_launch_cmd_starts_from_a_network_share_and_says_why_a_link_or_copy_does_not(tmp_path):
+    root = tmp_path / "OS Optics 光学 (1) & co"
+    (root / "app" / "launcher").mkdir(parents=True)
+    (root / "app" / "launcher" / "oso_launcher.py").write_text(
+        "import json, os, sys\nprint(json.dumps([os.environ['OSO_ROOT'], sys.argv[1:]]))\n", encoding="utf-8")
+    script = root / "launch.cmd"
+    shutil.copy2(LAUNCHER_DIR / "launch.cmd", script)
+    env = {name: value for name, value in os.environ.items() if not name.upper().startswith("OSO_")}
+
+    def start(path, cwd=None):
+        out = subprocess.run(f'cmd /d /v:off /s /c ""{path}" --workspace "a (2) & b""', env=env, cwd=cwd,
+                             capture_output=True, stdin=subprocess.DEVNULL)
+        return out.returncode, *(text.decode("mbcs", "replace") for text in (out.stdout, out.stderr))
+
+    code, _, error = start(script)
+    assert code == 3 and "the bundled Python is missing" in error  # an incomplete folder, not a wrong place
+    (root / "runtime").mkdir()
+    subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(root / "runtime" / "python"), sys.base_prefix], check=True,
+                   capture_output=True)
+    places = [root]
+    share = Path(rf"\\localhost\{root.drive[0]}$").joinpath(*root.parts[1:])  # needs an administrator, as on CI
+    if share.is_dir():
+        places.append(share)
+    for place in places:
+        for cwd in (None, place):  # Explorer starts it in its folder, which cmd cannot use on a share
+            code, said, error = start(place / "launch.cmd", cwd)
+            assert (code, json.loads(said.splitlines()[-1])) == (0, [str(place), ["--workspace", "a (2) & b"]]), error
+    elsewhere = tmp_path / "desktop & more"
+    elsewhere.mkdir()
+    shutil.copy2(script, elsewhere / "copy.cmd")
+    with contextlib.suppress(OSError):  # needs the developer mode or an administrator
+        os.symlink(script, elsewhere / "link.cmd")
+    for name in sorted(os.listdir(elsewhere)):
+        code, said, error = start(elsewhere / name)
+        assert code == 3 and not said and "is not in the OS Optics folder" in error and "make a shortcut" in error
+        assert f'"{elsewhere}"' in error
 
 
 #: A folder a user may extract to: spaces, parentheses (a browser's second download) and a CJK segment.
