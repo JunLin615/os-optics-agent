@@ -2441,6 +2441,8 @@ class Child:
     (Windows; elsewhere the child calls os.nice)."""
 
     record: Path | None = None  # record_child
+    #: POSIX: how long ``stop`` waits before it asks a second time (WORKBENCH_STOP_AGAIN_S); None: it asks once.
+    stop_again_s: float | None = None
 
     def __init__(self, name: str, argv: list[str], *, env: dict, cwd: Path, log: Path, idle: bool = False) -> None:
         self.name = name
@@ -2495,16 +2497,18 @@ class Child:
 
     def stop(self, grace: float = 8.0) -> None:
         if self.proc.poll() is None:
-            try:
-                if sys.platform == "win32":
-                    self.proc.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    os.killpg(self.proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            try:
-                self.proc.wait(grace)
-            except subprocess.TimeoutExpired:
+            again = self.stop_again_s if sys.platform != "win32" else None
+            waits = [grace] if again is None or again >= grace else [again, grace - again]
+            for wait_s in waits:
+                with contextlib.suppress(OSError):
+                    if sys.platform == "win32":
+                        self.proc.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        os.killpg(self.proc.pid, signal.SIGTERM)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(wait_s)
+                    break
+            else:
                 with contextlib.suppress(OSError):
                     if sys.platform == "win32":
                         self.proc.kill()
@@ -3423,6 +3427,12 @@ class ProjectViewers:
 _URL = re.compile(r"dsh web: (http://\S+)")
 
 
+#: The runtime takes its plugins down when it is asked to stop. While they are still being loaded that never finishes,
+#: and it gives up after 5 s (@deepseek-ai/dsh, process-shutdown.ts); a second request ends it at once. Once it is ready
+#: it needs about 0.2 s and is asked only once. On Windows it ends at the first request anyway.
+WORKBENCH_STOP_AGAIN_S = 1.0
+
+
 def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, lan_only: bool) -> Child:
     """Start the workbench's process; workbench_url waits until it is ready."""
     patches = overlay_files(bundle.root / "app" / "composition", bundle.contract, profile="web", lan_only=lan_only)
@@ -3430,6 +3440,7 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
             *[arg for patch in patches for arg in ("--patch", str(patch))],
             "--no-open", "--host", LOOPBACK, "--port", str(port)]
     child = Child("workbench", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "workbench.log")
+    child.stop_again_s = WORKBENCH_STOP_AGAIN_S  # until it is ready (workbench_url)
     record_child(bundle, child)
     return child
 
@@ -3446,6 +3457,7 @@ def workbench_url(child: Child, port: int) -> str:
     if origin != f"http://{LOOPBACK}:{port}":
         child.stop()
         raise LaunchError("WORKBENCH_ORIGIN", f"the runtime serves {origin}, expected http://{LOOPBACK}:{port}")
+    child.stop_again_s = None
     return url
 
 

@@ -10,6 +10,7 @@ import os
 import importlib.util
 import json
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -222,8 +223,10 @@ def test_the_workbench_url_is_read_and_checked(children, tmp_path):
     bundle, fake = children
     fake.script = {"workbench": {"lines": ["boot", "dsh web: http://127.0.0.1:41000/?token=t"]}}
     child = oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+    assert child.stop_again_s == oso_launcher.WORKBENCH_STOP_AGAIN_S
     url = oso_launcher.workbench_url(child, 41000)
     assert url == "http://127.0.0.1:41000/?token=t" and child.stopped == 0
+    assert child.stop_again_s is None  # ready: asked to stop once
     argv = child.argv
     assert argv[argv.index("--host") + 1] == "127.0.0.1" and argv[argv.index("--port") + 1] == "41000"
 
@@ -266,6 +269,27 @@ def test_a_real_child_that_never_becomes_ready_is_stopped(tmp_path):
     assert child.proc.poll() is not None
     assert time.monotonic() - started < 30
     assert "[sleeper] up" in (tmp_path / "logs" / "sleeper.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends the process at the first request")
+@pytest.mark.parametrize("again, asked, ends", [(0.3, 2, "itself"), (None, 1, "killed")])
+def test_a_workbench_that_is_still_loading_is_asked_to_stop_twice(tmp_path, again, asked, ends):
+    """The runtime that is still loading its plugins does not finish at the first SIGTERM and exits at the second."""
+    script = ("import signal, time\nasked = 0\n"
+              "def stop(*_):\n"
+              "    global asked\n"
+              "    asked += 1\n"
+              "    print('asked', flush=True)\n"
+              "    if asked == 2: raise SystemExit(7)\n"
+              "signal.signal(signal.SIGTERM, stop)\nprint('up', flush=True)\n"
+              "while True: time.sleep(0.05)\n")
+    child = oso_launcher.Child("workbench", [sys.executable, "-c", script], env=None, cwd=tmp_path,
+                               log=tmp_path / "logs" / "workbench.log")
+    assert child.wait_for(lambda line: line == "up" or None, 30)
+    child.stop_again_s = again
+    child.stop(1.5)
+    assert child.proc.returncode == (7 if ends == "itself" else -signal.SIGKILL)
+    assert (tmp_path / "logs" / "workbench.log").read_text(encoding="utf-8").count("asked") == asked
 
 
 # ------------------------------------------------------------------------------------------------- verify_viewer
