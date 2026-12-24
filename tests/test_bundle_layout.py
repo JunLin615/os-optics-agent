@@ -190,8 +190,13 @@ def test_a_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
         return Path(done.stdout).parents[1]
 
     assert used(plain) == root / "data"  # an unpacked archive
+    elsewhere = tmp_path / "my data (1)"
+    moved = plain | {"OSO_DATA_DIR": str(elsewhere)}
+    assert used(moved) == root / "data"  # the launcher has not made that folder yet
+    (elsewhere / "opensci" / "catalog").mkdir(parents=True)
+    assert used(moved) == elsewhere
     (root.parent / "app.asar").touch()
-    for env in (plain, plain | {"XDG_DATA_HOME": str(tmp_path / "xdg")}, plain | {"XDG_DATA_HOME": "relative"}):
+    for env in (plain, plain | {"XDG_DATA_HOME": str(tmp_path / "xdg")}, plain | {"XDG_DATA_HOME": "relative"}, moved):
         assert used(env) == launcher.default_desktop_data(env)
     assert used(plain | {"OS_OPTICS_DATA": str(tmp_path / "chosen")}) == tmp_path / "chosen"
 
@@ -203,14 +208,22 @@ def test_a_windows_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
     root, local = tmp_path / "resources" / "payload", str(tmp_path / "local")
     root.mkdir(parents=True)
     assert tool_main.default_data({"LOCALAPPDATA": local}, str(root)) == str(root / "data")
+    elsewhere = tmp_path / "my data (1)"
+    moved = {"LOCALAPPDATA": local, "OSO_DATA_DIR": str(elsewhere)}
+    assert tool_main.default_data(moved, str(root)) == str(root / "data")  # the launcher has not made that folder yet
+    (elsewhere / "opensci" / "catalog").mkdir(parents=True)
+    assert tool_main.default_data(moved, str(root)) == str(elsewhere)
     (root.parent / "app.asar").touch()
-    assert tool_main.default_data({"LOCALAPPDATA": local}, str(root)) == str(Path(local) / "OS Optics")
+    for env in ({"LOCALAPPDATA": local}, moved):
+        assert tool_main.default_data(env, str(root)) == str(Path(local) / "OS Optics")
     assert tool_main.default_data({}, str(root)) == str(root / "data")
     lines = oso_bundle.wrapper_text("os-optics", "os_optics", windows=True).splitlines()
     app = lines.index('if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..\\app.asar" '
                       'set "OSO_BIN_DATA=%LOCALAPPDATA%\\OS Optics"')
     assert lines[app - 1] == 'set "OSO_BIN_DATA=%OS_OPTICS_DATA%"'
-    assert lines[app + 1] == 'if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"'
+    assert lines[app + 1] == ('if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist '
+                              '"%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"')
+    assert lines[app + 2] == 'if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"'
 
 
 def test_pip_launchers_get_the_relocatable_trampoline():

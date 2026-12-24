@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -177,6 +178,38 @@ def test_record_files(tmp_path):
     markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
     assert "secret" not in markdown and "secret" not in json.dumps(doc)
     assert "| two: Second | FAIL |" in markdown and "a note" in markdown
+
+
+def test_a_passing_step_keeps_its_browser_console_errors(tmp_path):
+    class Context:
+        def __init__(self):
+            self.on = lambda event, handler: self.__dict__.setdefault(event, handler)
+
+    record, context = oso_gui_check.Record(tmp_path, log_screenshots=False), Context()
+    record.watch(context)
+
+    def say(kind, text):
+        context.console(SimpleNamespace(type=kind, text=text))
+
+    combined = "http://127.0.0.1:1/plugins/??@deepseek-ai/a/client.js," + "@deepseek-ai/b/client.js," * 60
+    stack = f"[client-store] subscriber failed: Error\n    at f ({combined}&rev=1:38:1189)\n    at last (x.js:1:2)"
+
+    def body(step):
+        for _ in range(3):
+            say("error", stack)
+        say("warning", "not an error")
+        context.weberror(SimpleNamespace(error="Error: at http://127.0.0.1:1/?token=secret"))
+
+    say("error", "between steps")
+    record.run("one", "First", "it works", body)
+    record.run("two", "Second", "it works", lambda step: None)
+    record.write()
+    one, two = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    assert one["status"] == "PASS" and "console_errors" not in two
+    (first, count), (second, _) = one["console_errors"].items()
+    assert count == 3 and first.endswith("at f (http://127.0.0.1:1/plugins/??...:38:1189)\n    at last (x.js:1:2)")
+    assert second.startswith("pageerror: Error") and "secret" not in second
+    assert "browser console errors: 4" in (tmp_path / "gui-check.md").read_text(encoding="utf-8")
 
 
 def test_top_processes_names_a_few_processes_without_command_lines():
