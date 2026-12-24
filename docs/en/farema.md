@@ -5,7 +5,7 @@ mode, explicit user decisions, stops, tool permissions and optical evidence rule
 
 ## Run one assignment
 
-Use a portable build from this branch's [versions.lock.json](../../versions.lock.json). Older installations may
+Use a portable archive of OS Optics 1.2.0 or newer. Older installations may
 lack these controls. Give each run a fresh workspace, a new host process and a clean data directory. The example
 starts L3, giving mission reviewers history before their first judgement. Set the variable to the JSON contents.
 No workspace file activates a trial on its own.

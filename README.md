@@ -40,7 +40,7 @@ first start clears the download quarantine (see Gatekeeper in the guide). The wo
 | Upgrade and uninstall | [upgrade-uninstall](docs/en/upgrade-uninstall.md) | [升级与卸载](docs/zh-CN/upgrade-uninstall.md) |
 | Known limitations | [limitations](docs/en/limitations.md) | [已知限制](docs/zh-CN/limitations.md) |
 | Workspace layout | [workspace](docs/en/workspace.md) | [工作区结构](docs/zh-CN/workspace.md) |
-| FAREMA (source builds) | [Run `--headless` and configure ablations](docs/en/farema.md) | [命令行运行与消融实验](docs/zh-CN/farema.md) |
+| Command line and FAREMA | [Run `--headless` and configure ablations](docs/en/farema.md) | [命令行运行与消融实验](docs/zh-CN/farema.md) |
 | Headless trials (development) | [runtime-trials](docs/en/runtime-trials.md) | [试运行与部署定标](docs/zh-CN/runtime-trials.md) |
 | Optics glossary | [glossary](docs/en/glossary.md) | [光学术语表](docs/zh-CN/glossary.md) |
 | Full installation guide | [install](docs/install.md) | [完整安装说明](docs/zh-CN/install.md) |
