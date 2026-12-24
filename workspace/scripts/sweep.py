@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import RESULTS, ScriptError, commit_node, emit, fail, fresh_dir, kit, rel  # noqa: E402
+from _common import RESULTS, ScriptError, commit_node, emit, fail, fresh_dir, kit, log_of, rel  # noqa: E402
 
 
 def compact_best(best: dict | None) -> dict | None:
@@ -51,9 +51,9 @@ def main(argv: list[str] | None = None) -> int:
             cmd += ["--base", args.base.resolve()]
         if args.workers:
             cmd += ["--workers", args.workers]
-        code, out, err = kit(*cmd, log=study.with_suffix(".log"))
+        code, out, err = kit(*cmd, log=log_of(study))
         if not isinstance(out, dict) or code not in (0, 1):
-            raise ScriptError("SWEEP_FAILED", f"os-optics-kit sweep exited {code}", stderr=err, log=rel(study.with_suffix(".log")))
+            raise ScriptError("SWEEP_FAILED", f"os-optics-kit sweep exited {code}", stderr=err, log=rel(log_of(study)))
     except ScriptError as exc:
         return fail(exc)
     counts = out.get("counts") or {}

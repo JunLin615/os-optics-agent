@@ -201,7 +201,7 @@ def test_a_finished_run_is_offered_to_the_live_channel_with_the_binding(tmp_path
     assert run_dir == folder / "results" / "runs" / "p"
     # quiet: the Kit's answer goes to the run's log, never into the script's result
     assert "live" not in json.dumps(result)
-    log = run_dir.with_suffix(".log").read_text(encoding="utf-8")
+    log = mod.log_of(run_dir).read_text(encoding="utf-8")
     assert log.startswith("engine output") and '"status":"PUBLISHED"' in log
 
 
@@ -252,7 +252,16 @@ def test_publication_never_fails_the_script(tmp_path, monkeypatch, mode):
     assert mod.run_project(project, run_dir)["status"] == "PASS"
     answer = mod.publish_run(run_dir, project)
     assert answer["status"] == "SKIPPED" and answer["reason"]
-    assert '"status":"SKIPPED"' in run_dir.with_suffix(".log").read_text(encoding="utf-8")
+    assert '"status":"SKIPPED"' in mod.log_of(run_dir).read_text(encoding="utf-8")
+
+
+def test_runs_whose_names_differ_after_a_dot_keep_their_own_logs(tmp_path, monkeypatch):
+    mod = _common(tmp_path / "ws", monkeypatch)
+    _runnable(mod, monkeypatch, exit_code=3)
+    project = write_project(tmp_path / "ws", {"name": "p"}, "results/p.json")
+    for name in ("f2.8", "f2.5", "f2"):
+        mod.run_project(project, mod.RESULTS / "runs" / name)
+    assert sorted(p.name for p in (mod.RESULTS / "runs").glob("*.log")) == ["f2.5.log", "f2.8.log", "f2.log"]
 
 
 def test_evaluate_in_a_variant_with_the_installed_kit(workspace):

@@ -203,6 +203,11 @@ def engine(*args: Any, **kw: Any) -> tuple[int, Any, str]:
     return _tool("os_optics", args, **kw)
 
 
+def log_of(out_dir: Path) -> Path:
+    """The log beside an output folder: NAME.log for NAME, also when the name has a dot (f2.8: f2.8.log)."""
+    return out_dir.with_name(out_dir.name + ".log")
+
+
 def fresh_dir(path: Path, overwrite: bool) -> Path:
     require_binding()  # nothing is written under a binding that cannot be read
     if path.exists() and any(path.iterdir()):
@@ -291,7 +296,7 @@ def run_summary(run_dir: Path, **kw: Any) -> tuple[int, Any, str]:
 
 def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
     """One engine run of ``project`` into ``run_dir`` (its stdout goes to RUN.log), then the kit summary."""
-    log = run_dir.with_suffix(".log")
+    log = log_of(run_dir)
     code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
     if not (run_dir / "manifest.json").exists():
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
