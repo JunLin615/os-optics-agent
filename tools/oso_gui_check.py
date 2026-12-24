@@ -20,7 +20,8 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
   project       run the case with ``os-optics-kit live run`` (the Live page's case, results and activity) and record
                 it in the workspace design tree with ``os-optics-kit node commit``, through the bundle's bin/ tools
   first-open    open the launcher's URL in a fresh browser: with no user action the workbench is bound to a Session
-                in the launched workspace (which the launcher registered), in Command Center (no stored view choice),
+                in the launched workspace (which the launcher registered), in Command Center (no stored view choice,
+                and the Live document laid out so),
                 and its connected Viewer's Live page is scoped to that new conversation and waits for its first
                 visualization (window.__live.scope() state "waiting", nothing featured, "targets met" shows "—"):
                 neither the delivered Project nor the project step's run (no conversation) is shown as this design
@@ -78,6 +79,10 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 Only (Chat Only, no Viewer frame), a Session row after the Plugins page (which stays until then) and a
                 reload; each time with one composer and the workspace's own view, and within one workspace the same
                 Viewer frame and document
+  chat-only     the first workspace, whose Viewer runs, in Chat Only: a reload, and a reload whose session/list answer
+                is held so that the page does not yet know its workspace, attach no frame and send no request to the
+                Viewer's origin, counted from the navigation on; back in Command Center one Viewer frame, one Live
+                page drawing
   error         the mock drops one connection: the conversation shows a readable failure and the composer offers
                 Continue; Continue completes the run
   scale         browser deviceScaleFactor 1.5 and 2 screenshots (browser scaling only, not OS display scaling)
@@ -89,6 +94,10 @@ The steps of the per-conversation Live scope (first-open, agent-live, attributio
 policy rest on the OS Optics contracts of the bundled Harness and Kit (Live ``scope()``, the workbench as the
 Conversation seat, the policy's bundle defaults and Team mode, the progress-updates section): a bundle without them
 fails those steps by name, never passes them.
+
+A language switch counts once the Settings dialog, its Language selector, <html lang> and the host locale agree and stay
+so; every state on the way is recorded (language_switches). After each step, whatever its outcome, Settings are closed,
+and after a failed one the look it started from is set again, so one slow switch fails one step.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names)
 and the screenshots. No secret is written: the launcher's sign-in link is never logged or stored, the mock's key is a
@@ -154,6 +163,12 @@ LANGUAGE_OPTION = {"en": "English", "zh": "中文"}
 VIEWER_LOCALE = {"en": "en", "zh": "zh-CN"}
 LOOKS = (("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark"))
 
+#: A language switch is over once everything that shows the language says the same (language_problems) for
+#: LANGUAGE_STABLE_S; a starved hosted runner has needed more than 38 s to get there (#30), so the wait allows
+#: LANGUAGE_SWITCH_S (times TIME_SCALE). It ends as soon as its condition holds.
+LANGUAGE_STABLE_S = 1.0
+LANGUAGE_SWITCH_S = 60.0
+
 #: What the OS Optics chrome must never show of the runtime's own brand and DeepSeek services, as (where, runtime
 #: package, dictionary key); the strings themselves are read from the bundled runtime's dictionaries, in every language
 #: they hold, so a re-pin re-reads them (keys observed on @deepseek-ai/dsh 0.3.0-rc.2). "page": nowhere in the
@@ -199,6 +214,8 @@ ATTRIBUTION_KEY = "attribution-b"
 #: runtime settle this long (the old follower re-selected the workbench up to 2 s later), then the workbench must show
 #: within NAV_WITHIN_S, with no click on any OS Optics entry.
 NAV_SETTLE_S = 2.5
+#: The runtime's call that tells a page its Sessions and their folders (chat-only holds its answer).
+SESSION_LIST_ROUTE = "**/api/session/list"
 NAV_WITHIN_S = 5.0
 
 #: The product defaults the workbench plugin's own bundle patch (os-optics-harness packages/dsh-plugin-os-optics
@@ -312,6 +329,8 @@ class Record:
         self.meta: dict = {}
         self.diagnose = None  # () -> dict, what a failed step records about the app and the page
         self.deadline: float | None = None  # time.monotonic() after which the remaining steps are skipped
+        #: () -> (step, failed) -> None: called before a step, gives what puts the page back after it (page_guard)
+        self.guard = None
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
@@ -331,6 +350,10 @@ class Record:
         print(f"[gui] .... {sid}: {title}", flush=True)
         handle = _Step(self, entry)
         started = time.monotonic()
+        restore = None
+        if self.guard is not None:
+            with contextlib.suppress(Exception):
+                restore = self.guard()
         try:
             body(handle)
             entry["status"] = "FAIL" if handle.problems else "PASS"
@@ -349,6 +372,14 @@ class Record:
                 entry["observed"]["diagnosis"] = f"{type(exc).__name__}: {exc}"
             print(f"[gui] diagnosis {sid}: {redact(json.dumps(entry['observed']['diagnosis'], ensure_ascii=False))}",
                   flush=True)
+        if restore is not None:  # whatever the outcome, so that one failed step does not take the next ones with it
+            try:
+                restore(handle, entry["status"] == "FAIL")
+            except Exception as exc:  # noqa: BLE001
+                handle.check(False, redact(f"the page could not be put back after the step: "
+                                           f"{type(exc).__name__}: {exc}"))
+            if handle.problems:
+                entry["status"] = "FAIL"
         if handle.problems:
             entry["observed"]["problems"] = handle.problems
         entry["seconds"] = round(time.monotonic() - started, 1)
@@ -635,13 +666,59 @@ PROVIDER_PATCH = """# OS Optics packaged-GUI check only (tools/oso_gui_check.py)
 
 # ------------------------------------------------------------------------------------------------------- the page
 
+def _either(key: str) -> re.Pattern:
+    """A control's label in any language the check knows, as a whole name."""
+    return re.compile("^\\s*(?:" + "|".join(re.escape(labels[key]) for labels in LABELS.values()) + ")\\s*$")
+
+
+#: What shows the language, in one evaluation so that it is one moment of the page: see Workbench.language_state.
+LANGUAGE_STATE_JS = """({headings, options}) => {
+    const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('').trim();
+    const named = (text, words) => (Object.entries(words).find(([, w]) => text === w) || [null])[0];
+    const d = [...document.querySelectorAll('[role="dialog"][data-shortcut-modal="settings"]')].find(seen);
+    let heading = null, selector = null;
+    if (d) {
+        for (const e of d.querySelectorAll('*')) {
+            heading = seen(e) ? named(own(e), headings) : null; if (heading) break; }
+        for (const b of d.querySelectorAll('button[aria-haspopup="menu"]')) {
+            selector = seen(b) ? named((b.innerText || '').trim(), options) : null; if (selector) break; } }
+    const text = (globalThis.__OS_OPTICS_WORKBENCH__?.diagnostics() ?? '');
+    return {html_lang: document.documentElement.lang || null,
+            host_locale: (text.match(/^Host locale: (.*)$/m) || [null, null])[1],
+            dialog: !!d, heading, selector} }"""
+
+
+def language_problems(state: dict, lang: str) -> list[str]:
+    """What of a language_state does not show ``lang``; the dialog's parts count while it is open."""
+    problems = [f"{what} is {state.get(key)!r}" for key, what in
+                (("html_lang", "<html lang>"), ("host_locale", "the host locale"))
+                if not str(state.get(key) or "").lower().startswith(lang)]
+    if state.get("dialog"):
+        problems += [f"{what} shows {state.get(key)!r}" for key, what in
+                     (("heading", "the Settings dialog's Language row"), ("selector", "the Language selector"))
+                     if state.get(key) != lang]
+    return problems
+
+
+def note_switches(step: _Step, w: Workbench, since: int = 0) -> None:
+    """Record the language switches a step made, and fail it for a language the page had left by itself."""
+    made = w.switches[since:]
+    if made:
+        step.observe("language_switches", made)
+    for entry in made:
+        if entry.get("reverted"):
+            step.check(False, entry["reverted"])
+
+
 class Workbench:
     """One browser page on the workbench, and the helpers that act on it as a user does."""
 
     def __init__(self, page, origin: str, lang: str = "en") -> None:
         self.page = page
         self.origin = origin
-        self.lang = lang  # the runtime language the page shows now ("en" | "zh")
+        self.lang = lang  # the runtime language the page shows now ("en" | "zh"): the last one seen settled
+        self.switches: list[dict] = []  # every language switch: the states before, on the way and after
 
     # ---- reading
 
@@ -677,6 +754,41 @@ class Workbench:
                        "Pool", "Last endpoint read"):
                 out[key] = value
         return out
+
+    def language_state(self) -> dict:
+        """Everything that shows the language, read in one go: <html lang>, the workbench's host locale, and in the
+        open Settings dialog the heading of the Language row and the choice its selector shows (None: not shown)."""
+        return self.page.evaluate(LANGUAGE_STATE_JS, {
+            "headings": {lang: labels["language"] for lang, labels in LABELS.items()}, "options": LANGUAGE_OPTION})
+
+    def settle_language(self, lang: str, trail: list | None = None, timeout: float | None = None) -> dict:
+        """Wait (bounded) until the open Settings dialog, its Language selector, <html lang> and the host locale all
+        show ``lang`` and stay so for LANGUAGE_STABLE_S. ``trail`` collects each different state on the way, so a
+        language that came and went leaves its evidence."""
+        trail = [] if trail is None else trail
+        started = time.monotonic()
+        since: list[float] = []
+        last: dict = {}
+
+        def settled() -> bool:
+            now = time.monotonic()
+            last.clear()
+            last.update(self.language_state())
+            if not trail or {k: v for k, v in trail[-1].items() if k != "at_s"} != last:
+                trail.append({"at_s": round(now - started, 1), **last})
+                del trail[1:-19]
+            if language_problems(last, lang):
+                since.clear()
+                return False
+            since[1:] = [now]
+            return since[-1] - since[0] >= LANGUAGE_STABLE_S
+        try:
+            wait_until(settled, f"the page settled in {LANGUAGE_OPTION[lang]}", timeout or LANGUAGE_SWITCH_S)
+        except CheckFailed as exc:
+            raise CheckFailed(f"the page did not settle in {LANGUAGE_OPTION[lang]}: "
+                              f"{'; '.join(language_problems(last, lang)) or 'it kept changing'}; {exc}; states seen: "
+                              f"{json.dumps(trail, ensure_ascii=False)}") from None
+        return dict(last)
 
     def host_document(self) -> dict:
         return self.page.evaluate("""() => ({lang: document.documentElement.lang,
@@ -759,6 +871,18 @@ class Workbench:
     def viewer_frames(self) -> int:
         return self.page.locator("[data-os-optics-viewer-frame]").count()
 
+    def rendered_layout(self, want: str, timeout: float = 20) -> tuple[dict | None, list[str]]:
+        """The Live document's parts once it is laid out as ``want`` (or as they are past the deadline), and what is
+        wrong with them (rendered_layout_problems)."""
+        got: list = [None]
+
+        def rendered() -> bool:
+            got[0] = self.viewer_frame().evaluate(VIEWER_PARTS_JS)
+            return not rendered_layout_problems(got[0], want)
+        with contextlib.suppress(CheckFailed):
+            wait_until(rendered, f"the Live document laid out as {want}", timeout)
+        return got[0], rendered_layout_problems(got[0], want)
+
     def live_state(self) -> dict | None:
         return self.viewer_frame().evaluate(LIVE_STATE_JS)
 
@@ -794,37 +918,54 @@ class Workbench:
         dialog = page.locator('[role="dialog"][data-shortcut-modal="settings"]')
         if dialog.count() and dialog.first.is_visible():
             return dialog.first
-        trigger = page.get_by_role("button", name=self.L("settings"), exact=True)
+        # in either language: a switch may still be landing, and the language itself is judged by settle_language
+        trigger = page.get_by_role("button", name=_either("settings"))
         wait_until(lambda: any(trigger.nth(i).is_visible() for i in range(trigger.count())),
                    f"the Settings button ({self.L('settings')})", 20)
         next(trigger.nth(i) for i in range(trigger.count()) if trigger.nth(i).is_visible()).click()
         dialog.first.wait_for(state="visible", timeout=15_000 * TIME_SCALE)
-        general = dialog.first.get_by_role("button", name=self.L("general"))
+        general = dialog.first.get_by_role("button", name=_either("general"))
         if general.count():
             general.first.click()
         return dialog.first
 
     def close_settings(self) -> None:
         dialog = self.page.locator('[role="dialog"][data-shortcut-modal="settings"]')
-        if not (dialog.count() and dialog.first.is_visible()):
-            return
-        self.page.keyboard.press("Escape")
-        wait_until(lambda: not (dialog.count() and dialog.first.is_visible()), "the Settings dialog to close", 10)
+
+        def shown() -> bool:
+            return bool(dialog.count()) and dialog.first.is_visible()
+        for attempt in range(3):  # Escape closes an open menu of the dialog first, then the dialog
+            if not shown():
+                return
+            self.page.keyboard.press("Escape")
+            try:
+                wait_until(lambda: not shown(), "the Settings dialog to close", 3 if attempt == 0 else 10)
+            except CheckFailed:
+                if attempt == 2:
+                    raise
 
     def set_language(self, lang: str) -> None:
+        """Pick the language in Settings -> General and wait until the page has settled in it. Reads what the page
+        shows first: ``self.lang`` changes only once a language is seen settled, and a page that had left that
+        language by itself is recorded as ``reverted`` (note_switches fails the step for it)."""
         dialog = self.open_settings()
-        if self.lang != lang:
-            current = LANGUAGE_OPTION[self.lang]
-            selector = dialog.locator('button[aria-haspopup="menu"]').filter(has_text=current)
-            wait_until(lambda: selector.count() >= 1, f"the Language selector showing {current}", 15)
-            selector.first.click()
-            option = self._menu_option(LANGUAGE_OPTION[lang])
-            option.click()
-            self.lang = lang
-            wait_until(lambda: dialog.get_by_text(self.L("language"), exact=True).count() >= 1,
-                       f"the Settings dialog in the new language ({self.L('language')})", 15)
-        wait_until(lambda: self.diagnostics().get("Host locale", "").startswith(lang),
-                   f"the workbench's host locale {lang}", 15)
+        entry: dict = {"from": self.lang, "to": lang, "settled": False, "trail": []}
+        pending = self.switch_pending()
+        self.switches.append(entry)
+        before = wait_until(lambda: (st := self.language_state()).get("selector") and st,
+                            "the Language selector in Settings", 30)
+        entry["before"] = before
+        if not pending and language_problems(before, self.lang):
+            entry["reverted"] = (f"the page was left in {LANGUAGE_OPTION[self.lang]} and now shows something else: "
+                                 f"{'; '.join(language_problems(before, self.lang))}")
+        if before["selector"] != lang:
+            dialog.locator('button[aria-haspopup="menu"]').filter(
+                has_text=LANGUAGE_OPTION[before["selector"]]).first.click()
+            self._menu_option(LANGUAGE_OPTION[lang]).click()
+        started = time.monotonic()
+        entry["after"] = self.settle_language(lang, entry["trail"])
+        entry.update(settled=True, seconds=round(time.monotonic() - started, 1))
+        self.lang = lang
 
     def _menu_option(self, label: str):
         page = self.page
@@ -849,6 +990,28 @@ class Workbench:
         self.set_language(lang)
         self.set_theme(theme)
         self.close_settings()
+
+    def switch_pending(self) -> bool:
+        """Whether the last language switch was never seen settled: it may still land later."""
+        return bool(self.switches) and not self.switches[-1]["settled"]
+
+    def displayed_language(self) -> str | None:
+        """The language <html lang> and the host locale both name, or None while they disagree."""
+        st = self.language_state()
+        return next((lang for lang in LABELS if not language_problems(dict(st, dialog=None), lang)), None)
+
+    def put_back(self, lang: str, theme: str) -> dict:
+        """After a failed step: Settings closed and the look the step started from. Does nothing more when the page
+        already has it and no switch is still on its way."""
+        self.close_settings()
+        pending = self.switch_pending()
+        if pending or self.displayed_language() != lang or self.diagnostics().get("Theme") != theme:
+            try:
+                self.set_prefs(lang, theme)
+            finally:
+                self.close_settings()
+                self.lang = self.displayed_language() or self.lang  # the labels the next step looks for
+        return {"language": self.lang, "theme": self.diagnostics().get("Theme"), "switch_was_pending": pending}
 
     def expect_viewer_prefs(self, lang: str, theme: str, step: _Step | None = None, label: str = "") -> dict:
         """The Viewer document must carry the workbench's setting: compared with what the workbench itself reports."""
@@ -1260,6 +1423,41 @@ VIEWER_PARTS_JS = """() => {
 
 def _shown(part: dict | None) -> bool:
     return bool(part) and not part.get("hidden") and part.get("w", 0) > 0 and part.get("h", 0) > 0
+
+
+def rendered_layout_problems(parts: dict | None, want: str) -> list[str]:
+    """Whether the Live document (VIEWER_PARTS_JS) is laid out as ``want``, not only named so: Command Center
+    ("presentation") shows the activity chart and no diagnostics control; Engineering View ("workspace") shows the
+    control, and the chart only in the drawer it opens."""
+    if not parts:
+        return ["the Live document was not read"]
+    problems = []
+    if parts.get("layout") != want:
+        problems.append(f"the Live document's layout is {parts.get('layout')!r}, not {want!r}")
+    if _shown(parts.get("diagButton")) != (want == "workspace"):
+        problems.append(f"layout {want}: the Live page's diagnostics control is "
+                        f"{'missing' if want == 'workspace' else 'on screen'}")
+    if want == "presentation" and not _shown(parts.get("activityChart")):
+        problems.append("layout presentation: the Live page's activity chart is not on screen")
+    if want == "workspace" and parts.get("diagExpanded") != "true" and _shown(parts.get("activityChart")):
+        problems.append("layout workspace: the activity chart is on screen while the diagnostics drawer is closed")
+    return problems
+
+
+#: Every iframe put into the workbench page from its navigation on, also one removed again at once: the Viewer's
+#: boundary frame ("viewer"), the hidden frame in which the workbench checks that a Viewer answers ("probe", short-lived
+#: and repeated while a view shows the Viewer; it draws nothing) or another one.
+FRAME_LOG_JS = """if (window === window.top) { window.__osGuiFrames = [];
+    new MutationObserver(records => { for (const r of records) for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        for (const f of n.matches('iframe') ? [n] : n.querySelectorAll('iframe')) window.__osGuiFrames.push({
+            kind: f.hasAttribute('data-os-optics-viewer-frame') ? 'viewer' : f.hasAttribute('data-os-optics-probe')
+                ? 'probe' : 'other', at_ms: Math.round(performance.now())}); }
+    }).observe(document, {childList: true, subtree: true}); }"""
+
+
+def frame_counts(frames: list[dict]) -> dict:
+    return {kind: sum(1 for f in frames if f["kind"] == kind) for kind in ("viewer", "probe", "other")}
 
 
 def activity_chart_problems(closed: dict, opened: dict | None) -> list[str]:
@@ -1729,10 +1927,48 @@ def in_language(text: str, lang: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", str(text))) == (lang == "zh")
 
 
+#: The Start view as it reads now: its title (StartView's h1) and its text.
+START_VIEW_JS = """() => { const s = document.querySelector('[data-os-optics-start]'), h = s && s.querySelector('h1');
+    const text = e => ((e && e.innerText) || '').replace(/\\s+/g, ' ').trim();
+    return {heading: text(h), text: text(s).slice(0, 2000)} }"""
+
+
+def settled_start_view(page, lang: str, timeout: float = 30) -> dict:
+    """The Start view once its title reads in ``lang`` and two reads in a row are the same, or, past the deadline, as
+    it is then: start_view_problems judges it."""
+    seen: list[dict] = []
+
+    def settled() -> bool:
+        seen.append(page.evaluate(START_VIEW_JS))
+        return bool(seen[-1]["heading"]) and in_language(seen[-1]["heading"], lang) and seen[-2:-1] == seen[-1:]
+    with contextlib.suppress(CheckFailed):
+        wait_until(settled, f"the Start view in {LANGUAGE_OPTION[lang]}", timeout)
+    return seen[-1] if seen else {"heading": "", "text": ""}
+
+
+def start_view_problems(looks: dict) -> list[str]:
+    """Every appearance ("zh-dark": {"before_screenshot", "after_screenshot"}) must have its title in its own language,
+    before and after its screenshot, and no Chinese text may equal the English one."""
+    problems = []
+    english = {seen["text"] for look, doc in looks.items() if look.startswith("en-")
+               for seen in (doc["before_screenshot"], doc["after_screenshot"])}
+    for look, doc in looks.items():
+        lang = look.split("-")[0]
+        for when in ("before_screenshot", "after_screenshot"):
+            seen, at = doc[when], when.replace("_", " its ")
+            if not seen["heading"] or not in_language(seen["heading"], lang):
+                problems.append(f"{look}: {at}, the Start view's title {seen['heading']!r} is not in "
+                                f"{LANGUAGE_OPTION[lang]}")
+            elif lang == "zh" and seen["text"] in english:
+                problems.append(f"{look}: {at}, the Start view's text is the English one")
+    return problems
+
+
 def team_menu_state(w: Workbench) -> dict:
     """The Agent teamwork row of the composer's model menu (dsh-client-ui-agent-team's summary: its label, then On or
-    Off): {"text", "state"}; "state" None with an "error" when the menu or the row could not be read. Closes the
-    menu."""
+    Off): {"text", "state"}, with the language the page was set to and what it displayed at that moment
+    ("set_language", "displayed"); "state" None with an "error" when the menu or the row could not be read. Closes
+    the menu."""
     page = w.page
     trigger = page.locator('[data-os-optics-chat] button[aria-haspopup="menu"]').filter(has_text=MOCK_MODEL_NAME)
     try:
@@ -1745,10 +1981,12 @@ def team_menu_state(w: Workbench) -> dict:
         # wait for the page's language, bounded (the caller judges whatever it then reads)
         with contextlib.suppress(CheckFailed):
             wait_until(lambda: in_language(row.first.inner_text(), w.lang), "the Agent teamwork row in the page's "
-                       "language", 10)
+                       "language", 30)
         text = row.first.inner_text().strip()
+        shown = w.language_state()
         lines = [line.strip() for line in text.splitlines() if line.strip()]
-        return {"text": text, "state": lines[-1] if lines else None}
+        return {"text": text, "state": lines[-1] if lines else None, "set_language": w.lang,
+                "displayed": {k: shown.get(k) for k in ("html_lang", "host_locale")}}
     except Exception as exc:  # noqa: BLE001 - recorded; the first model request decides
         return {"state": None, "error": redact(f"{type(exc).__name__}: {exc}")[:400]}
     finally:
@@ -1756,6 +1994,19 @@ def team_menu_state(w: Workbench) -> dict:
             if page.locator("[data-model-menu]").count():
                 page.keyboard.press("Escape")
                 wait_until(lambda: not page.locator("[data-model-menu]").count(), "the model menu closed", 5)
+
+
+def team_menu_problems(menu: dict) -> list[str]:
+    """What a team_menu_state says against Agent teamwork being on, in the language the page was set to when the menu
+    was read. A page or a row in another language is named as that, not as a switched-off team."""
+    lang = menu["set_language"]
+    problems = [f"when the model menu was read, {p} (the page was set to {LANGUAGE_OPTION[lang]})"
+                for p in language_problems(menu["displayed"], lang)]
+    if not in_language(menu["text"], lang):
+        problems.append(f"the model menu's Agent teamwork row {menu['text']!r} is not in {LANGUAGE_OPTION[lang]}")
+    if menu["state"] not in [labels["team_on"] for labels in LABELS.values()]:
+        problems.append(f"the model menu shows Agent teamwork {menu['state']!r}, not {LABELS[lang]['team_on']!r}")
+    return problems
 
 
 def new_context(browser, **extra):
@@ -1929,6 +2180,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         ready = app.start(first)
         s.observe("launcher", {k: ready.get(k) for k in ("product", "version", "origin")})
         ctx = new_context(browser)
+        w = None
         try:
             p = ctx.new_page()
             set_pump(p)
@@ -1941,13 +2193,15 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             s.observe("start_view", {"shown_by_itself": True, "route": start.get_attribute("data-os-optics-route")})
             wait_until(lambda: w.viewer_state().get("state") == "connected"
                        and w.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 90)
-            looks, texts = {}, {}
+            looks: dict = {}
+            s.observe("start_view_looks", looks)  # filled as it goes: a failure keeps what was seen before it
             for lang, theme in LOOKS:
                 w.set_prefs(lang, theme)
                 w.expect_viewer_prefs(lang, theme, s, label=f"_{lang}_{theme}")
                 if not s.check(start.is_visible(), f"the Start view closed when the look changed to {lang}/{theme}"):
                     p.locator("[data-os-optics-start-toggle]").first.click()
                     wait_until(lambda: start.is_visible(), "the Start view again", 15)
+                text = settled_start_view(p, lang)
                 box = start.bounding_box()
                 image = (record.out / s.shot(f"first-run-{lang}-{theme}", page=p)).read_bytes()
                 grey = pixels.measure([image], [box], VIEWPORT["width"])[0]["mean"]
@@ -1955,20 +2209,16 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 host = w.host_document()
                 host_dark = host.get("dark") not in (None, "false")  # the runtime's flag: present (empty) in Dark
                 looks[f"{lang}-{theme}"] = {"background": background, "pixels_mean_grey": round(grey, 1),
-                                            "host_dark": host.get("dark"), "color_scheme": host.get("scheme")}
-                if lang == "zh" and lang not in texts:
-                    # the Start view re-renders in Chinese after the host's locale flag changed (on a slow runner the
-                    # first read could still be English): wait for it, bounded; the judgement below is unchanged
-                    with contextlib.suppress(CheckFailed):
-                        wait_until(lambda: in_language(start.inner_text(), lang), f"the Start view in {lang}", 15)
-                texts.setdefault(lang, _norm(start.inner_text())[:2000])
+                                            "host_dark": host.get("dark"), "color_scheme": host.get("scheme"),
+                                            "html_lang": host.get("lang"), "before_screenshot": text,
+                                            "after_screenshot": p.evaluate(START_VIEW_JS)}
                 for problem in look_problems(theme, background, grey, host_dark):
                     s.check(False, f"{lang}/{theme}: the Start view does not follow the appearance: {problem}")
-            s.observe("start_view_looks", looks)
-            s.observe("start_view_text", {k: v[:200] for k, v in texts.items()})
-            s.check(texts.get("en") != texts.get("zh") and bool(re.search(r"[\u4e00-\u9fff]", texts.get("zh", ""))),
-                    "the Start view's text did not change to Chinese")
+            for problem in start_view_problems(looks):
+                s.check(False, problem)
         finally:
+            if w is not None:
+                note_switches(s, w)
             ctx.close()
     record.run("first-run", "First run with no model: the Start view by itself, following the appearance",
                "on a fresh data folder with no model, the workbench opens its Start view with no user action; through "
@@ -2098,6 +2348,31 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                                     "answer", "released", "roles", "user_tags")} for r in mock.requests()[-12:]]
         return out
     record.diagnose = diagnose
+
+    def page_guard():
+        """Before a step: remember its look. After it, whatever its outcome: Settings closed, and after a failure the
+        look back as well, so the next steps start on a usable page in a known language."""
+        if page.is_closed():
+            return None
+        since, lang, theme = len(wb.switches), wb.lang, wb.diagnostics().get("Theme")
+
+        def restore(s, failed: bool) -> None:
+            note_switches(s, wb, since)
+            if page.is_closed() or not page.locator("[data-os-optics-workbench], [data-shortcut-modal]").count():
+                return
+            if not wb.switch_pending():
+                try:
+                    wait_until(lambda: wb.displayed_language() == wb.lang, "the page in the language it was set to", 10)
+                except CheckFailed:
+                    failed = not s.check(False, f"the page was set to {LANGUAGE_OPTION[wb.lang]} and no longer shows "
+                                         f"it at the end of the step: {wb.language_state()}")
+            if not failed:
+                wb.close_settings()
+            elif theme is not None:
+                s.observe("page_put_back", wb._safe(lambda: wb.put_back(lang, theme)))
+        return restore
+    record.guard = page_guard
+
     def blocked_by_response() -> list[str]:
         return [line for line in console if "ERR_BLOCKED_BY_RESPONSE" in line]
 
@@ -2140,7 +2415,12 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                               "visualization", timeout=60)
         s.observe("live_scope", {k: st.get(k) for k in ("scope", "caseKey", "owner", "met", "home", "cases")}
                   | {"noGL": (st.get("stage") or {}).get("noGL")})
+        # the workbench's own word for its view is not enough: the Live document must be laid out so
+        parts, layout_problems = wb.rendered_layout("presentation")
+        s.observe("live_layout", {k: (parts or {}).get(k) for k in ("layout", "diagButton", "activityChart")})
         s.shot("first-open")
+        for problem in layout_problems:
+            s.check(False, problem)
         for problem in problems:
             s.check(False, f"a new conversation's Live page: {problem}")
         s.check(not (st.get("stage") or {}).get("noGL"), "the Viewer has no WebGL: nothing can be drawn")
@@ -2149,7 +2429,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "with no user action, the workbench is bound to a Session in the workspace the launcher started "
                "(--workspace, registered by the launcher), in Command Center (no stored view choice), and shows its "
                "connected Viewer's Live page scoped to that new conversation: scope state waiting (window.__live."
-               "scope()), nothing featured, 'targets met' —; neither the delivered Project nor the check's own "
+               "scope()), nothing featured, 'targets met' —, and laid out as Command Center; neither the "
+               "delivered Project nor the check's own "
                "unattributed run is presented as this design", requires=("launch",), body=_step_3a)
 
     def _step_3b(s):
@@ -2270,8 +2551,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             notes.append(f"policy: the model menu's Agent teamwork row was not read ({menu.get('error')}); the first "
                          "model request decided")
         else:
-            s.check(menu["state"] == wb.L("team_on"), f"the model menu shows Agent teamwork {menu['state']!r}, not "
-                    f"{wb.L('team_on')!r}")
+            for problem in team_menu_problems(menu):
+                s.check(False, problem)
         # delegation depth and parallel tool calls: product defaults from the plugin's own bundle layer, which
         # Settings -> Subagent and Settings -> Agent loop show, change and reset
         dump = pumped(app.dump_config, "dsh --dump-config of the packaged profile", 240)
@@ -2316,9 +2597,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                10)
                 chat = wb.chat_text()
                 problems = progress_problems(chat, update, final)
+                if view != "chat":
+                    problems += wb.rendered_layout(view)[1]
                 seen[view] = {"problems": problems, "screenshot": s.shot(f"progress-{view}")}
                 for problem in problems:
-                    s.check(False, f"{view}: {problem} after the turn folded")
+                    s.check(False, f"{view}, after the turn folded: {problem}")
         finally:
             s.observe("views", seen)
             wb.set_view(view_before)
@@ -2326,7 +2609,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     record.run("progress", "A progress update written with a tool call stays readable after the turn folds",
                "the lead's model request carries the progress-updates section; a scripted reply with an update and a "
                "tool call, then the final answer: in Command Center, Engineering View and Chat Only the update is "
-               "shown above the final answer once the turn has folded", requires=("workbench",), body=_step_progress)
+               "shown above the final answer once the turn has folded, and the Live document is laid out as the view",
+               requires=("workbench",), body=_step_progress)
 
     # ---------------------------------------------------------------------------------------- agent-driven Live
     def script_live_run(s, case_name: str, key: str, seat: str, *, ordinary: bool = False,
@@ -2987,13 +3271,122 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "composer and the workspace's own view; within one workspace the Viewer frame and document are kept",
                requires=("workbench",), body=_step_navigation)
 
-    # ---------------------------------------------------------------------------------------- 7 a recoverable error
     def back_to_first_session() -> None:
         """The first workspace's first Session, with its Viewer (the steps before may have moved elsewhere)."""
         if wb.session_id() != state.get("session_a"):
             wb.open_session(state["session_a"], state.get("workspace_a"))
         wb.wait_ready()
 
+    # ---------------------------------------------------------------------------------------- Chat Only, reloaded
+    def _step_chat_only(s):
+        """The first workspace has a running Viewer, so a page that did not yet know its workspace is in Chat Only
+        could mount it for a moment. The page learns its Session's workspace from ``session/list``: holding that
+        answer keeps the page in that state for as long as the check looks."""
+        s.page = page
+        back_to_first_session()
+        viewer = str(wb.viewer_state().get("url") or "").rstrip("/")
+        if not viewer:
+            raise CheckFailed("the first Session shows no Viewer to go without")
+        view_before = wb.view() or "presentation"
+        requests: list[str] = []
+        held: list = []
+        holding: list = []
+
+        def on_session_list(route) -> None:
+            if holding:
+                held.append(route)
+            else:
+                route.continue_()
+
+        def release() -> None:
+            """Let the held answers go, then stop routing (Playwright continues what is still held when it stops)."""
+            holding.clear()
+            while held:
+                held.pop(0).continue_()
+            page.unroute(SESSION_LIST_ROUTE)
+
+        def on_request(request) -> None:
+            if request.url.startswith(viewer + "/"):
+                requests.append(request.url.split("?", 1)[0][len(viewer):][:120])
+
+        def seen() -> dict:
+            frames = page.evaluate("() => window.__osGuiFrames ?? null")
+            if frames is None:
+                raise CheckFailed("the page's frame log is missing")
+            return {"frames": frame_counts(frames), "viewer_requests": len(requests), "first_requests": requests[:5]}
+
+        def expect_none(when: str, got: dict) -> None:
+            s.check(not any(got["frames"].values()) and not got["viewer_requests"],
+                    f"{when}, Chat Only is not without its Viewer: {got}")
+        page.add_init_script(FRAME_LOG_JS)
+        page.on("request", on_request)
+        try:
+            wb.set_view("chat")
+            wait_until(lambda: wb.viewer_frames() == 0, "the Viewer frame gone in Chat Only", 15)
+            for name, delayed in (("reload", False), ("reload_delayed", True)):
+                requests.clear()
+                if delayed:
+                    holding.append(True)
+                    page.route(SESSION_LIST_ROUTE, on_session_list)
+                page.reload()
+                if delayed:
+                    wait_until(lambda: held and wb.workbench_shown(), "the workbench, with session/list held", 60)
+                    _pause(NAV_SETTLE_S)
+                    waiting = dict(seen(), session=wb.session_id(), workspace=wb.diagnostics().get("Workspace"),
+                                   held=len(held))
+                    s.observe("while_unidentified", waiting)
+                    s.shot("chat-only-unidentified")
+                    s.check(not waiting["workspace"], f"the page knew its workspace ({waiting['workspace']!r}) with "
+                            "session/list held: the delayed case was not made")
+                    expect_none("before the page knows its workspace", waiting)
+                    release()
+                wb.expect_session(state["session_a"], 60, f"after the {name}")
+                with contextlib.suppress(CheckFailed):
+                    wait_until(lambda: wb.view() == "chat", "the workspace's own view, Chat Only", 15)
+                _pause(NAV_SETTLE_S)
+                got = dict(seen(), view=wb.view())
+                s.observe(name, got)
+                s.check(got["view"] == "chat", f"after the {name} the workbench shows view {got['view']!r}, not the "
+                        "workspace's own Chat Only")
+                expect_none(f"after the {name}", got)
+            s.shot("chat-only-reloaded")
+            # the same counts see the Viewer once the user asks for it: one frame, one Live page that draws
+            wb.set_view("presentation")
+            wb.wait_ready()
+            parts, problems = wb.rendered_layout("presentation")
+            for problem in problems:
+                s.check(False, f"back in Command Center: {problem}")
+            _pause(NAV_SETTLE_S)
+
+            def renderers() -> list[int]:
+                """The render counts of every Live page in the window that has a renderer."""
+                got = [f.evaluate("() => window.__live?.stage?.renderer?.info?.render?.frame ?? null")
+                       for f in page.frames if f.url.startswith(viewer + "/")]
+                return [n for n in got if n is not None]
+            first = renderers()
+            wait_until(lambda: len(now := renderers()) == 1 and len(first) == 1 and now[0] > first[0],
+                       "one Live page drawing", 20)
+            got = dict(seen(), viewer_frames_now=wb.viewer_frames(), renderers=len(renderers()),
+                       layout=(parts or {}).get("layout"))
+            s.observe("back_in_command_center", got)
+            s.shot("chat-only-left")
+            s.check(got["frames"]["viewer"] == 1 and got["viewer_frames_now"] == 1 and got["viewer_requests"] > 0,
+                    f"back in Command Center there is not exactly one Viewer frame: {got}")
+        finally:
+            page.remove_listener("request", on_request)
+            with contextlib.suppress(Exception):
+                release()
+            with contextlib.suppress(Exception):
+                if wb.view() != view_before:
+                    wb.set_view(view_before)
+    record.run("chat-only", "A reload in Chat Only never shows the Viewer, also while the workspace is not yet known",
+               "in the first workspace (its Viewer runs) set to Chat Only, a reload, and a reload whose session/list "
+               "answer is held so that the page does not yet know its workspace, attach no frame and send no request "
+               "to the Viewer's origin, counted from the navigation on; back in Command Center there is one Viewer "
+               "frame with one Live page drawing, laid out as Command Center", requires=("workbench",),
+               body=_step_chat_only)
+
+    # ---------------------------------------------------------------------------------------- 7 a recoverable error
     def _step_8(s):
         s.page = page
         back_to_first_session()

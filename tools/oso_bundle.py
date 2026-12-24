@@ -2080,6 +2080,23 @@ def portable_modules_yaml(text: str) -> str:
     return text
 
 
+def overlay_edits(app: Path, edits: list[dict]) -> None:
+    """The identity overlay's text edits of the installed runtime in ``app``, and the repository files that an edit puts
+    beside the file it changes (``beside``)."""
+    for edit in edits:
+        path = app / edit["file"]
+        if sha256_file(path) != edit["sha256_before"]:
+            raise BuildError(f"identity overlay: {edit['file']} is not the file the overlay was written for")
+        text = path.read_text(encoding="utf-8")
+        for old, new in edit["replace"]:
+            if text.count(old) != 1:
+                raise BuildError(f"identity overlay: {old!r} occurs {text.count(old)} times in {edit['file']}")
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8", newline="")
+        for source in edit.get("beside", []):
+            shutil.copy2(REPO / source, path.parent / Path(source).name)
+
+
 class BundleBuilder:
     def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str,
                  archived: bool = True) -> None:
@@ -2377,16 +2394,7 @@ class BundleBuilder:
 
     def identity_overlay(self, app: Path) -> None:
         overlay = json.loads((REPO / self.lock["identity"]["overlay"]).read_text(encoding="utf-8"))
-        for edit in overlay["edits"]:
-            path = app / edit["file"]
-            if sha256_file(path) != edit["sha256_before"]:
-                raise BuildError(f"identity overlay: {edit['file']} is not the file the overlay was written for")
-            text = path.read_text(encoding="utf-8")
-            for old, new in edit["replace"]:
-                if text.count(old) != 1:
-                    raise BuildError(f"identity overlay: {old!r} occurs {text.count(old)} times in {edit['file']}")
-                text = text.replace(old, new)
-            path.write_text(text, encoding="utf-8", newline="")
+        overlay_edits(app, overlay["edits"])
         icon_source = overlay.get("icons", {}).get("source", "")
         if icon_source.startswith("plugin:"):
             tarball = self.sources_dir / "plugins" / self.sources["harness"]["plugin_tarball"]

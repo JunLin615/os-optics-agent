@@ -140,6 +140,7 @@ OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`py
 关闭运行 `launch.sh` 或 `launch.command` 的“终端”窗口（SIGHUP）、`kill`（SIGTERM）以及 Ctrl+C 都会停止 3D 查看器和
 工作台，它们各自运行在自己的会话中。在 Windows 上，Ctrl+C、Ctrl+Break 和关闭控制台窗口的效果相同。如果启动器
 本身被强行终止，Windows 会让这两者随之结束；在 Linux 和 macOS 上，同一数据文件夹的下一次启动会先停止它们。
+headless 任务也会随启动器以同样方式结束。若要在服务器上关闭终端后让 OS Optics 继续运行，请用 `nohup` 启动。
 
 这些路径有意与 harness 契约的 `paths` 部分不同（`app/composition/launcher-environment.json`，
 `DSH_HOME=home/.os-optics/runtime`）：那一部分描述的是由安装程序选择每用户数据目录的方式，而本便携式发行版遵循

@@ -355,6 +355,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "Viewer {url}",
         "ready.viewer_reused": "Viewer {url}, reused",
         "already_running": "{product} is already running from this folder.",
+        "step.other_start": "{product} is already starting from this folder; waiting for it...",
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
@@ -613,6 +614,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "3D 查看器 {url}",
         "ready.viewer_reused": "3D 查看器 {url}，沿用已在运行的实例",
         "already_running": "{product} 已经在从此文件夹运行。",
+        "step.other_start": "{product} 正在从此文件夹启动，正在等待其完成……",
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
@@ -1704,14 +1706,18 @@ class DataLock:
         self.kind = kind
         self.holding = False
 
-    def held_by_import(self) -> bool:
-        """Whether another live process holds this lock for an import (a start must not run beside one)."""
+    def holder(self) -> str | None:
+        """What another live process holds this lock for ("start", "import"), None when none does."""
         try:
             doc = json.loads(self.path.read_text(encoding="utf-8"))
             pid = int(doc.get("pid", 0))
         except (OSError, ValueError, TypeError, AttributeError):
-            return False
-        return doc.get("kind") == "import" and pid > 0 and pid != os.getpid() and _record_alive(doc)
+            return None
+        return (doc.get("kind") or "start") if pid > 0 and pid != os.getpid() and _record_alive(doc) else None
+
+    def held_by_import(self) -> bool:
+        """Whether another live process holds this lock for an import (a start must not run beside one)."""
+        return self.holder() == "import"
 
     def acquire(self) -> bool:
         if self.holding:
@@ -2153,6 +2159,10 @@ def port_free(port: int) -> bool:
     if not 1024 <= port <= 65535:
         return False
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if sys.platform != "win32":
+            # as the runtime binds it: closed connections of the start that just stopped (TIME_WAIT, a minute) do not
+            # count, else a restart moves to another address. On Windows they never do, and the option means more.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((LOOPBACK, port))
         except OSError:
@@ -3527,14 +3537,39 @@ def choose_port(state_file: Path) -> int:
     return preferred if port_free(preferred) else os_assigned_port()
 
 
+#: How long a start waits for an earlier one of the same data folder to be ready: as long as that one may take.
+OTHER_START_WAIT_S = VIEWER_START_TIMEOUT_S + WORKBENCH_START_TIMEOUT_S + 30.0
+
+
+def take_turn(hold: DataLock) -> None:
+    """Take the data folder's lock for a workbench start, waiting while another start holds it: started twice in a row
+    (a second double-click while the first still loads), the second then finds the workbench running and opens it
+    instead of running another one on the same sessions. Without the lock the start goes on as well: the other start
+    took longer than OTHER_START_WAIT_S, or the lock names no running process and is not ours to take."""
+    deadline = time.monotonic() + OTHER_START_WAIT_S
+    waiting, unnamed = False, 0
+    while not hold.acquire():
+        holder = hold.holder()
+        if holder == "import":
+            raise LaunchError("IMPORTING", f"an import into the data folder {hold.path.parents[2]} is running")
+        unnamed = 0 if holder else unnamed + 1  # None: released just now, being written, or it cannot be made
+        if unnamed > 2 or time.monotonic() >= deadline:
+            return
+        if holder and not waiting:
+            waiting = True
+            step("step.other_start", product=PRODUCT)
+        time.sleep(0.5)
+
+
 def launch(bundle: Bundle, args: argparse.Namespace) -> int:
     step("step.checking")
     check_ipv4_loopback()
     hold = DataLock(bundle.data)  # until this start has recorded itself in launcher.json (data_in_use)
-    if not hold.acquire() and hold.held_by_import():
-        raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
     try:
+        take_turn(hold)
         return _launch(bundle, args, hold)
+    except KeyboardInterrupt:  # before _launch has its own stop handlers
+        return 0
     finally:
         hold.release()
 
@@ -3680,7 +3715,10 @@ def install_stop_handlers(on_console_close=None):
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
     previous: dict[int, object] = {}
+    hangup = getattr(signal, "SIGHUP", None)
     for sig in _stop_signals():
+        if sig == hangup and signal.getsignal(sig) == signal.SIG_IGN:  # started with nohup: outlives its terminal
+            continue
         with contextlib.suppress(OSError, ValueError, RuntimeError):
             previous[sig] = signal.signal(sig, _exit_on_signal)
     console = _console_close_handler(on_console_close) if sys.platform == "win32" and on_console_close else None
@@ -4057,6 +4095,34 @@ def headless_overlays(bundle: Bundle, *, lan_only: bool) -> list[Path]:
     return patches
 
 
+#: How long a stopped headless task may take to end by itself (the runtime ends its tools first, within 5 s).
+TASK_STOP_S = 8.0
+
+
+def run_task(argv: list[str], *, stdin, **kwargs) -> int:
+    """Run the headless task in the foreground and return its exit code. A stop signal to this process ends the task
+    too, which would otherwise work on without anybody reading it; the exit code is then 128 + the signal. Ctrl+C
+    reaches the task by itself (one terminal, one process group), and a second signal would cut its cleanup short, so
+    it is only waited for at first. On Windows the task also ends with a launcher that is terminated."""
+    restore_signals = install_stop_handlers()
+    task: subprocess.Popen | None = None
+    try:
+        task = subprocess.Popen(argv, stdin=stdin, **kwargs)
+        end_with_launcher(task, tree=False)
+        return task.wait()
+    except SystemExit as stop:  # _exit_on_signal
+        ignore_stop_signals()
+        if task is not None:
+            for end in (task.terminate, task.kill) if stop.code else (task.poll, task.terminate, task.kill):
+                end()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    task.wait(TASK_STOP_S)
+                    break
+        return stop.code or 128 + signal.SIGINT
+    finally:
+        restore_signals()
+
+
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     marker = bundle.data / "oso" / "run" / HEADLESS_RECORD.format(pid=os.getpid())
     lock = DataLock(bundle.data)
@@ -4066,7 +4132,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
         workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-        lan_only = args.lan_only or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
@@ -4095,7 +4161,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         # uses a separate entry point and always keeps its own control pipe.
         task_input = sys.stdin if sys.stdin is not None else subprocess.DEVNULL
         caches = start_python_caches(bundle, env)
-        return subprocess.run(argv, env=env, cwd=str(workspace), stdin=task_input).returncode
+        return run_task(argv, env=env, cwd=str(workspace), stdin=task_input)
     finally:
         stop.set()
         if caches is not None:
