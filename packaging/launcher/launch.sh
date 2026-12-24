@@ -20,7 +20,8 @@ while [ -L "$oso_self" ]; do  # called through a symbolic link; macOS before 12.
         *) oso_self=$(dirname -- "$oso_self")/$oso_link ;;
     esac
 done
-OSO_ROOT=$(CDPATH= cd -- "$(dirname -- "$oso_self")" && pwd -P)
+# -P: a relative link (../oso/launch.sh) starts from the real folder it lies in, not from a link to that folder
+OSO_ROOT=$(CDPATH= cd -P -- "$(dirname -- "$oso_self")" && pwd -P)
 export OSO_ROOT
 
 # Message language, as the Python launcher chooses it: the first of these that is set and not C or POSIX decides;

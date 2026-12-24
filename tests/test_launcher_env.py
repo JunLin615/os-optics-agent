@@ -655,7 +655,10 @@ def test_launch_sh_finds_its_folder_through_symbolic_links(tmp_path):
     (places[0] / "oso").symlink_to(root / "launch.sh")
     (places[1] / "OS Optics").symlink_to(Path("..") / "bin" / "oso")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OSO_LAUNCH_DRY_RUN": "1"}
-    for link in (places[0] / "oso", places[1] / "OS Optics", Path("OS Optics")):
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "bin").symlink_to(places[0])  # a relative link in a linked folder, as in /bin
+    (places[0] / "near").symlink_to(Path("..") / root.name / "launch.sh")
+    for link in (places[0] / "oso", places[1] / "OS Optics", Path("OS Optics"), tmp_path / "home" / "bin" / "near"):
         out = subprocess.run(["sh", str(link)], env=env, capture_output=True, text=True, check=True, cwd=places[1])
         assert Path(dry_run_output(out.stdout)["OSO_ROOT"]) == root.resolve()
 
