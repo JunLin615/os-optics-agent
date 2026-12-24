@@ -22,7 +22,9 @@
  *       `config.providers.<ROUTE>` of the entry `route_entry`; with `default_model`, the `config.provider` and
  *       `config.model` of the entry `default_entry` set (null: that entry taken out). Comments and the rest kept.
  *   {"op": "session-headers", "paths": [PATH...]}
- *       -> {"<path>": HEADER_OBJECT|null} (the first JSONL line of each Session log, .jsonl or zstd-compressed)
+ *       -> {"<path>": HEADER_OBJECT|null} (the first JSONL line of each Session log, .jsonl or zstd-compressed;
+ *       null when it is no Session header, or, as in the runtime, when a compressed log's first zstd frame is not
+ *       exactly that line; damage after the header does not matter here)
  * Any failure: exit 1 with {"error": TEXT}.
  */
 const fs = require('node:fs')
@@ -202,10 +204,29 @@ function firstLine (buffer) {
   return (end < 0 ? buffer : buffer.subarray(0, end)).toString('utf8')
 }
 
+/** Where the first zstd frame of `data` ends (RFC 8878 3.1.1); reading past the end of a torn frame throws. */
+function firstFrameEnd (data) {
+  if (data.readUInt32LE(0) !== 0xFD2FB528) throw new Error('not a zstd frame')
+  const descriptor = data.readUInt8(4)
+  const singleSegment = (descriptor & 0x20) !== 0
+  const sizeFlag = descriptor >>> 6
+  let offset = 5 + (singleSegment ? 0 : 1) + [0, 1, 2, 4][descriptor & 3] +
+    (sizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << sizeFlag)
+  for (let last = false; !last;) {
+    const block = data.readUIntLE(offset, 3)
+    last = (block & 1) !== 0
+    offset += 3 + ((block >>> 1 & 3) === 1 ? 1 : block >>> 3) // a run-length block stores one byte
+  }
+  return offset + ((descriptor & 4) !== 0 ? 4 : 0)
+}
+
 function sessionHeader (path) {
   try {
     let data = fs.readFileSync(path)
-    if (path.endsWith('.zstd') || path.endsWith('.zst')) data = zlib.zstdDecompressSync(data)
+    if (path.endsWith('.zstd') || path.endsWith('.zst')) {
+      data = zlib.zstdDecompressSync(data.subarray(0, firstFrameEnd(data)))
+      if (data.indexOf(10) !== data.length - 1) return null
+    }
     const header = JSON.parse(firstLine(data))
     return header !== null && typeof header === 'object' && header.type === 'session' ? header : null
   } catch {

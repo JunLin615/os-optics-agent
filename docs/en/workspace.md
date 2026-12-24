@@ -57,7 +57,7 @@ header says "Live shows every design in this workspace".
 | `data/workspace/` | your workspace |
 | `data/dsh/` | workbench settings, keys, sessions; `data/dsh/skills/` holds your own skills |
 | `data/agents/skills/` | your own skills too (empty when shipped) |
-| `data/oso/logs/` | `viewer.log`, `workbench.log` |
+| `data/oso/logs/` | `viewer.log`, `workbench.log`, `python-caches.log` |
 | `data/oso/run/launcher.json` | the running start: address, sign-in link, viewer state |
 | `data/oso/run/viewer-requests.json`, `viewer-status.json` | the projects whose 3D viewer the workbench shows, and their viewers' state |
 | `app/skills/` | the official skills (`optical-design`), replaced by every new version |
@@ -82,7 +82,9 @@ on macOS the font cache of the office document preview (`~/Library/Caches/libreo
 The data folder is `data/` in the OS Optics folder, the folder `OSO_DATA_DIR` names, or, for the desktop app, a
 per-user folder outside the installed program (see [Upgrade and uninstall](upgrade-uninstall.md#the-desktop-app)).
 With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in it too (`pyc`), so the
-program folder is never written; deleting `pyc` is safe and only makes the next start slower.
+program folder is never written. After the first start of a version OS Optics fills this cache and Matplotlib's font
+list (`mpl`) in the background, because the agent's commands may read them but not write them; deleting either folder
+is safe, the next start fills it again. After installing a font, restart OS Optics so that figures can use it.
 
 ## Skills
 

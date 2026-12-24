@@ -19,6 +19,11 @@ exhausted a 16 GB machine's commit and the desktop host died out of memory (kit#
 thread a process holds about 0.1 GB, and the Engine's work is as fast (a field-points run: 35-37 s either way, same
 results): its arrays are small and its parallelism is processes (study workers), not BLAS threads. An
 ``OPENBLAS_NUM_THREADS`` already set wins.
+
+Every platform: Matplotlib's saved font list is used from a folder this process may only read. The launcher saves the
+list in ``MPLCONFIGDIR``, outside the agent's sandbox. Where the sandbox mounts that folder read-only (Linux,
+bubblewrap), Matplotlib turns to a new temporary folder instead and would list the fonts again for each command that
+plots; the saved list is copied into that folder first.
 """
 
 import sys
@@ -122,10 +127,45 @@ def _blas_threads():
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 
-try:
-    _blas_threads()
-except Exception:  # a start-up customization never stops Python from starting
-    pass
+class _FontListHook:
+    """A meta path finder that only waits for ``matplotlib.font_manager``, which reads the font list when it is
+    imported: by then Matplotlib has chosen its cache folder. It finds nothing itself, and stays in ``sys.meta_path``:
+    leaving during the search would make that search skip the next finder."""
+
+    def __init__(self, saved):
+        self.saved = saved
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "matplotlib.font_manager":
+            try:
+                self.copy(sys.modules["matplotlib"].get_cachedir())
+            except Exception:  # without the list Matplotlib makes its own
+                pass
+        return None
+
+    def copy(self, folder):
+        import os
+        import shutil
+
+        if os.path.realpath(folder) == os.path.realpath(self.saved):
+            return
+        for name in os.listdir(self.saved):
+            if name.startswith("fontlist-") and name.endswith(".json"):
+                shutil.copyfile(os.path.join(self.saved, name), os.path.join(folder, name))
+
+
+def _font_list():
+    import os
+
+    if os.environ.get("MPLCONFIGDIR"):  # read now: Matplotlib replaces it when it turns to a temporary folder
+        sys.meta_path.insert(0, _FontListHook(os.environ["MPLCONFIGDIR"]))
+
+
+for _step in (_blas_threads, _font_list):
+    try:
+        _step()
+    except Exception:  # a start-up customization never stops Python from starting
+        pass
 
 if sys.platform == "win32":
     try:

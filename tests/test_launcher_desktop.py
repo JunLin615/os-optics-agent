@@ -231,6 +231,17 @@ def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_
     assert out.getvalue().count("\n") == 1  # stdout carries only the machine-readable line
 
 
+def test_the_supervisor_fills_pythons_caches_after_ready_and_stops_that_too(supervised, monkeypatch):
+    bundle, _started = supervised
+    out, filling = io.StringIO(), Viewer()
+    seen: list = []
+    monkeypatch.setattr(oso_launcher, "start_python_caches",
+                        lambda bundle, env: seen.append((out.getvalue()[:18], env)) or filling)
+    args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=io.BytesIO(b""), out=out) == 0
+    assert seen == [("OSO_DESKTOP_READY ", bundle.environment(shell="desktop"))] and filling.stopped == 1
+
+
 def test_the_supervisor_admits_the_origin_the_app_names_and_runs_without_a_viewer_that_fails(supervised,
                                                                                               monkeypatch):
     bundle, _started = supervised
