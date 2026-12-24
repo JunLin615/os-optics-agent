@@ -1544,6 +1544,22 @@ def test_the_caches_are_filled_in_a_separate_data_folder_once_for_each_build(pyt
     assert not oso_launcher.python_caches_filled(b.bundle)
 
 
+def test_a_fill_that_outlives_its_launcher_is_no_error(python_bundle, tmp_path):
+    """The launcher reads its output. When that is gone, the caches count as filled and no error is reported."""
+    b = python_bundle
+    (b.data / "mpl").mkdir(parents=True)
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", FILL, str(LAUNCHER_DIR / "oso_launcher.py"),
+                              str(b.root), str(b.data), "own"], env=os.environ | {"MPLCONFIGDIR": str(b.data / "mpl")},
+                             stdout=write, stderr=subprocess.PIPE, text=True, timeout=120)
+    finally:
+        os.close(write)
+    assert "fill_python_caches" not in out.stderr, out.stderr  # Python itself may note the lost output
+    assert oso_launcher.python_caches_filled(b.bundle)
+
+
 def test_a_font_installed_later_is_listed_at_the_next_start(python_bundle, monkeypatch, tmp_path):
     """Matplotlib keeps a saved list for good, and FONT_MISSING tells the user to install a font."""
     b = python_bundle
