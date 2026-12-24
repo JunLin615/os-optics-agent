@@ -3,7 +3,7 @@
     python scripts/sweep.py SPEC.json [--name NAME] [--base P.json] [--workers N|auto] [--branch BRANCH]
                             [-m MSG] [--parent REF]... [--no-commit] [--overwrite]
 
-Runs ``os-optics-kit sweep SPEC.json --out results/sweeps/NAME --ray-data summary`` (full stdout in
+Runs ``os-optics-kit sweep SPEC.json --out results/sweeps/NAME --ray-data summary --workers auto`` (full stdout in
 results/sweeps/NAME.log; table.csv and every sample under the study directory), then commits the best sample's
 Project with its run. SPEC follows the kit's sweep spec (``os-optics-kit skills show sweep``); give it an
 ``objective`` so the kit ranks the samples. Prints one JSON line.
@@ -34,7 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("spec", type=Path)
     parser.add_argument("--name", help="study name under results/sweeps (default: the spec's file stem)")
     parser.add_argument("--base", type=Path, help="base Project (overrides the spec's base_project)")
-    parser.add_argument("--workers", default=None, help="worker processes (N or auto); results do not depend on it")
+    parser.add_argument("--workers", default="auto", help="worker processes: N, or auto (default: the kit picks at most "
+                        "4, as the samples and the machine allow); results do not depend on it")
     parser.add_argument("--branch", help="design-tree branch for the best sample's node")
     parser.add_argument("-m", "--message", help="node message")
     parser.add_argument("--parent", action="append", default=[], help="parent node ref (repeatable)")
@@ -46,11 +47,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ScriptError("SPEC_NOT_FOUND", f"{args.spec} is not a file")
         name = args.name or args.spec.stem
         study = fresh_dir(RESULTS / "sweeps" / name, args.overwrite)
-        cmd: list = ["sweep", args.spec.resolve(), "--out", study, "--ray-data", "summary"]
+        cmd: list = ["sweep", args.spec.resolve(), "--out", study, "--ray-data", "summary", "--workers", args.workers]
         if args.base:
             cmd += ["--base", args.base.resolve()]
-        if args.workers:
-            cmd += ["--workers", args.workers]
         code, out, err = kit(*cmd, log=log_of(study))
         if not isinstance(out, dict) or code not in (0, 1):
             raise ScriptError("SWEEP_FAILED", f"os-optics-kit sweep exited {code}", stderr=err, log=rel(log_of(study)))
