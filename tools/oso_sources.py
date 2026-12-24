@@ -97,16 +97,27 @@ def new_folder(path: Path) -> Path:
 # ------------------------------------------------------------------------------------------------- the selection
 
 def staged_checkout(checkout: Path, dest: Path) -> dict:
-    """A clone of ``checkout`` in ``dest`` with its local edits; ``staged`` is a commit of exactly those contents (HEAD
-    when there are none), ``tree`` its tree. The checkout is only read."""
-    record = oso_mains.copy_repository(dest, checkout)
-    if not record["local_edits"]:
-        return record | {"staged": record["commit"], "tree": git("rev-parse", "HEAD^{tree}", cwd=dest).strip()}
-    git("-c", "core.autocrlf=false", "add", "-A", "-f", cwd=dest)  # -f: a file staged against .gitignore is an edit too
-    tree = git("write-tree", cwd=dest).strip()
+    """What git gives for ``checkout`` as it is now: ``commit`` (HEAD), ``tree`` (staged, changed and new files; ignored
+    ones only when staged), ``local_edits`` (the files in which the two differ) and ``staged``, a commit of exactly that
+    tree in the new repository ``dest`` (HEAD when nothing differs).
+
+    git runs in the checkout, with a copy of its index and an object folder of its own: the checkout's settings and
+    attributes decide about line endings, file modes and links, as in a commit made there, and it is only read."""
+    commit = git("rev-parse", "HEAD", cwd=checkout).strip()
+    index, objects = (git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=checkout).rstrip("\r\n")
+                      for name in ("index", "objects"))
+    git("init", "-q", "--bare", dest)
+    (dest / "objects" / "info" / "alternates").write_text(objects + "\n", encoding="utf-8", newline="\n")
+    if Path(index).is_file():
+        shutil.copyfile(index, dest / "index")
+    env = {"GIT_INDEX_FILE": str(dest / "index"), "GIT_OBJECT_DIRECTORY": str(dest / "objects")}
+    git("-c", "core.safecrlf=false", "add", "--all", cwd=checkout, env=env)  # safecrlf only warns or fails
+    tree = git("write-tree", cwd=checkout, env=env).strip()
+    changed = git("diff-tree", "-r", "-z", "--no-renames", "--name-only", "HEAD", tree, cwd=checkout, env=env)
+    edits = sorted(name for name in changed.split("\0") if name)
     staged = git("-c", "user.name=staged", "-c", "user.email=staged@example.invalid", "-c", "commit.gpgsign=false",
-                 "commit-tree", tree, "-p", "HEAD", "-m", "local edits", cwd=dest).strip()
-    return record | {"staged": staged, "tree": tree}
+                 "commit-tree", tree, "-m", "local edits", cwd=checkout, env=env).strip() if edits else commit
+    return {"commit": commit, "local_edits": edits, "staged": staged, "tree": tree}
 
 
 def select_one(name: str, where: str) -> dict:

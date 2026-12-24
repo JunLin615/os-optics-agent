@@ -219,13 +219,17 @@ python tools/oso_mains.py --work <新文件夹>
 它在本仓库的副本（包括本地改动）中工作，从不修改 `versions.lock.json`，因此其结果不是发布的输入。
 
 - 提交取自各仓库实时的 `main`。`--engine-commit`、`--kit-commit`、`--lens-commit` 和 `--harness-commit` 可改测其他
-  提交；`--engine-repo` 等选项只指定用于复制提交的本地克隆。
+  提交；`--engine-repo` 等选项只指定用于复制提交的本地克隆。`--sources` 使用 `tools/oso_sources.py select` 或先前报告中选定的
+  四个提交。
 - 文件夹中的 `mains-report.json` 记录各提交、每个步骤及其结果，以及发行包的 Python 从何处导入每个包。这些包的每个文件都会
   与由提交构建的 wheel 比较，源文件还会与提交本身比较，因为仅凭版本号无法区分 `main` 与上一个发布版本。
-- wheel 表按所有平台解析，因此未满足的 Python 依赖在任何主机上都会暴露。构建、冒烟测试和测试只覆盖运行检查的平台。
+- 这项检查只覆盖运行它的平台，包括该平台的 Python wheel；`--all-platforms` 解析所有平台的 wheel，可发现其他平台上未满足的
+  依赖。发布构建会拒绝只按一个平台解析的 wheel 表。
   在 Windows 上，需要真实 Kit、Harness 插件或发行包的测试会被跳过。
   这项检查不打包归档文件。
-- 如果失败原因是需要其他版本的运行时、Node.js、Python 或依赖，请先在本仓库中修改。
+- 引擎版本超出 `engine_range` 或 Kit 自身声明的范围不算失败：副本会随之调整范围，报告在 `release_ranges` 下列出发布时需要
+  改动的范围。
+- 如果失败原因是需要其他版本的运行时、Node.js、Python 或第三方依赖，请先在本仓库中修改。
 
 ### 从 git 构建的引擎和 Kit
 

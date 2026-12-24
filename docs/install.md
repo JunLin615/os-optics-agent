@@ -236,9 +236,10 @@ python tools/oso_sources.py env --sources run/wheels/build.json --venv run/env
 (`run` is a folder outside this repository. Use a Python 3.12 that has pip.)
 
 - **One selection per run.** `select` resolves each source once: `main`, a full commit, or a checkout with its local
-  edits, which the file lists. `build`, `env`, `export` and `oso_mains.py --sources` read the commits from that file.
+  edits, which the file lists; Git's settings for that checkout decide about line endings, as in a commit. `build`,
+  `env`, `export` and `oso_mains.py --sources` read the commits from that file.
   A source that is missing or has changed since is an error; no step takes a published package instead.
-- **Versions name the source:** `0.18.0+git.<commit>`, with `.d<tree>` added for local edits. `--version kit=1.0.0`
+- **Versions name the source:** `<version>+git.<commit>`, with `.d<tree>` added for local edits. `--version kit=1.0.0`
   stages exactly the version you name. No tracked file changes.
 - **Ranges between these packages are release metadata.** When the Kit or LC states a range that leaves the selected
   engine out, its wheel requires that engine instead, and `build.json` records the stated and the built requirement.

@@ -141,9 +141,9 @@ def with_versions(text: str, versions: dict[str, str]) -> str:
 
 # ------------------------------------------------------------------------------------------------- steps
 
-def git(*args, cwd: Path | None = None, text: bool = True):
+def git(*args, cwd: Path | None = None, text: bool = True, env: dict | None = None):
     proc = subprocess.run(["git", *map(str, args)], cwd=cwd, capture_output=True, text=text,
-                          encoding="utf-8" if text else None)
+                          encoding="utf-8" if text else None, env=env and {**os.environ, **env})
     if proc.returncode:
         raise CheckError(f"git {' '.join(map(str, args[:4]))} failed: {str(proc.stderr)[-500:].strip()}")
     return proc.stdout
@@ -170,21 +170,20 @@ def read_commits(path: Path) -> dict[str, dict]:
     return entries
 
 
-def copy_repository(dest: Path, source: Path | None = None) -> dict:
-    """This repository (or the checkout ``source``) at HEAD with its local edits, as a clone of its own (a build reads
-    its commit and date)."""
-    source = source or REPO
-    head = git("rev-parse", "HEAD", cwd=source).strip()
-    git("clone", "-q", "--no-checkout", source, dest)
+def copy_repository(dest: Path) -> dict:
+    """This repository at HEAD with its local edits, as a clone of its own (a build reads its commit and date)."""
+    head = git("rev-parse", "HEAD", cwd=REPO).strip()
+    git("clone", "-q", "--no-checkout", REPO, dest)
     git("-c", "advice.detachedHead=false", "checkout", "-q", head, cwd=dest)
-    status = git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", cwd=source)
+    status = git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", cwd=REPO)
     edited = sorted(entry[3:] for entry in status.split("\0") if entry)
     for rel in edited:
-        edit, target = source / rel, dest / rel
-        target.unlink(missing_ok=True)
-        if edit.is_file() or edit.is_symlink():
+        source, target = REPO / rel, dest / rel
+        if source.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(edit, target, follow_symlinks=False)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
     return {"commit": head, "local_edits": edited}
 
 

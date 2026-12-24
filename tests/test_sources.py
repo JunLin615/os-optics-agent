@@ -77,16 +77,76 @@ def test_main_is_resolved_once_and_edits_of_a_checkout_are_named(tmp_path, repos
     assert call("export", "--sources", path, "--dest", tmp_path / "later", "kit") == 2
 
 
+def git_gives(checkout: Path) -> str:
+    """The tree of a commit of everything in ``checkout``, made there by git itself."""
+    run_git(checkout, "add", "--all")
+    return run_git(checkout, "write-tree")
+
+
 def test_the_tree_holds_a_link_and_a_file_staged_against_gitignore(tmp_path, repos):
     kit = repos["os-optics-kit"]
     (kit / ".gitignore").write_text("*.dat\n", encoding="utf-8")
     (kit / "a.dat").write_text("staged\n", encoding="utf-8")
     (kit / "ignored.dat").write_text("not staged\n", encoding="utf-8")
-    (kit / "link").symlink_to("a.dat")
-    run_git(kit, "add", "-f", "a.dat", ".gitignore", "link")
+    try:
+        (kit / "link").symlink_to("a.dat")
+    except OSError:  # Windows without the right to make links: git writes the target into a file and keeps the mode
+        run_git(kit, "config", "core.symlinks", "false")
+        (kit / "link").write_bytes(b"a.dat")
+        run_git(kit, "update-index", "--add", "--cacheinfo", f"120000,{run_git(kit, 'hash-object', '-w', 'link')},link")
+    run_git(kit, "add", "-f", "a.dat", ".gitignore")
+    run_git(kit, "add", "link")
     _, document = selection(tmp_path, f"kit={kit}")
     entry = document["commits"]["os-optics-kit"]
     assert entry["local_edits"] == [".gitignore", "a.dat", "link"] and entry["tree"] == run_git(kit, "write-tree")
+    assert "120000 blob" in run_git(kit, "ls-tree", entry["tree"], "link")
+
+
+@pytest.mark.parametrize("where", ["global", "repository"])
+@pytest.mark.parametrize("attributes", ["", "*.txt text eol=lf\n*.cmd text eol=crlf\n*.bin binary\n"])
+def test_the_tree_is_the_one_the_checkouts_own_git_settings_give(tmp_path, repos, monkeypatch, where, attributes):
+    """What Git for Windows sets, in any of its files: work files with CRLF, no file modes, links as plain files. The
+    recorded tree, the files listed as edited and the exported bytes follow them, and a clean checkout stays clean."""
+    kit = repos["os-optics-kit"]
+    (kit / ".gitattributes").write_bytes(attributes.encode())
+    for name in ("a.txt", "b.py", "run.cmd"):
+        (kit / name).write_bytes(b"one\ntwo\n")
+    (kit / "raw.bin").write_bytes(b"\0a\r\nb\n")
+    target = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=kit, input=b"a.txt", capture_output=True,
+                            check=True).stdout.decode().strip()
+    run_git(kit, "add", ".")
+    run_git(kit, "update-index", "--add", "--cacheinfo", f"120000,{target},link")
+    run_git(kit, "commit", "-qm", "files")
+
+    config = tmp_path / "gitconfig"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    scope = ["--file", config] if where == "global" else ["--local"]
+    for key, value in {"autocrlf": "true", "safecrlf": "true", "symlinks": "false", "filemode": "false"}.items():
+        if where == "global" and key in ("symlinks", "filemode"):  # `git init` wrote filemode into the repository
+            subprocess.run(["git", "config", "--unset", f"core.{key}"], cwd=kit)
+        run_git(kit, "config", *scope, f"core.{key}", value)
+    for path in [p for p in kit.iterdir() if p.name != ".git" and p.is_file() or p.is_symlink()]:
+        path.unlink()
+    run_git(kit, "checkout", "-q", "-f", "HEAD")
+    assert (kit / "b.py").read_bytes() == b"one\r\ntwo\r\n" and not (kit / "link").is_symlink()
+    (kit / "b.py").chmod(0o755)
+    clean = run_git(kit, "rev-parse", "HEAD^{tree}")
+    _, document = selection(tmp_path, f"kit={kit}")
+    entry = document["commits"]["os-optics-kit"]
+    assert "local_edits" not in entry and entry["tree"] == clean
+
+    (kit / "b.py").write_bytes(b"one\r\nthree\r\n")
+    (kit / "new.txt").write_bytes(b"new\r\n")
+    path, document = selection(tmp_path, f"kit={kit}")
+    entry = document["commits"]["os-optics-kit"]
+    assert entry["local_edits"] == ["b.py", "new.txt"]
+    assert call("export", "--sources", path, "--dest", tmp_path / "files") == 0
+    files = tmp_path / "files" / "os-optics-kit"
+    assert (files / "b.py").read_bytes() == b"one\nthree\n" and (files / "new.txt").read_bytes() == b"new\n"
+    assert (files / "a.txt").read_bytes() == b"one\ntwo\n" and (files / "raw.bin").read_bytes() == b"\0a\r\nb\n"
+    assert run_git(kit, "diff", "--cached", "--name-only") == ""  # the checkout was only read
+    run_git(kit, "config", "core.safecrlf", "false")
+    assert entry["tree"] == git_gives(kit)
 
 
 def test_bare_commits_are_a_selection(tmp_path, repos):
