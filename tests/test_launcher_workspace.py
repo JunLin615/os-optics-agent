@@ -299,7 +299,7 @@ def launch_with(runtime, monkeypatch, tmp_path):
     workbench = types.SimpleNamespace(proc=_Proc(), stop=lambda grace=8.0: None)
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off",
-                        lambda *a: (None, {"url": "http://127.0.0.1:2/", "reused": True}))
+                        lambda *a, **k: (None, {"url": "http://127.0.0.1:2/", "reused": True}))
     monkeypatch.setattr(oso_launcher, "start_workbench", lambda *a, **k: (workbench, runtime.url))
     monkeypatch.setattr(oso_launcher, "choose_port", lambda state: int(runtime.origin.rsplit(":", 1)[1]))
     monkeypatch.setattr(oso_launcher, "probe_workbench", lambda url: {"status": 200, "title": "OS Optics"})

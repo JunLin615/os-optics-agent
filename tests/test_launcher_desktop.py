@@ -190,7 +190,7 @@ class Viewer:
 def supervised(installed, tmp_path, monkeypatch):
     started: list = []
 
-    def start(bundle, workspace, parent_origin, env, warned=None):
+    def start(bundle, workspace, parent_origin, env, warned=None, on_spawn=None):
         viewer = Viewer()
         started.append({"viewer": viewer, "origin": parent_origin, "workspace": workspace, "env": env})
         return viewer, {"url": "http://127.0.0.1:41001/", "instance_id": "abc", "reused": False}
@@ -235,7 +235,7 @@ def test_the_supervisor_admits_the_origin_the_app_names_and_runs_without_a_viewe
                                                                                               monkeypatch):
     bundle, _started = supervised
 
-    def refuse(bundle, workspace, parent_origin, env, warned=None):
+    def refuse(bundle, workspace, parent_origin, env, warned=None, on_spawn=None):
         raise LaunchError("EMBED_ORIGIN_INVALID", f"--parent-origin {parent_origin} is not accepted")
 
     monkeypatch.setattr(oso_launcher, "start_viewer_or_off", refuse)
@@ -292,7 +292,7 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
     class FakeViewer:
         def __init__(self, name, argv, *, env, cwd, log):
             runs.append(argv)
-            self.proc = types.SimpleNamespace(poll=lambda: None, wait=lambda timeout=None: 0)
+            self.proc = types.SimpleNamespace(pid=0, poll=lambda: None, wait=lambda timeout=None: 0)
             self.stderr: list = []
 
         def stop(self, grace=8.0):
