@@ -615,3 +615,16 @@ def test_the_constraints_pin_only_a_published_lens(tmp_path):
 def test_a_release_build_always_packs_its_archive(tmp_path):
     with pytest.raises(oso_bundle.BuildError, match="dev builds only"):
         oso_bundle.BundleBuilder(LOCK, "linux-x64", tmp_path, tmp_path, dev=False, version="1.0.0", archived=False)
+
+
+@pytest.mark.parametrize("target", ["win-x64", "linux-x64"])
+def test_a_checksum_file_ends_its_line_with_lf_on_every_host(tmp_path, target):
+    """coreutils 8 reads the CR of a CRLF line as part of the file name (#22)."""
+    (tmp_path / "work").mkdir()
+    builder = oso_bundle.BundleBuilder(LOCK, target, tmp_path, tmp_path / "work", dev=True, version="1.0.0")
+    builder.stage.mkdir(parents=True, exist_ok=True)
+    (builder.stage / "LICENSE").write_text("MIT\n", encoding="utf-8")
+    builder.info = {}
+    packed = builder.archive()
+    assert (tmp_path / f"{packed.name}.sha256").read_bytes() == \
+        f"{oso_bundle.sha256_file(packed)}  {packed.name}\n".encode()
