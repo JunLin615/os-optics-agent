@@ -323,6 +323,9 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
             self.proc = types.SimpleNamespace(pid=0, poll=lambda: None, wait=lambda timeout=None: 0)
             self.stderr: list = []
 
+        def wait_for(self, predicate, timeout):
+            return {"instance_id": "abc"}
+
         def stop(self, grace=8.0):
             pass
 
@@ -333,7 +336,6 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
         return {"url": "http://127.0.0.1:41001/", "instance_id": "abc", "parent_origins": [parent_origin]}
 
     monkeypatch.setattr(oso_launcher, "Child", FakeViewer)
-    monkeypatch.setattr(oso_launcher, "_wait_or_stop", lambda child, predicate, timeout: {"instance_id": "abc"})
     monkeypatch.setattr(oso_launcher, "viewer_target", lambda bundle, workspace, env: [str(workspace)])
     monkeypatch.setattr(oso_launcher, "verify_viewer", verify)
     monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
