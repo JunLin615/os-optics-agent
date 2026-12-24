@@ -36,7 +36,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   plan mode. Use the tools that `.claude/settings.json` allows.
 
 ## Keep the context small
-- Keep each command's output under about 4 KB. Send bulky output to a file:
+- Keep each command's output under about 4 KB. Send bulky output to a file, in a folder that exists
+  (`mkdir -p results/runs` first):
   `os-optics project run P.json --out-dir results/runs/NAME > results/runs/NAME.log`, then `os-optics-kit summary`.
 - Never print `ray_data.json`, `simulation_result.json`, `optical_scene.*`, `.glb`, exports, CSV tables,
   `--details` ledgers or base64. Read values with `summary`, `os-optics results ...` or a JSON pointer.
@@ -64,6 +65,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   `PARTIAL` are not passes. After any edit, rerun before you quote a value (`os-optics results freshness`).
 - Commit a node after every accepted result and cite its id: `python scripts/evaluate.py P.json --branch NAME -m MSG`
   wraps `os-optics-kit node commit P.json --run RUN --branch NAME -m MSG`. Explore alternatives on separate branches.
+  A conversation bound to a design commits only to its own solution: leave `--branch` out, and change solution with the
+  host's `requirement` tool (action `solution`).
 - `autonomous` with the default controls uses a team for hard briefs (`os-optics-kit skills show design-team`),
   route and criteria reviewed independently. `user-directed`: no team unless asked. Keep trying while a target is
   unmet, unless the user says to stop or changes course. Independent optical and mission reviews come from fresh
