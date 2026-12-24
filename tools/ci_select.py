@@ -1,6 +1,9 @@
-"""What the ci workflow runs for a change, and whether every job it chose passed (policy: docs/ci.md).
+"""What the ci workflow runs, and whether every job it chose passed (policy: docs/ci.md).
 
-    python tools/ci_select.py [--base REF] [--event pull_request|push] [--github-output FILE] [--json]
+The workflow starts by hand only and then runs the full scope (--event workflow_dispatch). Without --event this prints
+the scope that fits the committed changes against --base, to choose checks to run locally.
+
+    python tools/ci_select.py [--base REF] [--event pull_request|workflow_dispatch] [--github-output FILE] [--json]
     python tools/ci_select.py --gate          check the finished jobs ($NEEDS: the workflow's toJSON(needs))
 
 Standard library only: it runs before anything is installed.
@@ -9,7 +12,7 @@ Three scopes:
 
   docs   only prose that no shipped file is built from: the lock and docs checks and the tests that read the
          README and the guides, on Linux, without the engine.
-  full   a push to main, a change to anything the distribution ships or every test shares (the lock, the bundle
+  full   a run started by hand, a change to anything the distribution ships or every test shares (the lock, the bundle
          tool, packaging, the workflows, the test fixtures, ...), a path no rule names, or a change that cannot be
          read: every test on Linux and on Windows.
   normal anything else: every test on Linux; on Windows every test except the long numerical ones, which run there

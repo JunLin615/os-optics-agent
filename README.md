@@ -57,7 +57,7 @@ changes to it are kept apart in [docs/issue-12-constitution-proposals.md](docs/i
 - [Independent installation and release](https://github.com/JunLin615/os-optics-agent/issues/1)
 - [Workspace starter](https://github.com/JunLin615/os-optics-agent/issues/2) and [workflow evaluations](https://github.com/JunLin615/os-optics-agent/issues/3)
 - [v1 roadmap](https://github.com/JunLin615/os-optics-agent/issues/4) and [parallel Harness development brief](https://github.com/JunLin615/os-optics-harness/blob/main/docs/v1-development-brief.md)
-- [CI policy](docs/ci.md): what a pull request runs, its budget, and how to change it. Read it before you add or edit a workflow, a job or a long test.
+- [CI on demand](docs/ci.md): no check starts by itself on a pull request or merge; how to start a run by hand and preview a smaller selection.
 
 Versions and releases have one source, `versions.lock.json`; `python tools/oso_bundle.py check-lock` names every
 place that disagrees with it.
