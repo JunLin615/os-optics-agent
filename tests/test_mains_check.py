@@ -73,8 +73,14 @@ def test_the_copys_lock_passes_check_lock_also_with_an_engine_outside_the_range(
     assert packages(problems(**{"os-optics": "99.3.0"})) == []
     moved = moved_lock(**{"os-optics": "99.3.0"})
     assert moved["engine_range"] == "os-optics>=99.3,<99.4" and LOCK["engine_range"] != moved["engine_range"]
-    # a release refuses what only a development check may leave behind
-    assert oso_bundle.development_problems(LOCK) == []
+    # a release refuses what only a development check may leave behind (this lock is itself such a check's copy when
+    # oso_mains runs these tests)
+    released = copy.deepcopy(LOCK)
+    for entry in oso_bundle.git_builds(released).values():
+        entry.pop("first_party", None)
+    (tmp_path / "hashes.json").write_text("{}", encoding="utf-8")
+    released["wheels"]["hashes"] = "hashes.json"
+    assert oso_bundle.development_problems(released, tmp_path) == []
     assert any("first_party" in p for p in oso_bundle.development_problems(moved))
 
 
