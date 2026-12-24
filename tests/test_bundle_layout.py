@@ -1,12 +1,15 @@
 """The distribution layout, the relocatable wrappers and the reproducible archives (issue #1)."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -165,6 +168,49 @@ def test_the_bin_wrappers_use_the_data_folders_kit_settings():
     assert ('if not defined OS_OPTICS_USER_SETTINGS set '
             '"OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"') in windows
     assert 'if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"' in windows
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX wrapper")
+def test_a_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
+    """From a plain terminal: the folder the app itself uses, never the installation folder, which an update replaces."""
+    root = tmp_path / "OS Optics" / "resources" / "payload"
+    for folder in ("bin", "runtime/python/bin"):
+        (root / folder).mkdir(parents=True)
+    python = root / "runtime" / "python" / "bin" / "python3"
+    python.write_text('#!/bin/sh\nprintf %s "$OPENSCI_CATALOG_DIR"\n', encoding="utf-8")
+    wrapper = root / "bin" / "os-optics-kit"
+    wrapper.write_text(oso_bundle.wrapper_text("os-optics-kit", "os_optics_kit", windows=False), encoding="utf-8")
+    for program in (python, wrapper):
+        program.chmod(0o755)
+    launcher = load_launcher(REPO / "packaging" / "launcher" / "oso_launcher.py", "oso_launcher_wrapper_data")
+    plain = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")}
+
+    def used(env: dict) -> Path:
+        done = subprocess.run([str(wrapper)], env=env, capture_output=True, text=True, timeout=60, check=True)
+        return Path(done.stdout).parents[1]
+
+    assert used(plain) == root / "data"  # an unpacked archive
+    (root.parent / "app.asar").touch()
+    for env in (plain, plain | {"XDG_DATA_HOME": str(tmp_path / "xdg")}, plain | {"XDG_DATA_HOME": "relative"}):
+        assert used(env) == launcher.default_desktop_data(env)
+    assert used(plain | {"OS_OPTICS_DATA": str(tmp_path / "chosen")}) == tmp_path / "chosen"
+
+
+def test_a_windows_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
+    spec = importlib.util.spec_from_file_location("tool_main", REPO / "packaging" / "python" / oso_bundle.TOOL_MAIN)
+    tool_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool_main)
+    root, local = tmp_path / "resources" / "payload", str(tmp_path / "local")
+    root.mkdir(parents=True)
+    assert tool_main.default_data({"LOCALAPPDATA": local}, str(root)) == str(root / "data")
+    (root.parent / "app.asar").touch()
+    assert tool_main.default_data({"LOCALAPPDATA": local}, str(root)) == str(Path(local) / "OS Optics")
+    assert tool_main.default_data({}, str(root)) == str(root / "data")
+    lines = oso_bundle.wrapper_text("os-optics", "os_optics", windows=True).splitlines()
+    app = lines.index('if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..\\app.asar" '
+                      'set "OSO_BIN_DATA=%LOCALAPPDATA%\\OS Optics"')
+    assert lines[app - 1] == 'set "OSO_BIN_DATA=%OS_OPTICS_DATA%"'
+    assert lines[app + 1] == 'if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"'
 
 
 def test_pip_launchers_get_the_relocatable_trampoline():

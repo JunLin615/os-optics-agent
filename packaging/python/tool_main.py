@@ -30,11 +30,19 @@ def defaults(root, data):
     }
 
 
+def default_data(environ, root):
+    """The folder's data; inside the installed desktop app (``resources\\payload`` beside ``app.asar``) the app's
+    per-user data, the same folder as oso_launcher.default_desktop_data."""
+    if environ.get("LOCALAPPDATA") and os.path.exists(os.path.join(os.path.dirname(root), "app.asar")):
+        return os.path.join(environ["LOCALAPPDATA"], "OS Optics")
+    return os.path.join(root, "data")
+
+
 def prepare(environ, root):
     """Give ``environ`` what the ``.cmd`` wrapper gives it."""
     for name in ("PYTHONHOME", "PYTHONPATH"):
         environ.pop(name, None)
-    data = environ.get("OS_OPTICS_DATA") or os.path.join(root, "data")
+    data = environ.get("OS_OPTICS_DATA") or default_data(environ, root)
     for name, value in defaults(root, data).items():
         if not environ.get(name):
             environ[name] = value
