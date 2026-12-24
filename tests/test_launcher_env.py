@@ -469,6 +469,17 @@ def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch,
     assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)
 
 
+def test_a_headless_task_in_a_new_workspace_folder_creates_it(tmp_path, monkeypatch):
+    folder = tmp_path / "app" / "composition"
+    folder.mkdir(parents=True)
+    for name in ("os-optics.patch.yml", oso_launcher.HEADLESS_PATCH, oso_launcher.HEADLESS_DRIVER):
+        (folder / name).write_text("fixture", encoding="utf-8")
+    workspace = tmp_path / "designs" / "new"
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, cwd, **kwargs: 0 if Path(cwd).is_dir() else 1)
+    args = types.SimpleNamespace(workspace=str(workspace), lan_only=False)
+    assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0 and workspace.is_dir()
+
+
 @pytest.mark.parametrize("missing", ["overlay", "driver", "contract"])
 def test_incomplete_headless_bundle_never_starts_the_generic_runner(tmp_path, missing):
     folder = tmp_path / "app" / "composition"
