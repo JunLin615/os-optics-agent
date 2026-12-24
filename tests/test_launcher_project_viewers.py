@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -172,6 +173,15 @@ def test_the_os_optics_workspace_is_left_to_its_own_viewer(projects):
     assert projects.starts.calls == [] and status(projects.bundle)["workspaces"] == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege on Windows")
+def test_another_name_of_the_os_optics_workspace_gets_no_second_viewer(projects):
+    alias = projects.tmp / "alias"
+    alias.symlink_to(projects.bundle.data / "workspace", target_is_directory=True)
+    request(projects.bundle, alias)
+    settle(projects.pv, lambda: status(projects.bundle)["workspaces"] == [] and projects.pv.entries)
+    assert projects.starts.calls == []
+
+
 def test_folders_that_are_no_project_are_refused_in_plain_words(projects, monkeypatch):
     home = projects.tmp / "home"
     home.mkdir()
@@ -180,7 +190,7 @@ def test_folders_that_are_no_project_are_refused_in_plain_words(projects, monkey
     private = projects.bundle.data / "dsh" / "sessions"
     private.mkdir(parents=True)
     request(projects.bundle, home, gone, private)
-    projects.pv.tick()
+    settle(projects.pv, lambda: [w["state"] for w in status(projects.bundle)["workspaces"]] == ["refused"] * 3)
     codes = {Path(w["path"]).name: (w["state"], w["code"]) for w in status(projects.bundle)["workspaces"]}
     assert codes == {"home": ("refused", "PROJECT_TOO_WIDE"), "gone": ("refused", "PROJECT_MISSING"),
                      "sessions": ("refused", "PROJECT_PRIVATE")}
@@ -267,6 +277,23 @@ def test_close_stops_every_viewer_and_a_start_still_running(projects):
     assert [v.stopped for v in projects.starts.viewers] == [1, 1]
     assert not (projects.bundle.data / oso_launcher.VIEWER_STATUS).exists()
     assert not (projects.bundle.data / oso_launcher.VIEWER_REQUESTS).exists()
+
+
+def test_a_project_listed_again_before_its_turn_gets_one_viewer(projects):
+    """The worker is busy with another project (its folder may be unreachable) while the user leaves and returns: a
+    second start would find the first one's Viewer, count it as another launcher's, and never stop it."""
+    a, b = project(projects.tmp, "a"), project(projects.tmp, "b")
+    projects.starts.gate = threading.Event()
+    request(projects.bundle, a)
+    settle(projects.pv, lambda: projects.starts.calls)
+    for listed in ((a, b), (a,), (a, b)):
+        request(projects.bundle, *listed)
+        projects.pv.tick()
+    projects.starts.gate.set()
+    settle(projects.pv, lambda: (state_of(projects.bundle, b) or {}).get("state") == "running")
+    settle(projects.pv, lambda: not projects.pv._jobs)
+    time.sleep(0.2)
+    assert [call["workspace"] for call in projects.starts.calls] == [a, b]
 
 
 def test_an_unexpected_start_failure_is_this_projects_failure_and_its_kit_process_is_stopped(projects, monkeypatch):
@@ -501,6 +528,40 @@ def test_a_new_project_without_an_endpoint_gets_a_real_kit_viewer_and_loses_it_w
         assert not descriptor.exists()  # and its descriptor retracted
     finally:
         pv.close()
+
+
+KILLED_LAUNCHER = """
+import importlib.util, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+bundle = m.Bundle(Path(sys.argv[2]), Path(sys.argv[3]))
+child, info = m.start_viewer(bundle, Path(sys.argv[4]), "dsh-app://app", dict(os.environ), m.project_viewer_target)
+print(child.proc.pid, flush=True)
+os.kill(os.getpid(), 9)
+"""
+
+
+@pytest.mark.skipif(not KIT_VENV or sys.platform == "win32",
+                    reason="OSO_TEST_KIT_VENV names no Kit virtual environment (POSIX layout)")
+def test_a_real_kit_viewer_of_a_killed_launcher_is_stopped_by_the_next_start(tmp_path):
+    root = kit_bundle(tmp_path)
+    if root is None:
+        pytest.skip("OSO_TEST_KIT_VENV is not a usable virtual environment")
+    a = project(tmp_path, "新 项目 left")
+    (tmp_path / "tmp").mkdir()
+    env = dict(os.environ, TMPDIR=str(tmp_path / "tmp"), XDG_CACHE_HOME=str(tmp_path / "xdg"),
+               PYTHONDONTWRITEBYTECODE="1")
+    env.pop("OS_OPTICS_KIT_LIVE_CHANNEL", None)
+    done = subprocess.run([sys.executable, "-c", KILLED_LAUNCHER, str(LAUNCHER_DIR / "oso_launcher.py"), str(root),
+                           str(tmp_path / "数据"), str(a)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          timeout=180)
+    assert done.returncode == -9
+    pid, descriptor = int(done.stdout), a / ".os-optics" / "run" / "viewer.json"
+    assert oso_launcher.process_marker(pid) and json.loads(descriptor.read_text(encoding="utf-8"))["pid"] == pid
+    oso_launcher.stop_left_children(oso_launcher.Bundle(root, tmp_path / "数据"))
+    assert oso_launcher.process_marker(pid) is None and not descriptor.exists()
 
 
 @pytest.mark.skipif(not KIT_VENV or sys.platform == "win32",

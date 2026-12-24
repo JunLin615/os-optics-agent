@@ -9,6 +9,7 @@ entry of the workspace and of its temporary folder, so a script run there could 
 in it. Here ``tempfile.mkdtemp`` makes the folder with a plain ``os.mkdir`` under the same random name, so it inherits
 the access of the folder it lies in, as on every Python before 3.12.4 (whose 0700 meant nothing on Windows); the rest
 is CPython's own code. ``tempfile`` is patched when it is first imported, so a program that never uses it pays nothing.
+Known limit: ``importlib.reload(tempfile)`` brings CPython's own ``mkdtemp`` back.
 Elsewhere the tempfile patch is not installed. ``OSO_PYTHON_TEMPFILE_INHERIT=0`` turns the patch off.
 
 Every platform: one OpenBLAS thread by default. OpenBLAS reserves a buffer for each thread it may use, in every copy
@@ -72,17 +73,14 @@ def _patch(tempfile):
 
 class _TempfileHook:
     """A meta path finder that only waits for ``tempfile``: it finds the module with the finders after it, and patches
-    the module as soon as its code has run, before any importer sees it. It leaves ``sys.meta_path`` at first use."""
+    the module as soon as its code has run, before any importer sees it. It leaves ``sys.meta_path`` once the module of
+    ``sys.modules`` is patched, so a mere ``importlib.util.find_spec("tempfile")`` keeps it waiting."""
 
     @classmethod
     def find_spec(cls, name, path=None, target=None):
         if name != "tempfile":
             return None
-        try:
-            sys.meta_path.remove(cls)
-        except ValueError:
-            pass
-        for finder in sys.meta_path:
+        for finder in [other for other in sys.meta_path if other is not cls]:
             find = getattr(finder, "find_spec", None)
             spec = find(name, path, target) if find is not None else None
             if spec is not None:
@@ -98,6 +96,8 @@ class _TempfileHook:
             run(module)
             try:
                 _patch(module)
+                if sys.modules.get(name) is module:
+                    sys.meta_path.remove(cls)
             except Exception:  # never cost an import
                 pass
 

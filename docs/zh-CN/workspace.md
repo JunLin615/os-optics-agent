@@ -145,6 +145,7 @@ OS Optics 会在后台填好这个缓存和 Matplotlib 的字体列表（`mpl`�
   的历史。结果与物理结果分开报告：`deliverable/outcome.json` 中的 `review` 部分给出评审状态（`REVIEWED`、`PARTIAL`、
   `UNREVIEWED`、`NOT_REQUIRED` 或 `WAIVED`）和未评审的范围。只有当团队记录表明评审由本对话中新启动、且在记录中没有做过其他
   工作的参谋完成时，评审才算数，而且只覆盖它所评审的目标：设计改动或你的需求变更之后，先前的评审不再覆盖这些工作。
+  简报、输入或评审结论在记录之后被改动或缺失的评审一律不算数（Kit 将其报告为 `input_state: invalid`）。
   多个对话可以共用一个工作区：评审只对启动它的对话算数（重启后仍是同一对话），交付结果会把其他对话的评审，以及记录中
   看不出所属对话的评审，列为不计入。缺少评审不会改变 `DELIVERED`、`INFEASIBLE` 或 `BLOCKED`，智能体也绝不会把未评审的
   工作说成已评审。
@@ -170,8 +171,11 @@ cp -R OSO-<version>-linux-x64/workspace ~/designs/collimator   # Windows：roboc
 `bin/` 中的工具不需要工作台和模型也能使用，例如：
 
 ```sh
-bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows：bin\os-optics-kit.cmd ...
+bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows：bin\os-optics-kit.exe ...
 bin/os-optics-kit view data/workspace/deliverable/project.json --evaluate
 ```
 
 `view --evaluate` 会在浏览器中打开一个本地只读查看器，并把工程计算一次到临时文件夹，不会修改工程文件。按 Ctrl+C 停止查看器。
+
+在 Windows 上请直接用工具名或 `.exe` 调用：参数会原样传给工具。旁边的 `.cmd` 文件功能相同，但命令提示符会再次解析它们的参数，
+改变换行和 `& | < > ^ %`。只有为其他 Python 设置了 `PYTHONHOME`（它会使 `.exe` 无法启动）时才需要使用 `.cmd`。

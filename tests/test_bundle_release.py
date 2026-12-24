@@ -233,8 +233,9 @@ def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, w
 
     def run(argv, *, env=None, cwd=None, timeout=600, offline=False):
         text = " ".join(str(a) for a in argv)
-        if text.endswith("--version") and argv[0] in ("os-optics", "os-optics-kit"):
-            out = f"{argv[0]} {bin_versions[argv[0]]}"
+        tool = str(argv[0]).removesuffix(".cmd")  # Windows: the .cmd beside the .exe too
+        if text.endswith("--version") and tool in ("os-optics", "os-optics-kit"):
+            out = f"{tool} {bin_versions[tool]}"
         elif "importlib.metadata" in text:
             out = json.dumps({n: installed[n] for n in ("os-optics", "os-optics-kit", "os-optics-lens")})
         elif "python_version" in text:
@@ -256,7 +257,7 @@ def test_the_smoke_compares_installed_versions_with_the_bundles_lock(tmp_path, w
         assert set(oso_bundle.git_builds(lock)) <= set(result["detail"])
     elif wrong:
         assert wrong in result["detail"]
-        assert set(result["detail"]) <= {wrong, f"bin/{wrong}"}
+        assert {name.removesuffix(".cmd") for name in result["detail"]} <= {wrong, f"bin/{wrong}"}
 
 
 def test_the_build_compares_the_installed_engine_assets_with_its_wheel(tmp_path):

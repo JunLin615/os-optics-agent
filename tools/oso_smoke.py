@@ -52,8 +52,9 @@ keep its endpoint there and the offline start runs without it. ``--sudo-netns`` 
 passwordless sudo instead and drops back to this user (groups and umask) before anything runs, so ownership is seen
 as it is (CI); when that namespace cannot be made, the launch check fails (there is no fallback to a user namespace).
 
-Windows: the .cmd launcher and bin wrappers run as ``cmd.exe /d /v:off /s /c ""<file>" <args>"``. Plain ``cmd /c``
-strips the first and the last quote of the line, which splits a quoted path with spaces and parentheses.
+Windows: the bin tools run as their .exe, started directly; the .cmd launcher and wrappers run as
+``cmd.exe /d /v:off /s /c ""<file>" <args>"``. Plain ``cmd /c`` strips the first and the last quote of the line, which
+splits a quoted path with spaces and parentheses.
 
 Standard library only. Exit status 0 when nothing failed.
 """
@@ -216,7 +217,7 @@ class Smoke:
         return argv
 
     def bin(self, name: str) -> list[str]:
-        return [str(self.root / "bin" / (f"{name}.cmd" if WINDOWS else name))]
+        return [str(self.root / "bin" / (f"{name}.exe" if WINDOWS else name))]
 
     def launch(self, *args: str) -> list[str]:
         return [str(self.launcher), *map(str, args)]
@@ -298,11 +299,15 @@ class Smoke:
             if installed.get(name) != wanted:
                 wrong[name] = installed.get(name) or out.stderr[-300:]
         for name in ("os-optics", "os-optics-kit"):  # the bin/ wrappers name the same exact version
-            out = self.run(self.bin(name) + ["--version"], offline=True)
-            text = (out.stdout + out.stderr).strip()
-            found[f"bin/{name}"] = text
-            if out.returncode != 0 or not exact_version_in(expect[name], text):
-                wrong[f"bin/{name}"] = text
+            tools = {name: self.bin(name)}
+            if WINDOWS:  # beside the .exe
+                tools[f"{name}.cmd"] = [str(Path(self.bin(name)[0]).with_suffix(".cmd"))]
+            for tool, argv in tools.items():
+                out = self.run(argv + ["--version"], offline=True)
+                text = (out.stdout + out.stderr).strip()
+                found[f"bin/{tool}"] = text
+                if out.returncode != 0 or not exact_version_in(expect[name], text):
+                    wrong[f"bin/{tool}"] = text
         out = self.run([self.python, "-I", "-c", "import platform;print(platform.python_version())"])
         found["python"] = out.stdout.strip()
         if found["python"] != self.lock["python"]["version"]:
@@ -453,11 +458,13 @@ class Smoke:
         for path in doc.get("paths", []):
             if (doc.get("headers") or {}).get(path) != header:
                 problems.append(f"session-headers read {(doc.get('headers') or {}).get(path)} from {Path(path).name}")
+        # a helper outside the bundle (another drive, on Windows) is shown by its full path
+        helper, root = Path(doc["tools"][1]).resolve(), self.root.resolve()
         yaml_manifest = self.root / "app" / "node_modules" / "yaml" / "package.json"
         yaml_version = json.loads(yaml_manifest.read_text(encoding="utf-8")).get("version")
         self.record("import-helper", "FAIL" if problems else "PASS",
-                    detail=problems or {"helper": Path(os.path.relpath(Path(doc["tools"][1]).resolve(),
-                                                                         self.root.resolve())).as_posix(),
+                    detail=problems or {"helper": (helper.relative_to(root) if helper.is_relative_to(root)
+                                                   else helper).as_posix(),
                                         "yaml": yaml_version, "ops": ["parse-profiles", "session-headers"]})
 
     def check_catalog(self) -> None:

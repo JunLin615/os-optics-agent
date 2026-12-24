@@ -1,15 +1,14 @@
-"""The Harness starts the packaged Kit on Windows the way the bundle's own wrapper does.
+"""The Harness starts the packaged Kit on Windows the way the bundle's own wrappers do.
 
-A Windows bundle runs the Kit through ``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER): it starts
-``runtime\\python\\python.exe -s -P -m os_optics_kit`` after clearing PYTHONHOME and PYTHONPATH. pip's own
-``os-optics-kit.exe`` launcher is removed at build time (it embeds absolute paths), so the bundle holds no Kit
-``.exe``, and a ``.cmd`` cannot be started without cmd.exe, which would read the user's text. The Harness plugin's
-host-started review therefore starts the bundle's Python directly in the packaged app (the launcher sets
-OS_OPTICS_ROOT): ``resolveKitCommand`` in the plugin's ``src/team-observer.ts``.
+A Windows bundle runs the Kit through ``bin\\os-optics-kit.exe`` (tool_exe; tests/test_tool_exe.py) or
+``bin\\os-optics-kit.cmd`` (WINDOWS_WRAPPER), which starts ``runtime\\python\\python.exe -X utf8 -s -P -m os_optics_kit`` after
+clearing PYTHONHOME and PYTHONPATH. pip's own ``os-optics-kit.exe`` launcher is removed at build time (it embeds absolute
+paths). The Harness plugin's host-started review starts the bundle's Python directly in the packaged app (the launcher
+sets OS_OPTICS_ROOT): ``resolveKitCommand`` in the plugin's ``src/team-observer.ts``.
 
 Built here with the real BundleBuilder.wrappers and relocatable_scripts (Windows target) in a folder whose name has
 spaces, parentheses and Unicode, and the real launcher's path_entries and child_environment: the generated .cmd is
-parsed for its Python, flags and environment, and the bundle's PATH is checked to hold no Kit the host could start.
+parsed for its Python, flags and environment, and the .exe's program must set the same environment.
 With OSO_TEST_HARNESS_PLUGIN naming the Harness plugin package (packages/dsh-plugin-os-optics; precedent:
 test_launcher_import_design_mode.py), Node.js loads the plugin's own resolver (type stripping) and must pick exactly
 that Python with exactly those flags and that environment, also when a different global ``os-optics-kit.exe`` is on
@@ -58,12 +57,15 @@ process.stdout.write(JSON.stringify({ resolved, kitEnv }))
 
 
 def windows_bundle(tmp_path: Path) -> Path:
-    """The Windows bundle's Kit entry points, as the build makes them: bin/*.cmd from BundleBuilder.wrappers, and
+    """The Windows bundle's Kit entry points, as the build makes them: bin/ from BundleBuilder.wrappers, and
     runtime/python with pip's launchers after relocatable_scripts (which removes every non-pip .exe)."""
     root = tmp_path / FOLDER
     root.mkdir()
     builder = object.__new__(oso_bundle.BundleBuilder)
-    builder.stage, builder.windows = root, True
+    builder.stage, builder.windows, builder.computed = root, True, {}
+    stub = root / "runtime" / "python" / "Lib" / "site-packages" / oso_bundle.TOOL_EXE_STUB
+    stub.parent.mkdir(parents=True)
+    stub.write_bytes(b"MZ stand-in")
     builder.wrappers()
     scripts = root / "runtime" / "python" / "Scripts"
     scripts.mkdir(parents=True)
@@ -125,22 +127,29 @@ def plant_global_kit(tmp_path: Path) -> Path:
     return folder
 
 
-def test_the_windows_bundle_runs_its_kit_through_the_cmd_wrapper_only(tmp_path):
+def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path):
     root = windows_bundle(tmp_path)
     cmd = wrapper(root)
     assert cmd["file"] == str(root / "runtime" / "python" / "python.exe")
-    assert cmd["flags"] == ["-s", "-P", "-m", "os_optics_kit"]
+    assert cmd["flags"] == ["-X", "utf8", "-s", "-P", "-m", "os_optics_kit"]
     assert cmd["cleared"] == ["PYTHONHOME", "PYTHONPATH"]
     assert cmd["set"] == {"PYTHONNOUSERSITE": "1"}
     assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "OPENSCI_CATALOG_CHECK_INTERVAL", "MPLBACKEND",
                                     "MPLCONFIGDIR", "OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS",
                                     "OPENBLAS_NUM_THREADS"}
-    # No folder on the bundle's PATH holds a Kit that can be started without cmd.exe: only the .cmd wrapper.
+    # The .exe's program sets what the .cmd sets, and clears what it clears.
+    spec = importlib.util.spec_from_file_location("tool_main", REPO / "packaging" / "python" / oso_bundle.TOOL_MAIN)
+    tool_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool_main)
+    environ = {"PYTHONHOME": "C:\\Python313", "PYTHONPATH": "x"}
+    tool_main.prepare(environ, str(root))
+    assert environ == {**cmd["set"], **cmd["defaults"]}
+    # No other folder on the bundle's PATH holds a Kit: pip's launcher, with its absolute path, is gone.
     entries = oso_launcher.path_entries(root, "win32")
     assert entries[0] == str(root / "bin")
     kits = sorted(p.name for entry in entries if Path(entry).is_dir() for p in Path(entry).iterdir()
                   if p.name.lower().startswith("os-optics-kit"))
-    assert kits == ["os-optics-kit.cmd"]
+    assert kits == ["os-optics-kit.cmd", "os-optics-kit.exe"]
     assert (root / "runtime" / "python" / "Scripts" / "pip.exe").is_file()
 
 

@@ -174,13 +174,14 @@ the independent reviews. A stopped route records a decision to stop investing, n
 - Independent optical and mission reviews come from fresh staff, never from the lead itself: a reviewer first judges
   your request and the facts, and reads the team's history only afterwards. The outcome reports them apart from the
   physical results: `deliverable/outcome.json` has a `review` block with its status (`REVIEWED`, `PARTIAL`,
-  `UNREVIEWED`, `NOT_REQUIRED` or `WAIVED`) and the unreviewed scope. A review counts only when the team record
-  shows that a fresh staff helper of this conversation, with no other work in the record, wrote it, and only for the
-  goal it reviewed: after a design change or a change to your requirements, earlier reviews no longer cover the
-  work. Several conversations can share a workspace: a review counts only for the conversation that started it (a
-  restart keeps the conversation), and the outcome names other conversations' reviews, and those whose conversation
-  the record does not show, as not counted. A missing review never changes `DELIVERED`, `INFEASIBLE` or `BLOCKED`,
-  and the agent never calls unreviewed work reviewed.
+  `UNREVIEWED`, `NOT_REQUIRED` or `WAIVED`) and the unreviewed scope. A review counts only when the team record shows
+  that a fresh staff helper of this conversation, with no other work in the record, wrote it, and only for the goal it
+  reviewed: after a design change or a change to your requirements, earlier reviews no longer cover the work. A review
+  whose brief, inputs or judgement was altered or removed after it was recorded never counts (the Kit reports it as
+  `input_state: invalid`). Several conversations can share a workspace: a review counts only for the conversation that
+  started it (a restart keeps the conversation), and the outcome names other conversations' reviews, and those whose
+  conversation the record does not show, as not counted. A missing review never changes `DELIVERED`, `INFEASIBLE` or
+  `BLOCKED`, and the agent never calls unreviewed work reviewed.
 - The record and the briefs come from `os-optics-kit team`, so another agent tool that opens the same workspace can
   continue the team's work.
 
@@ -206,9 +207,13 @@ One OS Optics folder runs one start at a time; stop it before switching workspac
 The tools in `bin/` work without the workbench and without a model, for example:
 
 ```sh
-bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows: bin\os-optics-kit.cmd ...
+bin/os-optics-kit summary data/workspace/results/runs/<name>          # Windows: bin\os-optics-kit.exe ...
 bin/os-optics-kit view data/workspace/deliverable/project.json --evaluate
 ```
 
 `view --evaluate` opens a local, read-only viewer in the browser and evaluates the Project once into a temporary
 folder, without changing it. Press Ctrl+C to stop the viewer.
+
+On Windows call the tools by name or as `.exe`: they get your arguments unchanged. The `.cmd` files beside them do the
+same work, but Command Prompt reads their arguments a second time and changes line breaks and `& | < > ^ %`. Use a
+`.cmd` only when `PYTHONHOME` is set for another Python, which stops the `.exe`.

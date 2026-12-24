@@ -494,7 +494,7 @@ class App:
         return self._tool_env
 
     def kit(self, *args, timeout: float = 900) -> subprocess.CompletedProcess:
-        tool = self.root / "bin" / ("os-optics-kit.cmd" if WINDOWS else "os-optics-kit")
+        tool = self.root / "bin" / ("os-optics-kit.exe" if WINDOWS else "os-optics-kit")
         return self.run([tool, *args], env=self.tool_env(), timeout=timeout)
 
     def dump_config(self) -> str:

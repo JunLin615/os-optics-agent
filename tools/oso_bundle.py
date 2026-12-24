@@ -187,7 +187,7 @@ def layout_problems(stage: Path, target: str, plugin_version: str, lock: dict | 
     specs = target_specs(lock) if lock is not None else TARGETS
     windows = specs[target]["os"] == "win32"
     wanted = list(LAYOUT_COMMON) + list(specs[target]["launchers"])
-    wanted += [f"bin/{name}{'.cmd' if windows else ''}" for name in TOOLS]
+    wanted += [f"bin/{name}{suffix}" for name in TOOLS for suffix in ((".exe", ".cmd") if windows else ("",))]
     wanted += [f"plugins/dsh-plugin-os-optics-{plugin_version}.tgz"]
     wanted += ["runtime/node/node.exe", "runtime/python/python.exe"] if windows else \
         ["runtime/node/bin/node", "runtime/python/bin/python3"]
@@ -1724,6 +1724,20 @@ def set_project_version(pyproject: Path, base: str, local: str, where: str) -> N
     pyproject.write_bytes(data.replace(old, new))
 
 
+#: The Kit's packaged indexes, which state its version too; its `skills index --check` and `cases index --check` compare
+#: it with the installed one.
+KIT_INDEXES = ("skills.json", "cases.json")
+
+
+def set_index_version(index: Path, base: str, local: str, where: str) -> None:
+    """Give a Kit index (``  "kit_version": "<base>",``, exactly one such top-level line) the local version, as bytes."""
+    data = index.read_bytes() if index.is_file() else b""
+    old, new = f'\n  "kit_version": "{base}"'.encode(), f'\n  "kit_version": "{local}"'.encode()
+    if data.count(old) != 1:
+        raise BuildError(f"{where} is not version {base} (it must have exactly one line {old.decode().strip()})")
+    index.write_bytes(data.replace(old, new))
+
+
 def pin_first_party(pyproject: Path, versions: dict[str, str]) -> dict[str, dict[str, str]]:
     """Development builds: a requirement of ``pyproject`` on a package of ``versions`` ({name: the version built beside
     it}) whose range leaves that version out becomes ``name==version``, as bytes, so the wheel's metadata say what it is
@@ -1785,6 +1799,10 @@ def build_git_wheel(lock: dict, name: str, entry: dict, vpy: Path, work: Path, d
                       f"{entry['version_file']} at {entry['commit'][:12]}")
     set_project_version(src / "pyproject.toml", lock["wheels"][name], entry["version"],
                         f"pyproject.toml of {name} at {entry['commit'][:12]}")
+    if name == "os-optics-kit":
+        for index in KIT_INDEXES:
+            set_index_version(src / index, lock["wheels"][name], entry["version"],
+                              f"{index} of {name} at {entry['commit'][:12]}")
     replaced = pin_first_party(src / "pyproject.toml", entry["first_party"]) if entry.get("first_party") else {}
     wheel_dir = work / f"wheel-{name}"
     run([vpy, "-m", "pip", "wheel", "-q", "--no-deps", "--no-build-isolation", "-w", wheel_dir, src], env=clean_env())
@@ -1896,11 +1914,21 @@ def engine_asset_problems(wheel: Path, site_packages: Path, prefix: str = ENGINE
 POSIX_WRAPPER = """#!/bin/sh
 # OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
 # folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
-# settings such as the design mode) unless they are set.
+# settings such as the design mode) unless they are set; inside the installed desktop app, the app's data.
 unset PYTHONHOME PYTHONPATH
 self=$(realpath -- "$0" 2>/dev/null || printf '%s' "$0")
 root=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd -P)
-data=${{OS_OPTICS_DATA:-$root/data}}
+data=${{OS_OPTICS_DATA:-}}
+if [ -z "$data" ]; then
+  data=$root/data
+  if [ -e "$root/../app.asar" ]; then  # the same folder as oso_launcher.default_desktop_data
+    if [ "$(uname -s)" = Darwin ]; then
+      data="$HOME/Library/Application Support/OS Optics"
+    else
+      case "${{XDG_DATA_HOME:-}}" in /*) data=$XDG_DATA_HOME/os-optics ;; *) data=$HOME/.local/share/os-optics ;; esac
+    fi
+  fi
+fi
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
 export OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-0}}"
 export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
@@ -1911,16 +1939,19 @@ exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"
 WINDOWS_WRAPPER = """@echo off
 rem OS Optics: {name} with the bundled Python. pip's own launchers embed absolute paths; this one moves with the
 rem folder. Outside the launcher it uses the folder's data (catalog, Matplotlib settings, the Kit's user skills and
-rem settings such as the design mode) unless they are set.
+rem settings such as the design mode) unless they are set; inside the installed desktop app, the app's data.
 rem The folder may be named like "OS Optics (1)": every path is quoted, and none is expanded inside a ( ... ) block.
 rem Delayed expansion stays off whatever the registry says, so a "!" in a path or an argument is kept.
 rem A program that runs this file through cmd with a quoted path and quoted arguments uses cmd /d /s /c and quotes
 rem the whole command once more: plain cmd /c strips the first and the last quote of the line.
+rem cmd reads the arguments a second time here and changes some of them (line breaks, redirections, percent signs):
+rem {name}.exe beside this file passes them on unchanged, and is the one Windows finds by name.
 setlocal EnableExtensions DisableDelayedExpansion
 set "PYTHONHOME="
 set "PYTHONPATH="
 set "OSO_BIN_ROOT=%~dp0.."
 set "OSO_BIN_DATA=%OS_OPTICS_DATA%"
+if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..\\app.asar" set "OSO_BIN_DATA=%LOCALAPPDATA%\\OS Optics"
 if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
 if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
 if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
@@ -1932,7 +1963,8 @@ if not defined OPENBLAS_NUM_THREADS set "OPENBLAS_NUM_THREADS=1"
 if not defined OS_OPTICS_USER_SKILLS set "OS_OPTICS_USER_SKILLS=%OSO_BIN_DATA%\\dsh\\skills"
 if not defined OS_OPTICS_USER_SETTINGS set "OS_OPTICS_USER_SETTINGS=%OSO_BIN_DATA%\\oso\\settings.json"
 set "PYTHONNOUSERSITE=1"
-"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*
+rem UTF-8 for output sent to a file or a program, as inside the workbench; the ANSI code page has no sign for many characters.
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m {module} %*
 exit /b %ERRORLEVEL%
 """
 #: The Engine's wrapper inside OS Optics: where the launcher's environment asks for it (OS_OPTICS_KIT_LIVE_AUTO) and
@@ -1951,7 +1983,7 @@ exec "$root/runtime/python/bin/python3" -s -P -m "$module" "$@"
 """
 WINDOWS_LIVE_FEED = """set "OSO_BIN_MODULE={module}"
 if defined {env} if exist "%OSO_BIN_ROOT%\\runtime\\python\\Lib\\site-packages\\os_optics_kit\\live\\auto.py" set "OSO_BIN_MODULE={feed}"
-"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m %OSO_BIN_MODULE% %*
+"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m %OSO_BIN_MODULE% %*
 """
 
 
@@ -1962,7 +1994,7 @@ def wrapper_text(name: str, module: str, *, windows: bool) -> str:
     if module != "os_optics":
         return text
     if windows:
-        plain = f'"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -s -P -m {module} %*\n'
+        plain = f'"%OSO_BIN_ROOT%\\runtime\\python\\python.exe" -X utf8 -s -P -m {module} %*\n'
         feed = WINDOWS_LIVE_FEED
     else:
         plain = f'exec "$root/runtime/python/bin/python3" -s -P -m {module} "$@"\n'
@@ -1970,6 +2002,28 @@ def wrapper_text(name: str, module: str, *, windows: bool) -> str:
     if text.count(plain) != 1:
         raise ValueError(f"the wrapper template of {name} no longer ends in the command the live feed replaces")
     return text.replace(plain, feed.format(module=module, feed=LIVE_FEED_MODULE, env=LIVE_FEED_ENV))
+
+
+#: What ``bin\\<name>.exe`` runs (packaging/python/tool_main.py), and the launcher it is appended to: the one pip puts
+#: in front of every console script on Windows (x64, console), from the pip of the bundled Python, whose archive the lock
+#: pins. A Windows target of another machine needs the launcher of that machine (t64-arm.exe).
+TOOL_MAIN = "tool_main.py"
+TOOL_EXE_STUB = "pip/_vendor/distlib/t64.exe"
+#: The launcher resolves <launcher_dir> to its own folder, so the bundle can move; Python then runs the .exe itself,
+#: whose appended zip archive holds __main__.py.
+TOOL_EXE_START = b"#!<launcher_dir>\\..\\runtime\\python\\python.exe -X utf8 -s -P\n"
+
+
+def tool_exe(stub: bytes, module: str) -> bytes:
+    """``bin\\<name>.exe``: the launcher ``stub``, the line that names the bundled Python, and a zip archive of the
+    program that prepares the environment and runs ``module``. The same bytes on every build host."""
+    source = (PACKAGING / "python" / TOOL_MAIN).read_text(encoding="utf-8") + f"\n\nrun({module!r})\n"
+    entry = zipfile.ZipInfo("__main__.py", (1980, 1, 1, 0, 0, 0))
+    entry.create_system = 0
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_STORED) as archive:
+        archive.writestr(entry, source.encode("utf-8"))
+    return stub + TOOL_EXE_START + packed.getvalue()
 
 
 DOTENV = """# OS Optics runtime environment file ($DSH_HOME/.env of the private runtime).
@@ -2218,8 +2272,15 @@ class BundleBuilder:
     def wrappers(self) -> None:
         bin_dir = self.stage / "bin"
         bin_dir.mkdir()
+        if self.windows:
+            stub = self.site_packages() / TOOL_EXE_STUB
+            if not stub.is_file():
+                raise BuildError(f"the bundled Python's pip has no {TOOL_EXE_STUB}: bin/*.exe cannot be made")
+            self.computed["tool_exe_stub"] = {"path": stub.relative_to(self.stage).as_posix(),
+                                              "sha256": sha256_file(stub)}
         for name, module in TOOLS.items():
             if self.windows:
+                (bin_dir / f"{name}.exe").write_bytes(tool_exe(stub.read_bytes(), module))
                 (bin_dir / f"{name}.cmd").write_bytes(crlf(wrapper_text(name, module, windows=True)))
             else:
                 path = bin_dir / name
@@ -2495,6 +2556,8 @@ class BundleBuilder:
             "product": "OS Optics", "name": self.name, "version": self.version, "target": self.target,
             "release_grade": not self.dev, "unpinned": unpinned(self.lock, self.target) if self.dev else [],
             "lock_sha256": sha256_file(LOCK_FILE), "agent_commit": git_head(),
+            # tracked files that differ from that commit: a lock edited locally is not the commit's
+            **({"agent_local_edits": edits} if (edits := git_edits()) else {}),
             "host": {"platform": sys.platform, "machine": platform.machine(),
                      "glibc": ".".join(map(str, glibc_version())) if glibc_version() else None},
             "sources": self.sources, "computed": self.computed,
@@ -2520,7 +2583,8 @@ class BundleBuilder:
             path = self.out / f"{self.name}.tar.gz"
             write_tar_gz(self.stage, path, epoch)
         digest = sha256_file(path)
-        (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+        (self.out / f"{path.name}.sha256").write_text(f"{digest}  {path.name}\n", encoding="utf-8",
+                                                       newline="\n")
         log(f"wrote {path} ({path.stat().st_size / 1e6:.0f} MB, sha256 {digest})")
         return path
 
@@ -2629,6 +2693,13 @@ def materialize_links(root: Path) -> list[str]:
 def git_head() -> str | None:
     out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True)
     return out.stdout.strip() or None
+
+
+def git_edits(repo: Path = REPO) -> list[str]:
+    """The tracked files of ``repo`` that differ from HEAD, staged or not (none outside a git checkout)."""
+    out = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--no-renames", "-z", "HEAD"],
+                         capture_output=True)
+    return sorted(os.fsdecode(name) for name in out.stdout.split(b"\0") if name)
 
 
 def source_date_epoch() -> int:

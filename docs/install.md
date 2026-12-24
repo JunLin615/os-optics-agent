@@ -145,7 +145,8 @@ running start.
 
 Closing the Terminal window behind `launch.sh` or `launch.command` (SIGHUP), `kill` (SIGTERM) and Ctrl+C stop the
 Viewer and the workbench, which run in their own sessions. On Windows, Ctrl+C, Ctrl+Break and closing the console
-window do the same.
+window do the same. When the launcher itself is killed, Windows ends both with it; on Linux and macOS the next start
+of the same data folder stops them first.
 
 These paths differ on purpose from the `paths` block of the harness contract
 (`app/composition/launcher-environment.json`, `DSH_HOME=home/.os-optics/runtime`): that block describes an
@@ -299,8 +300,8 @@ wheel's own requirements must resolve to the pinned versions.
 - **The supported way to make these wheels** is the `sources` command: on the Linux `sources` job of
   `.github/workflows/distribution.yml`, or locally with `--engine-repo`, `--kit-repo` and `--lens-repo` (clones that contain
   the pinned commits). It exports the commit with `git archive` with `core.autocrlf`, `core.eol` and attributes overridden,
-  writes the local version into the version file byte for byte, and builds with the pinned backend from
-  `packaging/build-constraints.txt` without build isolation. The same commit gives the same wheel on any machine.
+  writes the local version into the version file (for the Kit also into `skills.json` and `cases.json`) byte for byte,
+  and builds with the pinned backend from `packaging/build-constraints.txt` without build isolation. The same commit gives the same wheel on any machine.
 - **A wheel built another way** (for example `pip wheel` in a Windows checkout, where Git may turn line endings into
   CRLF) has other bytes and so another SHA-256: the build, `lock-refresh` and the smoke test refuse it. Use the wheel
   that `sources` made, or rerun `sources`; never re-pin a hash to a wheel built outside it.

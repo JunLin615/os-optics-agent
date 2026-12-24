@@ -407,7 +407,8 @@ def test_a_review_whose_record_was_altered_never_counts(tmp_path, monkeypatch, c
         [line] = review["unreviewed_scope"]
         assert line.startswith("optical review R1: its brief, inputs or a judgement changed") and "audit R1" in line
         claimed = {**doc, "review": {**review, "status": "REVIEWED", "unreviewed_scope": []}}
-        assert any("final, independent optical review" in p for p in mod.problems_of(claimed))
+        [problem] = mod.problems_of(claimed)
+        assert "final, independent optical review" in problem and problem.endswith(line)  # names the altered record
         # a newer intact review stands in for it
         assert _review(tmp_path / "b", monkeypatch, capsys, [*rows, _row("R3", "optical", A)])[0]["status"] == "REVIEWED"
 

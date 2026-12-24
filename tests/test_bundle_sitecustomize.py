@@ -91,6 +91,23 @@ def test_tempfile_is_patched_lazily_at_first_import_and_the_hook_leaves():
     assert doc == [False, True, False, True, True, "tempfile"]
 
 
+def test_looking_for_tempfile_before_its_import_keeps_the_hook():
+    """find_spec, and running a private copy of the module, before the first import: the import is still patched, and
+    only then the hook leaves. The hook is put in by hand where the customization does not install it (not Windows)."""
+    doc = python("import importlib.util, json, sys, sitecustomize\n"
+                 "hook = sitecustomize._TempfileHook\n"
+                 "assert 'tempfile' not in sys.modules\n"
+                 "if hook not in sys.meta_path:\n"
+                 "    sitecustomize._install()\n"
+                 "spec = importlib.util.find_spec('tempfile')\n"
+                 "found = [spec.name, hook in sys.meta_path]\n"
+                 "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+                 "copied = hook in sys.meta_path\n"
+                 "import tempfile\n"
+                 "print(json.dumps([*found, copied, tempfile.mkdtemp.__oso_inherit__, hook in sys.meta_path]))\n")
+    assert doc == ["tempfile", True, True, True, False]
+
+
 @pytest.mark.skipif(not WINDOWS, reason="the patch acts on Windows only")
 def test_a_wrapper_launch_keeps_it():
     """The wrappers' -s -P (no user site, no script folder on sys.path) still import sitecustomize: only -S skips it.

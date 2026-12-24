@@ -40,6 +40,7 @@ if __name__ == "__main__":  # nothing is written beside the program files before
 import argparse  # noqa: E402 - after the bytecode rule above, which applies to every import
 import contextlib
 import filecmp
+import functools
 import hashlib
 import ipaddress
 import json
@@ -230,8 +231,9 @@ INSTALLATION_RECORD_SCOPES = ("client-connection", "client-remote-connection", "
 STARTER_FOLDERS = ("deliverable", "results")
 #: Running headless profiles record themselves here (oso/run/headless-<pid>.json), so that a refresh or an import
 #: waits for them as for a workbench start (oso/run/launcher.json). The run touches its record every
-#: HEADLESS_HEARTBEAT_S; a record not touched for HEADLESS_STALE_S is left over from a run that ended (its process ID
-#: may belong to another program by now).
+#: HEADLESS_HEARTBEAT_S. A record names its process exactly (own_record); one of an earlier version, which does not,
+#: counts as left over when it was not touched for HEADLESS_STALE_S (its process ID may belong to another program by
+#: now). The next start removes the records of processes that are gone (forget_ended_runs).
 HEADLESS_RECORD = "headless-{pid}.json"
 HEADLESS_HEARTBEAT_S = 60.0
 HEADLESS_STALE_S = 600.0
@@ -240,6 +242,9 @@ HEADLESS_STALE_S = 600.0
 #: never both change the data folder. A lock whose process is gone, or older than DATA_LOCK_STALE_S, was left by a
 #: crash; one that names no process is stale after DATA_LOCK_UNNAMED_STALE_S.
 DATA_LOCK = "data.lock"
+#: The Viewer and the workbench runtime a launcher starts, one record each (record_child), so that the next start can
+#: stop one whose launcher was ended without its cleanup (stop_left_children).
+CHILD_RECORD = "child-{pid}.json"
 DATA_LOCK_STALE_S = 3 * 3600.0
 DATA_LOCK_UNNAMED_STALE_S = 60.0
 
@@ -318,8 +323,19 @@ def current_language() -> str:
     return _LANGUAGE or detect_language(dict(os.environ))
 
 
+#: The program folder when the desktop app started this launcher (main() sets it): the app has no folder with launch
+#: files that the person knows, and a check without --desktop reads the data folder of a portable installation.
+_desktop_root: Path | None = None
+
+
 def launcher_command() -> str:
-    """The file name of this platform's launcher, for the "what to try" hints."""
+    """How a person runs this installation's launcher, for the "what to try" hints."""
+    if _desktop_root is not None:
+        return f'"{_desktop_root / _launch_script()}" --desktop'
+    return _launch_script()
+
+
+def _launch_script() -> str:
     return "launch.cmd" if sys.platform == "win32" else "launch.command" if sys.platform == "darwin" else "launch.sh"
 
 
@@ -389,7 +405,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "WORKBENCH_PORT_BUSY.hint": "close programs you do not need, or restart the computer, then start OS Optics "
                                     "again.",
         "WORKBENCH_FAILED.what": "the workbench did not start.",
-        "WORKBENCH_FAILED.hint": "run \"{check} --check\" to verify the installation, then look at workbench.log in "
+        "WORKBENCH_FAILED.hint": "run {check} --check to verify the installation, then look at workbench.log in "
                                  "the logs folder. Extracting the archive again into a new folder often helps.",
         "WORKBENCH_ORIGIN.what": "the workbench answered on an unexpected address.",
         "WORKBENCH_ORIGIN.hint": "start OS Optics again; if it keeps happening, report it with the logs.",
@@ -399,7 +415,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "VIEWER_INPUT.what": "the 3D viewer's starting design could not be prepared.",
         "VIEWER.what": "the 3D viewer did not start or could not be verified.",
         "VIEWER.hint": "start OS Optics again. If it keeps happening, check that the workspace folder is yours and "
-                       "writable, run \"{check} --check\", and look at viewer.log in the logs folder.",
+                       "writable, run {check} --check, and look at viewer.log in the logs folder.",
         "EMBED.what": "the 3D viewer could not open its private local connection.",
         "EMBED.hint": "check that no firewall or security software blocks 127.0.0.1 and that the workspace folder is "
                       "yours, then start OS Optics again.",
@@ -407,10 +423,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
         "MISSING_FILE.what": "a file that OS Optics needs is missing.",
-        "MISSING_FILE.hint": "run \"{check} --check\" to list missing or changed files, then extract the whole archive "
+        "MISSING_FILE.hint": "run {check} --check to list missing or changed files, then extract the whole archive "
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
-        "UNKNOWN.hint": "run \"{check} --check\" to verify the installation, then look at the logs.",
+        "UNKNOWN.hint": "run {check} --check to verify the installation, then look at the logs.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -1295,7 +1311,9 @@ def empty_database(path: Path) -> bool:
             if handle.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
                 return False
         import sqlite3  # noqa: PLC0415
-        connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        # SQLite takes no host in a file URI: a network share (file://server/share/...) is a path with four slashes
+        uri = re.sub(r"^file://(?=[^/])", "file:////", path.resolve().as_uri())
+        connection = sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True)
     except (OSError, ImportError, ValueError):
         return False
     try:
@@ -1378,6 +1396,23 @@ def new_numbered_folder(parent: Path) -> Path:
             number += 1
 
 
+def _writable_again(function, path, error: BaseException) -> None:
+    """Windows refuses to remove what carries the read-only attribute (git's objects and packs do): clear it and call
+    ``function`` once more. Elsewhere, and for any other error, the error stands. The ``onexc`` of shutil.rmtree."""
+    if sys.platform != "win32" or not isinstance(error, PermissionError):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
+
+
+def remove_file(path: Path) -> None:
+    """Remove one file or link to a file, read-only or not."""
+    try:
+        os.unlink(path)
+    except PermissionError as exc:
+        _writable_again(os.unlink, path, exc)
+
+
 def remove_any(path: Path) -> None:
     if is_link(path):
         try:
@@ -1385,9 +1420,9 @@ def remove_any(path: Path) -> None:
         except (IsADirectoryError, PermissionError):
             os.rmdir(path)  # a Windows junction or directory link
     elif path.is_file():
-        path.unlink()
+        remove_file(path)
     elif path.is_dir():
-        shutil.rmtree(path)
+        shutil.rmtree(path, onexc=_writable_again)
 
 
 def copy_any(src: Path, dest: Path) -> None:
@@ -1566,9 +1601,20 @@ def data_users(data: Path) -> list[str]:
             age = time.time() - record.stat().st_mtime
         except (TypeError, ValueError, OSError):
             continue
-        if pid != os.getpid() and age < HEADLESS_STALE_S and _alive(pid):  # an old record: its PID may be reused
+        # an old record that does not name its process exactly: its PID may be reused
+        if pid != os.getpid() and _record_alive(doc) and (age < HEADLESS_STALE_S or doc.get("process")):
             users.append("desktop" if doc.get("kind") == "desktop" else "headless")
     return users
+
+
+def forget_ended_runs(data: Path) -> None:
+    """Remove the headless and desktop records (HEADLESS_RECORD) of processes that are gone: ended without cleanup."""
+    for record in sorted((data / "oso" / "run").glob(HEADLESS_RECORD.format(pid="*"))):
+        with contextlib.suppress(OSError):
+            doc = read_json(record)
+            unreadable = not isinstance(doc.get("pid"), int)
+            if time.time() - record.stat().st_mtime >= HEADLESS_STALE_S if unreadable else not _record_alive(doc):
+                record.unlink()
 
 
 def data_in_use(data: Path) -> bool:
@@ -1629,7 +1675,7 @@ class DataLock:
             pid = int(doc.get("pid", 0))
         except (OSError, ValueError, TypeError, AttributeError):
             return False
-        return doc.get("kind") == "import" and pid > 0 and pid != os.getpid() and _alive(pid)
+        return doc.get("kind") == "import" and pid > 0 and pid != os.getpid() and _record_alive(doc)
 
     def acquire(self) -> bool:
         if self.holding:
@@ -1649,7 +1695,7 @@ class DataLock:
             except OSError:
                 return False
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"pid": os.getpid(), "created": time.time(), "kind": self.kind}, handle)
+                json.dump(own_record() | {"created": time.time(), "kind": self.kind}, handle)
             _HELD_LOCKS[self.key] = 1
             self.holding = True
             return True
@@ -1679,7 +1725,7 @@ class DataLock:
             pid = int(doc.get("pid", 0)) if isinstance(doc, dict) else 0
         except (ValueError, TypeError):
             pid = 0
-        stale = age > DATA_LOCK_STALE_S if pid > 0 and pid != os.getpid() and _alive(pid) else \
+        stale = age > DATA_LOCK_STALE_S if pid > 0 and pid != os.getpid() and _record_alive(doc) else \
             pid > 0 or age > DATA_LOCK_UNNAMED_STALE_S
         if not stale:
             return False
@@ -1785,6 +1831,8 @@ class Bundle:
                         "refresh_failed": [], "retired": [], "retire_failed": [], "retire_deferred": [],
                         "user_copies": []}
         with DataLock(self.data) as locked:  # held already by a start or an import that runs this
+            if locked:
+                forget_ended_runs(self.data)
             in_use: list[bool] = []
 
             def busy() -> bool:  # asked once: another start holds the lock or runs from the data folder
@@ -2091,6 +2139,232 @@ def write_private(path: Path, payload: dict) -> None:
     os.replace(tmp, path)
 
 
+# ------------------------------------------------------------------------------------------------- processes
+
+@functools.lru_cache(maxsize=1)
+def _kernel32():
+    """The Windows process and job functions used here, with their signatures (a HANDLE is wider than ctypes' int)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    times = [ctypes.POINTER(w.FILETIME)] * 4
+    for name, result, arguments in (
+            ("OpenProcess", w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]), ("CloseHandle", w.BOOL, [w.HANDLE]),
+            ("WaitForSingleObject", w.DWORD, [w.HANDLE, w.DWORD]), ("GetProcessTimes", w.BOOL, [w.HANDLE, *times]),
+            ("TerminateProcess", w.BOOL, [w.HANDLE, w.UINT]), ("CreateJobObjectW", w.HANDLE, [w.LPVOID, w.LPCWSTR]),
+            ("SetInformationJobObject", w.BOOL, [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD]),
+            ("AssignProcessToJobObject", w.BOOL, [w.HANDLE, w.HANDLE])):
+        function = getattr(dll, name)
+        function.restype, function.argtypes = result, arguments
+    return dll
+
+
+_WAIT_TIMEOUT = 0x102  # WaitForSingleObject: the process still runs
+_ACCESS_DENIED = 5
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY = 0x1000 | 0x00100000  # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+
+
+@contextlib.contextmanager
+def _windows_process(pid: int, access: int = 0):
+    """A handle to the process ``pid`` (None when it cannot be opened), closed at the end."""
+    handle = _kernel32().OpenProcess(_PROCESS_QUERY | access, False, pid)
+    try:
+        yield handle
+    finally:
+        if handle:
+            _kernel32().CloseHandle(handle)
+
+
+def _windows_marker(handle) -> str | None:
+    """The creation time of the running process behind ``handle`` (process_marker), else None."""
+    from ctypes import byref, wintypes  # noqa: PLC0415
+    created, *others = [wintypes.FILETIME() for _ in range(4)]
+    if not handle or _kernel32().WaitForSingleObject(handle, 0) != _WAIT_TIMEOUT or \
+            not _kernel32().GetProcessTimes(handle, byref(created), *map(byref, others)):
+        return None
+    return str(created.dwHighDateTime << 32 | created.dwLowDateTime)
+
+
+def _alive(pid: int) -> bool:
+    """Whether a process ``pid`` exists; it may be another program that got a reused ID (_record_alive)."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        with _windows_process(pid) as handle:
+            if not handle:
+                return ctypes.get_last_error() == _ACCESS_DENIED  # another user's
+            return _kernel32().WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def process_marker(pid: int) -> str | None:
+    """When the running process ``pid`` started, in the system's own terms: with the ID it names one process for
+    good, which the ID alone does not (systems reuse it). None when there is no such process or it cannot be told."""
+    if pid <= 0:
+        return None
+    if sys.platform == "win32":
+        with _windows_process(pid) as handle:
+            return _windows_marker(handle)
+    try:
+        if sys.platform.startswith("linux"):
+            state, *fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            return None if state in "ZX" else f"{boot}:{fields[18]}"  # field 22, starttime (ticks since the boot)
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}, stdin=subprocess.DEVNULL)
+        return " ".join(out.stdout.split()) or None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+@functools.lru_cache(maxsize=1)
+def _own_marker(pid: int) -> str | None:
+    return process_marker(pid)
+
+
+def own_record() -> dict:
+    """What a record of this process holds to name it: ``pid`` and ``process`` (process_marker)."""
+    marker = _own_marker(os.getpid())
+    return {"pid": os.getpid()} | ({"process": marker} if marker else {})
+
+
+def _record_alive(doc: dict) -> bool:
+    """Whether the process a record names (own_record) still runs. A record without ``process`` (an earlier version's)
+    or a process that cannot be examined is judged by the ID alone."""
+    try:
+        pid = int(doc.get("pid", 0))
+    except (TypeError, ValueError):
+        return False
+    if not _alive(pid):
+        return False
+    marker = process_marker(pid) if doc.get("process") else None
+    return marker is None or marker == doc["process"]
+
+
+def _stop_recorded(pid: int, marker: str | None, grace: float = 3.0) -> bool:
+    """Stop the process ``pid`` if it is the one that started at ``marker``, never another one; whether it is gone.
+    POSIX: its process group (every Child leads one), SIGTERM and then SIGKILL. Windows: TerminateProcess through the
+    handle that was checked."""
+    if not marker or process_marker(pid) != marker:
+        return True
+    if sys.platform == "win32":
+        with _windows_process(pid, _PROCESS_TERMINATE) as handle:
+            if _windows_marker(handle) != marker:
+                return process_marker(pid) != marker  # gone meanwhile, or not ours to stop
+            _kernel32().TerminateProcess(handle, 1)
+            return _kernel32().WaitForSingleObject(handle, 5000) != _WAIT_TIMEOUT
+    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        with contextlib.suppress(OSError):
+            if process_marker(pid) == marker:
+                (os.killpg if os.getpgid(pid) == pid else os.kill)(pid, sig)
+        deadline = time.monotonic() + wait_s
+        while process_marker(pid) == marker and time.monotonic() < deadline:
+            time.sleep(0.05)
+    return process_marker(pid) != marker
+
+
+#: The job objects of this process (Windows), by whether their processes' own children belong to them too.
+_JOBS: dict[bool, int] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def _job(tree: bool) -> int | None:
+    """The kill-on-close job object of this process: Windows ends its processes when this process's handle, the only
+    one (never inherited), is closed, however this process ends."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", w.DWORD), ("working_set", ctypes.c_size_t * 2),
+                    ("processes", w.DWORD), ("affinity", ctypes.c_size_t), ("priority", w.DWORD * 2),
+                    ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+    with _JOBS_LOCK:
+        if tree not in _JOBS:
+            job = _kernel32().CreateJobObjectW(None, None)
+            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, and JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK without the tree
+            limits = Limits(flags=0x2000 | (0 if tree else 0x1000))
+            if not job or not _kernel32().SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+                return None
+            _JOBS[tree] = job
+        return _JOBS[tree]
+
+
+def end_with_launcher(proc: subprocess.Popen, tree: bool) -> bool:
+    """Windows: make ``proc`` end with this process even when no cleanup runs (TerminateProcess, a crash); with
+    ``tree`` whatever it starts, too. Whether that worked (elsewhere False: stop_left_children covers both).
+
+    Only the children are in the job, never this process, so a browser it opens for the user stays. The process is
+    assigned right after its creation: Python and Node take far longer to start a process of their own, and one whose
+    launcher dies in between is left to stop_left_children. A job around this process (the desktop app's, a CI
+    runner's) is no obstacle: Windows 8 and later nest jobs."""
+    if sys.platform != "win32":
+        return False
+    job = _job(tree)
+    return bool(job and _kernel32().AssignProcessToJobObject(job, int(proc._handle)))
+
+
+def record_child(bundle: "Bundle", child: "Child", info: dict | None = None) -> None:
+    """Record a Child (CHILD_RECORD) with this launcher, and a verified Viewer's descriptor (``info``). Child.stop
+    removes the record."""
+    marker = process_marker(child.proc.pid)
+    if marker is None:
+        return
+    path = bundle.data / "oso" / "run" / CHILD_RECORD.format(pid=child.proc.pid)
+    with contextlib.suppress(OSError):
+        write_private(path, {"name": child.name, "pid": child.proc.pid, "process": marker, "launcher": own_record()} |
+                      {key: info[key] for key in ("instance_id", "endpoint_file") if info and key in info})
+        child.record = path
+
+
+def stop_left_children(bundle: "Bundle") -> None:
+    """Stop the Viewers and workbench runtimes of this data folder whose launcher ended without its cleanup (killed, a
+    crash), and retract those Viewers' descriptors: else a Viewer would be reused by this start and stopped by none.
+    Those of a launcher that still runs are left alone, and so is a process that is not exactly the recorded one."""
+    for path in sorted((bundle.data / "oso" / "run").glob(CHILD_RECORD.format(pid="*"))):
+        doc = read_json(path)
+        launcher, pid = doc.get("launcher"), doc.get("pid")
+        if isinstance(launcher, dict) and _record_alive(launcher):
+            continue
+        if isinstance(pid, int):
+            running = bool(doc.get("process")) and process_marker(pid) == doc["process"]
+            if not _stop_recorded(pid, doc.get("process")):
+                print(f"The {doc.get('name')} of an earlier start (process {pid}) could not be stopped.",
+                      file=sys.stderr, flush=True)
+                continue
+            if running:
+                print(f"Stopped the {doc.get('name')} (process {pid}) of an earlier start that ended without its "
+                      "cleanup.", file=sys.stderr, flush=True)
+        together([lambda doc=doc: retract_descriptor(bundle, doc, wait_s=0.5)], RETRACT_LIMIT_S)
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+#: How long the main loop or a quit waits for a Viewer's descriptor to be removed: it lies in the project folder, and
+#: a file call on an unreachable network drive can take a minute. The next start replaces one that stays behind.
+RETRACT_LIMIT_S = 1.0
+
+
+def together(works, limit_s: float | None = None) -> None:
+    """Run every callable in a (daemon) thread of its own and wait for them, at most ``limit_s`` in all."""
+    def run(work) -> None:
+        with contextlib.suppress(Exception):
+            work()
+
+    threads = [threading.Thread(target=run, args=(work,), daemon=True) for work in works]
+    for thread in threads:
+        thread.start()
+    deadline = None if limit_s is None else time.monotonic() + limit_s
+    for thread in threads:
+        thread.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
+
+
 # ------------------------------------------------------------------------------------------------- children
 
 # Every process this launcher starts gets ``stdin=subprocess.DEVNULL`` (or its own ``input``), never the launcher's
@@ -2101,19 +2375,27 @@ def write_private(path: Path, payload: dict) -> None:
 # never starts: VIEWER_FAILED, TimeoutExpired). tests/test_launcher_children.py checks every call in this file.
 
 class Child:
-    """A managed child process whose output goes to a log file; ``first_line`` / ``match`` read its stdout.
-    ``idle`` runs it only with processor time nothing else wants (Windows; elsewhere the child calls os.nice)."""
+    """A managed child process whose output goes to a log file; ``first_line`` / ``match`` read its stdout. On Windows
+    it ends with this process however that ends (end_with_launcher); what the workbench runtime starts is left out:
+    it may be an editor or a browser opened for the user. ``idle`` runs it only with processor time nothing else wants
+    (Windows; elsewhere the child calls os.nice)."""
+
+    record: Path | None = None  # record_child
 
     def __init__(self, name: str, argv: list[str], *, env: dict, cwd: Path, log: Path, idle: bool = False) -> None:
         self.name = name
         log.parent.mkdir(parents=True, exist_ok=True)
         self.log = open(log, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
+        self.log.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {name} starts\n")
+        self.log.flush()
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
         if idle and sys.platform == "win32":
             flags |= subprocess.IDLE_PRIORITY_CLASS
         self.proc = subprocess.Popen(argv, env=env, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, creationflags=flags,
                                      start_new_session=sys.platform != "win32")
+        if not end_with_launcher(self.proc, tree=name != "workbench") and sys.platform == "win32":
+            self.log.write(f"[{name}] no job object: this process may outlive a launcher that is killed\n")
         self.lines: list[str] = []
         self.stderr: list[str] = []
         self._event = threading.Event()
@@ -2167,6 +2449,9 @@ class Child:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     self.proc.wait(5)
         self.log.close()
+        if self.record is not None and self.proc.poll() is not None:
+            with contextlib.suppress(OSError):
+                self.record.unlink()
 
 
 def _json_line(line: str):
@@ -2566,6 +2851,7 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
     argv = bundle.tool("os-optics-kit") + ["view", *target, "--live", "--embed",
                                           "--ensure", "--no-open", "--port", "0", "--parent-origin", parent_origin]
     child = Child("viewer", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "viewer.log")
+    record_child(bundle, child)
     if on_spawn is not None:
         on_spawn(child)
     record = _wait_or_stop(child, _json_line, VIEWER_START_TIMEOUT_S)
@@ -2586,7 +2872,9 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
         child.stop()
         return None, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": True}
     try:
-        return child, verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": False}
+        info = verify_viewer(bundle, workspace, parent_origin, record, env, tree_root) | {"reused": False}
+        record_child(bundle, child, info)
+        return child, info
     except LaunchError:
         child.stop()
         raise
@@ -2795,7 +3083,8 @@ class ProjectViewers:
     instance check); one that is no longer listed is stopped (Child.stop: the process group on POSIX, CTRL_BREAK and
     then TerminateProcess on Windows) and its descriptor retracted when it still names the stopped instance. A
     Viewer the Kit reused (``--ensure`` found a healthy one of the same project and input that this launcher did not
-    start) is used but never stopped. Starts run one at a time on a worker thread, so the loop never waits for one.
+    start) is used but never stopped. Starts run one at a time on a worker thread, so the loop never waits for one, nor
+    for a file call on a project folder (a network drive may be unreachable): the worker makes those too.
     At most PROJECT_VIEWERS_MAX run; a project whose Viewer fails PROJECT_VIEWER_TRIES times in a row is reported
     ``failed`` until it is listed afresh. ``close`` (the app quits, or the portable start ends) stops them all.
 
@@ -2807,6 +3096,7 @@ class ProjectViewers:
                  clock=time.monotonic, clear: bool = True) -> None:
         self.bundle, self.parent_origin, self.env = bundle, parent_origin, env
         self.startup = startup.resolve() if startup is not None else None
+        self._startup_names = {self.key(path) for path in (startup, self.startup) if path is not None}
         self.warned = warned if warned is not None else set()
         self.clock = clock
         self.entries: dict[str, dict] = {}
@@ -2817,6 +3107,7 @@ class ProjectViewers:
         self._worker: threading.Thread | None = None
         self._written: str | None = None
         self._spawned: Child | None = None  # the Kit process of the start under way, before it is ready
+        self._ending: list[dict] = []  # no longer listed, their Viewers being stopped by a tick
         if clear:  # before the workbench runtime (and so the plugin's Host) starts; the portable start clears earlier
             clear_viewer_requests(bundle.data)
         self._write_status()
@@ -2834,43 +3125,42 @@ class ProjectViewers:
 
     def tick(self) -> None:
         """One comparison of the requested projects with the running Viewers (never blocks on a start)."""
-        wanted = [p for p in read_viewer_requests(self.bundle.data) if not self._is_startup(p)]
+        # by name only: another name of the OS Optics workspace is found by the worker (state "startup")
+        wanted = [p for p in read_viewer_requests(self.bundle.data) if self.key(p) not in self._startup_names]
         now = self.clock()
-        stopping: list[dict] = []
         with self._lock:
             if self._closed:
                 return
             keys = {self.key(p): p for p in wanted}
             for key in list(self.entries):
                 if key not in keys:
-                    stopping.append(self.entries.pop(key))
+                    self._ending.append(self.entries.pop(key))
             for key, path in keys.items():
                 entry = self.entries.get(key)
                 if entry is None:
                     entry = self.entries[key] = {"path": path, "state": "new", "tries": 0, "next": now,
-                                                 "child": None, "info": {}, "checked": now}
-                    refusal = project_refusal(self.bundle, path)
-                    if refusal is not None:
-                        entry.update(state="refused", code=refusal[0], reason=refusal[1])
+                                                 "child": None, "info": {}, "checked": now, "admitted": False}
                 self._advance(key, entry, now)
             self._write_status()
+            stopping = list(self._ending)
         for entry in stopping:
             self._stop(entry)
+            with self._lock:
+                self._ending.remove(entry)
 
     def _advance(self, key: str, entry: dict, now: float) -> None:
         state = entry["state"]
-        if state in ("refused", "off", "failed", "starting"):
+        if state in ("refused", "off", "failed", "starting", "startup"):
             return
         child = entry["child"]
         if state == "running" and child is not None and child.proc.poll() is not None:
             print(f"The Viewer of the project {entry['path']} stopped.", file=sys.stderr, flush=True)
-            self._retract(entry)
+            self._stop(entry)
             entry.update(child=None, state="exited", next=now + PROJECT_VIEWER_RETRY_S)
             entry["tries"] += 1
         elif state == "reused" and now - entry["checked"] >= PROJECT_REUSED_CHECK_S:
             entry["checked"] = now
-            pid = entry["info"].get("pid")
-            if not isinstance(pid, int) or not _alive(pid):
+            if not _record_alive({"pid": entry["info"].get("pid"), "process": entry["process"]}):
                 entry.update(state="exited", next=now)
         if entry["state"] in ("new", "exited") and now >= entry["next"]:
             if entry["tries"] >= PROJECT_VIEWER_TRIES:
@@ -2903,10 +3193,12 @@ class ProjectViewers:
                             return
                 self._wake.clear()
                 continue
-            if entry is None:
+            if entry is None or entry["state"] != "starting":  # done already: it was listed twice before its turn
                 continue
             child, info, outcome = None, {}, "running"
             try:
+                if not entry["admitted"] and not self._admit(entry):
+                    continue
                 child, info = start_viewer_or_off(self.bundle, path, self.parent_origin, self.env, self.warned,
                                                   target_of=project_viewer_target, on_spawn=self._on_spawn)
                 outcome = "off" if info.get("disabled") else "running" if child is not None else "reused"
@@ -2926,6 +3218,7 @@ class ProjectViewers:
                 else:
                     now = self.clock()
                     if outcome in ("running", "reused"):
+                        entry["process"] = process_marker(info.get("pid") or 0) if outcome == "reused" else None
                         entry.update(child=child, info=info, state=outcome, checked=now, code=None, reason=None)
                     elif outcome == "off":
                         entry.update(state="off", code=info.get("disabled"), reason=info.get("reason"))
@@ -2938,6 +3231,20 @@ class ProjectViewers:
                     self._write_status()
             if orphan is not None:
                 self._stop(orphan)
+
+    def _admit(self, entry: dict) -> bool:
+        """Whether a newly listed project gets a Viewer (the worker thread: file calls on the folder); else its state
+        says why. False also for one that was released meanwhile."""
+        startup = self._is_startup(entry["path"])
+        refusal = None if startup else project_refusal(self.bundle, entry["path"])
+        with self._lock:
+            entry["admitted"] = not startup and refusal is None
+            if startup:
+                entry["state"] = "startup"
+            elif refusal is not None:
+                entry.update(state="refused", code=refusal[0], reason=refusal[1])
+            self._write_status()
+            return entry["admitted"] and not self._closed and any(entry is known for known in self.entries.values())
 
     def _on_spawn(self, child: Child) -> None:
         """The start's Kit process exists: ``close`` can now stop it; if the set closed meanwhile, stop it at once."""
@@ -2954,9 +3261,10 @@ class ProjectViewers:
         """Stop the Kit process of a start that is not ready yet, and retract the descriptor it may have published
         already (one that names this process)."""
         child.stop(2.0)
-        if child.proc.poll() is None:
-            return
-        with contextlib.suppress(Exception):
+        together([lambda: self._retract_spawned(child)], RETRACT_LIMIT_S)
+
+    def _retract_spawned(self, child: Child) -> None:
+        if child.proc.poll() is not None:
             sys.path.insert(0, str(_site_packages(self.bundle)))
             try:
                 from os_optics_kit.viewer import endpoint  # noqa: PLC0415
@@ -2981,23 +3289,22 @@ class ProjectViewers:
         if child is None:
             return
         child.stop(2.0)
-        with contextlib.suppress(Exception):
-            if child.proc.poll() is not None:
-                self._retract(entry)
+        if child.proc.poll() is not None:
+            together([lambda: self._retract(entry)], RETRACT_LIMIT_S)
 
     def close(self, wait_s: float = 10.0) -> None:
         """Stop every project Viewer, a start still under way included (its Kit process is stopped here, so a quit
         that does not wait for the worker thread leaves nothing running), and remove the request and status files."""
         with self._lock:
             self._closed = True
-            entries = list(self.entries.values())
+            entries = [*self.entries.values(), *self._ending]
             self.entries.clear()
             worker, spawned, self._spawned = self._worker, self._spawned, None
         self._wake.set()
+        works = [functools.partial(self._stop, entry) for entry in entries]
         if spawned is not None:  # a start under way: its process is stopped here, not left to the worker thread
-            self._stop_spawned(spawned)
-        for entry in entries:
-            self._stop(entry)
+            works.append(functools.partial(self._stop_spawned, spawned))
+        together(works)
         if worker is not None and worker is not threading.current_thread():
             worker.join(wait_s)  # its start, if any, finds the set closed and stops what it started
         for rel in (VIEWER_REQUESTS, VIEWER_STATUS):
@@ -3009,6 +3316,8 @@ class ProjectViewers:
     def status(self) -> dict:
         shown = []
         for entry in self.entries.values():
+            if entry["state"] == "startup":  # the OS Optics workspace under another name: its own Viewer serves it
+                continue
             state = {"new": "starting", "exited": "starting"}.get(entry["state"], entry["state"])
             item = {"path": str(entry["path"]), "state": state}
             if state in ("running", "reused"):
@@ -3042,6 +3351,7 @@ def start_workbench(bundle: Bundle, workspace: Path, port: int, env: dict, *, la
             *[arg for patch in patches for arg in ("--patch", str(patch))],
             "--no-open", "--host", LOOPBACK, "--port", str(port)]
     child = Child("workbench", argv, env=env, cwd=workspace, log=bundle.data / "oso" / "logs" / "workbench.log")
+    record_child(bundle, child)
     url = _wait_or_stop(child, lambda line: (m := _URL.search(line)) and m.group(1), WORKBENCH_START_TIMEOUT_S)
     if url is None:
         child.stop()
@@ -3195,6 +3505,7 @@ def launch(bundle: Bundle, args: argparse.Namespace) -> int:
 
 def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     step("step.data", data=bundle.data)
+    stop_left_children(bundle)
     recovered = recover_at_start(bundle, hold)  # before prepare_data, which would recreate what a stop took out
     announce_data(bundle, bundle.prepare_data())
     run_dir = bundle.data / "oso" / "run"
@@ -3272,7 +3583,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         projects = ProjectViewers(bundle, origin, env, workspace, warned, clear=False)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
-        ready = {"product": PRODUCT, "version": bundle.version, "pid": os.getpid(), "url": url, "origin": origin,
+        ready = {"product": PRODUCT, "version": bundle.version, **own_record(), "url": url, "origin": origin,
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
                  "workbench_pid": workbench.proc.pid, "workbench_workspace": opened, "import": imported}
         write_private(lock_file, ready)
@@ -3391,7 +3702,7 @@ def running_instance(lock_file: Path) -> dict | None:
     except (OSError, ValueError, TypeError, AttributeError):
         return None
     url = running.get("url")
-    if not isinstance(url, str) or not url or not _alive(pid) or not _alive(workbench_pid):
+    if not isinstance(url, str) or not url or not _record_alive(running) or not _alive(workbench_pid):
         return None
     origin = running.get("origin") or f"{urlsplit(url).scheme}://{urlsplit(url).netloc}"
     return running if answers_http(origin) else None
@@ -3422,26 +3733,6 @@ def probe_workbench(url: str) -> dict:
             return {"status": response.status, "title": title.group(1) if title else None}
     except OSError as exc:
         return {"status": None, "error": str(exc)}
-
-
-def _alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             stdin=subprocess.DEVNULL)
-        return tasklist_has_pid(out.stdout, pid)
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
-def tasklist_has_pid(csv_text: str, pid: int) -> bool:
-    """Whether ``tasklist /FO CSV /NH`` output lists ``pid`` (its second column, compared exactly)."""
-    import csv  # noqa: PLC0415
-    return any(len(row) > 1 and row[1].strip() == str(pid) for row in csv.reader(csv_text.splitlines()))
 
 
 def _open(url: str, args: argparse.Namespace) -> None:
@@ -3504,15 +3795,16 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     data folder, the message language, and ``import``: the in-app import or rollback this start honoured, see
     process_import_request, else null), then keep the Viewer running (restarting it when it stops, each time with a
     line ``OSO_DESKTOP_VIEWER <json>``) until ``stdin`` reaches its end or a stop signal arrives; then stop it and
-    exit 0 (either is the app's way to stop it). A new in-app import request (oso/run/import-request.json, written by
-    the plugin's Host while the app runs) gives one line ``OSO_DESKTOP_RELAUNCH {"reason": "import"|"rollback"}``:
-    the app restarts through its normal quit (running tasks confirmed), and the next start honours the request
-    before the Host runs. That start first waits (handover_users, up to HANDOVER_WAIT_S) for the earlier instance's
-    supervisor, which may still be stopping; while it imports it prints ``OSO_DESKTOP_IMPORTING {"action",
-    "elapsed_s"}`` at once and every IMPORT_PROGRESS_S (an import may take long: the app should not time out). When
-    another start still uses the data folder, READY's ``import`` says "deferred" (IMPORT_DEFERRED) and the request
-    stays pending; once that start has gone, one OSO_DESKTOP_RELAUNCH follows. Every machine line is ASCII
-    (machine_line).
+    exit 0 (either is the app's way to stop it). The end of ``stdin`` stops everything from the thread that sees it: the
+    app waits only 5 s, which the main thread may spend in a Viewer's restart or a file call. A new in-app import
+    request (oso/run/import-request.json, written by the plugin's Host while the app runs) gives one line
+    ``OSO_DESKTOP_RELAUNCH {"reason": "import"|"rollback"}``: the app restarts through its normal quit (running tasks
+    confirmed), and the next start honours the request before the Host runs. That start first waits (handover_users, up
+    to HANDOVER_WAIT_S) for the earlier instance's supervisor, which may still be stopping; while it imports it prints
+    ``OSO_DESKTOP_IMPORTING {"action", "elapsed_s"}`` at once and every IMPORT_PROGRESS_S (an import may take long: the
+    app should not time out). When another start still uses the data folder, READY's ``import`` says "deferred"
+    (IMPORT_DEFERRED) and the request stays pending; once that start has gone, one OSO_DESKTOP_RELAUNCH follows. Every
+    machine line is ASCII (machine_line).
 
     The app never starts the workbench through the launcher: it starts its own Host with ``env``. While the
     supervisor runs it records itself like a headless run (oso/run/headless-<pid>.json, data_in_use), so refreshes
@@ -3523,6 +3815,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     Next to the OS Optics workspace's Viewer, the supervisor keeps the Viewers of the projects the workbench shows
     (ProjectViewers: VIEWER_REQUESTS from the plugin's Host, at most PROJECT_VIEWERS_MAX, each stopped once no window
     shows it) and stops them all, before the workspace's Viewer, when it stops."""
+    own_process = stdin is None  # else a caller's thread (a test): the process is not this function's to end
     stdin = sys.stdin if stdin is None else stdin
     out = sys.stdout if out is None else out
     parent_origin = args.parent_origin or DESKTOP_PARENT_ORIGIN
@@ -3537,6 +3830,10 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     info: dict = {}
     warned: set[str] = set()
     projects: ProjectViewers | None = None  # the Viewers of the projects the workbench shows (ProjectViewers)
+    starting: Child | None = None  # the latest Viewer process, before start_viewer has returned it
+    closed = threading.Event()  # the end has begun: nothing is started any more
+    finished = threading.Event()
+    ending = threading.Lock()
 
     emitting = threading.Lock()
 
@@ -3570,21 +3867,34 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             done.set()
             beating.join(2.0)
 
-    def stop_children() -> None:
-        if caches is not None:
-            caches.stop(0)  # it has nothing to finish: every file is written whole
-        if projects is not None:
-            projects.close(wait_s=2.0)
-        if viewer is not None:
-            viewer.stop(2.0)
-            with contextlib.suppress(Exception):
-                if viewer.proc.poll() is not None:
-                    retract_descriptor(bundle, info, wait_s=0.5)
+    def stop_viewer() -> None:
+        for child in {starting, viewer} - {None}:
+            child.stop(2.0)
+        if viewer is not None and viewer.proc.poll() is not None:
+            together([lambda: retract_descriptor(bundle, info, wait_s=0.5)], RETRACT_LIMIT_S)
+
+    def shut_down() -> None:
+        """Stop every child and remove this start's record; from any thread, more than once."""
+        closed.set()
+        with ending:
+            together([stop_viewer] + ([lambda: projects.close(wait_s=1.0)] if projects is not None else []) +
+                     ([lambda: caches.stop(0)] if caches is not None else []))  # nothing to finish: whole files
+            heartbeat.set()
+            with contextlib.suppress(OSError):
+                marker.unlink()
+
+    def viewer_spawned(child: Child) -> None:
+        nonlocal starting
+        starting = child
+        if closed.is_set():  # shut_down may have looked before
+            child.stop(2.0)
 
     def viewer_or_off(workspace: Path, env: dict) -> tuple[Child | None, dict]:
         try:
-            return start_viewer_or_off(bundle, workspace, parent_origin, env, warned)
+            return start_viewer_or_off(bundle, workspace, parent_origin, env, warned, on_spawn=viewer_spawned)
         except LaunchError as exc:  # the app runs without the Viewer and shows why
+            if closed.is_set():  # stopped by the quit
+                return None, {"disabled": exc.code, "reason": str(exc)}
             print(error_report(exc.code, str(exc), exc.details, _logs_folder(bundle), values=exc.values),
                   file=sys.stderr, flush=True)
             return None, {"disabled": exc.code, "reason": str(exc)}
@@ -3593,9 +3903,10 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             print(error_report("VIEWER_FAILED", technical, "", _logs_folder(bundle)), file=sys.stderr, flush=True)
             return None, {"disabled": "VIEWER_FAILED", "reason": technical}
 
-    restore_signals = install_stop_handlers(on_console_close=stop_children)
+    restore_signals = install_stop_handlers(on_console_close=shut_down)
     try:
         try:
+            stop_left_children(bundle)
             recovered = recover_at_start(bundle, hold, file=sys.stderr)  # before prepare_data (see there)
             announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
             imported, relaunched, deferred = None, None, None
@@ -3612,7 +3923,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             env = bundle.environment(shell="desktop")
             workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
             workspace.mkdir(parents=True, exist_ok=True)
-            write_private(marker, {"pid": os.getpid(), "kind": "desktop", "started_at": time_stamp()})
+            write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
         finally:
             hold.release()
         _keep_touching(marker, heartbeat)
@@ -3628,7 +3939,6 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             "plugin": str(plugin) if plugin else None, "viewer": desktop_viewer_info(info, parent_origin),
             "workspace": str(workspace), "data_dir": str(bundle.data), "lang": current_language(),
             "lan_only": lan_only, "runtime": {"node": str(bundle.node), "dsh": str(bundle.dsh)}, "import": imported})
-        closed = threading.Event()
 
         def watch_stdin() -> None:
             with contextlib.suppress(Exception):
@@ -3637,6 +3947,10 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                 while read(1 << 16):
                     pass
             closed.set()
+            if own_process:
+                shut_down()
+                if not finished.wait(1.0):  # the main thread is held up; everything it would do is done
+                    os._exit(0)
 
         threading.Thread(target=watch_stdin, name="oso-desktop-stdin", daemon=True).start()
         caches = start_python_caches(bundle, env)
@@ -3650,10 +3964,10 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                 emit("OSO_DESKTOP_RELAUNCH", {"reason": pending.split(":", 1)[0]})
             if viewer is not None and viewer.proc.poll() is not None:
                 say("viewer_restart", file=sys.stderr)
-                viewer.stop(2.0)
-                with contextlib.suppress(Exception):
-                    retract_descriptor(bundle, info, wait_s=0.5)
+                stop_viewer()
                 viewer, info = viewer_or_off(workspace, env)
+                if closed.is_set():
+                    break
                 emit("OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin))
             projects.tick()
         return 0
@@ -3662,12 +3976,10 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
     finally:
         ignore_stop_signals()
         try:
-            heartbeat.set()
-            stop_children()
-            with contextlib.suppress(OSError):
-                marker.unlink()
+            shut_down()
         finally:
             restore_signals()
+            finished.set()
 
 
 # ------------------------------------------------------------------------------------------------- other commands
@@ -3723,7 +4035,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
         # data_in_use: refreshes and imports wait while the record is fresh; the heartbeat keeps it so
-        write_private(marker, {"pid": os.getpid(), "started_at": time_stamp()})
+        write_private(marker, own_record() | {"started_at": time_stamp()})
     stop = threading.Event()
     caches: Child | None = None
     _keep_touching(marker, stop)
@@ -5884,7 +6196,7 @@ def undo_import_files(data: Path, folder: Path, report: dict, journal: bool = Fa
             result["kept_changed"].append({"path": rel, "aside": aside})
             continue
         if there:
-            target.unlink()
+            remove_file(target)
         if earlier_there:
             target.parent.mkdir(parents=True, exist_ok=True)
             os.rename(earlier, target)
@@ -6651,20 +6963,22 @@ def check(bundle: Bundle) -> int:
     return 0 if not problems else 1
 
 
-def _tolerant_output() -> None:
+def _tolerant_output(desktop_supervisor: bool = False) -> None:
     """Folder names may hold any character (the smoke uses CJK and brackets), and on Windows a redirected stdout or
     stderr uses the ANSI code page, where printing such a path raises UnicodeEncodeError. ``-I`` ignores
-    PYTHONIOENCODING, so make the streams escape what they cannot encode instead of stopping the launcher."""
+    PYTHONIOENCODING, so make the streams escape what they cannot encode instead of stopping the launcher. The desktop
+    supervisor's stderr is always UTF-8: the app appends it to supervisor.log beside its own UTF-8 lines."""
     for stream in (sys.stdout, sys.stderr):
+        utf8 = {"encoding": "utf-8"} if desktop_supervisor and stream is sys.stderr else {}
         with contextlib.suppress(AttributeError, ValueError, OSError):
-            stream.reconfigure(errors="backslashreplace")
+            stream.reconfigure(errors="backslashreplace", **utf8)
 
 
 def main(argv: list[str] | None = None) -> int:
     global _LANGUAGE
-    _tolerant_output()
-    _LANGUAGE = detect_language(dict(os.environ))
     argv = list(sys.argv[1:] if argv is None else argv)
+    _tolerant_output("--desktop-supervisor" in argv)
+    _LANGUAGE = detect_language(dict(os.environ))
     rest: list[str] = []
     if "--headless" in argv:
         index = argv.index("--headless")
@@ -6699,6 +7013,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         data = Path(os.environ["OSO_DATA_DIR"]).resolve() if os.environ.get("OSO_DATA_DIR") else None
     bundle = Bundle(root, data, shell="desktop" if args.desktop else "portable")
+    global _desktop_root
+    _desktop_root = root if args.desktop else None
     if __name__ == "__main__":  # this process, not a test that imports the module
         own_bytecode(bundle)
     try:

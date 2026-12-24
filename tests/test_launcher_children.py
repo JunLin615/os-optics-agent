@@ -7,6 +7,7 @@ import hashlib
 import os
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import time
@@ -98,6 +99,22 @@ def test_a_started_viewer_is_verified_and_kept(children, monkeypatch, tmp_path):
     argv = child.argv
     assert argv[argv.index("--port") + 1] == "0" and argv[argv.index("--parent-origin") + 1] == ORIGIN
     assert {"--live", "--embed", "--ensure", "--no-open"} <= set(argv)
+
+
+def test_the_viewer_and_the_workbench_are_recorded_for_the_next_start(children, monkeypatch, tmp_path):
+    """The record lets the next start stop them when this launcher ends without its cleanup (stop_left_children)."""
+    bundle, fake = children
+    fake.script = {"viewer": {"lines": [json.dumps({"instance_id": "abc"})]},
+                   "workbench": {"lines": ["dsh web: http://127.0.0.1:41000/?token=t"]}}
+    monkeypatch.setattr(oso_launcher, "verify_viewer", lambda *a: INFO | {"endpoint_file": "viewer.json"})
+    monkeypatch.setattr(oso_launcher, "process_marker", lambda pid: f"start of {pid}")
+    oso_launcher.start_viewer(bundle, tmp_path, ORIGIN, {})
+    record = bundle.data / "oso" / "run" / "child-4242.json"
+    doc = json.loads(record.read_text(encoding="utf-8"))
+    assert doc == {"name": "viewer", "pid": 4242, "process": "start of 4242", "launcher": oso_launcher.own_record(),
+                   "instance_id": "abc", "endpoint_file": "viewer.json"}
+    oso_launcher.start_workbench(bundle, tmp_path, 41000, {}, lan_only=False)
+    assert json.loads(record.read_text(encoding="utf-8"))["name"] == "workbench"
 
 
 def test_a_reused_viewer_is_verified_and_its_helper_stopped(children, monkeypatch, tmp_path):
@@ -365,17 +382,6 @@ def test_check_uses_the_data_directory_in_use(tmp_path, capsys):
     assert code == 1 and doc["problems"] == ["missing: data/dsh/profiles/web/node_modules/@os-optics/p/index.js"]
 
 
-@pytest.mark.parametrize("text, pid, alive", [
-    ('"python.exe","1234","Console","1","10,000 K"\r\n', 1234, True),
-    ('"python.exe","11234","Console","1","1,234 K"\r\n', 1234, False),
-    ('"node.exe","4321","Console","1","1,234 K"\r\n', 1234, False),
-    ("INFO: No tasks are running which match the specified criteria.\r\n", 1234, False),
-    ("", 1234, False),
-])
-def test_tasklist_pid_is_compared_exactly(text, pid, alive):
-    assert oso_launcher.tasklist_has_pid(text, pid) is alive
-
-
 def test_children_keep_pnpm_and_xdg_state_in_data():
     data = Path("/opt/OSO/data")
     env = oso_launcher.child_environment({"XDG_DATA_HOME": "/home/u/.local/share", "XDG_CONFIG_HOME": "/home/u/.config",
@@ -611,6 +617,18 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
                                  exit_after_ready=False)
     FakeChild.script = {"workbench": {"returncode": 0}}
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
+
+
+def test_a_childs_log_says_when_each_run_started(tmp_path):
+    for _ in range(2):
+        child = oso_launcher.Child("viewer", [sys.executable, "-c", "print('ready')"], env=None, cwd=tmp_path,
+                                   log=tmp_path / "viewer.log")
+        child.wait_for(lambda line: line or None, 30)
+        child.stop()
+    lines = [line for line in (tmp_path / "viewer.log").read_text(encoding="utf-8").splitlines() if "no job" not in line]
+    assert [bool(re.fullmatch(r"--- \d{4}-\d\d-\d\d \d\d:\d\d:\d\d viewer starts", line)) for line in lines] == [
+        True, False, True, False]
+    assert lines[1] == lines[3] == "[viewer] ready"
 
 
 # ------------------------------------------------------------------------------------------------- stop signals
