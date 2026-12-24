@@ -90,10 +90,10 @@ policy rest on the OS Optics contracts of the bundled Harness and Kit (Live ``sc
 Conversation seat, the policy's bundle defaults and Team mode, the progress-updates section): a bundle without them
 fails those steps by name, never passes them.
 
-Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names)
-and the screenshots. No secret is written: the launcher's sign-in link is never logged or stored, the mock's key is a
-fixed placeholder and the request log keeps only the length of the Authorization header. Exit status 0 when no step
-failed.
+Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names, each
+step's browser console errors, passed or not) and the screenshots. No secret is written: the launcher's sign-in link is
+never logged or stored, the mock's key is a fixed placeholder and the request log keeps only the length of the
+Authorization header. Exit status 0 when no step failed.
 """
 from __future__ import annotations
 
@@ -312,6 +312,22 @@ class Record:
         self.meta: dict = {}
         self.diagnose = None  # () -> dict, what a failed step records about the app and the page
         self.deadline: float | None = None  # time.monotonic() after which the remaining steps are skipped
+        self._running: dict | None = None  # the step the browser's console errors belong to
+
+    def console_error(self, line: str) -> None:
+        """Keep one browser console error with the step it came in, passed or not (each text once, with its count)."""
+        if self._running is None:
+            return
+        kept = self._running.setdefault("console_errors", {})
+        if line in kept or len(kept) < 20:
+            kept[line] = kept.get(line, 0) + 1
+
+    def watch(self, context) -> None:
+        """Record the console errors and uncaught errors of every page of a browser context."""
+        context.on("console", lambda msg: self.console_error(console_line(msg.type, msg.text))
+                   if msg.type == "error" else None)
+        context.on("weberror", lambda err: self.console_error(
+            console_line("pageerror", getattr(err.error, "stack", None) or str(err.error))))
 
     def run(self, sid: str, title: str, expected: str, body, requires: tuple[str, ...] = ()) -> None:
         """Run one step: ``body(step)``; its exception or a recorded problem fails it, a failed prerequisite skips it."""
@@ -331,6 +347,7 @@ class Record:
         print(f"[gui] .... {sid}: {title}", flush=True)
         handle = _Step(self, entry)
         started = time.monotonic()
+        self._running = entry
         try:
             body(handle)
             entry["status"] = "FAIL" if handle.problems else "PASS"
@@ -342,6 +359,11 @@ class Record:
             with contextlib.suppress(Exception):
                 if handle.page is not None:
                     handle.shot(f"fail-{sid}")
+        if _PUMP:
+            _pause(0.05)  # the errors already on their way to the script belong to this step
+        self._running = None
+        if entry.get("console_errors"):
+            print(f"[gui]   {sum(entry['console_errors'].values())} browser console errors in {sid}", flush=True)
         if entry["status"] == "FAIL" and self.diagnose is not None:
             try:
                 entry["observed"]["diagnosis"] = self.diagnose()
@@ -377,12 +399,20 @@ class Record:
         lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
         for s in self.steps:
             observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
+            if s.get("console_errors"):
+                observed += f"; browser console errors: {sum(s['console_errors'].values())}"
             lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
         notes = self.meta.get("notes") or []
         if notes:
             lines += ["", "## Notes", ""] + [f"- {n}" for n in notes]
         (self.out / "gui-check.md").write_text(redact("\n".join(lines)) + "\n", encoding="utf-8")
+
+
+def console_line(kind: str, text: str) -> str:
+    """One console message for the record: redacted, and with the runtime's combined script URLs (one names dozens of
+    packages) cut to their position, so that an error's stack stays readable within the limit."""
+    return redact(f"{kind}: " + re.sub(r"\?\?@[^\s)]*?(:\d+:\d+)", r"??...\1", text))[:2000]
 
 
 def _short(value) -> str:
@@ -677,6 +707,24 @@ class Workbench:
                        "Pool", "Last endpoint read"):
                 out[key] = value
         return out
+
+    def latency(self) -> dict:
+        """How long the workbench page takes for one animation frame and for one ordinary task (ms, mean of up to 5).
+        The Viewer's frames may share the page's main thread: where they fill it, a click is still handled but the
+        answers it waits for come one task per frame."""
+        return self.page.evaluate("""async () => {
+            const mean = async (step) => {
+                const t = performance.now(); let n = 0
+                do { await step(); n++ } while (n < 5 && performance.now() - t < 5000)
+                return Math.round((performance.now() - t) / n)
+            }
+            const channel = new MessageChannel()
+            return {
+                frame_ms: await mean(() => new Promise(r => requestAnimationFrame(r))),
+                task_ms: await mean(() => new Promise(r => {
+                    channel.port1.onmessage = r; channel.port2.postMessage(0) })),
+            }
+        }""")
 
     def host_document(self) -> dict:
         return self.page.evaluate("""() => ({lang: document.documentElement.lang,
@@ -1758,9 +1806,10 @@ def team_menu_state(w: Workbench) -> dict:
                 wait_until(lambda: not page.locator("[data-model-menu]").count(), "the model menu closed", 5)
 
 
-def new_context(browser, **extra):
+def new_context(browser, record: Record, **extra):
     ctx = browser.new_context(viewport=VIEWPORT, locale="en-US", color_scheme="light", **extra)
     ctx.set_default_timeout(30_000 * TIME_SCALE)
+    record.watch(ctx)
     return ctx
 
 
@@ -1928,7 +1977,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _first_run_body(s, first: Path):
         ready = app.start(first)
         s.observe("launcher", {k: ready.get(k) for k in ("product", "version", "origin")})
-        ctx = new_context(browser)
+        ctx = new_context(browser, record)
         try:
             p = ctx.new_page()
             set_pump(p)
@@ -2031,7 +2080,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "registers, the workspace's first)", requires=("launch",), body=_step_2)
 
     # ---------------------------------------------------------------------------------------- 3 open the workbench
-    context = new_context(browser)
+    context = new_context(browser, record)
     page = context.new_page()
     set_pump(page)
     origin = (state.get("ready") or {}).get("origin", "")
@@ -2040,10 +2089,10 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
 
     def on_console(msg) -> None:
         if msg.type in ("error", "warning"):
-            console.append(redact(f"{msg.type}: {msg.text}")[:400])
+            console.append(console_line(msg.type, msg.text))
             del console[:-40]
     page.on("console", on_console)
-    page.on("pageerror", lambda exc: console.append(redact(f"pageerror: {exc}")[:400]))
+    page.on("pageerror", lambda exc: console.append(console_line("pageerror", str(exc))))
     failed_requests: list[dict] = []
 
     def on_request_failed(request) -> None:
@@ -2053,6 +2102,19 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                 "frame": (request.frame.url.split("?", 1)[0][:120] if request.frame else None)})
         del failed_requests[:-20]
     page.on("requestfailed", on_request_failed)
+    # Every new Session is one request of the page: sent and answered or not tells a lost click from a late one.
+    session_creates: list[dict] = []
+
+    def on_request(request) -> None:
+        if request.method == "POST" and request.url.split("?", 1)[0].endswith("/api/session/create"):
+            session_creates.append({"request": request, "sent": time.monotonic(), "answered_after_s": None})
+
+    def on_request_finished(request) -> None:
+        for sent in session_creates:
+            if sent["request"] == request:
+                sent["answered_after_s"] = round(time.monotonic() - sent["sent"], 1)
+    page.on("request", on_request)
+    page.on("requestfinished", on_request_finished)
 
     def diagnose() -> dict:
         out: dict = {"launcher_running": app.proc is not None and app.proc.poll() is None,
@@ -2070,6 +2132,10 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             out["workbench_probe"] = wb.probe()
         with contextlib.suppress(Exception):
             out["workbench_diagnostics"] = wb.diagnostics()
+        with contextlib.suppress(Exception):
+            out["page_latency"] = wb.latency()
+        out["session_creates"] = [{"sent_s_ago": round(time.monotonic() - c["sent"], 1),
+                                   "answered_after_s": c["answered_after_s"]} for c in session_creates[-5:]]
         resource = [line for line in console if "Failed to load resource" in line]
         out["console"] = [line for line in console if "Failed to load resource" not in line][-20:]
         out["console_failed_resources"] = {"count": len(resource), "last": resource[-3:]}
@@ -2828,6 +2894,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         s.page = page
         second = app.scratch / "second-bench"
         second.mkdir()
+        s.observe("page_latency", wb.latency())
         ws, session_b = wb.new_session_in(second)
         s.observe("second_workspace", ws)
         s.observe("session_b", session_b)
@@ -3028,7 +3095,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def _step_9(s):
         storage = context.storage_state()
         for dsf in (1.5, 2):
-            ctx = new_context(browser, device_scale_factor=dsf, storage_state=storage)
+            ctx = new_context(browser, record, device_scale_factor=dsf, storage_state=storage)
             try:
                 p = ctx.new_page()
                 p.goto(origin + "/")
@@ -3068,7 +3135,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         ready = app.start()
         s.observe("restarted", {"origin": ready.get("origin"), "viewer_url": (ready.get("viewer") or {}).get("url"),
                                 "viewer_disabled": (ready.get("viewer") or {}).get("disabled")})
-        ctx = new_context(browser)
+        ctx = new_context(browser, record)
         p = ctx.new_page()
         set_pump(p)
         s.page = p
