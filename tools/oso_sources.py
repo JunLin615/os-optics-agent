@@ -13,9 +13,9 @@ For ordinary development: nothing here reads or needs a release pin of this fami
 repository. NAME is engine, kit, lens, lc, harness, agent, arena or gym (or the repository's name).
 
   select   resolves each source once: ``main`` (as its repository has it now), a commit, or a local checkout with its
-           local edits. Without arguments: the live main of the engine, Kit, Lens and Harness. This repository is
-           recorded as it is. The file holds ``commits`` in the form of mains-report.json; every later step, and
-           ``oso_mains.py --sources``, reads the commits from it, so ``main`` is never resolved twice in one run
+           local edits. Without arguments: the live main of the engine, Kit, Lens and Harness. The file holds
+           ``commits`` and ``agent`` (this repository as it is) in the form of mains-report.json; every later step,
+           and ``oso_mains.py --sources``, reads the commits from it, so ``main`` is never resolved twice in one run
   export   the files of the selected sources in new folders, to read or probe without touching a checkout
   build    a wheel of each selected Python package, on any host and without release pins. The version is the
            source's with ``+git.<commit>`` (``.d<tree>`` added for local edits), or the one ``--version`` names. A range
@@ -52,7 +52,7 @@ from oso_mains import CheckError, git  # noqa: E402
 SCHEMA = "os-optics-agent.source-set"
 PREVIEW_SCHEMA = "os-optics.release-manifest-preview"
 NOTE_SCHEMA = "os-optics-agent.inspection-note"
-ENGINE = "os-optics"
+ENGINE, HARNESS, AGENT = "os-optics", "os-optics-harness", "os-optics-agent"
 #: Where each Python package states its version, and what it is imported as.
 VERSION_FILES = oso_mains.VERSION_FILES | {"os-optics-lc": "src/os_optics_lc/_version.py"}
 MODULES = oso_bundle.TOOLS | {"os-optics-lc": "os_optics_lc"}
@@ -132,18 +132,17 @@ def select(choices: list[str]) -> dict:
         if component(name) in wanted:
             raise CheckError(f"{name} is selected twice")
         wanted[component(name)] = where if separator else "main"
-    wanted.setdefault("os-optics-agent", str(oso_bundle.REPO))
     return {"schema": SCHEMA, "schema_version": 1, "created_at": now(),
+            "agent": select_one(AGENT, str(oso_bundle.REPO)),
             "commits": {name: select_one(name, where) for name, where in wanted.items()}}
 
 
 def read_selection(path: Path) -> dict:
-    """The document of ``path`` with ``commits`` checked (a mains-report.json too: its own commit and edits are under
-    ``agent``) and every ``builds.<name>.path`` holding the recorded file."""
+    """``commits`` of a selection or a mains-report.json, checked; ``builds``, every wheel holding the recorded file;
+    ``agent``, this repository when the file was written; ``report``, the result of a mains-report.json."""
     document = {"commits": oso_mains.read_commits(path)}
     text = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(text.get("agent"), dict) and text["agent"].get("commit"):
-        document["commits"].setdefault("os-optics-agent", {"repo": repository("os-optics-agent"), **text["agent"]})
+    document["agent"] = {"repo": repository(AGENT), **text["agent"]} if (text.get("agent") or {}).get("commit") else None
     document["builds"] = text.get("builds") or {}
     for name, entry in document["builds"].items():
         wheel = Path(entry.get("path") or path.parent / entry["wheel"])
@@ -154,6 +153,11 @@ def read_selection(path: Path) -> dict:
             raise CheckError(f"{path}: the wheel of {name} is of another commit than the selection names")
     document["report"] = {key: text[key] for key in ("schema", "result", "steps") if key in text}
     return document
+
+
+def revisions(document: dict) -> dict[str, dict]:
+    """The selected sources and this repository."""
+    return ({AGENT: document["agent"]} if document["agent"] else {}) | document["commits"]
 
 
 def entry_of(document: dict, name: str) -> dict:
@@ -253,8 +257,8 @@ def build(document: dict, out: Path, names: list[str], versions: dict[str, str],
                                      "path": str(out / wheel)}
             if entry.get("local_edits"):
                 builds[name] |= {"tree": entry["tree"], "local_edits": entry["local_edits"]}
-    return {"schema": SCHEMA, "schema_version": 1, "created_at": now(), "commits": document["commits"],
-            "builds": document["builds"] | builds}
+    return {"schema": SCHEMA, "schema_version": 1, "created_at": now(), "agent": document["agent"],
+            "commits": document["commits"], "builds": document["builds"] | builds}
 
 
 PROBE = """import importlib, importlib.metadata as m, json, sys
@@ -319,9 +323,8 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
     for path in build_infos:
         info = json.loads(path.read_text(encoding="utf-8"))
         used = {name: row["commit"] for name, row in oso_bundle.sources_builds(info["sources"]).items()}
-        used["os-optics-harness"] = info["sources"]["harness"]["commit"]
-        used["os-optics-agent"] = info["agent_commit"]
-        other = [name for name, commit in used.items() if entry_of(document, name)["commit"] != commit]
+        used |= {HARNESS: info["sources"]["harness"]["commit"], AGENT: info["agent_commit"]}
+        other = [name for name, commit in used.items() if revisions(document).get(name, {}).get("commit") != commit]
         if other:
             raise CheckError(f"{path.name} was built from other commits of {', '.join(other)} than the selection names")
         bundles.append({key: info[key] for key in ("name", "version", "target", "release_grade")})
@@ -332,7 +335,7 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
             if builds.setdefault(name, row)["sha256"] != row["sha256"]:
                 raise CheckError(f"{path.name} ships another {name} wheel than the selection holds")
     sources = {}
-    for name, entry in document["commits"].items():
+    for name, entry in revisions(document).items():
         sources[name] = revision(entry)
         if entry.get("local_edits"):
             limits.append(f"{name} holds local edits: its commit alone does not reproduce it")
@@ -341,11 +344,16 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
         if name in VERSION_FILES and name not in builds:
             limits.append(f"{name}: selected, no wheel built")
     versions = {name: row["version"] for name, row in builds.items()}
-    if "os-optics-harness" in sources:
-        versions["os-optics-harness"] = sources["os-optics-harness"]["commit"]
-    host = json.loads(host_inputs.read_text(encoding="utf-8")) if host_inputs else None
-    if host is not None and host.get("commit") != sources.get("os-optics-harness", {}).get("commit"):
-        raise CheckError(f"{host_inputs.name} describes another commit of os-optics-harness than the selection names")
+    if HARNESS in sources:
+        versions[HARNESS] = sources[HARNESS]["commit"]
+    host = None
+    if host_inputs:
+        host = json.loads(host_inputs.read_text(encoding="utf-8"))
+        described = (host.pop("commits", None) or {}).get(HARNESS) or {}
+        selected = document["commits"].get(HARNESS) or {}
+        if any(described.get(key) != selected.get(key) for key in ("commit", "local_edits") if described.get(key)
+               or selected.get(key)) or not described:
+            raise CheckError(f"{host_inputs.name} describes another state of {HARNESS} than the selection names")
     return {
         "schema": PREVIEW_SCHEMA, "schema_version": 1, "preview": True, "created_at": now(),
         "product": lock["product"]["name"], **({"version": version} if version else {}), "platforms": targets,
@@ -356,7 +364,7 @@ def preview(document: dict, *, version: str | None, targets: list[str], build_in
         "wheels": {name: {key: row[key] for key in ("version", "wheel", "sha256", "requirements") if key in row}
                    for name, row in builds.items()},
         "data": {"catalog": {key: lock["catalog"][key] for key in ("release", "sha256")}},
-        **({"host": public(host)} if host is not None else {}),
+        **({"host": public(host)} if host else {}),
         "omitted": [*([] if version else ["version"]), *UNPUBLISHED], "limitations": limits}
 
 
@@ -374,7 +382,7 @@ def note(document: dict, *, basis: str, scenario: str, conditions: str | None, o
     outcome = outcome or (report and report["result"])
     if not outcome:
         raise CheckError("--outcome is needed: say what was observed")
-    commits = {name: entry["commit"] for name, entry in document["commits"].items()}
+    commits = {name: entry["commit"] for name, entry in revisions(document).items()}
     cited = []
     for path in prior:
         old = json.loads(path.read_text(encoding="utf-8"))
@@ -386,7 +394,7 @@ def note(document: dict, *, basis: str, scenario: str, conditions: str | None, o
                      | {"moved_since": {name: {"then": was[name], "now": commits.get(name)}
                                         for name in was if commits.get(name) != was[name]}})
     return {"schema": NOTE_SCHEMA, "schema_version": 1, "recorded_at": now(), "basis": basis,
-            "revisions": {name: revision(entry) for name, entry in document["commits"].items()},
+            "revisions": {name: revision(entry) for name, entry in revisions(document).items()},
             "scenario": scenario, "conditions": conditions, "outcome": outcome,
             **({"report": {"result": report["result"],
                            "steps": {step["step"]: step["ok"] for step in report.get("steps", [])}}} if report else {}),
@@ -429,7 +437,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--target", action="append", default=[], help="a platform the artifacts are for")
     p.add_argument("--build-info", type=Path, action="append", default=[], help="build-info.json of a bundle")
     p.add_argument("--artifact", type=Path, action="append", default=[])
-    p.add_argument("--host-inputs", type=Path, help="the host inputs os-optics-harness describes (JSON)")
+    p.add_argument("--host-inputs", type=Path, help="the output of os-optics-harness scripts/host-inputs.mjs")
     p.add_argument("--limitation", action="append", default=[])
     p = command("note", "a record of one inspection")
     p.add_argument("--out", type=Path, required=True)

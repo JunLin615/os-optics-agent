@@ -57,7 +57,8 @@ def selection(tmp_path: Path, *choices) -> tuple[Path, dict]:
 def test_main_is_resolved_once_and_edits_of_a_checkout_are_named(tmp_path, repos):
     engine, kit = repos["os-optics"], repos["os-optics-kit"]
     path, document = selection(tmp_path)
-    assert set(document["commits"]) == set(repos)
+    assert set(document["commits"]) == set(oso_mains.COMPONENTS)
+    assert document["agent"]["commit"] == run_git(repos["os-optics-agent"], "rev-parse", "HEAD")
     first = run_git(engine, "rev-parse", "HEAD")
     run_git(engine, "commit", "-q", "--allow-empty", "-m", "two")
     assert oso_sources.read_selection(path)["commits"]["os-optics"]["commit"] == first  # the moved main changes nothing
@@ -130,7 +131,8 @@ def test_a_preview_is_no_release_manifest_and_names_only_what_was_chosen(tmp_pat
     path, document = selection(tmp_path, "engine", f"lens={lens}", "harness")
     call("build", "--sources", path, "--out", tmp_path / "w", "engine")
     out = tmp_path / "preview.json"
-    host = {"commit": document["commits"]["os-optics-harness"]["commit"], "plugin": {"name": "p", "path": str(tmp_path)}}
+    harness = document["commits"]["os-optics-harness"]["commit"]
+    host = {"commits": {"os-optics-harness": {"commit": harness}}, "plugin": {"name": "p", "path": str(tmp_path)}}
     (tmp_path / "host.json").write_text(json.dumps(host), encoding="utf-8")
     base = ("preview", "--sources", tmp_path / "w" / "build.json", "--out", out, "--target", "linux-x64")
     assert call(*base, "--host-inputs", tmp_path / "host.json") == 0
@@ -146,11 +148,15 @@ def test_a_preview_is_no_release_manifest_and_names_only_what_was_chosen(tmp_pat
     assert json.loads(out.read_text(encoding="utf-8"))["version"] == "9.9.9"
 
     info = {"name": "OSO-9-dev-linux-x64", "version": "9", "target": "linux-x64", "release_grade": False,
-            "computed": {}, "agent_commit": document["commits"]["os-optics-agent"]["commit"],
-            "sources": {"builds": {"os-optics": {"commit": "f" * 40}}, "harness": {"commit": host["commit"]}}}
+            "computed": {}, "agent_commit": document["agent"]["commit"],
+            "sources": {"builds": {"os-optics": {"commit": "f" * 40}}, "harness": {"commit": harness}}}
     (tmp_path / "info.json").write_text(json.dumps(info), encoding="utf-8")
     assert call(*base, "--build-info", tmp_path / "info.json") == 2
     assert "other commits of os-optics " in capsys.readouterr().err
+    host["commits"]["os-optics-harness"]["local_edits"] = ["a.ts"]
+    (tmp_path / "host.json").write_text(json.dumps(host), encoding="utf-8")
+    assert call(*base, "--host-inputs", tmp_path / "host.json") == 2
+    assert "another state of os-optics-harness" in capsys.readouterr().err
 
 
 def test_a_note_keeps_earlier_observations_apart(tmp_path, repos):
@@ -165,7 +171,6 @@ def test_a_note_keeps_earlier_observations_apart(tmp_path, repos):
     report = {"schema": oso_mains.REPORT_SCHEMA, "result": "FAIL", "steps": [{"step": "smoke", "ok": False}],
               "agent": {"commit": "a" * 40, "local_edits": []},
               "commits": selection(tmp_path, "engine", "kit")[1]["commits"]}
-    del report["commits"]["os-optics-agent"]
     (tmp_path / "mains-report.json").write_text(json.dumps(report), encoding="utf-8")
     assert call("note", "--sources", tmp_path / "mains-report.json", "--out", second, "--basis", "reported",
                 "--scenario", "mains check", "--prior", first) == 0

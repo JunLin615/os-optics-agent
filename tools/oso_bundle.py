@@ -367,8 +367,10 @@ def engine_viewer_theme(lock: dict) -> bool:
 
 
 def git_local_version(base: str, commit: str) -> str:
-    """The local version of a git build: <published version>+git.<7-digit commit>."""
-    return f"{base}+git.{commit[:7]}"
+    """The local version of a git build: <published version>+git.<7-digit commit>, in the normal form a wheel carries
+    (a part of digits alone loses its leading zeros)."""
+    short = commit[:7]
+    return f"{base}+git.{int(short) if short.isdigit() else short}"
 
 
 # ------------------------------------------------------------------------------------------------- platforms, release

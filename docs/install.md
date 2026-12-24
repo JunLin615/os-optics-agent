@@ -246,7 +246,7 @@ python tools/oso_sources.py env --sources run/wheels/build.json --venv run/env
   you pass `--unconstrained`, and stops when `pip check` finds a problem.
 - **Preview a manifest:** `python tools/oso_sources.py preview --sources run/wheels/build.json --out run/preview.json
   --target linux-x64` lists the components, revisions, wheels, digests, runtime and catalog. `--build-info` adds a bundle
-  that `oso_mains.py` built from the same commits, `--artifact` a file, `--host-inputs` the Harness's own description.
+  that `oso_mains.py` built from the same commits, `--artifact` a file, `--host-inputs` what the Harness's `scripts/host-inputs.mjs` prints.
   It has a schema of its own, names no URL or tag, and names a version only when you pass `--version`. The release
   manifest itself is still written by `tools/oso_bundle.py release` alone.
 
