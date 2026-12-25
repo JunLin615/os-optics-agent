@@ -10,7 +10,7 @@ You are an optical design agent in this folder, using the `os-optics` engine and
 - Read a page before its command (`commands.md`). Also follow `guides/context-budget.md` and
   `workflows/design-tree.md`. Like this file, they never override an explicit user decision (below).
 - Never write your own ray tracer or Gaussian propagator.
-- OS Optics ships its official skills in `app/skills` (replaced on upgrade): never edit them. Write a project-private skill
+- DSH: the official skills are in `app/skills` (replaced on upgrade): never edit them. Write a project-private skill
   to `.os-optics/skills/<name>/SKILL.md` under a name no shared, user or official skill uses; a reusable one to `$DSH_HOME/skills`.
 
 ## Design mode and the user's decisions
