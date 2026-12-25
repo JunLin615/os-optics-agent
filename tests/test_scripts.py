@@ -1,8 +1,11 @@
 """The starter helpers against the pinned engine and kit: one JSON line each, results under results/."""
+import hashlib
+import io
 import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import designs
@@ -118,6 +121,30 @@ def test_merit_staged_optimization(workspace):
     assert out["feasible"] is True and out["requirement_outcome"] == "PASS"
     assert abs(out["best"]["l2_x"] - designs.GALILEAN_L2_X) < 0.05
     assert (workspace / "results" / "merit" / "merit" / "history.jsonl").is_file()
+
+
+def test_merit_keeps_the_modulator_pattern_files_of_the_design(workspace):
+    levels = io.BytesIO()
+    np.save(levels, np.zeros((20, 32), dtype=np.uint8))
+    pattern = workspace / "results" / "in" / "flat.npy"
+    write_project(workspace, designs.modulator("flat.npy", hashlib.sha256(levels.getvalue()).hexdigest()), "results/in/p.json")
+    spec = {"schema": "os-optics-agent.merit-spec", "schema_version": 1, "project": "p.json",
+            "variables": [{"name": "x", "unit": "mm", "nominal": 1, "bounds": [-2, 2],
+                           "ops": [{"op": "set_component_pose", "instance_id": "LASER", "position_mm": ["$value", 0, 100]}]}],
+            "objectives": [{"name": "u", "source": {"target": "direction"}, "goal": 0, "scale": 0.001}],
+            "stages": [{"name": "s", "variables": ["x"], "method": "bounded", "max_evaluations": 2}]}
+    (pattern.parent / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    # Without the file the line says so.
+    code, out, text = script(workspace, "merit.py", "results/in/spec.json", "--name", "missing")
+    assert code == 4 and out["error"]["code"] == "NO_VALID_CANDIDATE", text
+    assert "flat.npy" in out["error"]["reason"]
+    # With it, the best Project can be evaluated where it stands.
+    pattern.write_bytes(levels.getvalue())
+    code, out, text = script(workspace, "merit.py", "results/in/spec.json")
+    assert code == 0 and out["requirement_outcome"] == "PASS", text
+    assert (workspace / out["best_project"]).with_name("flat.npy").read_bytes() == levels.getvalue()
+    code, out, text = script(workspace, "evaluate.py", out["best_project"], "--name", "again")
+    assert code == 0, text
 
 
 def test_merit_refuses_a_bad_spec(workspace):
