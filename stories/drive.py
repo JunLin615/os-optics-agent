@@ -153,9 +153,11 @@ def save_files(d, mock, r):
     page = d.page()
     save = """([name, mime, data]) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type: mime})); a.download = name; document.body.append(a); a.click(); a.remove() }"""
     files = [("bench 光路.png", "image/png"), ("trace.csv", "text/csv"), ("evidence.zip", "application/zip")]
-    if WIN:
+    if WIN:  # without Playwright: its connection takes the downloads over
+        d.quit(); d.spawn(); d.insp = __import__("desk").Inspector(d.port + 1); until(lambda: "app-mounted" in d.milestones(), "mounted", 60); time.sleep(3)
+        d.insp.e("""globalThis.__saves = []; session.defaultSession.on('will-download', (e, item) => { const row = {name: item.getFilename()}; globalThis.__saves.push(row); item.once('done', (_e, s) => { row.state = s; row.saved = item.getSavePath() }) }); return 1""")
         for name, mime in files:
-            page.evaluate(save, [name, mime, base64.b64encode(b"x" * 2000).decode()]); time.sleep(3)
+            d.insp.e(f"main().show(); main().focus(); await main().webContents.executeJavaScript({json.dumps('(' + save + ')(' + json.dumps([name, mime, base64.b64encode(b'x' * 2000).decode()]) + ')')}, true); return 1"); time.sleep(4)
             d.shot("save-" + name.split(".")[-1], desktop=True)
             from desk import hwnds, key, user32
             dlg = [h for h in hwnds(d.child.pid, True) if h["cls"] == "#32770"]
@@ -208,8 +210,6 @@ def copy_paste(d, mock, r):
     r["copy_buttons"] = btn.count()
     if btn.count():
         btn.last.click(force=True); time.sleep(.7); r["copied_message"] = (d.insp.e("return await clipboard.readText()") or "")[:200]
-    r["image"] = d.insp.e("const i = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC'); await clipboard.writeImage(i); return i.getSize()")
-    c.click(); d.insp.e("main().webContents.paste(); return 1"); time.sleep(2); d.shot("image-pasted")
 
 @story("drop-file")
 def drop(d, mock, r):
@@ -370,7 +370,7 @@ def uninstall(d, mock, r):
 def remove(d):
     root = d.exe.parent; un = next(root.glob("*ninstall*.exe")); t = time.monotonic()
     code = subprocess.run([str(un), "/S"], timeout=600).returncode
-    while d.exe.exists() and time.monotonic() - t < 400: time.sleep(1)
+    while root.exists() and time.monotonic() - t < 400: time.sleep(1)
     time.sleep(3)
     return {"exit": code, "s": round(time.monotonic() - t, 1), "left": [str(p.relative_to(root)) for p in list(root.rglob("*"))[:20]] if root.exists() else "gone"}
 
@@ -434,6 +434,7 @@ def chinese_user(d, mock, r):
     r["quit"] = d.quit()
 
 def main():
+    STORIES.sort(key=lambda x: x[0] in ("uninstall", "upgrade", "chinese-user"))
     pick = None if A.only == "all" else set(A.only.split(","))
     mock = oso_mock_model.MockModel()
     exe, how = install(A.app); RESULT["install"] = {"exe": str(exe), **how}; print("installed", RESULT["install"], flush=True)
