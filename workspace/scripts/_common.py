@@ -156,6 +156,7 @@ def emit(payload: dict[str, Any], *, overflow_name: str = "last-output") -> None
 
 
 def fail(exc: ScriptError) -> int:
+    KIT_STEPS.close(within=0)  # no step follows: do not wait for what it is loading
     emit({"status": "ERROR", "error": {"code": exc.code, "message": exc.message, **exc.details}})
     return 4
 
@@ -196,6 +197,8 @@ for line in requests:
     out, err = (io.TextIOWrapper(io.BytesIO(), "utf-8", "backslashreplace", "\\n", write_through=True)
                 for _ in range(2))
     code = 0
+    os.lseek(2, 0, 0)
+    os.ftruncate(2, 0)
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             os.chdir(folder)
@@ -214,7 +217,7 @@ for line in requests:
 
 
 class KitSteps:
-    """Runs short Kit commands one after another in one helper process, so that the Engine (more than a second to
+    """Runs Kit and Engine commands one after another in one helper process, so that the Engine (more than a second to
     import) is loaded once for all of them. ``run`` answers as ``subprocess.run([python, "-m", module, *args])`` does,
     also when a step ends the process: the next step then gets a new one. The process ends with the script."""
 
@@ -229,22 +232,24 @@ class KitSteps:
         if self.proc is not None and self.proc.poll() is None:
             return
         self.close()
-        # what a step that ends the process leaves on stderr
+        # what a step's own processes, and a step that ends this one, leave on stderr
         self.errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen([sys.executable, "-c", _STEPS, *self.PRELOAD], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=self.errors)
 
-    def close(self, *, kill: bool = False) -> None:
+    def close(self, *, within: float | None = None) -> None:
+        """End the process: when its step is done, or by force after ``within`` seconds."""
         proc, self.proc = self.proc, None
         if proc is None:
             return
-        if kill:
-            proc.kill()
         try:
-            proc.stdin.close()  # the end of its requests: it exits
-        except OSError:
-            pass
-        proc.wait()
+            with contextlib.suppress(OSError):
+                proc.stdin.close()  # the end of its requests: it exits
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(within)
+        finally:  # also on a second Ctrl-C
+            proc.kill()
+            proc.wait()
         proc.stdout.close()
         self.errors.close()
 
@@ -261,23 +266,21 @@ class KitSteps:
             answer = proc.stdout.readline()
         except OSError:  # the process is gone
             answer = b""
-        except BaseException:  # Ctrl-C reaches the step too: a moment to clean up, as subprocess.run gives it
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(0.25)
-            self.close(kill=True)
+        except BaseException:  # Ctrl-C reaches the step too: time to clean up (a sweep gives its workers 10 s)
+            self.close(within=15)
             raise
         finally:
             timer.cancel()
         if late.is_set():
-            self.close(kill=True)
+            self.close(within=0)
             raise subprocess.TimeoutExpired(cmd, timeout)
-        if answer.endswith(b"\n"):
-            return subprocess.CompletedProcess(cmd, *json.loads(answer))
-        code = proc.wait()
+        answered = answer.endswith(b"\n")
+        code, out, err = json.loads(answer) if answered else (proc.wait(), "", "")
         self.errors.seek(0)
-        errors = self.errors.read()
-        self.close()
-        return subprocess.CompletedProcess(cmd, code, "", errors)
+        err = self.errors.read() + err
+        if not answered:
+            self.close()
+        return subprocess.CompletedProcess(cmd, code, out, err)
 
 
 KIT_STEPS = KitSteps()
@@ -318,12 +321,17 @@ def kit(*args: Any, **kw: Any) -> tuple[int, Any, str]:
 
 
 def kit_step(*args: Any, **kw: Any) -> tuple[int, Any, str]:
-    """``kit`` for a short command that needs no process of its own (``KitSteps``)."""
-    return _tool("os_optics_kit", args, run=KIT_STEPS.run, **kw)
+    """``kit`` for a command that needs no process of its own (``KitSteps``)."""
+    return kit(*args, run=KIT_STEPS.run, **kw)
 
 
 def engine(*args: Any, **kw: Any) -> tuple[int, Any, str]:
     return _tool("os_optics", args, **kw)
+
+
+def engine_step(*args: Any, **kw: Any) -> tuple[int, Any, str]:
+    """``engine`` for a command that needs no process of its own (``KitSteps``)."""
+    return engine(*args, run=KIT_STEPS.run, **kw)
 
 
 def log_of(out_dir: Path) -> Path:
@@ -449,7 +457,6 @@ def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
     KIT_STEPS.start()
     code, out, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
     if not (run_dir / "manifest.json").exists():
-        KIT_STEPS.close(kill=True)  # nothing to summarize: do not wait for what it is loading
         problems = (out.get("problems") if isinstance(out, dict) else None) or []  # the Engine's refusal, on stdout
         raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", problems=[
             {"code": p.get("code"), "message": str(p.get("message"))[:600]} for p in problems[:3]], stderr=err,

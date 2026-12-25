@@ -91,7 +91,7 @@ def test_a_sweep_without_an_evaluated_sample_says_why(tmp_path, monkeypatch, cap
     """The kit after 0.10.0 ends such a study with NO_RESULT, exit 4 and an empty stderr; its reason is in the document."""
     module = _script_module(tmp_path, monkeypatch, "sweep")
     (tmp_path / "s.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(module, "kit", lambda *args, **kw: (4, {
+    monkeypatch.setattr(module, "kit_step", lambda *args, **kw: (4, {
         "status": "NO_RESULT", "best": None, "counts": {"requested": 2, "by_outcome": {"ERROR": 2}},
         "no_result": {"message": "none of the 2 samples was evaluated", "errors": {"PROJECT_OP_INVALID": 2}, "first": {
             "sample_id": "s0001", "error": {"stage": "edit", "code": "PROJECT_OP_INVALID", "problems": [
