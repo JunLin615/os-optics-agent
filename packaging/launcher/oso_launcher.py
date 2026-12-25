@@ -1526,6 +1526,20 @@ def copy_any(src: Path, dest: Path) -> None:
         shutil.copy2(src, dest, follow_symlinks=False)
 
 
+def copy_whole(src: Path, dest: Path) -> None:
+    """Copy a file or folder to ``dest``, which is not there yet: beside it first, then a rename. A copy that a full disk
+    or a stop cuts short leaves no ``dest``, which later starts would take for the user's own and never complete."""
+    staged = dest.with_name(dest.name + STAGED_SUFFIX)
+    try:
+        remove_any(staged)
+        copy_any(src, staged)
+        os.replace(staged, dest)
+    except OSError:
+        with contextlib.suppress(OSError):
+            remove_any(staged)
+        raise
+
+
 def aside_place(dest: Path) -> Path:
     """``dest``, or ``dest.2``, ``dest.3``... when that is taken: where move_aside puts a file."""
     candidate, number = dest, 1
@@ -2001,8 +2015,7 @@ class Bundle:
                 source, dest = seed / rel, self.data / rel
                 if is_managed(rel) or not (source.is_file() or is_link(source)) or dest.exists() or is_link(dest):
                     continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, dest, follow_symlinks=False)
+                copy_whole(source, dest)
             return
         for dirpath, dirnames, filenames in os.walk(seed):
             base = Path(dirpath)
@@ -2013,7 +2026,7 @@ class Bundle:
             for name in filenames:
                 dest = self.data / base.relative_to(seed) / name
                 if not is_managed(prefix + name) and not (dest.exists() or is_link(dest)):
-                    shutil.copy2(base / name, dest, follow_symlinks=False)
+                    copy_whole(base / name, dest)
 
     def managed_fingerprint(self) -> str:
         """A digest of the bundle's product-managed seed files: their lines in SHA256SUMS, else (a source checkout)
@@ -2246,7 +2259,7 @@ class Bundle:
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"
         if not workspace.exists() and (self.root / "workspace").is_dir():
-            shutil.copytree(self.root / "workspace", workspace)
+            copy_whole(self.root / "workspace", workspace)
             write_private(self.data / MANAGED_RECORD, read_json(self.data / MANAGED_RECORD)
                           | {"starter": self.starter_files()})
             for folder in STARTER_FOLDERS:  # empty in the bundle, so not shipped (a desktop packager drops them)
