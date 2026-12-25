@@ -786,15 +786,20 @@ def start_signalled(tmp_path, *hangup):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("signame, code", [("SIGTERM", 128 + 15), ("SIGHUP", 128 + 1), ("SIGINT", 0)])
-def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signame, code):
+@pytest.mark.parametrize("signames, code", [("SIGTERM", 128 + 15), ("SIGHUP", 128 + 1), ("SIGINT", 0),
+                                            ("SIGINT SIGTERM", 0), ("SIGHUP SIGTERM", 128 + 1)])
+def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signames, code):
     """Closing the Terminal behind launch.command sends SIGHUP; the children, in their own sessions, would not get
-    it: the launcher's handler stops them and removes launcher.json."""
+    it: the launcher's handler stops them and removes launcher.json. A second signal right after the first does not
+    interrupt that."""
     import signal
     proc, data, pids = start_signalled(tmp_path, "SIG_DFL")
     try:
         assert (data / "oso" / "run" / "launcher.json").is_file()
-        proc.send_signal(getattr(signal, signame))
+        proc.send_signal(signal.SIGSTOP)  # so that two signals arrive together
+        for signame in signames.split():
+            proc.send_signal(getattr(signal, signame))
+        proc.send_signal(signal.SIGCONT)
         assert proc.wait(30) == code
     finally:
         if proc.poll() is None:
