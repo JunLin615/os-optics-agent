@@ -146,6 +146,10 @@ MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.ya
 #: leaves a new package.json or lockfile beside an older node_modules (only the reverse, which the next start completes).
 MANAGED_SWAP_ORDER = ("dsh/profiles/web/node_modules/", "dsh/profiles/web/pnpm-lock.yaml",
                       "dsh/profiles/web/package.json")
+#: The text files that keep the runtime from starting, or silently lose the user's choices, once a power loss has left
+#: them without their text (lost_text; move_lost_files_aside).
+TEXT_FILES = ("dsh/.env", "dsh/.credentials.yaml", "dsh/profiles/*/cordis.patch.yml", "dsh/storages/*.json",
+              KIT_USER_SETTINGS, "oso/lan-model-hosts.txt", "oso/designs/bindings.json")
 #: The suffix of a refresh's staged copy, beside the path it replaces.
 STAGED_SUFFIX = ".new-oso"
 #: What the data folder last received of MANAGED_PATHS (version and fingerprint) and the official skills it has seen.
@@ -464,6 +468,9 @@ MESSAGES: dict[str, dict[str, str]] = {
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run {check} --check to verify the installation, then look at the logs.",
+        "data.lost_files": "{product}: these files had lost their content, as after a power loss: {paths}. They were "
+                           "moved to {backup} and new ones are used. Check the models, API keys and design mode in "
+                           "Settings.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -728,6 +735,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
+        "data.lost_files": "{product}：以下文件的内容已丢失（断电后可能出现这种情况）：{paths}。它们已移到 {backup}，并改用新文件。请在"
+                           "“设置”中检查模型、API 密钥和设计模式。",
         "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
                           "确认本版本工作正常后可删除该文件夹。",
         "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 未能更新（{error}），保持原样；下次启动时会再次尝试更新。",
@@ -1575,6 +1584,27 @@ def read_json(path: Path) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
+def lost_text(path: Path, empty: bool = True) -> bool:
+    """Whether the text file ``path`` lost its content in a power loss: the file system kept its name and size, but the
+    text not yet written reads as NUL bytes, which no text file holds, or (``empty``) nothing is left."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return b"\0" in data or (empty and not data)
+
+
+def lost_copy(source: Path, copy: Path) -> bool:
+    """Whether ``copy`` of the file or folder ``source`` holds a file that starts with nothing but NUL bytes, or is
+    empty, where the source's is not: a power loss soon after it was copied."""
+    for path in source.rglob("*") if source.is_dir() else (source,):
+        if path.is_file() and path.stat().st_size:
+            with contextlib.suppress(OSError), open(copy / path.relative_to(source), "rb") as handle:
+                if not handle.read(4096).strip(b"\0"):
+                    return True
+    return False
+
+
 def frontmatter_name(skill_file: Path) -> str | None:
     """The ``name`` of a skill file's YAML frontmatter (the name DSH loads it by), read without a YAML parser: the
     first ``name:`` line between the opening and closing ``---``. None when there is none."""
@@ -1959,6 +1989,7 @@ class Bundle:
                     in_use.append(not locked or data_in_use(self.data))
                 return in_use[0]
 
+            report["lost_files"] = self.move_lost_files_aside(busy)
             seed = self.root / "data"
             if self.data.resolve() != seed.resolve() and seed.is_dir():
                 self._copy_missing(seed)
@@ -1975,6 +2006,31 @@ class Bundle:
             with contextlib.suppress(OSError):
                 self.remember_workspace_location()
         return report
+
+    def move_lost_files_aside(self, busy) -> dict:
+        """Move the TEXT_FILES and the starter files of the workspace that lost their text (lost_text) to
+        oso/backup/<n>/, and put this version's starter files in place of theirs; the runtime and _copy_missing make the
+        others anew. Returns {"paths", "backup"}, {} when there is nothing to do."""
+        # an empty .env, credentials or host list works, and the user may have emptied an instruction file
+        lost = [path for pattern in TEXT_FILES for path in sorted(self.data.glob(pattern))
+                if path.is_file() and lost_text(path, empty=path.suffix in (".json", ".yml"))]
+        starters = {self.data / "workspace" / rel: self.root / "workspace" / rel for rel in self.starter_files()}
+        lost += [path for path in starters if path.is_file() and lost_text(path, empty=path.suffix in (".py", ".json"))]
+        if not lost or busy():
+            return {}
+        backup, moved = new_numbered_folder(self.data / BACKUP_DIR), []
+        for path in lost:
+            rel = path.relative_to(self.data).as_posix()
+            fresh = path.with_name(path.name + STAGED_SUFFIX)
+            with contextlib.suppress(OSError):  # in use: the next start tries again
+                if path in starters:
+                    shutil.copy2(starters[path], fresh)
+                move_aside(path, backup / rel)
+                moved.append(rel)
+                if path in starters:
+                    os.replace(fresh, path)
+        prune_up(backup, backup)
+        return {"paths": moved, "backup": backup} if moved else {}
 
     def workspace_locations(self) -> list[str]:
         """The folders this data folder's own workspace has had, newest first (WORKSPACE_LOCATIONS)."""
@@ -2060,7 +2116,8 @@ class Bundle:
         pending = record.get("pending") if isinstance(record.get("pending"), dict) else None
         seed = self.root / "data"
         missing = [m for m in MANAGED_PATHS if (seed / m.rstrip("/")).exists()
-                   and not ((self.data / m.rstrip("/")).exists() or is_link(self.data / m.rstrip("/")))]
+                   and (not ((self.data / m.rstrip("/")).exists() or is_link(self.data / m.rstrip("/")))
+                        or lost_copy(seed / m, self.data / m))]
         if pending is None and not missing and record.get("version") == self.version \
                 and record.get("fingerprint") == fingerprint:
             return {}
@@ -4084,7 +4141,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise
                 step("step.port_busy")
-        write_private(state_file, {"workbench_port": port})
+        if read_json(state_file).get("workbench_port") != port:  # the page's own settings belong to this address
+            write_private(state_file, {"workbench_port": port})
         projects = ProjectViewers(bundle, origin, env, workspace, warned, clear=False)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
@@ -4499,6 +4557,9 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
 
 def announce_data(bundle: Bundle, report: dict, file=None) -> None:
     """The notices of prepare_data, one line each (stdout; the headless profile's JSON events keep it, so stderr)."""
+    if report.get("lost_files"):
+        say("data.lost_files", file=file, product=PRODUCT, backup=report["lost_files"]["backup"],
+            paths=", ".join(report["lost_files"]["paths"]))
     if report.get("refreshed") and report.get("moved"):
         say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"],
             paths=", ".join(report["moved"]))
