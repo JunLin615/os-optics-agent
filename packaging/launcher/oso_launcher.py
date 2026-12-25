@@ -2656,8 +2656,9 @@ def _wait_or_stop(child: "Child", predicate, timeout: float):
 
 # The agent's commands run in the runtime's sandbox, which lets them read the data and program folders but not write
 # them. Python's bytecode cache and Matplotlib's font list therefore never got filled for what only those commands
-# import, and each command compiled it again. The launcher fills both, outside the sandbox: the sandbox must not write
-# them, because an unconfined process (the Viewer) would later run what was put there.
+# import, and each command compiled it again. A bundle ships the bytecode (bundled_bytecode); the launcher fills the rest
+# (everything, for a bundle without it), outside the sandbox: the sandbox must not write the caches, because an
+# unconfined process (the Viewer) would later run what was put there.
 
 def link_user_fonts(data: Path, environ: dict[str, str]) -> None:
     """Linux: make the fonts the user installed for themselves visible to the children. Fontconfig, Matplotlib, Pillow
@@ -2765,8 +2766,8 @@ def _try_lock(handle) -> bool:
 
 def fill_python_caches(bundle: Bundle) -> int:
     """--fill-python-caches, run by start_python_caches with the bundled Python: compile the modules the tools can
-    import, where own_bytecode's rule puts them (nothing when the bundle ships its bytecode), and save Matplotlib's
-    font list. Each compiled file is written whole and an up-to-date one is kept, so a run that was cut short goes on at
+    import, where own_bytecode's rule puts them (nothing when the bundle ships its bytecode: the cache an older version
+    left in a separate data folder is then removed), and save Matplotlib's font list. Each compiled file is written whole and an up-to-date one is kept, so a run that was cut short goes on at
     the next start. A module whose cache cannot be written (a path past MAX_PATH) is left out, as Python itself does."""
     import compileall  # noqa: PLC0415
     import importlib.util  # noqa: PLC0415
@@ -2780,6 +2781,8 @@ def fill_python_caches(bundle: Bundle) -> int:
     with open(lock, "a", encoding="utf-8") as handle:
         if not _try_lock(handle) or python_caches_filled(bundle):  # another start is filling them, or just has
             return 0
+        if sys.dont_write_bytecode:
+            shutil.rmtree(bundle.data / PYCACHE_DIR, ignore_errors=True)
         for source in python_sources() if not sys.dont_write_bytecode else ():
             if os.getppid() != launcher:  # the launcher was killed (POSIX)
                 return 0

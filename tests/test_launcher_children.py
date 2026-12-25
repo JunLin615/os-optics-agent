@@ -1634,11 +1634,14 @@ def test_programs_in_os_optics_find_the_fonts_the_user_installed(python_bundle, 
 
 
 def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
-    """Shipped unchecked-hash bytecode: only the font list is made. A data folder inside the program folder: the
+    """Shipped unchecked-hash bytecode: only the font list is made, and an older version's cache goes. A data folder inside the program folder: the
     bytecode goes beside the modules, not under a mirrored path (Windows MAX_PATH)."""
     b = python_bundle
+    b.fill()  # an older version, in the same data folder
+    assert compiled(b.data)
+    (b.root / "SHA256SUMS").write_text("1  a build with bytecode\n", encoding="utf-8")
     b.fill(bytecode="shipped")
-    assert not compiled(b.root) | compiled(b.data) and (b.data / "mpl" / "fontlist-v9.json").is_file()
+    assert not compiled(b.root) and not (b.data / oso_launcher.PYCACHE_DIR).exists() and (b.data / "mpl" / "fontlist-v9.json").is_file()
     b.fill(folder=b.root / "data")
     assert compiled(b.root / "lib") == MODULES and not compiled(b.root / "data")
 

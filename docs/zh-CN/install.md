@@ -123,8 +123,8 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 （`data/xdg/config/npmrc`）、`CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...`（为空，工作台的“导入 MCP 服务器”因此
 不会读取 Claude Code 或 Codex 的设置），以及 Windows 上的 `APPDATA=data/appdata`、`LOCALAPPDATA=data/localappdata`。因此
 运行时的插件管理器（pnpm）从不写入独立安装的 DeepSeek Harness 的文件夹，也从不读取 `~/.dsh`/`~/.agents`。有两项与
-OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及 macOS 上办公文档预览的字体缓存。数据文件夹位于
-OS Optics 文件夹之外时，Python 的编译代码缓存也放在其中（`pyc`）。1.0 及更早版本以 `data/home` 作为主文件夹。
+OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及 macOS 上办公文档预览的字体缓存。Python
+的编译代码随软件包一起提供（`__pycache__`）。1.0 及更早版本以 `data/home` 作为主文件夹。
 
 另一份 DSH 安装也可能通过环境变量进行配置。因此启动器会丢弃所有继承来的 `DSH_*`、`npm_config_*` / `NPM_CONFIG_*` 和
 `PNPM_*` 变量（不区分大小写），只设置它自己的 `DSH_HOME`、`DSH_AGENTS_HOME`、`DSH_BUNDLED_SKILL_DIR` 和遥测相关的值。其他变量（例如调用方的代理

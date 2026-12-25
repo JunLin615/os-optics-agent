@@ -550,8 +550,9 @@ class Smoke:
                      "npm_config_prefix", "PNPM_HOME"):
             if name in child:
                 problems.append(f"{name} is passed to the runtime")
+        # PYTHONDONTWRITEBYTECODE: the launcher found the bundle's own bytecode (bundled_bytecode)
         expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
-                  "OS_OPTICS_PRODUCT": "OS Optics"}
+                  "OS_OPTICS_PRODUCT": "OS Optics", "PYTHONDONTWRITEBYTECODE": "1"}
         problems += [f"{k}={child.get(k)!r}, expected {v!r}" for k, v in expect.items() if child.get(k) != v]
         problems += data_folder_problems(child, data, env.get("HOME"))
         if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
