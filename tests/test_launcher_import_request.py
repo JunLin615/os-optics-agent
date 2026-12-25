@@ -685,6 +685,10 @@ def test_the_session_notice_says_the_conversations_continue_here(lang):
     assert "2" in text and "我的 光学 项目（旧）" in text
     old_promises = {"en": "can be read but not continued", "zh-CN": "不能继续"}
     assert old_promises[lang] not in text
+    # a continued conversation's original is archived, so nothing is promised about the older entry's list
+    assert {"en": "archived", "zh-CN": "归档"}[lang] in text
+    kept = oso_launcher.message("import.older_records", lang, title="旧")
+    assert {"en": "still be read", "zh-CN": "仍能查看"}[lang] not in kept
     title = oso_launcher.message("import.older_workspace_title", lang, title="我的 光学 项目")
     assert title != "我的 光学 项目" and "我的 光学 项目" in title
 
