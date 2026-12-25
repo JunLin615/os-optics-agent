@@ -114,7 +114,11 @@ class Desk:
             except Exception: pass
             self.browser = None
     def pages(self): return [p for c in self.browser.contexts for p in c.pages]
-    def page(self, part="dsh-app://app/"): return next((p for p in self.pages() if part in p.url), None)
+    def page(self, part="dsh-app://app/"):
+        for p in self.pages():  # the sync API learns of navigations only while it runs
+            try: p.wait_for_timeout(30)
+            except Exception: pass
+        return next((p for p in self.pages() if part in p.url), None)
     def milestones(self):
         try: return {json.loads(l)["event"]: json.loads(l)["ms"] for l in self.timing.read_text().splitlines()}
         except OSError: return {}
