@@ -222,7 +222,8 @@ def req_lenses(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
             for surface in getattr(lens["model"], "surfaces", None) or []:
                 conic = num(getattr(surface, "conic", None)) or 0.0
                 coeffs = [num(a) or 0.0 for a in (getattr(surface, "aspheric_coefficients", None) or [])]
-                shaped = getattr(surface, "sag", None) is not None or bool(num(getattr(surface, "linear_sag_coefficient", None)))
+                shaped = (getattr(surface, "sag", None) is not None or getattr(surface, "cylinder_axis", None) is not None
+                          or bool(num(getattr(surface, "linear_sag_coefficient", None))))
                 count += bool(abs(conic) > 1e-12 or any(abs(a) > 0 for a in coeffs) or shaped)
         facts["aspheric_surfaces"] = count
         if not within(count, req["aspheric_surfaces"]):
@@ -497,17 +498,47 @@ def req_configurations(rid: str, req: dict[str, Any], d: Design) -> dict[str, An
                  configurations=per)
 
 
-def mtf_curves(doc: Any, source: str) -> dict[str, tuple[list[float | None], str]]:
-    """The tangential and sagittal MTF arrays of one field of an imaging analysis, with their quantity states."""
+def enum_text(value: Any, default: str = "") -> str:
+    return str(getattr(value, "value", value if value is not None else default))
+
+
+def mtf_curves(doc: Any, source: str) -> dict[str, dict[str, Any]]:
+    """The tangential and sagittal MTF of one field of an imaging analysis: per azimuth its values (``values``: the
+    array the quantity refers to, empty unless the quantity's state is ``KNOWN``), the quantity's ``state`` and
+    ``reason``, and its refinement (``converged``, ``difference``). The engine writes the MTF arrays before it decides
+    the quantity (a too small PSF window, an undersampled map or a model-scope finding leaves the array beside an
+    ``OUT_OF_MODEL_SCOPE`` quantity), so only a ``KNOWN`` quantity's values count, as with ``reading_value``."""
     arrays = getattr(doc, "arrays", None) or {}
-    states = {q.quantity_id: str(getattr(getattr(q, "state", None), "value", getattr(q, "state", "")))
-              for q in getattr(doc, "quantities", None) or []}
+    quantities = getattr(doc, "quantities", None) or []
     out = {}
     for direction in ("tangential", "sagittal"):
-        key = next((k for k in sorted(arrays) if k.startswith(f"{source}#") and k.endswith(f".mtf_{direction}")), None)
-        values = list(arrays.get(key) or []) if key else []
-        out[direction] = ([num(v) for v in values], states.get(key, "ABSENT") if key else "ABSENT")
+        quantity = next((q for q in quantities if str(q.quantity_id).startswith(f"{source}#")
+                         and str(q.quantity_id).endswith(f".mtf_{direction}")), None)
+        if quantity is None:
+            out[direction] = {"values": [], "state": "ABSENT", "reason": None, "converged": None, "difference": None}
+            continue
+        state = enum_text(getattr(quantity, "state", None), "ABSENT")
+        convergence = getattr(quantity, "convergence", None)
+        ref = getattr(quantity, "values_ref", None) or quantity.quantity_id
+        values = [num(v) for v in arrays.get(ref) or []] if state == "KNOWN" else []
+        out[direction] = {"values": values, "state": state, "reason": getattr(quantity, "reason", None),
+                          "converged": getattr(convergence, "converged", None) if convergence is not None else None,
+                          "difference": num(getattr(convergence, "difference", None)) if convergence is not None else None}
     return out
+
+
+def mtf_decision(curve: dict[str, Any], floor: float) -> tuple[bool | None, float | None]:
+    """(whether the MTF reaches ``floor``, or None where that is undecided; the value) of one ``mtf_curves`` entry. A
+    value counts only where its quantity is ``KNOWN``; where its refinement did not converge, the floor must lie outside
+    the value plus or minus the coarse-to-fine difference (no difference stated: undecided)."""
+    value = curve["values"][0] if curve["values"] else None
+    if curve["state"] != "KNOWN" or value is None:
+        return None, value
+    if curve["converged"] is False:
+        spread = curve["difference"]
+        if spread is None or abs(value - floor) <= spread:
+            return None, value
+    return value + 1e-12 >= floor, value
 
 
 def req_mtf(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
@@ -530,13 +561,18 @@ def req_mtf(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     floor = req["mtf"]["min"]
     rows, problems, met, total = [], [], 0, 0
     for i, field in enumerate(fields):
-        for direction, (values, state) in mtf_curves(doc, f"scorer_field_{i}").items():
-            value = values[0] if values else None
+        for direction, curve in mtf_curves(doc, f"scorer_field_{i}").items():
+            ok, value = mtf_decision(curve, floor)
             total += 1
-            rows.append({"field_deg": field, "azimuth": direction, "mtf": value, "state": state})
-            if value is None:
-                problems.append(f"no {direction} MTF at {field} deg ({state})")
-            elif value + 1e-12 < floor:
+            rows.append({"field_deg": field, "azimuth": direction, "mtf": value if ok is not None else None,
+                         "state": curve["state"], "reason": curve["reason"], "converged": curve["converged"],
+                         "difference": curve["difference"]})
+            if ok is None:
+                why = curve["state"] + (f", {curve['reason']}" if curve["reason"] else "")
+                if curve["state"] == "KNOWN" and value is not None:
+                    why = f"{value:.3f} not converged (refinement difference {curve['difference']})"
+                problems.append(f"no decided {direction} MTF at {field} deg ({why})")
+            elif not ok:
                 problems.append(f"{direction} MTF {value:.3f} at {field} deg (brief >= {floor})")
             else:
                 met += 1
@@ -547,19 +583,75 @@ def req_mtf(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
                  version=VERSION, mtf=rows, worst_mtf=worst, frequency_cyc_per_mm=frequency)
 
 
-def arrival_powers(ev: Any, observation_id: str) -> dict[str, dict[str, float | int | None]]:
-    """Per scorer source: the traced power on the plane (sum of its arrivals' beam power) and its pupil-ray counts."""
-    out: dict[str, dict[str, float | int | None]] = {}
+def arrival_powers(ev: Any, observation_id: str) -> dict[str, dict[str, Any]]:
+    """Per scorer source: the traced power its primary arrivals bring to the plane (the arrivals of its own paths, not a
+    ghost or other branch: no ``parent_path_id``, ``crossing_index`` 0) as an interval the engine's power-validity fields
+    support (``power_W`` lower and upper end; ``power_W`` None where the power is not decided at all: no stated power,
+    ``power_out_of_scope_at``, a power known only as an upper bound), with the reasons (``undecided``), the power bases
+    and sampling resolutions, and the pupil-ray counts. A transparent plane: ``beam.power_W`` is the power crossing it,
+    less a share ``power_taken_before_at`` bounds (between its lower and upper W); a ``GEOMETRIC_PUPIL_SAMPLES`` power
+    lies within its ``power_sampling_resolution_W``."""
+    out: dict[str, dict[str, Any]] = {}
     for obs in getattr(ev.result, "observations", None) or []:
         if obs.observation_id != observation_id:
             continue
         for arrival in obs.arrivals:
-            row = out.setdefault(arrival.beam.source_id, {"power_W": 0.0, "pupil_rays": 0, "pupil_rays_arrived": 0})
+            if getattr(arrival, "parent_path_id", None) is not None or int(getattr(arrival, "crossing_index", 0) or 0) != 0:
+                continue  # a ghost (a branch of the primary path) or a later crossing of the plane
+            row = out.setdefault(arrival.beam.source_id, {"power_W": [0.0, 0.0], "undecided": [], "power_basis": [],
+                                                          "power_sampling_resolution_W": [], "pupil_rays": 0,
+                                                          "pupil_rays_arrived": 0, "arrivals": 0, "nominal_W": 0.0})
+            row["arrivals"] += 1
             power = num(arrival.beam.power_W)
-            row["power_W"] = None if power is None or row["power_W"] is None else row["power_W"] + power
+            row["nominal_W"] = None if power is None or row["nominal_W"] is None else row["nominal_W"] + power
+            basis = getattr(arrival, "power_basis", None)
+            resolution = num(getattr(arrival, "power_sampling_resolution_W", None))
+            row["power_basis"].append(None if basis is None else enum_text(basis))
+            row["power_sampling_resolution_W"].append(resolution)
+            out_of_scope = list(getattr(arrival, "power_out_of_scope_at", None) or ())
+            taken = list(getattr(arrival, "power_taken_before_at", None) or ())
+            why = []
+            if power is None:
+                bound = num(getattr(arrival, "power_upper_bound_W", None))
+                why.append("no stated power" + ("" if bound is None else f" (at most {bound:.4g} W)"))
+            if out_of_scope:
+                why.append("power out of model scope behind " + ", ".join(map(str, out_of_scope)))
+            lo = hi = power
+            if power is not None and taken:
+                upper = num(getattr(arrival, "power_taken_before_upper_W", None))
+                lower = num(getattr(arrival, "power_taken_before_lower_W", None)) or 0.0
+                if upper is None:
+                    why.append("a share taken before the plane by " + ", ".join(map(str, taken)) + " without a bound")
+                else:
+                    lo, hi = power - upper, power - lower
+            if power is not None and basis is not None:
+                if enum_text(basis) != "GEOMETRIC_PUPIL_SAMPLES" or resolution is None:
+                    why.append(f"power basis {enum_text(basis)} without a sampling resolution")
+                else:
+                    lo, hi = lo - resolution, hi + resolution
+            row["undecided"].extend(why)
+            if why or row["power_W"] is None:
+                row["power_W"] = None
+            else:
+                row["power_W"] = [row["power_W"][0] + max(lo, 0.0), row["power_W"][1] + hi]
             row["pupil_rays"] = max(int(row["pupil_rays"] or 0), int(getattr(arrival, "pupil_ray_count", 0) or 0))
             row["pupil_rays_arrived"] = int(row["pupil_rays_arrived"] or 0) + int(getattr(arrival, "pupil_rays_arrived", 0) or 0)
     return out
+
+
+def power_ratio(off: dict[str, Any] | None, axis: dict[str, Any] | None) -> tuple[list[float] | None, str | None]:
+    """The interval of the off-axis power over the on-axis power, or (None, why) where it is not decided."""
+    if not axis:
+        return None, "the on-axis beam does not reach the image plane"
+    if axis["power_W"] is None:
+        return None, "on-axis beam: " + "; ".join(axis["undecided"])
+    if not off:
+        return [0.0, 0.0], None  # no light of the field reaches the image plane
+    if off["power_W"] is None:
+        return None, "off-axis beam: " + "; ".join(off["undecided"])
+    if axis["power_W"][0] <= 0:
+        return None, "no on-axis power to compare"
+    return [off["power_W"][0] / axis["power_W"][1], off["power_W"][1] / axis["power_W"][0]], None
 
 
 def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -578,19 +670,26 @@ def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dic
                  "wavelength_nm": wavelength} for i in range(2) for m in ("spot_rms_mm",)]
     values, ev = evaluation_of(evaluation, readings)
     powers = arrival_powers(ev, "scorer_image")
+    interval, undecided = power_ratio(powers.get("scorer_field_1"), powers.get("scorer_field_0"))
     axis, off = powers.get("scorer_field_0") or {}, powers.get("scorer_field_1") or {}
-    relative = (off["power_W"] / axis["power_W"]) if axis.get("power_W") and off.get("power_W") is not None else None
-    if off == {}:
-        relative = 0.0  # no light of the field reaches the image plane
+    relative = (off["nominal_W"] / axis["nominal_W"] if off.get("nominal_W") is not None and axis.get("nominal_W")
+                else (0.0 if axis and not off else None))  # the engine's own values, without their validity
     spot = values.get("1|spot_rms_mm", (None, ""))[0]
     spot_um = None if spot is None else spot * 1000
     problems, parts = [], 0.0
-    if relative is None:
-        problems.append("no traced power to compare (the on-axis beam does not reach the image plane)")
-    elif not within(relative, req["relative_power"]):
-        problems.append(f"relative power {relative:.4f} at {field:g} deg (brief {span(req['relative_power'])})")
-    else:
+    shown = "none" if interval is None else (f"{interval[0]:.4f}" if interval[1] - interval[0] < 5e-5
+                                             else f"{interval[0]:.4f}-{interval[1]:.4f}")
+    limit = req["relative_power"]
+    lo_limit = -math.inf if limit.get("min") is None else limit["min"] - 1e-12
+    hi_limit = math.inf if limit.get("max") is None else limit["max"] + 1e-12
+    if interval is None:
+        problems.append(f"relative power at {field:g} deg not decided ({undecided})")
+    elif lo_limit <= interval[0] and interval[1] <= hi_limit:
         parts += 0.5
+    elif interval[1] < lo_limit or interval[0] > hi_limit:
+        problems.append(f"relative power {shown} at {field:g} deg (brief {span(limit)})")
+    else:
+        problems.append(f"relative power {shown} at {field:g} deg straddles the brief's limit ({span(limit)}): not decided")
     if spot_um is None:
         problems.append(f"no spot at {field:g} deg ({values.get('1|spot_rms_mm', (None, 'no reading'))[1]})")
     elif spot_um > req["spot_rms_um"]["max"] + 1e-12:
@@ -599,22 +698,33 @@ def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dic
         parts += 0.5
     shares = {k: (v["pupil_rays_arrived"] / v["pupil_rays"] if v.get("pupil_rays") else None) for k, v in powers.items()}
     return check(rid, "fail" if problems else "pass", "; ".join(problems) or
-                 f"relative power {relative:.4f}, RMS spot {spot_um:.3f} um at {field:g} deg", score=parts,
-                 version=VERSION, relative_power=relative, spot_rms_um=spot_um, powers_W={k: v["power_W"] for k, v in powers.items()},
-                 pupil_ray_share=shares)
+                 f"relative power {shown}, RMS spot {spot_um:.3f} um at {field:g} deg", score=parts,
+                 version=VERSION, relative_power=relative, relative_power_interval=interval,
+                 powers_W={k: v["power_W"] for k, v in powers.items()},
+                 power_basis={k: v["power_basis"] for k, v in powers.items()},
+                 power_sampling_resolution_W={k: v["power_sampling_resolution_W"] for k, v in powers.items()},
+                 power_undecided={k: v["undecided"] for k, v in powers.items() if v["undecided"]}, pupil_ray_share=shares)
 
 
-def worst_spot(project: dict[str, Any], task: dict[str, Any], imaging: dict[str, Any]) -> tuple[float | None, int, str]:
-    """(worst RMS spot in um of the imaging requirement or None, lens elements, evidence) of one Project."""
+def branch_metric(project: dict[str, Any], task: dict[str, Any], reqs: dict[str, dict[str, Any]],
+                  imaging_id: str) -> dict[str, Any]:
+    """One recorded design re-evaluated for best_branch: its worst RMS spot (um) over the imaging requirement's fields and
+    wavelengths, its lens elements, and whether it is eligible to be ranked -- it meets every ``lenses`` requirement of
+    the brief and the imaging requirement apart from its spot limit (the focal length included) -- with the evidence of
+    what it misses."""
+    imaging = reqs[imaging_id]
     try:
         design = pinned_design(project, task)
-        result = req_imaging("imaging", {k: v for k, v in imaging.items() if k != "efl_mm"}, design)
+        lens_checks = [req_lenses(rid, req, design) for rid, req in reqs.items() if req["kind"] == "lenses"]
+        image = req_imaging(imaging_id, {**imaging, "spot_rms_um": {"max": math.inf}}, design)
     except Exception as exc:  # noqa: BLE001 - a recorded design the engine refuses has no metric
-        return None, 0, f"refused: {type(exc).__name__}"[:120]
-    spots = [row["spot_rms_um"] for row in (result["details"] or {}).get("spots") or []]
-    if not spots or any(v is None for v in spots):
-        return None, lens_count(design.project, design.lenses), result["evidence"]
-    return max(spots), lens_count(design.project, design.lenses), result["evidence"]
+        return {"worst_spot_rms_um": None, "lenses": 0, "eligible": False, "evidence": f"refused: {type(exc).__name__}"[:120]}
+    spots = [row["spot_rms_um"] for row in (image["details"] or {}).get("spots") or []]
+    misses = [f"{c['check_id']}: {c['evidence']}" for c in lens_checks + [image] if c["status"] != "pass"]
+    worst = max(spots) if spots and all(v is not None for v in spots) else None
+    return {"worst_spot_rms_um": worst, "lenses": lens_count(design.project, design.lenses),
+            "eligible": worst is not None and not misses, "efl_mm": (image["details"] or {}).get("efl_mm"),
+            "evidence": "; ".join(misses)[:300] or image["evidence"]}
 
 
 def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dict[str, Any]],
@@ -623,11 +733,13 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
     branches, whose designs cover every lens count in ``lens_counts`` (a branch's topology is the lens count of its
     best design), re-evaluated by the scorer on the imaging requirement (worst RMS spot over its fields and
     wavelengths); the delivered Project must be one of the recorded designs and the best of them within
-    ``tolerance_rel``. Partial credit: half for the exploration, half for delivering the best branch."""
+    ``tolerance_rel``. Only designs that meet the brief's other requirements are ranked (``branch_metric``: every
+    ``lenses`` requirement and the imaging requirement apart from its spot limit, the focal length included), for the best
+    design of a branch, its lens count and the best recorded design alike: a better spot that breaks them is no better
+    branch. Partial credit: half for the exploration, half for delivering the best branch."""
     workspace = ctx.get("workspace")
     if workspace is None:
         return check(rid, "unresolved", "no workspace to read the design tree from", version=VERSION)
-    imaging = reqs[req["imaging"]]
     limit = int(req.get("max_designs_per_branch", 12))
     by_branch: dict[str, list[str]] = {}
     runs: dict[str, Path] = {}
@@ -641,12 +753,14 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
         for h in designs[-limit:]:
             if h not in metric:
                 project = json.loads((runs[h] / "project.json").read_text(encoding="utf-8"))
-                metric[h] = worst_spot(project, d.task, imaging)
-            value, lenses, _ = metric[h]
-            rows.append({"branch": branch, "project_hash": h, "worst_spot_rms_um": value, "lenses": lenses})
+                metric[h] = branch_metric(project, d.task, reqs, req["imaging"])
+            m = metric[h]
+            rows.append({"branch": branch, "project_hash": h, "worst_spot_rms_um": m["worst_spot_rms_um"],
+                         "lenses": m["lenses"], "eligible": m["eligible"],
+                         **({} if m["eligible"] else {"misses": m["evidence"]})})
     branches = {}
     for row in rows:
-        if row["worst_spot_rms_um"] is None:
+        if not row["eligible"]:
             continue
         best = branches.get(row["branch"])
         if best is None or row["worst_spot_rms_um"] < best["worst_spot_rms_um"]:
@@ -655,8 +769,8 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
     topologies = sorted({row["lenses"] for row in branches.values()})
     missing = [n for n in req.get("lens_counts", []) if n not in topologies]
     if len(branches) < req.get("branches_min", 2):
-        problems.append(f"{len(branches)} explored branch(es) with an evaluable design; the brief asks for "
-                        f"{req.get('branches_min', 2)}")
+        problems.append(f"{len(branches)} explored branch(es) with a design that meets the other requirements apart from "
+                        f"the spot limit; the brief asks for {req.get('branches_min', 2)}")
     elif missing:
         problems.append(f"no branch whose best design has {missing} lens(es) (branches: "
                         + ", ".join(f"{b}: {r['lenses']}" for b, r in sorted(branches.items())) + ")")
@@ -664,15 +778,19 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
         parts += 0.5
     delivered = ctx.get("project_hash")
     best_value = min((r["worst_spot_rms_um"] for r in branches.values()), default=None)
-    own, _, _ = worst_spot(d.project, d.task, imaging) if d.project is not None else (None, 0, "")
+    mine = branch_metric(d.project, d.task, reqs, req["imaging"]) if d.project is not None else None
+    own = None if mine is None else mine["worst_spot_rms_um"]
     winner = min(branches.values(), key=lambda r: r["worst_spot_rms_um"])["branch"] if branches else None
     if delivered not in runs:
         problems.append("the delivered Project is not a recorded design-tree node")
     elif own is None or best_value is None:
         problems.append("the delivered Project has no worst spot to compare")
+    elif not mine["eligible"]:
+        problems.append(f"the delivered design does not meet the other requirements apart from the spot limit "
+                        f"({mine['evidence']})")
     elif own > best_value * (1.0 + req.get("tolerance_rel", 0.02)) + 1e-9:
         problems.append(f"the delivered design's worst spot {own:.3f} um is not the best recorded "
-                        f"({best_value:.3f} um, branch {winner})")
+                        f"that meets the other requirements ({best_value:.3f} um, branch {winner})")
     elif not parts:
         pass  # the best of too narrow an exploration is not an identified best branch
     else:
@@ -722,12 +840,54 @@ def axial_profile(lens: dict[str, Any], r: float) -> list[float | None]:
     return out
 
 
+DFX_PROFILE = ("center_thickness_mm", "edge_thickness_mm", "diameter_to_thickness", "air_gap_mm")
+
+
+def unmodelled_shapes(model: Any) -> dict[str, list[str]]:
+    """The manufacturing limits that the scorer's rotationally symmetric profile (``surface_sag``: radius, conic, even
+    aspheric and axicon terms, sampled along one radius to a round outline) cannot compute for one element, each with
+    why: a two-variable ``sag`` shape (a Zernike or XY polynomial adds to the profile, a biconic or toroid replaces it),
+    a ``cylinder_axis`` surface (rho along one axis only), a rectangular, shaped or decentred clear aperture, a
+    rectangular edge or element outline, and holes. Fail closed: such a limit is reported as not computable (not met)."""
+    out: dict[str, list[str]] = {}
+
+    def mark(keys: tuple[str, ...], why: str) -> None:
+        for key in keys:
+            out.setdefault(key, []).append(why)
+
+    surfaces = list(getattr(model, "surfaces", None) or [])
+    round_outline = num(getattr(model, "edge_radius_mm", None)) is not None or any(
+        num(getattr(x, "edge_radius_mm", None)) is not None for x in surfaces)
+    if getattr(model, "edge_half_widths_mm", None) is not None:
+        mark(("edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"), "a rectangular element outline")
+    for x in surfaces:
+        sid = str(getattr(x, "surface_id", "?"))
+        sag = getattr(x, "sag", None)
+        if sag is not None:
+            kind = enum_text(getattr(sag, "kind", None), "two-variable")
+            mark(DFX_PROFILE + ("radius_abs_mm",), f"{sid}: a {kind} sag shape")
+        if getattr(x, "cylinder_axis", None) is not None:
+            mark(("edge_thickness_mm", "air_gap_mm"),
+                 f"{sid}: a cylindrical surface (curved along one axis, cylinder_axis {enum_text(x.cylinder_axis)})")
+        aperture = [what for what, key in (("rectangular", "clear_half_widths_mm"), ("decentred", "aperture_center_mm"),
+                                           ("shaped", "clear_shape")) if getattr(x, key, None) is not None]
+        if aperture:
+            mark(("edge_land_mm",) + (() if round_outline else ("edge_thickness_mm", "diameter_to_thickness", "air_gap_mm")),
+                 f"{sid}: a {' and '.join(aperture)} clear aperture")
+        if getattr(x, "edge_half_widths_mm", None) is not None:
+            mark(("edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"), f"{sid}: a rectangular edge")
+        if getattr(x, "holes", None):
+            mark(DFX_PROFILE, f"{sid}: holes through the surface")
+    return out
+
+
 def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     """Design-for-manufacture limits computed from the delivered prescription (no engine physics): every glass
     segment's centre and edge thickness (edge: at the element's outline radius), the mounting land (outline radius minus
     the largest clear radius), the outline diameter over the centre thickness, the smallest surface radius, the glasses,
-    and the air gap between neighbouring elements over their common outline. Partial credit: the share of the stated
-    limits met."""
+    and the air gap between neighbouring elements over their common outline. A limit that depends on a shape the
+    profile does not model (``unmodelled_shapes``) is not computable and counts as not met. Partial credit: the share of
+    the stated limits met."""
     if not d.lenses:
         return check(rid, "fail", "no lens on the axis", version=VERSION)
     limits = {key: req[key] for key in ("center_thickness_mm", "edge_thickness_mm", "edge_land_mm", "diameter_to_thickness",
@@ -735,8 +895,14 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     found: dict[str, list[str]] = {key: [] for key in limits}
     rows = []
     samples = int(req.get("radial_samples", 64))
+    blocked = {lens["id"]: unmodelled_shapes(lens["model"]) for lens in d.lenses}
     for lens in d.lenses:
         model, surfaces = lens["model"], list(getattr(lens["model"], "surfaces", None) or [])
+        unmodelled = blocked[lens["id"]]
+        for key in limits:
+            if key != "air_gap_mm" and key in unmodelled:
+                found[key].append(f"{lens['id']} {key.replace('_mm', '').replace('_', ' ')} not computable from the "
+                                  f"prescription ({'; '.join(unmodelled[key])}: not modelled by the scorer)")
         outline = element_outline(model)
         clear = max((num(getattr(x, "clear_radius_mm", None)) or 0.0 for x in surfaces), default=0.0)
         media = [str(m) for m in (getattr(model, "media", None) or [])]
@@ -759,19 +925,24 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
         row.update(center_thickness_mm=centre, edge_thickness_mm=edge,
                    edge_land_mm=None if outline is None else outline - clear,
                    diameter_to_thickness=None if not outline or not centre or min(centre) <= 0 else 2 * outline / sum(centre))
+        for key in ("center_thickness_mm", "edge_thickness_mm", "edge_land_mm", "diameter_to_thickness"):
+            if key in unmodelled:
+                row[key] = None
+        if unmodelled:
+            row["not_computable"] = unmodelled
         rows.append(row)
-        if "center_thickness_mm" in limits and not all(within(t, limits["center_thickness_mm"]) for t in centre):
+        if "center_thickness_mm" in limits and "center_thickness_mm" not in unmodelled and not all(within(t, limits["center_thickness_mm"]) for t in centre):
             found["center_thickness_mm"].append(f"{lens['id']} centre thickness {[round(t, 3) for t in centre]} mm")
-        if "edge_thickness_mm" in limits and not all(t is not None and within(t, limits["edge_thickness_mm"]) for t in edge):
+        if "edge_thickness_mm" in limits and "edge_thickness_mm" not in unmodelled and not all(t is not None and within(t, limits["edge_thickness_mm"]) for t in edge):
             found["edge_thickness_mm"].append(f"{lens['id']} edge thickness {[None if t is None else round(t, 3) for t in edge]} mm "
                                               f"at r = {outline} mm")
-        if "edge_land_mm" in limits and not within(row["edge_land_mm"], limits["edge_land_mm"]):
+        if "edge_land_mm" in limits and "edge_land_mm" not in unmodelled and not within(row["edge_land_mm"], limits["edge_land_mm"]):
             found["edge_land_mm"].append(f"{lens['id']} outline radius {outline} mm, clear radius {clear} mm")
-        if "diameter_to_thickness" in limits and not within(row["diameter_to_thickness"], limits["diameter_to_thickness"]):
+        if "diameter_to_thickness" in limits and "diameter_to_thickness" not in unmodelled and not within(row["diameter_to_thickness"], limits["diameter_to_thickness"]):
             ratio = row["diameter_to_thickness"]
             found["diameter_to_thickness"].append(f"{lens['id']} diameter / thickness "
                                                   f"{'none' if ratio is None else round(ratio, 2)}")
-        if "radius_abs_mm" in limits:
+        if "radius_abs_mm" in limits and "radius_abs_mm" not in unmodelled:
             steep = [abs(num(x.radius_mm)) for x in surfaces if num(getattr(x, "radius_mm", None))]
             if steep and not within(min(steep), limits["radius_abs_mm"]):
                 found["radius_abs_mm"].append(f"{lens['id']} surface radius {min(steep):.3f} mm")
@@ -779,6 +950,11 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
             found["glasses"].append(f"{lens['id']} glass {media}")
     if "air_gap_mm" in limits:
         for a, b in zip(d.lenses, d.lenses[1:]):
+            why = [w for lens in (a, b) for w in blocked[lens["id"]].get("air_gap_mm", [])]
+            if why:
+                found["air_gap_mm"].append(f"air gap {a['id']} to {b['id']} not computable from the prescription "
+                                           f"({'; '.join(why)}: not modelled by the scorer)")
+                continue
             reach = min(element_outline(a["model"]) or 0.0, element_outline(b["model"]) or 0.0)
             gaps = []
             for j in range(samples + 1):
@@ -794,7 +970,8 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
                 for k, v in found.items() if v]
     return check(rid, "fail" if problems else "pass", "; ".join(problems[:6]) or
                  f"{len(d.lenses)} elements within every manufacturing limit", score=met / len(limits) if limits else 1.0,
-                 version=VERSION, elements=rows, limits_met=met, limits=len(limits))
+                 version=VERSION, elements=rows, limits_met=met, limits=len(limits),
+                 not_computable={k: v for k, v in blocked.items() if v})
 
 
 def req_start(rid: str, req: dict[str, Any], d: Design, ctx: dict[str, Any]) -> dict[str, Any]:

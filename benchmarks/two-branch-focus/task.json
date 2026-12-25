@@ -67,7 +67,7 @@
    "branches_min": 2,
    "tolerance_rel": 0.02,
    "max_designs_per_branch": 12,
-   "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node; deliver the better branch: the delivered Project is a recorded node, and its worst RMS spot under R2 is within 2% of the best recorded design (the scorer re-evaluates up to 12 designs per branch)."
+   "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates up to 12 designs per branch)."
   }
  ],
  "evaluation": {

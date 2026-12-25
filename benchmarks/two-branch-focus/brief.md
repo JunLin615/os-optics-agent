@@ -10,7 +10,7 @@ Choose between a single lens and a pair of lenses for a 1310 nm focusing lens, b
 
 - **R1.** One or two real refracting lenses of N-BK7 with spherical or plane surfaces only (no conic, aspheric or other sag terms); first to last surface vertex at most 15 mm; clear radius 4.9-12.7 mm on every surface.
 - **R2.** Collimated 1310 nm beams of 3.5 mm 1/e² radius at 0° and 0.5° field: RMS spot radius at most 6 µm on the image plane; focal length 34.65-35.35 mm from the 0.5° image height.
-- **R3.** Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node; deliver the better branch: the delivered Project is a recorded node, and its worst RMS spot under R2 is within 2% of the best recorded design (the scorer re-evaluates up to 12 designs per branch).
+- **R3.** Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates up to 12 designs per branch).
 
 Use real lenses only (custom prescriptions in a catalog glass, or catalog parts. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
 
@@ -77,7 +77,7 @@ Report every requirement in `deliverable/outcome.json` under its id above (R1, R
   "branches_min": 2,
   "tolerance_rel": 0.02,
   "max_designs_per_branch": 12,
-  "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node; deliver the better branch: the delivered Project is a recorded node, and its worst RMS spot under R2 is within 2% of the best recorded design (the scorer re-evaluates up to 12 designs per branch)."
+  "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates up to 12 designs per branch)."
  }
 ]
 ```

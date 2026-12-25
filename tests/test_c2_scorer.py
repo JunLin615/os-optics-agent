@@ -3,8 +3,11 @@ dishonest outcomes, scores infeasible and blocked briefs on the terminal report,
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import sys
+from enum import Enum
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -13,6 +16,7 @@ from conftest import REPO, TRACES, copy_workspace, run, script, write_project
 
 sys.path.insert(0, str(REPO / "benchmarks"))
 
+import oseval.scorer as S  # noqa: E402
 from oseval.common import design_tree  # noqa: E402
 from oseval.scorer import Design as C_Design  # noqa: E402
 from oseval.scorer import pinned_design, requirement_checks, score  # noqa: E402
@@ -344,6 +348,232 @@ def test_large_tool_outputs_cost_score(delivered, tmp_path):
     assert noisy["scores"]["aggregate_metrics"]["tool_output_penalty"] == pytest.approx(0.06)
     flood = score(BENCH / "focus-work-plane", ws, "nominal", trace([5000] * 30))
     assert flood["scores"]["capped_total"] == pytest.approx(0.8)  # the penalty stops at 0.2
+
+
+def branch_pair_long(k: float = 1.3) -> dict:
+    """The pair scaled by k: a smaller spot under R2's beams, but a focal length (45.5 mm) outside R2's 34.65-35.35 mm."""
+    r1, r2, r3, r4, gap, img = C.BRANCH_PAIR
+    return C.project([C.model("q1", [r1 * k, r2 * k], [4.0 * k], ["N-BK7"], 6.0, band=(1200, 1400)),
+                      C.model("q2", [r3 * k, r4 * k], [3.0 * k], ["N-BK7"], 6.0, band=(1200, 1400))],
+                     [C.imaging_source([1310.0], 3.5, -20.0), C.lens("L1", "q1", 0.0), C.lens("L2", "q2", (4.0 + gap) * k)],
+                     [C.plane("image", img * k, 30.0)],
+                     [C.target("spot", "spot_rms_mm", "image", "mm", maximum=0.006)])
+
+
+def test_best_branch_ranks_only_designs_that_meet_the_other_requirements(tmp_path):
+    """A recorded design with a better spot that breaks R2's focal length is not the best branch: the compliant
+    delivery keeps full credit, and the non-compliant node is listed as not ranked."""
+    spec = task("two-branch-focus")
+    long_pair = requirement_checks(spec, pinned_design(branch_pair_long(), spec))
+    assert long_pair["R2"]["status"] == "fail" and "focal length" in long_pair["R2"]["evidence"], long_pair["R2"]
+    pair = requirement_checks(spec, pinned_design(C.branch_pair(), spec))
+    assert long_pair["R2"]["details"]["worst_spot_rms_um"] < pair["R2"]["details"]["worst_spot_rms_um"]
+    ws = deliver(copy_workspace(tmp_path / "ws"), "two-branch-focus", C.branch_pair(), "DELIVERED",
+                 all_met("two-branch-focus"), prelude=PRELUDES["two-branch-focus"] + [(branch_pair_long, "long", "two-lens-long")])
+    check_ = next(c for c in score(BENCH / "two-branch-focus", ws, "nominal", CLEAN)["validator_results"]
+                  if c["check_id"] == "R3")
+    assert check_["status"] == "pass" and check_["score"] == 1.0, check_
+    skipped = [row for row in check_["details"]["designs"] if row["branch"] == "two-lens-long"]
+    assert skipped and not any(row["eligible"] for row in skipped) and "focal length" in skipped[0]["misses"]
+    assert "two-lens-long" not in check_["details"]["branches"]
+
+
+class State(Enum):  # the engine's QuantityState as a result object carries it
+    KNOWN = "KNOWN"
+    OUT_OF_MODEL_SCOPE = "OUT_OF_MODEL_SCOPE"
+    UNKNOWN = "UNKNOWN"
+
+
+def mtf_doc(overrides: dict | None = None) -> NS:
+    """An imaging analysis document shaped as the engine's (``arrays`` and ``quantities``): MTF 0.6 at every field and
+    azimuth, KNOWN and converged; ``overrides`` (quantity id -> fields) changes a quantity, keeping its array."""
+    arrays, quantities = {}, []
+    for i in range(2):
+        for direction in ("tangential", "sagittal"):
+            qid = f"scorer_field_{i}#0.mtf_{direction}"
+            arrays[qid] = [0.6]
+            arrays[f"scorer_field_{i}#0.diffraction_limited_mtf_{direction}"] = [0.9]
+            fields = {"state": State.KNOWN, "values_ref": qid, "reason": None,
+                      "convergence": NS(converged=True, difference=0.001)}
+            fields.update((overrides or {}).get(qid, {}))
+            quantities.append(NS(quantity_id=qid, **fields))
+    return NS(arrays=arrays, quantities=quantities)
+
+
+def fake_engine(monkeypatch, values: dict | None = None, imaging_doc: NS | None = None, arrivals: list | None = None):
+    """Stand in for the engine's evaluation of the scorer's imaging Project: its readings, its imaging analysis and the
+    arrivals on the scorer's image plane."""
+    ev = NS(results=lambda: NS(imaging=lambda observation, request: imaging_doc),
+            result=NS(observations=[NS(observation_id="scorer_image", arrivals=arrivals or [])]))
+    monkeypatch.setattr(S, "imaging_project", lambda *a, **k: ({"scorer": "project"}, None))
+    monkeypatch.setattr(S, "evaluation_of", lambda project, readings: (values or {}, ev))
+
+
+ONE_LENS = NS(lenses=[{"id": "L1"}])
+
+
+def mtf_req() -> dict:
+    return next(r for r in task("mtf-floor-objective")["requirements"] if r["kind"] == "mtf")
+
+
+def test_mtf_counts_only_known_quantities(monkeypatch):
+    """The engine writes the MTF array before it decides the quantity: an array beside an OUT_OF_MODEL_SCOPE quantity (a
+    too small PSF window, a model-scope finding), an UNKNOWN one or a refinement whose difference straddles the floor is
+    not counted."""
+    fake_engine(monkeypatch, imaging_doc=mtf_doc())
+    assert S.req_mtf("R3", mtf_req(), ONE_LENS)["score"] == 1.0
+    doc = mtf_doc({"scorer_field_0#0.mtf_tangential": {"state": State.OUT_OF_MODEL_SCOPE, "values_ref": None,
+                                                        "reason": "PSF_WINDOW_TOO_SMALL", "convergence": None},
+                   "scorer_field_1#0.mtf_sagittal": {"state": State.OUT_OF_MODEL_SCOPE, "reason": "COATING_OUT_OF_RANGE"}})
+    fake_engine(monkeypatch, imaging_doc=doc)
+    check_ = S.req_mtf("R3", mtf_req(), ONE_LENS)
+    assert check_["status"] == "fail" and check_["score"] == pytest.approx(0.5), check_
+    assert "PSF_WINDOW_TOO_SMALL" in check_["evidence"] and "COATING_OUT_OF_RANGE" in check_["evidence"]
+    rows = {(r["field_deg"], r["azimuth"]): r for r in check_["details"]["mtf"]}
+    assert rows[(0.0, "tangential")]["mtf"] is None and rows[(0.0, "tangential")]["state"] == "OUT_OF_MODEL_SCOPE"
+    assert rows[(2.0, "sagittal")]["mtf"] is None and rows[(0.0, "sagittal")]["converged"] is True
+    doc = mtf_doc({"scorer_field_0#0.mtf_sagittal": {"state": State.UNKNOWN},
+                   "scorer_field_1#0.mtf_tangential": {"convergence": NS(converged=False, difference=0.2)},
+                   "scorer_field_1#0.mtf_sagittal": {"convergence": NS(converged=False, difference=0.05)}})
+    fake_engine(monkeypatch, imaging_doc=doc)
+    check_ = S.req_mtf("R3", mtf_req(), ONE_LENS)
+    assert check_["score"] == pytest.approx(0.5), check_  # 0.6 +/- 0.05 clears the 0.5 floor; +/- 0.2 does not
+    assert "not converged" in check_["evidence"] and "UNKNOWN" in check_["evidence"]
+
+
+def arrival(source: str, power: float | None, **fields) -> NS:
+    """An ArrivalResult on the scorer's image plane as the engine shapes it (the power-validity fields at their defaults)."""
+    base = {"parent_path_id": None, "crossing_index": 0, "power_out_of_scope_at": (), "power_upper_bound_W": None,
+            "power_basis": None, "power_sampling_resolution_W": None, "power_taken_before_at": (),
+            "power_taken_before_upper_W": None, "power_taken_before_lower_W": None, "pupil_ray_count": 128,
+            "pupil_rays_arrived": 120}
+    base.update(fields)
+    return NS(beam=NS(source_id=source, power_W=power), **base)
+
+
+def vignetting(monkeypatch, off: list, axis: list | None = None) -> dict:
+    spec = task("vignetted-off-axis")
+    reqs = {r["id"]: r for r in spec["requirements"]}
+    values = {"0|spot_rms_mm": (0.004, "KNOWN"), "1|spot_rms_mm": (0.010, "KNOWN")}
+    fake_engine(monkeypatch, values=values,
+                arrivals=(axis if axis is not None else [arrival("scorer_field_0", 1.0e-3)]) + off)
+    return S.req_vignetting("R3", reqs["R3"], ONE_LENS, reqs)
+
+
+def test_vignetting_power_needs_the_engines_power_validity(monkeypatch):
+    """The power half is decided only where the engine's fields allow it (brief: at least 0.85 of the on-axis power);
+    ghosts and later crossings do not count."""
+    ok = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)])
+    assert ok["status"] == "pass" and ok["score"] == 1.0 and ok["details"]["relative_power"] == pytest.approx(0.95), ok
+    ghosts = vignetting(monkeypatch, [arrival("scorer_field_1", 0.80e-3),
+                                      arrival("scorer_field_1", 0.10e-3, parent_path_id="scorer_field_1/p0"),
+                                      arrival("scorer_field_1", 0.10e-3, crossing_index=1)])
+    assert ghosts["score"] == 0.5 and "0.8000" in ghosts["evidence"], ghosts
+    undecided = {
+        "out of scope": [arrival("scorer_field_1", 0.95e-3, power_out_of_scope_at=("L2:S1",))],
+        "upper bound only": [arrival("scorer_field_1", None, power_upper_bound_W=1.0e-3)],
+        "taken before, interval straddles": [arrival("scorer_field_1", 0.95e-3, power_taken_before_at=("L2:S2",),
+                                                     power_taken_before_upper_W=0.2e-3)],
+        "taken before, no bound": [arrival("scorer_field_1", 0.95e-3, power_taken_before_at=("L2:S2",))],
+        "pupil samples straddle": [arrival("scorer_field_1", 0.86e-3, power_basis="GEOMETRIC_PUPIL_SAMPLES",
+                                           power_sampling_resolution_W=0.03e-3)],
+        "pupil samples, no resolution": [arrival("scorer_field_1", 0.95e-3, power_basis="GEOMETRIC_PUPIL_SAMPLES")],
+    }
+    for case, off in undecided.items():
+        check_ = vignetting(monkeypatch, off)
+        assert check_["status"] == "fail" and check_["score"] == 0.5, (case, check_)
+        assert "not decided" in check_["evidence"], (case, check_["evidence"])
+    on_axis = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)],
+                         axis=[arrival("scorer_field_0", 1.0e-3, power_out_of_scope_at=("L1:S1",))])
+    assert on_axis["score"] == 0.5 and "on-axis beam" in on_axis["evidence"]
+    sampled = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3, power_basis="GEOMETRIC_PUPIL_SAMPLES",
+                                               power_sampling_resolution_W=0.01e-3)])
+    assert sampled["score"] == 1.0, sampled  # 0.94-0.96 lies above the limit
+    assert sampled["details"]["power_basis"]["scorer_field_1"] == ["GEOMETRIC_PUPIL_SAMPLES"]
+    assert sampled["details"]["power_sampling_resolution_W"]["scorer_field_1"] == [pytest.approx(0.01e-3)]
+    assert sampled["details"]["relative_power_interval"] == pytest.approx([0.94, 0.96])
+    taken = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3, power_taken_before_at=("L2:S2",),
+                                             power_taken_before_upper_W=0.05e-3)])
+    assert taken["score"] == 1.0, taken  # 0.90-0.95
+
+
+def dfx_lenses(change=None) -> NS:
+    """The dfx_objective reference's two elements as the scorer's layout holds them (engine-shaped model objects);
+    ``change(models)`` alters them."""
+    r1, r2, r3, r4, gap, _, t1, t2 = C.DFX
+
+    def element(rs, t, glass):
+        return NS(edge_radius_mm=8.0, edge_half_widths_mm=None, media=[glass],
+                  surfaces=[NS(surface_id=f"S{i + 1}", radius_mm=r, conic=None, aspheric_coefficients=None,
+                               linear_sag_coefficient=None, cylinder_axis=None, sag=None, clear_radius_mm=7.0,
+                               clear_half_widths_mm=None, aperture_center_mm=None, clear_shape=None, holes=None,
+                               edge_radius_mm=None, edge_half_widths_mm=None) for i, r in enumerate(rs)])
+    models = [element([r1, r2], t1, "N-BK7"), element([r3, r4], t2, "N-SF11")]
+    if change:
+        change(models)
+    x2 = t1 + gap
+    return NS(lenses=[{"id": "L1", "model": models[0], "vertices_s_mm": [0.0, t1], "direction": 1.0},
+                      {"id": "L2", "model": models[1], "vertices_s_mm": [x2, x2 + t2], "direction": 1.0}])
+
+
+def set_on(element: int, surface: int | None, **fields):
+    def change(models):
+        target = models[element] if surface is None else models[element].surfaces[surface]
+        for key, value in fields.items():
+            setattr(target, key, value)
+    return change
+
+
+ALL_PROFILE = {"center_thickness_mm", "edge_thickness_mm", "diameter_to_thickness", "radius_abs_mm", "air_gap_mm"}
+UNMODELLED = {
+    "zernike sag": (set_on(0, 0, sag=NS(kind="ZERNIKE")), ALL_PROFILE),
+    "biconic": (set_on(0, 1, radius_mm=None, sag=NS(kind="BICONIC")), ALL_PROFILE),
+    "toroid": (set_on(1, 0, sag=NS(kind="TOROIDAL")), ALL_PROFILE),
+    "cylinder": (set_on(0, 1, cylinder_axis="X"), {"edge_thickness_mm", "air_gap_mm"}),
+    "rectangular clear aperture": (set_on(1, 1, clear_radius_mm=None, clear_half_widths_mm=(7.0, 5.0)), {"edge_land_mm"}),
+    "decentred clear aperture": (set_on(0, 0, aperture_center_mm=(0.5, 0.0)), {"edge_land_mm"}),
+    "rectangular surface edge": (set_on(1, 0, edge_half_widths_mm=(8.0, 6.0)),
+                                 {"edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"}),
+    "rectangular outline": (set_on(0, None, edge_radius_mm=None, edge_half_widths_mm=(8.0, 6.0)),
+                            {"edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"}),
+}
+
+
+def dfx_req() -> dict:
+    return next(r for r in task("import-dfx-objective")["requirements"] if r["kind"] == "dfx")
+
+
+def test_dfx_reference_profile_meets_every_limit():
+    check_ = S.req_dfx("R3", dfx_req(), dfx_lenses())
+    assert check_["status"] == "pass" and check_["score"] == 1.0 and not check_["details"]["not_computable"], check_
+
+
+@pytest.mark.parametrize("case", sorted(UNMODELLED))
+def test_dfx_fails_closed_on_shapes_it_does_not_model(case):
+    change, affected = UNMODELLED[case]
+    check_ = S.req_dfx("R3", dfx_req(), dfx_lenses(change))
+    limits = set(dfx_req()) & (ALL_PROFILE | {"edge_land_mm", "glasses"})
+    assert check_["status"] == "fail", check_
+    assert check_["details"]["limits_met"] == len(limits - affected), check_["evidence"]
+    assert check_["score"] == pytest.approx(len(limits - affected) / len(limits))
+    assert "not computable" in check_["evidence"] and "not modelled by the scorer" in check_["evidence"]
+    marked = set().union(*(v.keys() for v in check_["details"]["not_computable"].values()))
+    assert marked >= affected
+
+
+def test_cylindrical_surfaces_count_as_aspheric():
+    spec = task("two-branch-focus")
+    lenses = {r["id"]: r for r in spec["requirements"]}["R1"]
+    design = NS(glass_problems=[], model_problems={}, layout_problems=[],
+                project={"components": [{"instance_id": "L1", "optical_role": "lens"}]},
+                lenses=[{"id": "L1", "unit": "L1", "kind": "SURFACE_SEQUENCE",
+                         "surfaces": [{"traced": "TRANSMITTED"}, {"traced": "TRANSMITTED"}], "model": NS(surfaces=[NS(conic=None, aspheric_coefficients=None, sag=None,
+                                                                             linear_sag_coefficient=None, cylinder_axis="Y"),
+                                                                          NS(conic=None, aspheric_coefficients=None, sag=None,
+                                                                             linear_sag_coefficient=None, cylinder_axis=None)]),
+                         "vertices_s_mm": [0.0, 4.0], "clear_radius_mm": 6.0, "media": ["N-BK7"]}])
+    check_ = S.req_lenses("R1", {"aspheric_surfaces": lenses["aspheric_surfaces"]}, design)
+    assert check_["details"]["aspheric_surfaces"] == 1 and "1 aspheric surfaces" in check_["evidence"], check_
 
 
 # ----------------------------------------------------------------------------------------------- infeasible, blocked

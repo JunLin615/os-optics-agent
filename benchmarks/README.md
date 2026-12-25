@@ -67,15 +67,25 @@ Requirement kinds added for the second set of cases:
 
 - `mtf`: the engine's imaging analysis (`RunResults.imaging`) of the scorer's own fields on the delivered image
   plane, each a point object whose light fills a launch disc of `pupil_beam_radii` scorer beam radii uniformly; the
-  diffraction MTF at `frequency_cyc_per_mm`, tangential and sagittal, must reach the floor.
+  diffraction MTF at `frequency_cyc_per_mm`, tangential and sagittal, must reach the floor. A value counts only where
+  its quantity is `KNOWN` (and, where its refinement did not converge, the floor lies outside the coarse-to-fine
+  difference); any other value is undecided and fails.
 - `vignetting`: the traced power of an off-axis scorer beam on the image plane over the on-axis beam's (the engine's
-  Gaussian truncation at every clear aperture, Fresnel losses alike), and the RMS spot of the pupil rays that pass.
+  Gaussian truncation at every clear aperture, Fresnel losses alike; each source's primary arrivals only, not ghosts),
+  and the RMS spot of the pupil rays that pass. The power ratio is decided only where the engine's power-validity fields
+  allow: a power out of model scope or given only as an upper bound is undecided, and a share taken before the plane or
+  a pupil-sample power basis makes it an interval that must lie within the limit.
 - `best_branch`: the verified design-tree records are re-evaluated on an imaging requirement (worst RMS spot, up to
-  `max_designs_per_branch` designs per branch); the branches must cover `lens_counts` (a branch's layout is the lens
-  count of its best design) and the delivered Project must be a recorded design within `tolerance_rel` of the best.
+  `max_designs_per_branch` designs per branch); only designs that meet every `lenses` requirement and the imaging
+  requirement apart from its spot limit (the focal length included) are ranked. The branches must cover `lens_counts`
+  (a branch's layout is the lens count of its best such design) and the delivered Project must be a recorded such
+  design within `tolerance_rel` of the best.
 - `dfx`: manufacturing limits computed from the delivered prescription alone: centre and edge thickness (at the
   element's outline radius), mounting land, outline diameter over centre thickness, smallest surface radius, the air
-  gap between neighbouring elements within their outlines, and the glasses.
+  gap between neighbouring elements within their outlines, and the glasses. The profile is rotationally symmetric
+  (radius, conic, even aspheric and axicon terms): a limit that depends on a shape it does not model (a `sag` shape, a
+  `cylinder_axis` surface, a rectangular, shaped or decentred clear aperture, a rectangular edge or outline, holes) is
+  reported as not computable and not met.
 - `start`: recovery from an input Project: the start was evaluated as a design-tree node, and the delivered Project is
   another design.
 
