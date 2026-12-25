@@ -543,6 +543,9 @@ def test_an_existing_store_is_left_alone(kit_bundle, monkeypatch):
     assert oso_launcher.ensure_tree_store(bundle, workspace, {}) is True
 
 
+PROJECT = b'{"schema": "opensci.project"}'
+
+
 @pytest.fixture()
 def target(monkeypatch, tmp_path):
     """viewer_target with the Kit calls replaced: state['store'] (store support)."""
@@ -557,14 +560,14 @@ def target(monkeypatch, tmp_path):
         return state["store"]
 
     monkeypatch.setattr(oso_launcher, "ensure_tree_store", ensure)
-    monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b"{}")
+    monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: PROJECT)
     state["bundle"], state["workspace"] = oso_launcher.Bundle(tmp_path), workspace
     return state
 
 
 def deliver(workspace: Path) -> Path:
     (workspace / "deliverable").mkdir()
-    (workspace / "deliverable" / "project.json").write_text("{}")
+    (workspace / "deliverable" / "project.json").write_bytes(PROJECT)
     return workspace / "deliverable" / "project.json"
 
 
@@ -586,6 +589,19 @@ def test_a_kit_without_stores_keeps_the_input_at_the_root(target):
     deliver(ws)
     target["store"] = False
     assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
+
+
+@pytest.mark.parametrize("damaged", [b"", bytes(40), PROJECT[:-8], b"{}"], ids=["empty", "nul", "cut", "no schema"])
+def test_a_project_the_viewer_cannot_read_is_replaced_by_the_starter(target, capsys, damaged):
+    """After a power loss: OS Optics' own starter file is written again, the user's delivery is named and kept."""
+    ws, view = target["workspace"], lambda: oso_launcher.viewer_target(target["bundle"], target["workspace"], {})[0]
+    starter = ws / ".os-optics-viewer-start.json"
+    starter.write_bytes(damaged)
+    assert view() == str(starter) and starter.read_bytes() == PROJECT and capsys.readouterr().err == ""
+    delivered = deliver(ws)
+    delivered.write_bytes(damaged)
+    assert view() == str(starter) and delivered.read_bytes() == damaged
+    assert str(delivered) in capsys.readouterr().err
 
 
 # ------------------------------------------------------------------------------------------------- already running
@@ -1015,13 +1031,29 @@ def test_launch_runs_the_workbench_without_the_viewer(degraded_launch, tmp_path,
     assert not (tmp_path / "ws" / ".os-optics" / "run" / "viewer.json").exists()  # nothing for the plugin to frame
 
 
-def test_a_viewer_that_cannot_start_ends_the_workbench_beside_it(degraded_launch, tmp_path):
+def test_an_installation_check_fails_when_the_viewer_cannot_start(degraded_launch, tmp_path):
     bundle, fake = degraded_launch
     fake.script["viewer"] = {"lines": [json.dumps({"error": {"code": "VIEW_INPUT", "message": "no"}})], "returncode": 2}
-    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False, exit_after_ready=False)
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False, exit_after_ready=True)
     with pytest.raises(LaunchError, match="no"):
         oso_launcher.launch(bundle, args)
     assert {c.name: c.stopped > 0 for c in fake.instances} == {"workbench": True, "viewer": True}
+
+
+@pytest.mark.parametrize("failure", [
+    LaunchError("TREE_OBJECT_CORRUPT", "the OS Optics Viewer could not start: .os-optics/VERSION is corrupt"),
+    LaunchError("STARTUP_TIMEOUT", "viewer did not become ready within 120 s"), ImportError("no module os_optics_kit")])
+def test_a_viewer_that_cannot_start_does_not_keep_the_workbench_from_starting(running_launch, capsys, failure):
+    """A damaged design tree or Project (a power loss) must not lock the user out of every conversation. The Viewer is
+    tried again."""
+    running_launch.viewers += [failure, viewer_at(2)]
+    assert running_launch.run(until=lambda: running_launch.recorded and
+                              running_launch.recorded[-1]["viewer"].get("url")) == 0
+    first, last = running_launch.recorded[0]["viewer"], running_launch.recorded[-1]["viewer"]
+    assert str(failure) in first["reason"] and "url" not in first and last["url"] == "http://127.0.0.1:41002/"
+    told = capsys.readouterr()
+    assert told.err.count("The 3D viewer could not start") == 1 and str(failure) in told.err
+    assert "(Viewer off)" in told.out
 
 
 def test_a_running_start_without_the_viewer_records_it_and_never_restarts_it(degraded_launch, monkeypatch, tmp_path,

@@ -37,8 +37,8 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
   without the embedded 3D viewer: the launcher prints a warning that names the folder, records
   `"viewer": {"disabled": "EMBED_ENDPOINT_UNPROTECTED", "reason": ..., "folder": ...}` in `data/oso/run/launcher.json`,
   and the workbench shows that no Viewer runs for the workspace. Move the OS Optics folder (and the workspace) into a
-  folder only you own and start again to turn the viewer on. Every other Viewer error still stops the start, but never
-  an OS Optics that already runs: it goes on without the Viewer and tries again by itself.
+  folder only you own and start again to turn the viewer on. After any other Viewer error OS Optics also starts, says
+  what is wrong and tries the Viewer again by itself; only `--exit-after-ready`, the check of an installation, fails.
 - **A model.** Add a provider, an API key or a LAN model endpoint in the workbench under **Settings -> Models**.
 
 ## Windows

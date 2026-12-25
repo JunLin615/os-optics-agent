@@ -384,6 +384,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
+        "viewer_not_started": "The 3D viewer could not start ({reason}). {product} goes on without it and tries again "
+                              "by itself, less and less often. [{code}]",
+        "viewer.project_unread": "{path} is not an OS Optics Project that can be read ({why}), so the 3D viewer opens "
+                                 "with an example instead. The file was not changed.",
         "viewer_restart": "The Viewer stopped; restarting it.",
         "viewer_restart_failed": "The 3D viewer could not be restarted ({reason}). Everything else goes on without it; "
                                  "{product} tries again by itself, less and less often. [{code}]",
@@ -657,6 +661,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
+        "viewer_not_started": "3D 查看器无法启动（{reason}）。{product} 在没有查看器的情况下继续运行，并会自动重试，间隔逐渐加长。"
+                              "[{code}]",
+        "viewer.project_unread": "{path} 不是可以读取的 OS Optics 项目（{why}），因此 3D 查看器先打开一个示例。该文件没有改动。",
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
         "viewer_restart_failed": "3D 查看器无法重新启动（{reason}）。其余功能继续运行；{product} 会自动重试，间隔逐渐加长。"
                                  "[{code}]",
@@ -2855,16 +2862,45 @@ def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
     workspace = workspace.resolve()
     if not ensure_tree_store(bundle, workspace, env):
         return [str(starter_file(bundle, workspace, env))]
-    delivered = workspace / "deliverable" / "project.json"
-    project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
+    project = delivered_project(workspace) or starter_file(bundle, workspace, env)
     return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
 
 
+def project_problem(path: Path) -> str | None:
+    """Why the Viewer could not open ``path`` as a Project at all (damaged by a power loss, half written, another
+    document), None when it looks like one."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    except ValueError:
+        return "not JSON"
+    return None if isinstance(doc, dict) and isinstance(doc.get("schema"), str) else "no Project schema"
+
+
+def delivered_project(workspace: Path) -> Path | None:
+    """The workspace's delivered Project, for the Viewer to open with; one it could not open is only named."""
+    delivered = workspace / "deliverable" / "project.json"
+    if not delivered.is_file():
+        return None
+    why = project_problem(delivered)
+    if why:
+        say("viewer.project_unread", file=sys.stderr, path=delivered, why=why)
+    return None if why else delivered
+
+
+def starter_at(path: Path, bundle: Bundle, env: dict) -> Path:
+    """The starter Project at ``path``, OS Optics' own file: written when it is missing or can no longer be read."""
+    if not path.is_file() or project_problem(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(path.name + STAGED_SUFFIX)
+        staged.write_bytes(starter_project(bundle, env))
+        os.replace(staged, path)
+    return path
+
+
 def starter_file(bundle: Bundle, workspace: Path, env: dict) -> Path:
-    start = workspace / ".os-optics-viewer-start.json"
-    if not start.is_file():
-        start.write_bytes(starter_project(bundle, env))
-    return start
+    return starter_at(workspace / ".os-optics-viewer-start.json", bundle, env)
 
 
 #: A catalog-free Kit case: the Viewer's starter Project must not need the online catalog.
@@ -3037,6 +3073,9 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
             message = (error or {}).get("message", "the Viewer exited before it was ready")
             hint = " (IPv4 loopback 127.0.0.1 is required)" \
                 if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
+            path = (error or {}).get("path")
+            if path and str(path) not in str(message):
+                message = f"{message} ({path})"
             raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
                               "\n".join(child.stderr[-20:]))
         if record.get("reused"):
@@ -3053,8 +3092,8 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
 
 #: Viewer startup errors after which OS Optics still starts, without the embedded Viewer: a folder above the
 #: workspace that another user owns or may write to (the Kit's endpoint rule, like ssh's StrictModes, refuses to
-#: publish the Viewer's private descriptor there). A folder ownership quirk must not stop the whole application; every
-#: other Viewer error still does.
+#: publish the Viewer's private descriptor there). It stays off for this start; after any other error it is tried again
+#: (WorkspaceViewer).
 VIEWER_OPTIONAL_ERRORS = ("EMBED_ENDPOINT_UNPROTECTED",)
 _UNSAFE_ANCESTOR = re.compile(r"its ancestor (?P<folder>.+?) (?P<why>belongs to another user|is writable by other "
                               r"users|is writable by its group)")
@@ -3395,14 +3434,8 @@ def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[st
     workspace = workspace.resolve()
     if not ensure_tree_store(bundle, workspace, env):
         return viewer_target(bundle, workspace, env)
-    delivered = workspace / "deliverable" / "project.json"
-    if delivered.is_file():
-        return [str(delivered), "--tree", str(workspace)]
-    home = workspace.joinpath(*PROJECT_HOME_REL)
-    if not home.is_file():
-        home.parent.mkdir(parents=True, exist_ok=True)
-        home.write_bytes(starter_project(bundle, env))
-    return [str(home), "--tree", str(workspace)]
+    project = delivered_project(workspace) or starter_at(workspace.joinpath(*PROJECT_HOME_REL), bundle, env)
+    return [str(project), "--tree", str(workspace)]
 
 
 def clear_viewer_requests(data: Path) -> None:
@@ -3973,7 +4006,17 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             # (its page reads the Viewer's descriptor, and the browser opens once both are ready).
             workbench = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
             viewer = WorkspaceViewer(bundle, workspace, origin, env, warned)
-            viewer_info = viewer.start()
+            try:
+                viewer_info = viewer.start()
+            except Exception as exc:  # noqa: BLE001 - an error of the Kit's own code, too
+                if args.exit_after_ready:  # a check of the installation
+                    raise
+                viewer_info = viewer.failed(exc)
+                say("viewer_not_started", file=sys.stderr, product=PRODUCT, reason=viewer_info["reason"],
+                    code=viewer_info["disabled"])
+                hint = error_texts(viewer_info["disabled"])[1]
+                if hint != "UNKNOWN.hint":
+                    say("error.try", file=sys.stderr, hint=message(hint, check=launcher_command()))
             try:
                 url = workbench_url(workbench, port)
                 break
