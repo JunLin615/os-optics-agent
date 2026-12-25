@@ -425,6 +425,13 @@ def test_review_covers_the_design_while_no_commit_changed_the_project(tmp_path, 
         ([row("R1", "optical", 2, project_changes_since_start=0), _review("R2", "mission")], "REVIEWED", []),
         ([row("R1", "optical", 2, project_changes_since_start=1), _review("R2", "mission")], "PARTIAL",
          ["1 design commit(s) changing the Project after optical review R1"]),
+        # the change was undone: the newest version is the reviewed Project again
+        ([row("R1", "optical", 2, project_changes_since_start=1, head_is_reviewed_project=True),
+          _review("R2", "mission")], "REVIEWED", []),
+        ([row("R1", "optical", 2, project_changes_since_start=1, head_is_reviewed_project=False),
+          _review("R2", "mission")], "PARTIAL", ["1 design commit(s) changing the Project after optical review R1"]),
+        ([row("R1", "optical", 2, project_changes_since_start=1, head_is_reviewed_project=1),
+          _review("R2", "mission")], "PARTIAL", ["1 design commit(s) changing the Project after optical review R1"]),
         # no count from the kit (null, absent, or not a count): every design commit makes it stale, as before
         ([row("R1", "optical", 2, project_changes_since_start=None), _review("R2", "mission")], "PARTIAL",
          ["2 design commit(s) after optical review R1"]),

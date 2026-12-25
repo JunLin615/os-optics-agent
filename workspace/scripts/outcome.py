@@ -42,7 +42,7 @@ A review whose brief, inputs or judgement the kit finds altered or missing (inpu
 A design commit changes the reviewed design only when it changes the Project: where the kit reports
 project_changes_since_start (the commits after the review whose Project hash differs from its basis project_hash), a
 review covers the design while that is 0, so records-only commits (notes, evidence, a re-commit of the same Project)
-never make it stale; where the kit reports no such count (absent or null), every design commit does, as before.
+never make it stale, and also when it reports head_is_reviewed_project (a change after the review was undone); where the kit reports no such count (absent or null), every design commit does, as before.
 Under an agent host that names this conversation (DSH_OSO_ROOT_SESSION_ID, else DSH_SESSION_ID; recorded as
 'conversation') a review counts only when the kit reports this conversation as the root of the agent that started it:
 another conversation's review in a shared workspace, or one whose starter's conversation is unknown, is named in
@@ -92,6 +92,8 @@ ACTOR_FIELDS = ("session", "root", "preset", "context", "name", "design", "varia
 BASIS_FIELDS = ("branch", "node", "project_hash")  # what a review started on (team review start, round 9)
 #: the design commits after a review whose Project hash differs from its basis project_hash (null: unknown)
 PROJECT_CHANGES = "project_changes_since_start"
+#: whether the newest version is the reviewed Project, also after a change that was undone (null: unknown)
+RESTORED = "head_is_reviewed_project"
 #: whether a review's brief, inputs and judgements are still the recorded ones ("invalid": they are not)
 INPUT_STATE = "input_state"
 #: how messages name the data root
@@ -392,14 +394,16 @@ def review_rows(status: dict[str, Any] | None) -> list[dict[str, Any]]:
     rows = observations.get("reviews")
     if isinstance(rows, list):
         keep = ("id", "kind", "stage", "independent", "started_by", "reviewer", "problems", "commits_since_start",
-                "mandate_changes_since_start", "mandate_changes", "basis", PROJECT_CHANGES, INPUT_STATE)
-        optional = ("basis", PROJECT_CHANGES, INPUT_STATE)  # kept only when the kit reports them (older kits do not)
+                "mandate_changes_since_start", "mandate_changes", "basis", PROJECT_CHANGES, RESTORED, INPUT_STATE)
+        optional = ("basis", PROJECT_CHANGES, RESTORED, INPUT_STATE)  # kept only when the kit reports them (older kits do not)
         out = [{k: r.get(k) for k in keep if k not in optional or k in r} for r in rows
                if isinstance(r, dict) and r.get("kind") in REVIEW_KINDS]
         for row in out:
             # the commits after it that changed the Project (round 10 kit); anything but a count: unknown (null)
             if PROJECT_CHANGES in row and not counted(row[PROJECT_CHANGES]):
                 row[PROJECT_CHANGES] = None
+            if RESTORED in row and not isinstance(row[RESTORED], bool):
+                row[RESTORED] = None
             if INPUT_STATE in row and not isinstance(row[INPUT_STATE], str):
                 row[INPUT_STATE] = None
             ids = row["mandate_changes"]
@@ -472,9 +476,12 @@ def altered(review: dict[str, Any]) -> str:
 def design_changes(review: dict[str, Any]) -> int:
     """How many design commits after the start of an ``evidenced`` review changed what it reviewed: the kit's
     project_changes_since_start (commits whose Project hash differs from the review's basis) when it reports a count,
-    else every design commit (commits_since_start), as kits without that count are read."""
+    else every design commit (commits_since_start), as kits without that count are read. None when the newest version is
+    the reviewed Project again."""
     changes = review.get(PROJECT_CHANGES)
-    return changes if counted(changes) else review["commits_since_start"]
+    if not counted(changes):
+        return review["commits_since_start"]
+    return 0 if review.get(RESTORED) is True else changes
 
 
 _FROM_ENV: Any = object()

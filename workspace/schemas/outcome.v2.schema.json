@@ -403,6 +403,13 @@
                 ],
                 "description": "Requirements, user changes, constraints and criteria recorded or superseded after the review started (null: the kit did not report it, so the review cannot count)."
               },
+              "head_is_reviewed_project": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Whether the newest version is the reviewed Project, also after a change that was undone, as the kit reports it (absent or null: unknown). True: the review covers the design."
+              },
               "project_changes_since_start": {
                 "type": [
                   "integer",
