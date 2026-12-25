@@ -1586,12 +1586,13 @@ def read_json(path: Path) -> dict:
 
 def lost_text(path: Path, empty: bool = True) -> bool:
     """Whether the text file ``path`` lost its content in a power loss: the file system kept its name and size, but the
-    text not yet written reads as NUL bytes, which no text file holds, or (``empty``) nothing is left."""
+    text not yet written reads as NUL bytes, or (``empty``) nothing is left. A file written or appended to in UTF-16
+    (``>`` and ``>>`` of Windows PowerShell) is not lost: it has never more than two NUL bytes in a row."""
     try:
         data = path.read_bytes()
     except OSError:
         return False
-    return b"\0" in data or (empty and not data)
+    return b"\0\0\0" in data or not data.strip(b"\0") and (empty or bool(data))
 
 
 def lost_copy(source: Path, copy: Path) -> bool:
@@ -2022,13 +2023,17 @@ class Bundle:
         for path in lost:
             rel = path.relative_to(self.data).as_posix()
             fresh = path.with_name(path.name + STAGED_SUFFIX)
-            with contextlib.suppress(OSError):  # in use: the next start tries again
-                if path in starters:
+            try:
+                if path in starters:  # never missing in between: a missing one counts as deleted by the user
                     shutil.copy2(starters[path], fresh)
-                move_aside(path, backup / rel)
-                moved.append(rel)
-                if path in starters:
+                    move_aside_copy(path, backup / rel)
                     os.replace(fresh, path)
+                else:
+                    move_aside(path, backup / rel)
+                moved.append(rel)
+            except OSError:  # in use: the next start tries again
+                with contextlib.suppress(OSError):
+                    fresh.unlink()
         prune_up(backup, backup)
         return {"paths": moved, "backup": backup} if moved else {}
 
@@ -2474,7 +2479,7 @@ def process_start(pid: int) -> tuple[float, str] | None:
         if sys.platform.startswith("linux"):
             [boot] = re.findall(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.MULTILINE)
             return int(boot) + int(marker.rpartition(":")[2]) / os.sysconf("SC_CLK_TCK"), os.readlink(f"/proc/{pid}/exe")
-        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+        out = subprocess.run(["ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
                              stdin=subprocess.DEVNULL)
         return calendar.timegm(time.strptime(marker, "%a %b %d %H:%M:%S %Y")), out.stdout.strip()
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -2954,7 +2959,7 @@ def descriptor_file(workspace: Path) -> Path:
 def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     """Whether the workspace holds a design-tree store (``.os-optics/VERSION``), creating one through the bundled
     Kit's API when there is none. False only for a Kit without design trees; a store the Kit refuses (another
-    schema version, damaged) is a startup error."""
+    schema version, damaged) keeps the Viewer from starting."""
     if (workspace / ".os-optics" / "VERSION").is_file():
         return True
     argv = [str(bundle.python), "-s", "-P", "-c", _CREATE_STORE, str(workspace)]
@@ -2989,12 +2994,12 @@ def project_problem(path: Path) -> str | None:
     """Why the Viewer could not open ``path`` as a Project at all (damaged by a power loss, half written, another
     document), None when it looks like one."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        doc = json.loads(path.read_bytes())  # as the Kit reads it: UTF-16 and a byte order mark are fine
     except OSError as exc:
         return exc.strerror or type(exc).__name__
     except ValueError:
         return "not JSON"
-    return None if isinstance(doc, dict) and isinstance(doc.get("schema"), str) else "no Project schema"
+    return None if isinstance(doc, dict) and doc.get("schema") == "opensci.project" else "not a Project document"
 
 
 def delivered_project(workspace: Path) -> Path | None:

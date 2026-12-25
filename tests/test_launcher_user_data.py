@@ -1323,6 +1323,37 @@ def test_an_instruction_file_the_user_emptied_stays_empty(tmp_path):
     assert started(root, data)[1]["lost_files"] == {} and read(data / "workspace/AGENTS.md") == ""
 
 
+def test_a_file_with_utf_16_text_has_not_lost_it(tmp_path):
+    """``>`` and ``>>`` of Windows PowerShell write UTF-16, half of it NUL bytes: the user's text, not a damaged file."""
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    texts = {data / "workspace/AGENTS.md": b"instructions 1.4.0\n" + "Use mm a一\r\n".encode("utf-16-le"),
+             data / "oso/lan-model-hosts.txt": "10.0.0.5\r\n".encode("utf-16")}
+    for path, content in texts.items():
+        path.write_bytes(content)
+    assert started(root, data)[1]["lost_files"] == {} and {path: path.read_bytes() for path in texts} == texts
+
+
+def test_a_damaged_starter_file_that_cannot_be_replaced_stays_and_leaves_no_copy_beside_it(tmp_path, monkeypatch):
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    common = data / "workspace/scripts/_common.py"
+    common.write_bytes(b"")
+    before = sorted(path.name for path in common.parent.iterdir())
+
+    def in_use(source, target, real=os.replace):
+        if Path(target) == common:
+            raise PermissionError(13, "in use")
+        return real(source, target)
+
+    monkeypatch.setattr(oso_launcher.os, "replace", in_use)
+    assert started(root, data)[1]["lost_files"] == {}
+    assert sorted(path.name for path in common.parent.iterdir()) == before and common.read_bytes() == b""
+    monkeypatch.undo()
+    assert started(root, data)[1]["lost_files"]["paths"] == ["workspace/scripts/_common.py"]
+    assert read(common) == "# common\n"
+
+
 def test_files_that_lost_their_text_stay_while_a_workbench_uses_the_folder(tmp_path, monkeypatch):
     root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
     started(root, data)
