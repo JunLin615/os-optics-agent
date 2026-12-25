@@ -66,8 +66,9 @@ of 178 characters, for example, leaves a folder of at most 80 characters). The m
 
 Each conversation remembers the folder it started in, and the workbench does not change that record. An import
 therefore copies the older conversations as they are and, when OS Optics starts, continues each one that was started in
-the older folder in this workspace: a new conversation that carries the whole history. **Continue here** does the same
-for one that was not continued. The older folder is only read.
+the older folder in this workspace: a new conversation that carries the whole history and goes on with the same
+requirement and solution. **Continue here** does the same for one that was not continued. The older folder is only read;
+keep it until the first start after the import, which reads there what each conversation worked on.
 
 - **"... conversations were copied but no workspace lists them here"**, or **"... were started outside the older
   workspace".** They were started in another folder, for example in the OS Optics folder around `data/`. In a new data

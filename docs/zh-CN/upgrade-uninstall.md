@@ -16,11 +16,16 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 - **属于你的。** 你创建或修改的一切：API 密钥（`dsh/.credentials.yaml`）、`dsh/.env`、“模型”设置
   （`dsh/profiles/web/cordis.patch.yml`）、会话（`dsh/sessions/`、`dsh/storages/`、`dsh/attachments/`）、全局指令
   （`dsh/AGENTS.md`、`agents/AGENTS.md`）、你的技能（`dsh/skills/`、`agents/skills/`）、`dsh/` 和 `agents/` 下的其他文件、
-  `oso/lan-model-hosts.txt`、你的设计模式（`oso/settings.json`）、工作区（`workspace/`，其设计树在 `workspace/.os-optics/`）以及日志。OS Optics 从不覆盖它们。
+  `oso/lan-model-hosts.txt`、你的设计模式（`oso/settings.json`）、工作区（`workspace/`，其设计树在 `workspace/.os-optics/`）以及日志。除下文所述未修改的起始工作区文件外，OS Optics 从不覆盖它们。
 - **属于产品的。** `web` 配置的工作台运行时：`dsh/profiles/web/package.json`、锁定文件 `pnpm-lock.yaml` 和
   `dsh/profiles/web/node_modules/`。它们属于某一个版本，由下一个版本替换。你自己添加到 `web` 配置的插件也保存在这些文件中，
   因此不会被带到新版本：新版本替换这些文件时会列出它们，导入时也会列出。升级后请重新添加这些插件。你自己创建的配置属于你：
   导入会复制它的插件列表（`package.json`、`pnpm-lock.yaml`），但不复制已安装的插件（`node_modules`），请在新版本中重新安装。
+
+`workspace/` 中来自起始工作区的文件（`AGENTS.md`、`CLAUDE.md`、`README.md`、`requirements.txt`、`.gitignore`、`.claude/`、
+`scripts/` 和 `schemas/`）与某一版本的 Engine 和 Kit 配套。新版本启动时，如果数据文件夹中的这些文件较旧，会更新其中仍与
+OS Optics 放入时完全相同的文件，并把旧文件保存到 `oso/backup/<n>/workspace/`；启动时会列出它们。你修改或删除过的文件保持原样。
+如果你修改过 `scripts/_common.py`，整个 `scripts/` 都保持不变，因为其他脚本依赖它。
 
 官方的 `optical-design` 技能不在数据文件夹中：它随 OS Optics 文件夹的 `app/skills/` 提供，并随每个新版本更新。旧版本把它
 安装在 `data/agents/skills/optical-design`。启动时，如果那里的副本未被修改，会被移到 `data/oso/backup/<n>/`（`<n>` 是一个
@@ -42,6 +47,8 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
    `--import-data` 接受旧版 OS Optics 文件夹、它的 `data` 文件夹，或旧版本用作 `OSO_DATA_DIR` 的文件夹。它把属于你的文件
    （见上文）复制到新的数据文件夹，打印简短的摘要后退出，不会启动工作台。
 4. 启动新版本，确认模型、技能和工作区都在。
+   如果新版本的 Engine 不同，3D 查看器会把旧版本的结果显示为“非当前”，不绘制它的光束，也不把它的目标计为已达到。运行及其记录
+   都会保留；重新计算该设计即可再次看到。
 5. 新版本工作正常、且仍需要的对话都已在其中继续后（见[较早的对话](troubleshooting.md#导入之后较早的对话)），删除旧文件夹。不再需要时，也可以删除 `data/oso/backup/`（被替换的
    产品文件和移走的旧版官方技能）和 `data/oso/i/`（导入文件夹，见下文）。
 
@@ -50,7 +57,7 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 - 新数据文件夹中没有的文件会被复制；完全相同的文件会跳过。
 - 新版本自带、你尚未修改的默认文件（`dsh/.env`、“模型”设置、`oso/lan-model-hosts.txt`）会被你的文件替换，默认文件保存在
   `data/oso/i/<n>/r/`。旧文件如果仍是旧版本自己未修改的默认文件（从旧版 OS Optics 文件夹导入时可以判断，其 `SHA256SUMS` 列出了它自带的文件，包括起始工作区的
-  `AGENTS.md` 和 `scripts/`），则不会导入，因此旧的默认文件永远不会替换较新的默认文件；
+  `AGENTS.md` 和 `scripts/`；仅从数据文件夹导入时，起始工作区的文件也能判断），则不会导入，因此旧的默认文件永远不会替换较新的默认文件；
   摘要会列出这些文件。`oso/lan-model-hosts.txt` 只有在其中至少列出一个主机时才会替换新的默认文件。
 - 其他已存在且内容不同的文件保持不变，旧副本保存为 `data/oso/i/<n>/c/<路径>`，摘要会列出这些文件。这样，新版本自带的工作区
   文件优先：如果你修改过工作区的 `AGENTS.md` 或 `scripts/`，修改后的副本在 `c/` 中，不再生效；请与新文件比较，把需要的内容
@@ -83,6 +90,7 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
   SQLite 数据库（启动器不借助 Kit 读取：`nodes` 表为空，或没有任何行）；存储格式由 Kit 决定，其他情况都视为包含工作内容，而被替换的
   空设计树无论如何都保存在 `r/` 中。
 - 链接和联接点永远不会被跟随或导入，本身是链接的设计树也不会；摘要（以及报告）会列出它们，你可以手动复制它们指向的内容。
+  工作台自己从设计文件夹指向 `scripts/` 和 `schemas/` 的链接不会列出：继续处理该设计时会重新创建。
   Windows 上只是看起来像链接的文件夹（例如 OneDrive 按需文件或重复数据删除的文件夹）会作为普通文件夹导入。
 - SQLite 的附属文件（`*-wal`、`*-shm`、`*-journal`）永远不会被导入。日志中仍有数据的数据库未正常关闭，不会被导入（对设计树而言
   是整个设计树），摘要会列出它。请启动一次旧版本并将其停止，然后重新导入。
@@ -165,7 +173,8 @@ C:\OSO\OSO-<version>-win-x64\launch.cmd --import-data C:\OSO\OSO-<old>-win-x64 -
 ## 回退
 
 在删除旧文件夹之前，它仍然可以使用：停止新版本，启动旧版本即可。导入不会改动旧文件夹。使用共享的 `OSO_DATA_DIR` 时，从本版本
-起的各版本会在启动时换回自己的产品文件；如要回退到更早的版本，请先把 `oso/backup/<n>/` 下的文件移回原处。
+起的各版本会在启动时换回自己的产品文件；如要回退到更早的版本，请先把 `oso/backup/<n>/` 下的文件移回原处。工作区中已更新的脚本和说明
+不会自动换回：请从 `oso/backup/<n>/workspace/` 复制旧文件。
 
 ## 卸载
 
