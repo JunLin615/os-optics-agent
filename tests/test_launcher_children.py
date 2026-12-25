@@ -591,7 +591,8 @@ def test_a_kit_without_stores_keeps_the_input_at_the_root(target):
     assert oso_launcher.viewer_target(target["bundle"], ws, {}) == [str(ws / ".os-optics-viewer-start.json")]
 
 
-@pytest.mark.parametrize("damaged", [b"", bytes(40), PROJECT[:-8], b"{}"], ids=["empty", "nul", "cut", "no schema"])
+@pytest.mark.parametrize("damaged", [b"", bytes(40), PROJECT[:-8], b'{"schema": "other"}'],
+                         ids=["empty", "nul", "cut", "other"])
 def test_a_project_the_viewer_cannot_read_is_replaced_by_the_starter(target, capsys, damaged):
     """After a power loss: OS Optics' own starter file is written again, the user's delivery is named and kept."""
     ws, view = target["workspace"], lambda: oso_launcher.viewer_target(target["bundle"], target["workspace"], {})[0]

@@ -454,15 +454,15 @@ def test_a_request_left_by_an_earlier_start_is_dropped_and_a_bad_one_ignored(tmp
 
 def test_the_project_target_keeps_the_home_project_out_of_the_users_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(oso_launcher, "ensure_tree_store", lambda bundle, workspace, env: True)
-    monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b'{"schema": "starter"}')
+    monkeypatch.setattr(oso_launcher, "starter_project", lambda bundle, env: b'{"schema": "opensci.project"}')
     bundle = oso_launcher.Bundle(tmp_path / "root", tmp_path / "data")
     a = project(tmp_path, "a")
     target = oso_launcher.project_viewer_target(bundle, a, {})
     home = a.resolve() / ".os-optics" / "run" / "viewer-home.json"
-    assert target == [str(home), "--tree", str(a.resolve())] and home.read_bytes() == b'{"schema": "starter"}'
+    assert target == [str(home), "--tree", str(a.resolve())] and home.read_bytes() == b'{"schema": "opensci.project"}'
     assert sorted(p.name for p in a.iterdir()) == [".os-optics"]  # nothing at the project's root
     (a / "deliverable").mkdir()
-    (a / "deliverable" / "project.json").write_text('{"schema": "opensci.project"}', encoding="utf-8")
+    (a / "deliverable" / "project.json").write_text('{"schema": "opensci.project"}', encoding="utf-16")  # as the Kit can
     assert oso_launcher.project_viewer_target(bundle, a, {})[0] == str(a.resolve() / "deliverable" / "project.json")
 
 
