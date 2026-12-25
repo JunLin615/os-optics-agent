@@ -39,6 +39,7 @@ if __name__ == "__main__":  # nothing is written beside the program files before
     sys.dont_write_bytecode = True  # (own_bytecode); compiling the few modules imported until then takes ~0.1 s
 
 import argparse  # noqa: E402 - after the bytecode rule above, which applies to every import
+import calendar
 import contextlib
 import filecmp
 import functools
@@ -2326,6 +2327,7 @@ def _kernel32():
     for name, result, arguments in (
             ("OpenProcess", w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]), ("CloseHandle", w.BOOL, [w.HANDLE]),
             ("WaitForSingleObject", w.DWORD, [w.HANDLE, w.DWORD]), ("GetProcessTimes", w.BOOL, [w.HANDLE, *times]),
+            ("QueryFullProcessImageNameW", w.BOOL, [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]),
             ("TerminateProcess", w.BOOL, [w.HANDLE, w.UINT]), ("CreateJobObjectW", w.HANDLE, [w.LPVOID, w.LPCWSTR]),
             ("SetInformationJobObject", w.BOOL, [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD]),
             ("AssignProcessToJobObject", w.BOOL, [w.HANDLE, w.HANDLE])):
@@ -2395,6 +2397,30 @@ def process_marker(pid: int) -> str | None:
                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}, stdin=subprocess.DEVNULL)
         return " ".join(out.stdout.split()) or None
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def process_start(pid: int) -> tuple[float, str] | None:
+    """When the running process ``pid`` started (seconds since the epoch, to about a second) and its program's path,
+    None when either cannot be told."""
+    marker = process_marker(pid)
+    if marker is None:
+        return None
+    try:
+        if sys.platform == "win32":
+            import ctypes  # noqa: PLC0415
+            with _windows_process(pid) as handle:
+                name = ctypes.create_unicode_buffer(32768)
+                if not _kernel32().QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(ctypes.c_ulong(len(name)))):
+                    return None
+            return int(marker) / 1e7 - 11644473600, name.value  # 100 ns steps since 1601
+        if sys.platform.startswith("linux"):
+            [boot] = re.findall(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.MULTILINE)
+            return int(boot) + int(marker.rpartition(":")[2]) / os.sysconf("SC_CLK_TCK"), os.readlink(f"/proc/{pid}/exe")
+        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL)
+        return calendar.timegm(time.strptime(marker, "%a %b %d %H:%M:%S %Y")), out.stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
@@ -2519,6 +2545,39 @@ def stop_left_children(bundle: "Bundle") -> None:
         together([lambda doc=doc: retract_descriptor(bundle, doc, wait_s=0.5)], RETRACT_LIMIT_S)
         with contextlib.suppress(OSError):
             path.unlink()
+    stop_children_of_1_2(bundle)
+
+
+def stop_children_of_1_2(bundle: "Bundle") -> None:
+    """The same for a launcher up to 1.2.0, which made no child records: its launcher.json names the workbench runtime
+    and the Viewer. Such a runtime keeps the conversations it had open, so none of them can go on in the new one.
+    A process is stopped only when it was there before launcher.json was written, which rules out a reused ID, and its
+    program is the Node.js or Python of an OS Optics folder."""
+    record = bundle.data / "oso" / "run" / "launcher.json"
+    doc = read_json(record)
+    try:
+        written = record.stat().st_mtime + 2  # process_start is good to about a second
+    except OSError:
+        return
+
+    def named(pid, program: str) -> bool:
+        found = process_start(pid) if isinstance(pid, int) else None
+        return found is not None and found[0] <= written and \
+            f"/runtime/{program}/" in os.path.normcase(found[1]).replace("\\", "/")
+
+    launcher = doc.get("pid")
+    if doc.get("process") or not isinstance(launcher, int):  # a later version's, or no record
+        return
+    if _alive(launcher) and (process_start(launcher) or (0.0, ""))[0] <= written:  # it still runs
+        return
+    viewer = doc.get("viewer") if isinstance(doc.get("viewer"), dict) else {}
+    for name, pid, program in (("workbench", doc.get("workbench_pid"), "node"),
+                               ("Viewer", None if viewer.get("reused") else viewer.get("pid"), "python")):
+        if named(pid, program) and _stop_recorded(pid, process_marker(pid)):
+            print(f"Stopped the {name} (process {pid}) of an earlier start that ended without its cleanup.",
+                  file=sys.stderr, flush=True)
+            if pid == viewer.get("pid"):
+                together([lambda: retract_descriptor(bundle, viewer, wait_s=0.5)], RETRACT_LIMIT_S)
 
 
 #: How long the main loop or a quit waits for a Viewer's descriptor to be removed: it lies in the project folder, and
