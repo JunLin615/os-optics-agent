@@ -168,6 +168,7 @@ def save_files(d, mock, r):
         d.insp.e(f"session.defaultSession.on('will-download', (e, item) => item.setSavePath({json.dumps(str(target))} + '/' + item.getFilename())); return 1")
         for name, mime in files: page.evaluate(save, [name, mime, base64.b64encode(b"x" * 2000).decode()]); time.sleep(1.5)
     r["saves"] = d.insp.e("return globalThis.__saves")
+    if WIN: d.quit(); start(d)
 
 @story("viewer-save")
 def viewer_save(d, mock, r):
@@ -300,16 +301,16 @@ def close_in_turn(d, mock, r):
 
 @story("quit-start-at-once")
 def quit_start(d, mock, r):
-    """The user quits and at once starts the app again."""
-    d.insp.e("setTimeout(() => app.quit(), 50); return 1"); t = time.monotonic(); first = d.child; d.detach(); time.sleep(.6)
-    second = subprocess.Popen(d.argv(), env=d.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    try: r["second_exit"] = [second.wait(25), round(time.monotonic() - t, 1)]
-    except subprocess.TimeoutExpired: r["second"] = "runs"
-    try: first.wait(30); r["first_exit_s"] = round(time.monotonic() - t, 1)
-    except subprocess.TimeoutExpired: r["first"] = "still runs"
-    time.sleep(6); r["roles_after"] = d.roles(); d.shot("quit-start", desktop=True)
-    if d.roles(): d.sweep(); time.sleep(2)
-    r["leftover"] = d.roles(); start(d)
+    """The user quits and at once starts the app again (twice, the impatient one)."""
+    for gap in (0.2, 0.6, 1.0):
+        d.insp.e("setTimeout(() => app.quit(), 50); return 1"); t = time.monotonic(); first = d.child; d.detach(); time.sleep(gap); row = r[f"gap {gap}"] = {}
+        seconds = [subprocess.Popen(d.argv(), env=d.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(2)]
+        try: first.wait(30); row["first_exit_s"] = round(time.monotonic() - t, 1)
+        except subprocess.TimeoutExpired: row["first"] = "still runs"
+        try: until(lambda: d.of("viewer") and d.of("host"), "the app again", 25); row["again_s"] = round(time.monotonic() - t, 1)
+        except TimeoutError: row["again"] = "NO"
+        time.sleep(5); row["seconds"] = [x.poll() for x in seconds]; row["roles_after"] = d.roles(); d.shot("quit-start", desktop=True)
+        d.sweep(); time.sleep(2); [x.poll() for x in seconds]; start(d)
 
 @story("end-session")
 def end_session(d, mock, r):
