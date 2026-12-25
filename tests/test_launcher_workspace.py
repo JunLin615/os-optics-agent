@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.server
 import importlib.util
 import json
+import re
 import sys
 import threading
 import time
@@ -356,6 +357,84 @@ def test_a_runtime_that_refuses_still_starts_and_opens_the_browser(launch_with, 
     assert run() == 0
     assert [e[0] for e in events] == ["browser"]
     assert "could not open the workspace" in capsys.readouterr().err
+
+
+def mark_of(url: str) -> list[str]:
+    """[workspace id, start] of a marked link."""
+    return re.fullmatch(r"os-optics-open=([\w-]+)\.([0-9a-f]{16})", urlsplit(url).fragment).groups()
+
+
+def test_a_start_that_names_a_folder_marks_the_link_it_opens(launch_with, runtime, tmp_path):
+    bundle, run, events = launch_with
+    assert run(workspace=tmp_path / "designs") == 0
+    assert run(workspace=tmp_path / "designs") == 0
+    links = [url for _kind, url, _asked in events]
+    assert all(url.startswith(runtime.url + "#") and mark_of(url)[0] == "ws-1" for url in links)
+    assert mark_of(links[0]) != mark_of(links[1])  # the page follows each start once
+
+
+def test_no_mark_when_the_named_folder_was_not_registered(launch_with, runtime, tmp_path, capsys):
+    bundle, run, events = launch_with
+    runtime.fail_create = True
+    assert run(workspace=tmp_path / "designs") == 0
+    assert events[0][1] == runtime.url and "could not open the workspace" in capsys.readouterr().err
+
+
+@pytest.fixture()
+def running(launch_with, runtime, monkeypatch):
+    """OS Optics already runs from the folder, started with another --workspace."""
+    record = {"url": f"{runtime.url}#os-optics-open=ws-0.0123456789abcdef", "pid": 7}
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock: record)
+    lock = launch_with[0].data / "oso" / "run" / "launcher.json"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    return launch_with
+
+
+def test_a_start_that_names_a_folder_opens_it_in_the_running_workbench(running, runtime, tmp_path, capsys):
+    bundle, run, events = running
+    workspace = tmp_path / "designs" / "collimator"
+    assert run(workspace=workspace) == 0
+    assert list(runtime.workspaces) == [str(workspace.resolve())] and workspace.is_dir()
+    (_kind, url, asked), = events
+    assert url.startswith(runtime.url + "#") and mark_of(url)[0] == "ws-1" and "/api/workspace/create" in asked
+    out = capsys.readouterr().out
+    assert "already running" in out and f"opens the workspace {workspace.resolve()}" in out
+    record = json.loads((bundle.data / "oso" / "run" / "launcher.json").read_text(encoding="utf-8"))
+    assert record == {"url": url, "pid": 7}  # where --no-browser sends the user for the full link
+
+
+def test_a_later_start_without_a_folder_opens_the_running_workbench_where_it_was(running, runtime):
+    bundle, run, events = running
+    assert run() == 0
+    assert events == [("browser", runtime.url, [])]
+    assert json.loads((bundle.data / "oso" / "run" / "launcher.json").read_text(encoding="utf-8"))["url"] == runtime.url
+
+
+def test_a_running_workbench_that_refuses_the_folder_is_said_and_opened_unmarked(running, runtime, tmp_path, capsys):
+    bundle, run, events = running
+    runtime.fail_create = True
+    assert run(workspace=tmp_path / "designs") == 0
+    said = capsys.readouterr()
+    assert events[0][1] == runtime.url
+    assert "could not open the workspace" in said.err and str(tmp_path / "designs") in said.err
+    assert "opens the workspace" not in said.out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege on Windows")
+def test_a_link_to_the_folder_is_the_same_workspace(running, runtime, tmp_path):
+    bundle, run, events = running
+    (tmp_path / "designs").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "designs")
+    assert run(workspace=tmp_path / "designs") == 0 and run(workspace=tmp_path / "link") == 0
+    assert [mark_of(url)[0] for _kind, url, _asked in events] == ["ws-1", "ws-1"]
+
+
+def test_the_printed_address_keeps_the_mark_but_not_the_token(capsys):
+    args = types.SimpleNamespace(no_browser=True)
+    oso_launcher._open(f"http://127.0.0.1:9/?token={TOKEN}#os-optics-open=ws-1.0123456789abcdef", args)
+    out = capsys.readouterr().out
+    assert TOKEN not in out and "http://127.0.0.1:9/?token=<redacted>#os-optics-open=ws-1.0123456789abcdef" in out
 
 
 def test_the_smoke_asks_the_running_workbench_for_the_workspace_the_same_way(runtime, tmp_path):

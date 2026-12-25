@@ -379,6 +379,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "Viewer {url}",
         "ready.viewer_reused": "Viewer {url}, reused",
         "already_running": "{product} is already running from this folder.",
+        "running_workspace": "The link opens the workspace {workspace} in it.",
         "step.other_start": "{product} is already starting from this folder; waiting for it...",
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
@@ -651,6 +652,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ready.viewer": "3D 查看器 {url}",
         "ready.viewer_reused": "3D 查看器 {url}，沿用已在运行的实例",
         "already_running": "{product} 已经在从此文件夹运行。",
+        "running_workspace": "打开的链接会在其中显示工作区 {workspace}。",
         "step.other_start": "{product} 正在从此文件夹启动，正在等待其完成……",
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
@@ -1227,7 +1229,7 @@ def _unchecked_hash(folders: list[Path], module: str) -> bool:
 
 
 def redact_token(text: str) -> str:
-    return re.sub(r"([?&]token=)[^\s&]+", r"\1<redacted>", text)
+    return re.sub(r"([?&]token=)[^\s&#]+", r"\1<redacted>", text)
 
 
 # ------------------------------------------------------------------------------------------------- data ownership
@@ -3768,7 +3770,8 @@ def _register_once(url: str, workspace: Path, timeout: float, deadline: float) -
     Workspace (dsh-client-ui-workspace, restoreSelection), and with none registered it creates
     ``<Documents>/deepseek-harness/default-workspace`` (the system Documents folder; nothing at all where there is
     none, as on Linux). The launcher's workspace, where the Viewer runs, is registered before the browser opens, so a
-    first start opens a Session in it; a later start in the same browser still returns to the Session it showed last.
+    first start opens a Session in it; a later start in the same browser returns to the Session it showed last,
+    unless it names its workspace (``workspace_link``).
     Direct connections only: never through a proxy, and the sign-in link's token stays on 127.0.0.1. Each sign-in
     leaves the runtime one API Peer that no WebSocket ever closes (one per try, at most three per start; harmless,
     freed when the runtime exits)."""
@@ -3839,6 +3842,28 @@ def register_workspace_or_warn(url: str, workspace: Path) -> dict:
         return {"registered": False, "error": str(exc)}
 
 
+#: The mark a start with --workspace puts on its link: ``#os-optics-open=<workspace id>.<this start>``. A browser keeps
+#: it over the sign-in's redirect and sends it to no server, so only the page this link opens has it. The workbench
+#: (os-optics-harness, src/client/named-start.ts) then shows that workspace instead of the conversation the browser had
+#: last, takes the mark out of the address, and follows each mark once.
+OPEN_MARK = "os-optics-open"
+
+
+def workspace_link(url: str, opened: dict) -> str:
+    """``url`` marked to open the workspace ``register_workspace_or_warn`` returned; unmarked when it failed."""
+    url = url.split("#", 1)[0]
+    if not opened.get("registered") or not opened.get("id"):
+        return url
+    return f"{url}#{OPEN_MARK}={opened['id']}.{os.urandom(8).hex()}"
+
+
+def named_workspace(folder: str | Path) -> Path:
+    """The start's workspace folder, created when it is not there yet."""
+    workspace = Path(folder).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    return workspace
+
+
 def choose_port(state_file: Path) -> int:
     try:
         preferred = int(json.loads(state_file.read_text(encoding="utf-8")).get("workbench_port", 0))
@@ -3896,7 +3921,17 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         running = running_instance(lock_file)
         if running is not None:
             say("already_running", product=PRODUCT)
-            _open(running["url"], args)
+            url = running["url"].split("#", 1)[0]  # the mark was for that start
+            if args.workspace:
+                workspace = named_workspace(args.workspace)
+                opened = register_workspace_or_warn(url, workspace)
+                url = workspace_link(url, opened)
+                if opened["registered"]:
+                    say("running_workspace", workspace=workspace)
+            if url != running["url"]:  # the record holds the full link of what this start printed
+                with contextlib.suppress(OSError):
+                    write_private(lock_file, running | {"url": url})
+            _open(url, args)
             return 0
     imported = None  # an in-app import or rollback the plugin requested: before the workbench starts (C3)
     users = (handover_users(bundle.data) if import_request_key(bundle.data) else data_users(bundle.data)) \
@@ -3907,8 +3942,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
     env = bundle.environment(shell="portable")
-    workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-    workspace.mkdir(parents=True, exist_ok=True)
+    workspace = named_workspace(args.workspace or bundle.default_workspace())
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None
@@ -3952,6 +3986,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         projects = ProjectViewers(bundle, origin, env, workspace, warned, clear=False)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
+        if args.workspace:
+            url = workspace_link(url, opened)
         ready = {"product": PRODUCT, "version": bundle.version, **own_record(), "url": url, "origin": origin,
                  "workspace": str(workspace), "viewer": viewer_info, "lan_only": lan_only,
                  "workbench_pid": workbench.proc.pid, "workbench_workspace": opened, "import": imported}
@@ -3959,7 +3995,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
 
         def record_viewer(info: dict) -> None:
             with contextlib.suppress(OSError):  # a full disk: the record only informs
-                write_private(lock_file, ready | {"viewer": info})
+                link = read_json(lock_file).get("url") or url  # a later start may have put its own link there
+                write_private(lock_file, ready | {"url": link, "viewer": info})
 
         viewer.publish = record_viewer
         hold.release()
