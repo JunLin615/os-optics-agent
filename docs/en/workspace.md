@@ -200,7 +200,10 @@ cp -R OSO-<version>-linux-x64/workspace ~/designs/collimator   # Windows: roboco
 ./OSO-<version>-linux-x64/launch.sh --workspace ~/designs/collimator
 ```
 
-One OS Optics folder runs one start at a time; stop it before switching workspaces.
+The browser opens the most recent conversation of that workspace, or a new one if it has none. Without `--workspace`
+it returns to the conversation it showed last. One OS Optics folder runs one start at a time; if OS Optics is already
+running, the same command opens the workspace in the running workbench, and conversations in other tabs stay where
+they are.
 
 ## Opening a delivered design in a terminal
 

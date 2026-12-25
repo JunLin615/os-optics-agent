@@ -164,7 +164,8 @@ cp -R OSO-<version>-linux-x64/workspace ~/designs/collimator   # Windows：roboc
 ./OSO-<version>-linux-x64/launch.sh --workspace ~/designs/collimator
 ```
 
-一个 OS Optics 文件夹同时只运行一个实例；切换工作区前请先停止。
+浏览器会打开该工作区最近的对话；还没有对话时会新建一个。不带 `--workspace` 启动时，浏览器回到上次显示的对话。一个 OS Optics
+文件夹同时只运行一个实例；如果 OS Optics 已在运行，同样的命令会在正在运行的工作台中打开该工作区，其他标签页中的对话保持不变。
 
 ## 在终端中打开交付的设计
 
