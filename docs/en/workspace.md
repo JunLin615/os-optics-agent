@@ -81,10 +81,11 @@ on macOS the font cache of the office document preview (`~/Library/Caches/libreo
 
 The data folder is `data/` in the OS Optics folder, the folder `OSO_DATA_DIR` names, or, for the desktop app, a
 per-user folder outside the installed program (see [Upgrade and uninstall](upgrade-uninstall.md#the-desktop-app)).
-With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in it too (`pyc`), so the
-program folder is never written. After the first start of a version OS Optics fills this cache and Matplotlib's font
-list (`mpl`) in the background, because the agent's commands may read them but not write them; deleting either folder
-is safe, the next start fills it again. After installing a font, restart OS Optics so that figures can use it.
+Python's compiled code comes with OS Optics, so its commands start fast from the first one and write nothing beside the
+program files; Python therefore does not notice an edit of a `.py` file under `runtime/`. After the first start of a
+version OS Optics saves Matplotlib's font list (`mpl`) in the background, because the agent's commands may read it but
+not write it; deleting that folder is safe, the next start fills it again. After installing a font, restart OS Optics
+so that figures can use it.
 
 ## Skills
 
