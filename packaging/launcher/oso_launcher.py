@@ -4040,7 +4040,18 @@ def _stop_signals() -> list[int]:
     return [getattr(signal, name) for name in STOP_SIGNALS if hasattr(signal, name)]
 
 
+#: A further stop signal this soon after the first (Ctrl+C pressed twice, SIGTERM with SIGHUP) is the same stop: raising
+#: again could leave a ``finally`` before ignore_stop_signals(), and the children running. Later ones count again.
+STOP_REPEAT_S = 2.0
+_stopped_at: float | None = None
+
+
 def _exit_on_signal(signum, frame) -> None:
+    global _stopped_at
+    now = time.monotonic()
+    if _stopped_at is not None and now - _stopped_at < STOP_REPEAT_S:
+        return
+    _stopped_at = now
     raise SystemExit(0 if signum == signal.SIGINT else 128 + int(signum))
 
 
@@ -4053,6 +4064,8 @@ def install_stop_handlers(on_console_close=None):
     running Python's own cleanup."""
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
+    global _stopped_at
+    _stopped_at = None
     previous: dict[int, object] = {}
     hangup = getattr(signal, "SIGHUP", None)
     for sig in _stop_signals():
