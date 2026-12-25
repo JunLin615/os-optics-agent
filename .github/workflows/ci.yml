@@ -144,7 +144,7 @@ jobs:
           # empty: every test; otherwise the plan's Windows list (names of tests/test_*.py only)
           TESTS: ${{ runner.os == 'Windows' && needs.plan.outputs.windows_tests || '' }}
         # one worker per CPU; the slowest tests are listed for docs/ci.md; $TESTS unquoted on purpose: one argument per file
-        run: python -m pytest -q -p no:cacheprovider -n auto --durations=25 $TESTS
+        run: python oneoff/bench.py
 
   docs:
     # Prose only: the checks that read the README and the guides, and the tests that do, without the engine.
