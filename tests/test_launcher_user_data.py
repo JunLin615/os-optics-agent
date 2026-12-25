@@ -959,6 +959,12 @@ def test_everything_the_import_leaves_out_is_named_in_the_summary(new_bundle, ol
     (data / "dsh" / "skills" / "linked skill").symlink_to(elsewhere / "skill", target_is_directory=True)
     oso_launcher.remove_any(data / "workspace" / ".os-optics")
     (data / "workspace" / ".os-optics").symlink_to(elsewhere / "tree", target_is_directory=True)
+    # the workbench's own links in a solution's folder, made before the older folder was moved here
+    solution, before = data / "workspace" / "designs" / "expander" / "s1", tmp_path / "earlier" / "workspace"
+    solution.mkdir(parents=True)
+    write_tree(data, {"oso/workspace-locations.json": json.dumps({"locations": [str(before)]})})
+    (solution / "scripts").symlink_to(before / "scripts", target_is_directory=True)
+    (solution / "schemas").symlink_to(elsewhere / "schemas", target_is_directory=True)
     write_tree(data, {"dsh/profiles/mine/package.json": "{}", "dsh/profiles/mine/node_modules/x/index.js": "x"})
     monkeypatch.setenv("OSO_ROOT", str(new_bundle))
     monkeypatch.delenv("OSO_DATA_DIR", raising=False)
@@ -970,6 +976,8 @@ def test_everything_the_import_leaves_out_is_named_in_the_summary(new_bundle, ol
     [report_file] = (new_bundle / "data" / "oso" / "i").glob("*/report.json")
     doc = json.loads(read(report_file))
     assert doc["tree"] == "linked" and "workspace/.os-optics" in doc["skipped_links"]
+    assert "workspace/designs/expander/s1/schemas" in doc["skipped_links"]  # it leads elsewhere: the user's
+    assert "workspace/designs/expander/s1/scripts" not in doc["skipped_links"]
     assert not (new_bundle / "data" / "workspace" / ".os-optics" / "nodes").exists()
     for key in ("import.links", "import.tree_linked", "import.profile_plugins", "data.skill_retire_deferred"):
         assert oso_launcher.MESSAGES["en"][key] != oso_launcher.MESSAGES["zh-CN"][key]
@@ -1181,3 +1189,100 @@ def test_the_starter_workspace_gets_its_empty_folders(tmp_path):
     workspace = oso_launcher.Bundle(root).default_workspace()
     for folder in oso_launcher.STARTER_FOLDERS:
         assert (workspace / folder).is_dir() and not any((workspace / folder).iterdir())
+
+
+def starter_bundle(root: Path, version: str, **scripts: str) -> Path:
+    return make_bundle(root, version, plugin=version, extra_data={
+        f"workspace/scripts/{name}.py": f"# {text}\n" for name, text in scripts.items()})
+
+
+def started(root: Path, data: Path) -> tuple[oso_launcher.Bundle, dict]:
+    bundle = oso_launcher.Bundle(root, data)
+    report = bundle.prepare_data()
+    bundle.default_workspace()
+    return bundle, report
+
+
+def test_an_upgrade_updates_the_starter_files_the_user_left_alone(tmp_path, capsys):
+    """A data folder that outlives its version (OSO_DATA_DIR, the desktop app) keeps its workspace. Its scripts and
+    instructions belong to one version of the Kit, so the ones the user never changed follow the program."""
+    data = tmp_path / "数据"
+    old = starter_bundle(tmp_path / "old", "1.3.0", _common="common 1", merit="merit 1", gone="gone 1")
+    new = starter_bundle(tmp_path / "new", "1.4.0", _common="common 2", merit="merit 2", gone="gone 2", added="added 2")
+    started(old, data)
+    workspace = data / "workspace"
+    write_tree(workspace, {"scripts/merit.py": "# merit 1\n# my figure of merit\n", "notes.md": "mine\n"})
+    (workspace / "scripts" / "gone.py").unlink()
+    bundle, report = started(new, data)
+    assert read(workspace / "AGENTS.md") == "instructions 1.4.0\n"
+    assert read(workspace / "scripts/_common.py") == "# common 2\n"
+    assert read(workspace / "scripts/added.py") == "# added 2\n"
+    assert read(workspace / "scripts/merit.py") == "# merit 1\n# my figure of merit\n"
+    assert read(workspace / "notes.md") == "mine\n" and not (workspace / "scripts" / "gone.py").exists()
+    kept = report["starter_backup"] / "workspace"
+    assert read(kept / "scripts/_common.py") == "# common 1\n" and read(kept / "AGENTS.md") == "instructions 1.3.0\n"
+    oso_launcher.announce_data(bundle, report)
+    said = capsys.readouterr().out
+    assert "scripts/_common.py" in said and str(report["starter_backup"]) in said
+    assert "were not updated for this version, because you changed them" in said and "scripts/merit.py" in said
+    before = listing(data / "workspace")
+    _, again = started(new, data)  # once per version
+    assert "starter_updated" not in again and "starter_kept" not in again and listing(workspace) == before
+
+
+def test_an_edited_common_script_keeps_the_scripts_that_import_it(tmp_path):
+    data = tmp_path / "data"
+    started(starter_bundle(tmp_path / "old", "1.3.0", _common="common 1", post="post 1"), data)
+    write_tree(data / "workspace", {"scripts/_common.py": "# my common\n"})
+    _, report = started(starter_bundle(tmp_path / "new", "1.4.0", _common="common 2", post="post 2"), data)
+    assert read(data / "workspace/scripts/post.py") == "# post 1\n"
+    assert read(data / "workspace/AGENTS.md") == "instructions 1.4.0\n"
+    assert report["starter_kept"] == ["scripts/_common.py", "scripts/evaluate.py", "scripts/post.py"]
+
+
+def test_a_starter_file_that_cannot_be_replaced_is_tried_again(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    started(starter_bundle(tmp_path / "old", "1.3.0", _common="common 1"), data)
+    new, replace = starter_bundle(tmp_path / "new", "1.4.0", _common="common 2"), os.replace
+
+    def in_use(src, dst):
+        if Path(dst).name == "_common.py":
+            raise PermissionError("in use")
+        replace(src, dst)
+    with monkeypatch.context() as patch:
+        patch.setattr(oso_launcher.os, "replace", in_use)
+        _, report = started(new, data)
+    assert "in use" in report["starter_error"] and not report["starter_updated"]
+    assert read(data / "workspace/scripts/_common.py") == "# common 1\n"
+    assert not list((data / "workspace/scripts").glob("*" + oso_launcher.STAGED_SUFFIX))
+    _, report = started(new, data)
+    assert "scripts/_common.py" in report["starter_updated"] and not report["starter_error"]
+
+
+#: workspace/requirements.txt of v1.2.0. The data folders of 1.0.0 to 1.2.0 have no record of what was copied into them.
+V1_2_0_REQUIREMENTS = """# Pinned by os-optics-agent versions.lock.json (C9); CI checks that the two agree.
+os-optics==0.19.0
+os-optics-kit==0.10.0
+"""
+
+
+def test_starter_files_of_a_release_without_a_record_are_recognised(tmp_path):
+    data = tmp_path / "data"
+    new = make_bundle(tmp_path / "new", "1.3.0", plugin="new", extra_data={"workspace/requirements.txt": "new\n"})
+    write_tree(data / "workspace", {"AGENTS.md": "instructions of a user\n"})
+    (data / "workspace/requirements.txt").write_bytes(V1_2_0_REQUIREMENTS.encode())  # LF on every system, as shipped
+    _, report = started(new, data)
+    assert report["starter_updated"] == ["requirements.txt"] and "AGENTS.md" in report["starter_kept"]
+    assert read(data / "workspace/requirements.txt") == "new\n"
+
+
+def test_an_import_from_a_bare_data_folder_knows_its_untouched_starter_files(new_bundle, tmp_path):
+    """A folder used as OSO_DATA_DIR has no SHA256SUMS beside it: its own record tells its starter files from edits."""
+    data = tmp_path / "old data"
+    started(starter_bundle(tmp_path / "old", "1.3.0", _common="common 1"), data)
+    write_tree(data / "workspace", {"AGENTS.md": "my instructions\n"})
+    bundle = oso_launcher.Bundle(new_bundle)
+    bundle.default_workspace()
+    report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(data))
+    assert "workspace/scripts/evaluate.py" in report["old_defaults_kept"]
+    assert "workspace/AGENTS.md" in report["conflicts"] and "workspace/scripts/evaluate.py" not in report["conflicts"]

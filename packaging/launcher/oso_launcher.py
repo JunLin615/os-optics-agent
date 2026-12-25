@@ -232,6 +232,28 @@ INSTALLATION_RECORD_SCOPES = ("client-connection", "client-remote-connection", "
 #: instructions write there). The bundle ships no placeholder files in them, so the launcher creates them when it
 #: copies the starter workspace.
 STARTER_FOLDERS = ("deliverable", "results")
+#: The starter files that OS Optics 1.0.0 to 1.2.0 shipped, {path: starter_digest of each version}. Those versions kept
+#: no record of what they copied into data/workspace; later ones do (managed.json ``starter``), so this list is
+#: complete and no later release adds to it.
+EARLY_STARTER_FILES = {
+    ".claude/hooks/ask_gate.py": ("403c58607aceee00", "a66d23fada5ffdde"),
+    ".claude/settings.json": ("27aa4c5964f873f2",),
+    ".gitignore": ("eadad262f125b1cf", "ea8f68199f6467e7"),
+    "AGENTS.md": ("43b39a4082ed4740", "716f38ac15b56322", "500cb27b3d266981"),
+    "CLAUDE.md": ("85171b27337e43a7", "4a2bba5c9c702fc3", "cde21fa4b57f8e76"),
+    "README.md": ("1a7c7e77c66ea8ca", "1e8c107fb21f1811"),
+    "requirements.txt": ("bf48d76fc3246e9f", "ff5ceb98ffe537d6", "8144fd984240c8ee"),
+    "schemas/outcome.v1.schema.json": ("2372a194334c562c",),
+    "schemas/outcome.v2.schema.json": ("ff5aab1c1596fab6", "ca55be46ecedb724"),
+    "scripts/_common.py": ("69625b66e421ea9b", "2a4d88f88be7b54a"),
+    "scripts/evaluate.py": ("a8bf6225c112915c",),
+    "scripts/merit.py": ("a67f8ee42d13ebea",),
+    "scripts/outcome.py": ("e0cd82af3bb3de33", "2fe4bb9ac45f0810", "9fe33902c52a6d61"),
+    "scripts/post.py": ("856fbc7c8b12624c",),
+    "scripts/sweep.py": ("a8c5c8cbc56c96a8",),
+}
+#: The other starter scripts import it: they are updated only together with it.
+STARTER_COMMON = "scripts/_common.py"
 #: Running headless profiles record themselves here (oso/run/headless-<pid>.json), so that a refresh or an import
 #: waits for them as for a workbench start (oso/run/launcher.json). The run touches its record every
 #: HEADLESS_HEARTBEAT_S. A record names its process exactly (own_record); one of an earlier version, which does not,
@@ -452,6 +474,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "data.skill_retire_deferred": "{product}: another start uses this data folder, so the earlier official skill "
                                       "{name} stays in your skills folder until the next start; until then it is used "
                                       "instead of this version's official skill.",
+        "data.starter_updated": "{product}: these files of the workspace, unchanged since an earlier version put them "
+                                "there, were updated for this version: {paths}. The old ones are in {backup}.",
+        "data.starter_kept": "{product}: these files of the workspace were not updated for this version, because you "
+                             "changed them or a script they need: {paths}. This version's own are in {folder}.",
+        "data.starter_failed": "{product}: not all files of the workspace's scripts and instructions could be updated "
+                               "for this version ({error}); this is tried again at the next start.",
+        "data.starter_deferred": "{product}: another start uses this data folder, so the workspace's scripts and "
+                                 "instructions are updated at the next start.",
         "data.skill_user_copy": "{product}: your own copy of the skill {names} ({paths}) is used instead of the "
                                 "official one, and upgrades do not update it. Rename or remove it to use the official "
                                 "skill.",
@@ -698,6 +728,11 @@ MESSAGES: dict[str, dict[str, str]] = {
                                     "本版本的官方技能被使用。",
         "data.skill_retire_deferred": "{product}：另一个实例正在使用此数据文件夹，旧版官方技能 {name} 暂时保留在你的技能文件夹中，"
                                       "下次启动时再移走；在此之前它会代替本版本的官方技能被使用。",
+        "data.starter_updated": "{product}：工作区中的以下文件自旧版本放入后未被修改，现已更新到本版本：{paths}。旧文件保存在 {backup}。",
+        "data.starter_kept": "{product}：工作区中的以下文件没有更新到本版本，因为你修改过它们，或修改过它们所需的脚本：{paths}。"
+                             "本版本自带的文件在 {folder}。",
+        "data.starter_failed": "{product}：工作区的脚本和说明未能全部更新到本版本（{error}）；下次启动时会再试。",
+        "data.starter_deferred": "{product}：另一个实例正在使用此数据文件夹，工作区的脚本和说明将在下次启动时更新。",
         "data.skill_user_copy": "{product}：正在使用你自己的技能副本 {names}（{paths}），而不是官方技能，升级不会更新它。"
                                 "如需使用官方技能，请将其重命名或删除。",
         "import.done": "{product}：已从 {source} 导入 {copied} 个文件到 {data}；另有 {present} 个文件已经存在。",
@@ -1509,6 +1544,19 @@ def move_aside(path: Path, dest: Path, place: Path | None = None) -> Path:
     return candidate
 
 
+def starter_digest(path: Path) -> str:
+    """What the records of starter files hold of a file: the first 16 digits of its SHA-256."""
+    return file_sha256(path)[:16]
+
+
+def known_starter_file(rel: str, path: Path, record: dict) -> bool:
+    """Whether ``path`` is the starter file ``rel`` as OS Optics copied it: a version up to 1.2.0, or the one that
+    ``record`` (managed.json) names. Any other content is the user's."""
+    copied = record.get("starter") if isinstance(record.get("starter"), dict) else {}
+    return path.is_file() and not is_link(path) \
+        and starter_digest(path) in {*EARLY_STARTER_FILES.get(rel, ()), copied.get(rel)}
+
+
 def read_json(path: Path) -> dict:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1910,6 +1958,7 @@ class Bundle:
                 report["retire_deferred"] = [{"name": name, "path": path} for name, path in retirable]
             elif retirable:
                 report["retired"], report["retire_failed"] = self.retire_legacy_skills()
+            report.update(self.refresh_starter(busy))
             waiting = {item["path"] for item in report["retire_deferred"]}
             report["user_copies"] = [path for path in self.user_skill_copies() if path not in waiting]
             self._remember_official_skills()
@@ -2142,10 +2191,62 @@ class Bundle:
         write_private(self.data / TREE_STORES_RECORD, {"schema": "os-optics-agent.tree-stores", "schema_version": 1,
                                                        "stores": stores})
 
+    def starter_files(self) -> dict[str, str]:
+        """{path: starter_digest} of the starter workspace this bundle ships."""
+        root = self.root / "workspace"
+        return {path.relative_to(root).as_posix(): starter_digest(path) for path in sorted(root.rglob("*"))
+                if path.is_file() and path.name != ".gitkeep" and "__pycache__" not in path.parts}
+
+    def refresh_starter(self, busy) -> dict:
+        """Bring the starter files of the data folder's own workspace (its instructions, scripts and schemas) to this
+        version, once per version: they work with the bundled Kit and Engine. Only a file that is still exactly as OS
+        Optics copied it changes, and the old one goes to oso/backup/<n>/workspace/; a file the user edited or deleted
+        stays so. A file that cannot be replaced (in use) is tried again at the next start."""
+        workspace, record_file = self.data / "workspace", self.data / MANAGED_RECORD
+        shipped, record = self.starter_files(), read_json(self.data / MANAGED_RECORD)
+        if not shipped or not workspace.is_dir() or is_link(workspace) or record.get("starter") == shipped:
+            return {}
+        outdated = [rel for rel, digest in shipped.items() if (workspace / rel).is_file()
+                    and starter_digest(workspace / rel) != digest]
+        update = [rel for rel in outdated if known_starter_file(rel, workspace / rel, record)]
+        if STARTER_COMMON in outdated and STARTER_COMMON not in update:
+            update = [rel for rel in update if not rel.startswith("scripts/")]
+        # a file this version adds, unless the user deleted the one an earlier version copied
+        before = {*EARLY_STARTER_FILES, *(record.get("starter") or {})}
+        update += [rel for rel in shipped if rel not in before and not os.path.lexists(workspace / rel)]
+        if update and busy():
+            return {"starter_deferred": True}
+        backup, replaced, error = None, [], ""
+        # _common.py first: when it stays, so do the scripts that need it
+        for rel in sorted(update, key=lambda r: r != STARTER_COMMON):
+            target = workspace / rel
+            staged = target.with_name(target.name + STAGED_SUFFIX)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.root / "workspace" / rel, staged)
+                if target.exists():
+                    backup = backup or new_numbered_folder(self.data / BACKUP_DIR)
+                    move_aside_copy(target, backup / "workspace" / rel)
+                    os.replace(staged, target)
+                    replaced.append(rel)
+                else:
+                    os.replace(staged, target)
+            except OSError as exc:
+                with contextlib.suppress(OSError):
+                    staged.unlink()
+                error = f"{type(exc).__name__}: {exc}"
+                break
+        if not error:
+            write_private(record_file, record | {"starter": shipped})
+        return {"starter_updated": replaced, "starter_backup": backup, "starter_error": error,
+                "starter_kept": [rel for rel in outdated if rel not in update]}
+
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"
         if not workspace.exists() and (self.root / "workspace").is_dir():
             shutil.copytree(self.root / "workspace", workspace)
+            write_private(self.data / MANAGED_RECORD, read_json(self.data / MANAGED_RECORD)
+                          | {"starter": self.starter_files()})
             for folder in STARTER_FOLDERS:  # empty in the bundle, so not shipped (a desktop packager drops them)
                 (workspace / folder).mkdir(exist_ok=True)
         workspace.mkdir(parents=True, exist_ok=True)
@@ -4262,6 +4363,16 @@ def announce_data(bundle: Bundle, report: dict, file=None) -> None:
         say("data.skill_retire_failed", file=file, product=PRODUCT, name=failed["name"], error=failed["error"])
     for waiting in report.get("retire_deferred", ()):
         say("data.skill_retire_deferred", file=file, product=PRODUCT, name=waiting["name"])
+    if report.get("starter_updated"):
+        say("data.starter_updated", file=file, product=PRODUCT, paths=", ".join(report["starter_updated"]),
+            backup=report["starter_backup"])
+    if report.get("starter_kept"):
+        say("data.starter_kept", file=file, product=PRODUCT, paths=", ".join(report["starter_kept"]),
+            folder=bundle.root / "workspace")
+    if report.get("starter_error"):
+        say("data.starter_failed", file=file, product=PRODUCT, error=report["starter_error"])
+    if report.get("starter_deferred"):
+        say("data.starter_deferred", file=file, product=PRODUCT)
     copies = report.get("user_copies") or []
     if copies:
         names = ", ".join(sorted({skill_name(p) for p in copies}))
@@ -4395,6 +4506,20 @@ def _source_records(data: Path) -> list[dict]:
     return records
 
 
+def workbench_link(source: Path, rel: str) -> bool:
+    """Whether the link ``rel`` is the workbench's own: from the folder of a design's solution to scripts/ or schemas/
+    of its workspace. The workbench makes it again when a conversation works on that solution."""
+    if not rel.startswith("workspace/designs/") or not rel.endswith(("/scripts", "/schemas")):
+        return False
+    try:
+        target = os.readlink(source / rel).removeprefix("\\\\?\\")  # a Windows junction
+    except OSError:
+        return False
+    name = rel.rsplit("/", 1)[1]
+    return _path_key(target) in {_path_key(os.path.join(place, name))
+                                 for place in (str(source / "workspace"), *workspace_locations(source))}
+
+
 def _incoming_files(source: Path, official: dict[str, Path], known: set[str]) -> tuple[list[str], dict]:
     """The files of ``source`` that --import-data considers one by one (IMPORT_ROOTS minus IMPORT_EXCLUDED), never
     following a link or junction, and what it leaves out: links, unchanged legacy official skills, the web profile's
@@ -4421,7 +4546,8 @@ def _incoming_files(source: Path, official: dict[str, Path], known: set[str]) ->
             for name in sorted(dirnames):
                 rel = f"{base}/{name}"
                 if is_link(Path(dirpath) / name):
-                    skipped["links"].append(rel)
+                    if not workbench_link(source, rel):
+                        skipped["links"].append(rel)
                 elif IMPORT_EXCLUDED.search(rel):
                     if WEB_RUNTIME.match(rel):
                         skipped["product_files"].append(rel)
@@ -4431,7 +4557,8 @@ def _incoming_files(source: Path, official: dict[str, Path], known: set[str]) ->
             for name in sorted(filenames):
                 rel, path = f"{base}/{name}", Path(dirpath) / name
                 if is_link(path):
-                    skipped["links"].append(rel)
+                    if not workbench_link(source, rel):
+                        skipped["links"].append(rel)
                 elif IMPORT_EXCLUDED.search(rel):
                     if WEB_RUNTIME.match(rel):
                         skipped["product_files"].append(rel)
@@ -5951,6 +6078,7 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     # the older version's untouched defaults, its starter workspace included (this version's starter files win)
     source_shipped = _shipped_digests(source.parent, workspace=True) \
         if source.name == "data" and (source.parent / "versions.lock.json").is_file() else {}
+    source_record = read_json(source / MANAGED_RECORD)  # of a data folder without its program folder (OSO_DATA_DIR)
     seed = bundle.root / "data"
     separate_seed = seed.is_dir() and not _same_or_nested(seed, data)
     tools = import_tools(bundle)
@@ -6296,7 +6424,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 plan.append(("copy", rel))
             elif target.is_file() and same_content(incoming, target):
                 report["identical"] += 1
-            elif rel in source_shipped and file_sha256(incoming) == source_shipped[rel]:
+            elif rel in source_shipped and file_sha256(incoming) == source_shipped[rel] or rel.startswith("workspace/") \
+                    and known_starter_file(rel[len("workspace/"):], incoming, source_record):
                 report["old_defaults_kept"].append(rel)
             elif target.is_file() and not is_link(target) and is_default(rel, target, incoming):
                 plan.append(("replace", rel))

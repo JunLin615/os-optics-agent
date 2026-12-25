@@ -19,13 +19,20 @@ The data folder holds two kinds of files.
   (`dsh/profiles/web/cordis.patch.yml`), sessions (`dsh/sessions/`, `dsh/storages/`, `dsh/attachments/`), your global
   instructions (`dsh/AGENTS.md`, `agents/AGENTS.md`), your skills (`dsh/skills/`, `agents/skills/`), other files under
   `dsh/` and `agents/`, `oso/lan-model-hosts.txt`, your design mode (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
-  `workspace/.os-optics/`) and the logs. OS Optics never overwrites them.
+  `workspace/.os-optics/`) and the logs. OS Optics never overwrites them, except the untouched files of the starter
+  workspace described next.
 - **The product's.** The workbench runtime of the `web` profile: `dsh/profiles/web/package.json`, its lockfile
   `pnpm-lock.yaml` and `dsh/profiles/web/node_modules/`. They belong to one version and the next version replaces them.
   A plugin you added to the `web` profile yourself lives in these files, so it is not carried over: the new version
   names it when it replaces them, and the import names it too. Add such plugins again after an upgrade. A profile you
   created yourself is yours: the import copies its plugin list (`package.json`, `pnpm-lock.yaml`) but not its installed
   plugins (`node_modules`), so install those again in the new version.
+
+The starter workspace's own files in `workspace/` (`AGENTS.md`, `CLAUDE.md`, `README.md`, `requirements.txt`,
+`.gitignore`, `.claude/`, `scripts/` and `schemas/`) work with one version of the Engine and the Kit. When a new version
+starts with a data folder that has older ones, it updates those that are still exactly as OS Optics put them there and
+keeps the old ones in `oso/backup/<n>/workspace/`; the start lists them. A file you changed or deleted stays as you
+left it. If you changed `scripts/_common.py`, all of `scripts/` stays, because the scripts depend on it.
 
 The official `optical-design` skill is not in the data folder: it ships in `app/skills/` of the OS Optics folder and
 comes with every new version. Older versions installed it in `data/agents/skills/optical-design`. A start moves an
@@ -51,6 +58,8 @@ another start or a `--headless` run uses the data folder.
    `OSO_DATA_DIR`. It copies your files (the list above) into the new data folder, prints a short summary and exits;
    it does not start the workbench.
 4. Start the new version and check that your models, skills and workspace are there.
+   The Viewer shows a result of the old version as "not current" when the new version has another Engine, and does not
+   draw its beam or count its targets as met. The run and its record are kept; recompute the design to see it again.
 5. Delete the old folder once the new one works and the conversations you still need are continued in it (see
    [Older conversations](troubleshooting.md#after-an-import-older-conversations)). You can also
    delete `data/oso/backup/` (the replaced product files and retired official skills) and `data/oso/i/` (the import
@@ -62,7 +71,8 @@ What the import does:
 - A default that the new version shipped and that you have not changed yet (`dsh/.env`, the Models settings,
   `oso/lan-model-hosts.txt`) is replaced by yours; the default is kept in `data/oso/i/<n>/r/`. An old file that is
   still the old version's own unchanged default (known when you import from the old OS Optics folder, whose
-  `SHA256SUMS` lists what it shipped, its starter workspace's `AGENTS.md` and `scripts/` included) is not imported, so an older default never replaces a newer one; the summary
+  `SHA256SUMS` lists what it shipped, its starter workspace's `AGENTS.md` and `scripts/` included; for the starter workspace also when you import from a data
+  folder alone) is not imported, so an older default never replaces a newer one; the summary
   lists these files. `oso/lan-model-hosts.txt` replaces the new default only when it lists at least one host.
 - Any other file that exists and differs is kept as it is, and the old copy is saved as `data/oso/i/<n>/c/<path>`. The
   summary lists these files. This way the new version's own workspace files win over the old ones: if you edited the
@@ -99,15 +109,14 @@ What the import does:
   `c/`; when two folders of the old workspace each have a design of the same name, the one changed last is added and
   the other is kept in `c/`; the Live history of folders outside the old workspace stays in the old folder. The
   summary names each of these. The
-  records are copied as they are: the runs they name stay where they ran. They name a run by the full path of its
-  folder, so after an import from a moved copy of the old folder whose earlier place is gone, a design's last run is
-  shown as replaced (the Live page finds no run where the record says); the run itself came across with the
-  workspace, in `data/workspace/` under the same relative path. A tree counts as empty when it
+  records are copied as they are. They name a run by the full path it had in the old folder; the Live page finds it in
+  `data/workspace/` under the same relative path. A tree counts as empty when it
   holds exactly what the launcher created, or only its `VERSION` file and SQLite databases without a design node (the
   launcher reads them without the Kit: an empty `nodes` table, or no rows at all); the store format is the Kit's, so
   anything else counts as work, and a replaced empty tree is kept in `r/` in any case.
 - Links and junctions are never followed or imported, nor is a design tree that is a link; the summary names them
-  (the report too), so you can copy what they point to by hand. Folders that only look like links to Windows, such as
+  (the report too), so you can copy what they point to by hand. The workbench's own links from a design's folder to
+  `scripts/` and `schemas/` are not named: it makes them again when the design is worked on. Folders that only look like links to Windows, such as
   OneDrive Files-On-Demand or deduplicated folders, are imported as folders.
 - SQLite sidecar files (`*-wal`, `*-shm`, `*-journal`) are never imported. A database whose log still holds data was
   not closed cleanly and is not imported (for the design tree: the whole tree); the summary names it. Start the old
@@ -208,7 +217,8 @@ The portable folder is only read and keeps working: to go back, close the deskto
 
 The old folder keeps working until you delete it: stop the new version and start the old one. The import did not
 change it. With a shared `OSO_DATA_DIR`, versions from this one on put their own product files back at their start; for
-an older version, first move the files under `oso/backup/<n>/` back to their places.
+an older version, first move the files under `oso/backup/<n>/` back to their places. The workspace's updated scripts
+and instructions do not go back by themselves: copy the old ones from `oso/backup/<n>/workspace/`.
 
 ## Uninstall
 
