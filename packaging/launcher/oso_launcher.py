@@ -4352,7 +4352,7 @@ def windows_data_readers(data: Path, aces=None, own_sid=None, account_name=None)
 
 
 #: The most entries of the account database a check reads for accounts whose primary group is the credentials file's
-#: group (posix_group_accounts): a directory service with very many accounts must not hold up a start.
+#: group (posix_group_accounts). It bounds the scan, not the read: pwd.getpwall returns the whole database first.
 _MAX_POSIX_ACCOUNTS = 10000
 
 
@@ -4360,15 +4360,19 @@ def posix_group_accounts(gid: int, group_entry=None, accounts=None):
     """The names of the accounts in the group ``gid``, lazily: those its group entry lists (grp), then those whose
     primary group it is (pwd, which group entries leave out; at most _MAX_POSIX_ACCOUNTS entries). A database that
     cannot be read adds nobody. ``group_entry`` and ``accounts`` stand in for grp.getgrgid and pwd.getpwall."""
-    import grp  # noqa: PLC0415
-    import pwd  # noqa: PLC0415
     try:
-        members = list((group_entry or grp.getgrgid)(gid).gr_mem)
+        if group_entry is None:
+            import grp  # noqa: PLC0415 - POSIX only, imported where it is used
+            group_entry = grp.getgrgid
+        members = list(group_entry(gid).gr_mem)
     except Exception:  # noqa: BLE001 - a gid without an entry, or no group database: nobody listed
         members = []
     yield from members
     try:
-        for entry in itertools.islice((accounts or pwd.getpwall)(), _MAX_POSIX_ACCOUNTS):
+        if accounts is None:
+            import pwd  # noqa: PLC0415 - POSIX only, imported where it is used
+            accounts = pwd.getpwall
+        for entry in itertools.islice(accounts(), _MAX_POSIX_ACCOUNTS):
             if entry.pw_gid == gid:
                 yield entry.pw_name
     except Exception:  # noqa: BLE001 - no account database (or a broken one): nobody more
