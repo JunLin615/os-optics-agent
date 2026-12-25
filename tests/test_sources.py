@@ -203,9 +203,9 @@ def test_versions_name_the_source_and_only_an_explicit_one_replaces_them(tmp_pat
     builds = json.loads((tmp_path / "w" / "build.json").read_text(encoding="utf-8"))["builds"]
     commits = {name: entry["commit"] for name, entry in document["commits"].items()}
     tree = document["commits"]["os-optics"]["tree"]
-    engine_version = f"1.2.0+git.{commits['os-optics'][:7]}.d{tree[:7]}"
+    engine_version = f"{oso_bundle.git_local_version('1.2.0', commits['os-optics'])}.d{tree[:7]}"
     assert {name: row["version"] for name, row in builds.items()} == {
-        "os-optics": engine_version, "os-optics-kit": f"1.2.0+git.{commits['os-optics-kit'][:7]}",
+        "os-optics": engine_version, "os-optics-kit": oso_bundle.git_local_version("1.2.0", commits["os-optics-kit"]),
         "os-optics-lens": "2.0.0rc1"}
     assert builds["os-optics"]["local_edits"] == ["edit.py"] and builds["os-optics"]["commit"] == commits["os-optics"]
     assert built["os-optics-kit"]["first_party"] == {"os-optics": engine_version}
