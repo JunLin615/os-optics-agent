@@ -109,10 +109,8 @@ What the import does:
   `c/`; when two folders of the old workspace each have a design of the same name, the one changed last is added and
   the other is kept in `c/`; the Live history of folders outside the old workspace stays in the old folder. The
   summary names each of these. The
-  records are copied as they are: the runs they name stay where they ran. They name a run by the full path of its
-  folder, so after an import from a moved copy of the old folder whose earlier place is gone, a design's last run is
-  shown as replaced (the Live page finds no run where the record says); the run itself came across with the
-  workspace, in `data/workspace/` under the same relative path. A tree counts as empty when it
+  records are copied as they are. They name a run by the full path it had in the old folder; the Live page finds it in
+  `data/workspace/` under the same relative path. A tree counts as empty when it
   holds exactly what the launcher created, or only its `VERSION` file and SQLite databases without a design node (the
   launcher reads them without the Kit: an empty `nodes` table, or no rows at all); the store format is the Kit's, so
   anything else counts as work, and a replaced empty tree is kept in `r/` in any case.
