@@ -1286,3 +1286,90 @@ def test_an_import_from_a_bare_data_folder_knows_its_untouched_starter_files(new
     report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(data))
     assert "workspace/scripts/evaluate.py" in report["old_defaults_kept"]
     assert "workspace/AGENTS.md" in report["conflicts"] and "workspace/scripts/evaluate.py" not in report["conflicts"]
+
+
+def test_files_that_lost_their_text_in_a_power_loss_are_set_aside_and_named_once(tmp_path, capsys):
+    """After a power loss a file written shortly before can keep its name and size and read as NUL bytes, or be empty.
+    The runtime does not start on such settings; every script fails on such a scripts/_common.py."""
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "数据"
+    started(root, data)
+    blank = {"dsh/.credentials.yaml": b"\0" * 40, "dsh/profiles/web/cordis.patch.yml": b"",
+             "dsh/storages/workspace.json": b"", "oso/designs/bindings.json": b"\0" * 9,
+             "workspace/scripts/_common.py": b"", "workspace/AGENTS.md": b"\0" * 20}
+    for rel, content in blank.items():
+        (data / rel).parent.mkdir(parents=True, exist_ok=True)
+        (data / rel).write_bytes(content)
+    (data / "dsh/.env").write_bytes(b"")  # the user may have emptied it
+    (data / "workspace/scripts/evaluate.py").write_text("# mine\n", encoding="utf-8")
+    bundle, report = started(root, data)
+    lost = report["lost_files"]
+    assert sorted(lost["paths"]) == sorted(blank)
+    assert {rel: (lost["backup"] / rel).read_bytes() for rel in blank} == blank
+    assert read(data / "dsh/profiles/web/cordis.patch.yml") == "[]\n"
+    assert read(data / "workspace/scripts/_common.py") == "# common\n"
+    assert read(data / "workspace/AGENTS.md") == "instructions 1.4.0\n"
+    assert read(data / "dsh/.env") == "" and read(data / "workspace/scripts/evaluate.py") == "# mine\n"
+    assert not any((data / rel).exists() for rel in blank if rel.startswith(("dsh/.c", "dsh/s", "oso/")))
+    oso_launcher.announce_data(bundle, report)
+    said = capsys.readouterr().out
+    assert "scripts/_common.py" in said and "dsh/.credentials.yaml" in said and str(lost["backup"]) in said
+    assert started(root, data)[1]["lost_files"] == {}
+
+
+def test_an_instruction_file_the_user_emptied_stays_empty(tmp_path):
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    (data / "workspace/AGENTS.md").write_bytes(b"")
+    assert started(root, data)[1]["lost_files"] == {} and read(data / "workspace/AGENTS.md") == ""
+
+
+def test_a_file_with_utf_16_text_has_not_lost_it(tmp_path):
+    """``>`` and ``>>`` of Windows PowerShell write UTF-16, half of it NUL bytes: the user's text, not a damaged file."""
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    texts = {data / "workspace/AGENTS.md": b"instructions 1.4.0\n" + "Use mm a一\r\n".encode("utf-16-le"),
+             data / "oso/lan-model-hosts.txt": "10.0.0.5\r\n".encode("utf-16")}
+    for path, content in texts.items():
+        path.write_bytes(content)
+    assert started(root, data)[1]["lost_files"] == {} and {path: path.read_bytes() for path in texts} == texts
+
+
+def test_a_damaged_starter_file_that_cannot_be_replaced_stays_and_leaves_no_copy_beside_it(tmp_path, monkeypatch):
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    common = data / "workspace/scripts/_common.py"
+    common.write_bytes(b"")
+    before = sorted(path.name for path in common.parent.iterdir())
+
+    def in_use(source, target, real=os.replace):
+        if Path(target) == common:
+            raise PermissionError(13, "in use")
+        return real(source, target)
+
+    monkeypatch.setattr(oso_launcher.os, "replace", in_use)
+    assert started(root, data)[1]["lost_files"] == {}
+    assert sorted(path.name for path in common.parent.iterdir()) == before and common.read_bytes() == b""
+    monkeypatch.undo()
+    assert started(root, data)[1]["lost_files"]["paths"] == ["workspace/scripts/_common.py"]
+    assert read(common) == "# common\n"
+
+
+def test_files_that_lost_their_text_stay_while_a_workbench_uses_the_folder(tmp_path, monkeypatch):
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    (data / "dsh/.credentials.yaml").write_bytes(b"\0" * 9)
+    monkeypatch.setattr(oso_launcher, "data_in_use", lambda *_: True)
+    assert started(root, data)[1]["lost_files"] == {}
+    assert (data / "dsh/.credentials.yaml").read_bytes() == b"\0" * 9
+
+
+@pytest.mark.parametrize("rel", ["package.json", "node_modules/@os-optics/dsh-plugin-os-optics/index-1.4.0.js"])
+@pytest.mark.parametrize("content", [b"", b"\0" * 5000])
+def test_runtime_files_that_lost_their_text_are_copied_again(tmp_path, rel, content):
+    root, data = starter_bundle(tmp_path / "program", "1.4.0", _common="common"), tmp_path / "data"
+    started(root, data)
+    path = data / "dsh/profiles/web" / rel
+    path.write_bytes(content)
+    assert started(root, data)[1]["refreshed"]
+    assert path.read_bytes() == (root / "data/dsh/profiles/web" / rel).read_bytes()
+    assert not started(root, data)[1].get("refreshed")
