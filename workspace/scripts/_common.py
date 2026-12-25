@@ -447,10 +447,13 @@ def run_project(project: Path, run_dir: Path) -> dict[str, Any]:
     the Kit's steps loads the Engine meanwhile."""
     log = log_of(run_dir)
     KIT_STEPS.start()
-    code, _, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
+    code, out, err = engine("project", "run", project, "--out-dir", run_dir, log=log)
     if not (run_dir / "manifest.json").exists():
         KIT_STEPS.close(kill=True)  # nothing to summarize: do not wait for what it is loading
-        raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", stderr=err)
+        problems = (out.get("problems") if isinstance(out, dict) else None) or []  # the Engine's refusal, on stdout
+        raise ScriptError("RUN_FAILED", f"os-optics project run exited {code} without a run directory", problems=[
+            {"code": p.get("code"), "message": str(p.get("message"))[:600]} for p in problems[:3]], stderr=err,
+            log=rel(log))
     if code in (0, 1, 2):  # the calculation completed (targets met, unmet or undetermined): a result to show
         publish_run(run_dir, project, log=log)
     code, summary, err = run_summary(run_dir)

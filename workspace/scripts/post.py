@@ -53,7 +53,9 @@ def role_of(name: str, path: Path, taken: dict[str, Path]) -> str:
 def monitors(run: Path, out: Path) -> Path:
     code, data, _ = engine("results", "monitors", run, log=out / "monitors.log")
     if code != 0 or not isinstance(data, list):
-        raise ScriptError("MONITORS_FAILED", "os-optics results monitors failed", log=rel(out / "monitors.log"))
+        reason = data.get("error") if isinstance(data, dict) else None  # the Engine's refusal, on stdout
+        raise ScriptError("MONITORS_FAILED", "os-optics results monitors failed", reason=reason,
+                          log=rel(out / "monitors.log"))
     table = [{"id": m.get("observation_id"), "status": m.get("status"), "quantity_state": m.get("quantity_state"),
               "issue_codes": m.get("issue_codes"), "origin_mm": (m.get("plane") or {}).get("origin_mm")} for m in data]
     path = out / "monitors.json"

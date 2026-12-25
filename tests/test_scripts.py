@@ -45,6 +45,14 @@ def test_evaluate_refuses_a_missing_project(workspace):
     assert code == 4 and out["status"] == "ERROR"
 
 
+def test_evaluate_says_why_the_engine_refused_the_project(workspace):
+    write_project(workspace, {**designs.galilean(), "no_such_field": 1}, "results/p.json")
+    code, out, text = script(workspace, "evaluate.py", "results/p.json")
+    assert code == 4 and out["error"]["code"] == "RUN_FAILED", text
+    assert "no_such_field" in out["error"]["problems"][0]["message"]
+    assert (workspace / out["error"]["log"]).is_file()
+
+
 def test_the_line_is_utf8_whatever_the_code_page(workspace):
     code, out, text = script(workspace, "evaluate.py", "镜头 é.json",
                              env_extra={"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})

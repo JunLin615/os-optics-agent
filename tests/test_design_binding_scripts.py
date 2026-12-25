@@ -384,6 +384,8 @@ def test_evaluate_commits_a_project_with_configurations(workspace):
     assert sorted(out["targets"]) == ["m2/waist_m2", "m3/waist_m3", "m4/waist_m4"]
     metrics = json.loads((workspace / "results/runs/zoom.metrics.json").read_text(encoding="utf-8"))["metrics"]
     assert {m["id"]: m["value"] for m in metrics} == {k: t["value"] for k, t in out["targets"].items()}
+    code, out, text = script(workspace, "post.py", "results/runs/zoom", "--no-snapshot")
+    assert code == 4 and "configurations/m2" in out["error"]["reason"]["message"], text
 
 
 def test_a_configuration_that_did_not_run_is_an_error_not_a_pass(workspace):
