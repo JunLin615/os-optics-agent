@@ -9,6 +9,7 @@ import copy
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -403,3 +404,13 @@ def test_an_operator_launch_reports_what_each_run_shows(host, tmp_path):
         assert run["run_id"] == team["manifest"]["run_id"] == f"run-{n}" and Path(run["events_file"]).is_file()
         assert team["controls"]["manifest_delivery"] == team["controls"]["run_observer"] == "observed"
         assert team["controls"]["call_limit"] == "unknown" and run["concurrency"]["observed"] is None
+
+
+@pytest.mark.parametrize("early_us, moved", [(900, True), (15_900, True), (50_000, False)])  # 15.6 ms: a Windows clock's step
+def test_a_seal_within_a_step_of_the_wall_clock_is_not_before_its_call(early_us, moved):
+    offset, ended = 10**6, 3 * 10**6
+    team = SimpleNamespace(model=SimpleNamespace(origin_utc_us=0))
+    record = SimpleNamespace(utc=offset, of=lambda *_a, **_k: [{"at_us": ended - offset - early_us}])
+    call = {"actor": "a3", "step": 1, "status": "ok", "ended_us": ended}
+    found = managed.ManagedTeam._offset(team, record, {"reviews": [{"actor": "a3", "seal_step": 1}]}, [call])
+    assert found == offset + (early_us if moved else 0)
