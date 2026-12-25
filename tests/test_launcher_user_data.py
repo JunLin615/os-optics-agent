@@ -1304,6 +1304,7 @@ def test_a_first_start_that_fills_the_disk_is_completed_by_the_next(tmp_path, mo
         Path(dst).write_bytes(Path(src).read_bytes()[:5])
         raise OSError(errno.ENOSPC, "No space left on device", str(dst))
 
+    monkeypatch.setattr(shutil, "_winapi", None, raising=False)  # copy2 on Windows: through copyfile, as elsewhere
     monkeypatch.setattr(shutil, "copyfile", full_disk)
     with pytest.raises(OSError):
         started(root, data)
