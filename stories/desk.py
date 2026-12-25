@@ -68,7 +68,7 @@ class Desk:
         self.home = home
         self.env = dict(os.environ)
         for k in list(self.env):
-            if k.upper().startswith(("OSO_", "DSH_", "GITHUB_TOKEN", "ACTIONS_")): self.env.pop(k)
+            if k.upper().startswith(("OSO_", "DSH_", "GITHUB_", "ACTIONS_", "LD_LIBRARY", "PYTHON")): self.env.pop(k)
         if home:  # Linux: another user's home
             for sub in ("tmp", "run"): (home / sub).mkdir(parents=True, exist_ok=True)
             (home / "run").chmod(0o700)

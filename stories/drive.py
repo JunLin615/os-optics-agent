@@ -16,6 +16,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--app", type=Path, required=True); ap.add_argument("--out", type=Path, required=True)
 ap.add_argument("--old", type=Path); ap.add_argument("--only", default="all"); ap.add_argument("--home", type=Path)
 A = ap.parse_args()
+A.app, A.out = A.app.resolve(), A.out.resolve()
 A.out.mkdir(parents=True, exist_ok=True)
 for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
 RESULT = {}
