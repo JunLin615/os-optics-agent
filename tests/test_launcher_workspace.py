@@ -383,11 +383,11 @@ def test_no_mark_when_the_named_folder_was_not_registered(launch_with, runtime, 
 @pytest.fixture()
 def running(launch_with, runtime, monkeypatch):
     """OS Optics already runs from the folder, started with another --workspace."""
-    monkeypatch.setattr(oso_launcher, "running_instance",
-                        lambda lock: {"url": f"{runtime.url}#os-optics-open=ws-0.0123456789abcdef"})
+    record = {"url": f"{runtime.url}#os-optics-open=ws-0.0123456789abcdef", "pid": 7}
+    monkeypatch.setattr(oso_launcher, "running_instance", lambda lock: record)
     lock = launch_with[0].data / "oso" / "run" / "launcher.json"
     lock.parent.mkdir(parents=True)
-    lock.write_text("{}", encoding="utf-8")
+    lock.write_text(json.dumps(record), encoding="utf-8")
     return launch_with
 
 
@@ -400,12 +400,15 @@ def test_a_start_that_names_a_folder_opens_it_in_the_running_workbench(running, 
     assert url.startswith(runtime.url + "#") and mark_of(url)[0] == "ws-1" and "/api/workspace/create" in asked
     out = capsys.readouterr().out
     assert "already running" in out and f"opens the workspace {workspace.resolve()}" in out
+    record = json.loads((bundle.data / "oso" / "run" / "launcher.json").read_text(encoding="utf-8"))
+    assert record == {"url": url, "pid": 7}  # where --no-browser sends the user for the full link
 
 
 def test_a_later_start_without_a_folder_opens_the_running_workbench_where_it_was(running, runtime):
     bundle, run, events = running
     assert run() == 0
     assert events == [("browser", runtime.url, [])]
+    assert json.loads((bundle.data / "oso" / "run" / "launcher.json").read_text(encoding="utf-8"))["url"] == runtime.url
 
 
 def test_a_running_workbench_that_refuses_the_folder_is_said_and_opened_unmarked(running, runtime, tmp_path, capsys):

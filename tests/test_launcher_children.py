@@ -1046,7 +1046,8 @@ def running_launch(children, monkeypatch, tmp_path):
     """launch() up to its loop, which ends once ``until()`` holds (or after 10 s). ``viewers``: what each start of the
     Viewer gives (an exception is raised); ``recorded``: what launcher.json was given."""
     bundle, _fake = children
-    state = types.SimpleNamespace(bundle=bundle, viewers=[], starts=0, recorded=[], write_error=None)
+    state = types.SimpleNamespace(bundle=bundle, viewers=[], starts=0, recorded=[], write_error=None,
+                                  write=oso_launcher.write_private)
 
     def viewer(*_args, **_kwargs):
         state.starts += 1
@@ -1055,14 +1056,12 @@ def running_launch(children, monkeypatch, tmp_path):
             raise given
         return given
 
-    real_write = oso_launcher.write_private
-
     def write(path, payload):
         if path.name == "launcher.json":
             state.recorded.append(payload)
             if state.write_error and len(state.recorded) > 1:
                 raise state.write_error
-        real_write(path, payload)
+        state.write(path, payload)
 
     def run(until):
         deadline = time.monotonic() + 10
@@ -1110,6 +1109,22 @@ def test_a_restarted_viewer_is_the_one_launcher_json_names(running_launch):
     assert running_launch.run(until=lambda: len(running_launch.recorded) == 2) == 0
     assert [doc["viewer"]["instance_id"] for doc in running_launch.recorded] == ["i1", "i2"]
     assert running_launch.recorded[0]["url"] == running_launch.recorded[1]["url"]  # the rest of the record stays
+
+
+def test_a_restarted_viewer_keeps_the_link_a_later_start_recorded(running_launch):
+    """A start with --workspace while OS Optics runs puts its link into the running start's launcher.json."""
+    lock = running_launch.bundle.data / "oso" / "run" / "launcher.json"
+    running_launch.viewers += [viewer_at(1, returncode=1), viewer_at(2)]
+    begin = running_launch.write
+
+    def later_start(path, payload):
+        begin(path, payload)
+        if len(running_launch.recorded) == 1:
+            begin(lock, payload | {"url": "http://127.0.0.1:41000/?t#os-optics-open=ws-2.0123456789abcdef"})
+
+    running_launch.write = later_start
+    assert running_launch.run(until=lambda: len(running_launch.recorded) == 2) == 0
+    assert running_launch.recorded[1]["url"].endswith("#os-optics-open=ws-2.0123456789abcdef")
 
 
 def test_the_pauses_between_the_tries_grow_and_a_viewer_that_ran_well_starts_counting_again():

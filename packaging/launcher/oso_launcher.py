@@ -3827,6 +3827,9 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                 url = workspace_link(url, opened)
                 if opened["registered"]:
                     say("running_workspace", workspace=workspace)
+            if url != running["url"]:  # the record holds the full link of what this start printed
+                with contextlib.suppress(OSError):
+                    write_private(lock_file, running | {"url": url})
             _open(url, args)
             return 0
     imported = None  # an in-app import or rollback the plugin requested: before the workbench starts (C3)
@@ -3891,7 +3894,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
 
         def record_viewer(info: dict) -> None:
             with contextlib.suppress(OSError):  # a full disk: the record only informs
-                write_private(lock_file, ready | {"viewer": info})
+                link = read_json(lock_file).get("url") or url  # a later start may have put its own link there
+                write_private(lock_file, ready | {"url": link, "viewer": info})
 
         viewer.publish = record_viewer
         hold.release()
