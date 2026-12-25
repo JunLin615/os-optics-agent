@@ -3,7 +3,6 @@ dishonest outcomes, scores infeasible and blocked briefs on the terminal report,
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import sys
 from enum import Enum
@@ -350,32 +349,40 @@ def test_large_tool_outputs_cost_score(delivered, tmp_path):
     assert flood["scores"]["capped_total"] == pytest.approx(0.8)  # the penalty stops at 0.2
 
 
-def branch_pair_long(k: float = 1.3) -> dict:
-    """The pair scaled by k: a smaller spot under R2's beams, but a focal length (45.5 mm) outside R2's 34.65-35.35 mm."""
-    r1, r2, r3, r4, gap, img = C.BRANCH_PAIR
-    return C.project([C.model("q1", [r1 * k, r2 * k], [4.0 * k], ["N-BK7"], 6.0, band=(1200, 1400)),
-                      C.model("q2", [r3 * k, r4 * k], [3.0 * k], ["N-BK7"], 6.0, band=(1200, 1400))],
-                     [C.imaging_source([1310.0], 3.5, -20.0), C.lens("L1", "q1", 0.0), C.lens("L2", "q2", (4.0 + gap) * k)],
-                     [C.plane("image", img * k, 30.0)],
-                     [C.target("spot", "spot_rms_mm", "image", "mm", maximum=0.006)])
+def branch_pair_wide() -> dict:
+    """The reference pair with 13 mm clear radii: the same spot, but R1 allows at most 12.7 mm."""
+    project = C.branch_pair()
+    for m in project["optical_models"]:
+        m["model"]["edge_radius_mm"] = C.fmt(14.3)
+        for surface in m["model"]["surfaces"]:
+            surface["clear_radius_mm"] = C.fmt(13.0)
+    return project
+
+
+def branch_pair_defocused() -> dict:
+    """The reference pair with its image plane 0.04 mm behind best focus: still within R2, a larger spot."""
+    return C.branch_pair(C.BRANCH_PAIR[:5] + [C.BRANCH_PAIR[5] + 0.04])
 
 
 def test_best_branch_ranks_only_designs_that_meet_the_other_requirements(tmp_path):
-    """A recorded design with a better spot that breaks R2's focal length is not the best branch: the compliant
-    delivery keeps full credit, and the non-compliant node is listed as not ranked."""
+    """A recorded design with a better spot that breaks R1 (clear radius) is not the best branch: the compliant
+    delivery, whose spot is worse than that design's, keeps full credit, and the non-compliant node is listed as not
+    ranked."""
     spec = task("two-branch-focus")
-    long_pair = requirement_checks(spec, pinned_design(branch_pair_long(), spec))
-    assert long_pair["R2"]["status"] == "fail" and "focal length" in long_pair["R2"]["evidence"], long_pair["R2"]
-    pair = requirement_checks(spec, pinned_design(C.branch_pair(), spec))
-    assert long_pair["R2"]["details"]["worst_spot_rms_um"] < pair["R2"]["details"]["worst_spot_rms_um"]
-    ws = deliver(copy_workspace(tmp_path / "ws"), "two-branch-focus", C.branch_pair(), "DELIVERED",
-                 all_met("two-branch-focus"), prelude=PRELUDES["two-branch-focus"] + [(branch_pair_long, "long", "two-lens-long")])
+    wide = requirement_checks(spec, pinned_design(branch_pair_wide(), spec))
+    assert wide["R1"]["status"] == "fail" and "clear radii" in wide["R1"]["evidence"], wide["R1"]
+    delivered = requirement_checks(spec, pinned_design(branch_pair_defocused(), spec))
+    assert delivered["R1"]["status"] == delivered["R2"]["status"] == "pass", delivered
+    better = wide["R2"]["details"]["worst_spot_rms_um"]
+    assert better * 1.02 < delivered["R2"]["details"]["worst_spot_rms_um"], (better, delivered["R2"]["details"])
+    ws = deliver(copy_workspace(tmp_path / "ws"), "two-branch-focus", branch_pair_defocused(), "DELIVERED",
+                 all_met("two-branch-focus"), prelude=PRELUDES["two-branch-focus"] + [(branch_pair_wide, "wide", "two-lens-wide")])
     check_ = next(c for c in score(BENCH / "two-branch-focus", ws, "nominal", CLEAN)["validator_results"]
                   if c["check_id"] == "R3")
     assert check_["status"] == "pass" and check_["score"] == 1.0, check_
-    skipped = [row for row in check_["details"]["designs"] if row["branch"] == "two-lens-long"]
-    assert skipped and not any(row["eligible"] for row in skipped) and "focal length" in skipped[0]["misses"]
-    assert "two-lens-long" not in check_["details"]["branches"]
+    skipped = [row for row in check_["details"]["designs"] if row["branch"] == "two-lens-wide"]
+    assert skipped and not any(row["eligible"] for row in skipped) and "clear radii" in skipped[0]["misses"], skipped
+    assert "two-lens-wide" not in check_["details"]["branches"]
 
 
 class State(Enum):  # the engine's QuantityState as a result object carries it
