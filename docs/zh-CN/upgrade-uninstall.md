@@ -25,7 +25,7 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 `workspace/` 中来自起始工作区的文件（`AGENTS.md`、`CLAUDE.md`、`README.md`、`requirements.txt`、`.gitignore`、`.claude/`、
 `scripts/` 和 `schemas/`）与某一版本的 Engine 和 Kit 配套。新版本启动时，如果数据文件夹中的这些文件较旧，会更新其中仍与
 OS Optics 放入时完全相同的文件，并把旧文件保存到 `oso/backup/<n>/workspace/`；启动时会列出它们。你修改或删除过的文件保持原样。
-如果你修改过 `scripts/_common.py`，整个 `scripts/` 都保持不变，因为其他脚本依赖它。
+如果你修改过 `scripts/_common.py`，整个 `scripts/` 都保持不变，也不会加入新脚本，因为其他脚本依赖它。
 
 官方的 `optical-design` 技能不在数据文件夹中：它随 OS Optics 文件夹的 `app/skills/` 提供，并随每个新版本更新。旧版本把它
 安装在 `data/agents/skills/optical-design`。启动时，如果那里的副本未被修改，会被移到 `data/oso/backup/<n>/`（`<n>` 是一个

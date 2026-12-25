@@ -1225,7 +1225,7 @@ def test_an_upgrade_updates_the_starter_files_the_user_left_alone(tmp_path, caps
     oso_launcher.announce_data(bundle, report)
     said = capsys.readouterr().out
     assert "scripts/_common.py" in said and str(report["starter_backup"]) in said
-    assert "were not updated for this version, because you changed them" in said and "scripts/merit.py" in said
+    assert "were not updated or added for this version, because you changed them" in said and "scripts/merit.py" in said
     before = listing(data / "workspace")
     _, again = started(new, data)  # once per version
     assert "starter_updated" not in again and "starter_kept" not in again and listing(workspace) == before
@@ -1235,10 +1235,19 @@ def test_an_edited_common_script_keeps_the_scripts_that_import_it(tmp_path):
     data = tmp_path / "data"
     started(starter_bundle(tmp_path / "old", "1.3.0", _common="common 1", post="post 1"), data)
     write_tree(data / "workspace", {"scripts/_common.py": "# my common\n"})
-    _, report = started(starter_bundle(tmp_path / "new", "1.4.0", _common="common 2", post="post 2"), data)
+    new = starter_bundle(tmp_path / "new", "1.4.0", _common="common 2", post="post 2", tool="tool 2")
+    _, report = started(new, data)
     assert read(data / "workspace/scripts/post.py") == "# post 1\n"
     assert read(data / "workspace/AGENTS.md") == "instructions 1.4.0\n"
-    assert report["starter_kept"] == ["scripts/_common.py", "scripts/evaluate.py", "scripts/post.py"]
+    assert not (data / "workspace/scripts/tool.py").exists()  # it may need what the user's _common.py does not have
+    assert report["starter_kept"] == ["scripts/_common.py", "scripts/evaluate.py", "scripts/post.py", "scripts/tool.py"]
+    _, again = started(new, data)
+    assert "starter_kept" not in again
+    # The user takes the version's own _common.py back: the next version adds what was held back.
+    write_tree(data / "workspace", {"scripts/_common.py": "# common 2\n"})
+    _, report = started(starter_bundle(tmp_path / "next", "1.5.0", _common="common 3", post="post 3", tool="tool 3"), data)
+    assert read(data / "workspace/scripts/tool.py") == "# tool 3\n"
+    assert read(data / "workspace/scripts/post.py") == "# post 3\n"
 
 
 def test_a_starter_file_that_cannot_be_replaced_is_tried_again(tmp_path, monkeypatch):
