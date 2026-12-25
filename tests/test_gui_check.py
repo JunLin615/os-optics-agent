@@ -99,6 +99,19 @@ def test_context_the_runtime_adds_after_a_tool_result_ends_the_turn(mock):
     assert (c["classification"], c["tag"]) == ("tool-call", "flaky")
 
 
+@pytest.mark.parametrize("line", [
+    'Requirement: d-5923d428358a ("Run it"), solution s1; statement: {}',
+    '1. d-5923d428358a "Run it": {} [idle; last activity 2026-12-24 21:16 UTC]',
+])
+def test_a_requirement_that_quotes_the_brief_is_no_new_brief(line):
+    """The runtime names the requirement it made of the first message after the first command: no step is repeated."""
+    brief = {"role": "user", "content": "Run it. [os-optics-mock-tag:bound]"}
+    context = {"role": "user", "content": "OS Optics context\n" + line.format(brief["content"]) + "\nWork there."}
+    history = [brief, {"role": "assistant", "content": None}, {"role": "tool", "content": "done"}, context]
+    c = oso_mock_model.classify({"messages": history}, steps=lambda tag: 2)
+    assert (c["classification"], c["tag"], c["step"], c["user_tags"]) == ("tool-call", "bound", 1, ["bound"])
+
+
 def test_hold_waits_for_release(mock):
     brief = {"role": "user", "content": "Survey. [oso-gui-hold] [os-optics-mock-tag:held]"}
     result = {}
@@ -470,6 +483,11 @@ def test_look_problems_follow_the_appearance_both_ways():
     assert len(oso_gui_check.look_problems("light", None, None, host_dark=False)) == 2
     assert oso_gui_check.luminance("rgb(255, 255, 255)") == pytest.approx(1)
     assert oso_gui_check.luminance("rgba(0, 0, 0, 0.5)") == 0 and oso_gui_check.luminance("red") is None
+
+
+def test_far_quarter_is_the_part_a_half_drawn_frame_leaves_blank():
+    box = {"x": 700, "y": 50, "width": 600, "height": 800}
+    assert oso_gui_check.far_quarter(box) == {"x": 1000, "y": 450, "width": 300, "height": 400}
 
 
 def _live_state(case, snapshot, atts):

@@ -42,7 +42,9 @@ SAMPLE_BUILDS = {
                        "wheel": "os_optics_lens-0.3.0+git.ad02fc8-py3-none-any.whl", "sha256": None,
                        "build_constraints": "packaging/build-constraints.txt", "build_constraints_sha256": None},
 }
-GIT_BUILDS = {name: oso_bundle.git_builds(LOCK).get(name, sample) for name, sample in SAMPLE_BUILDS.items()}
+GIT_BUILDS = {name: {key: value for key, value in oso_bundle.git_builds(LOCK).get(name, sample).items()
+                     if key != "first_party"}  # the copy's lock of oso_mains, which runs these tests too, has it
+              for name, sample in SAMPLE_BUILDS.items()}
 GIT_KIT = GIT_BUILDS["os-optics-kit"]
 RUNTIME_PINS = oso_bundle.runtime_pin_table(LOCK)
 BUILD_PINS = oso_bundle.build_pin_table(LOCK)

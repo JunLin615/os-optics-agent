@@ -2684,7 +2684,7 @@ def fill_python_caches(bundle: Bundle) -> int:
             if not files:
                 files.append(importlib.util.cache_from_source(source))
                 if not os.path.exists(files[0]):
-                    print(f"the bytecode cache cannot be written: {files[0]}", flush=True)
+                    put_line(f"the bytecode cache cannot be written: {files[0]}")
                     return 0
         if importlib.util.find_spec("matplotlib") is not None:
             for left in (bundle.data / "mpl").glob("*.matplotlib-lock"):  # by a process killed while it saved the list
@@ -2698,7 +2698,7 @@ def fill_python_caches(bundle: Bundle) -> int:
             from matplotlib.font_manager import FontManager  # noqa: PLC0415 - importing it saves the list
             files.append(os.path.join(matplotlib.get_cachedir(), f"fontlist-v{FontManager.__version__}.json"))
         write_private(bundle.data / PYTHON_CACHES_RECORD, {"bundle": key, "files": files})
-    print(f"filled in {time.monotonic() - began:.1f} s", flush=True)
+    put_line(f"filled in {time.monotonic() - began:.1f} s")  # nobody reads it when the launcher was killed meanwhile
     return 0
 
 
