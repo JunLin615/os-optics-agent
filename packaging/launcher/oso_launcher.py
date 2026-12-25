@@ -2660,9 +2660,10 @@ def stop_left_children(bundle: "Bundle") -> None:
 
 def stop_children_of_1_2(bundle: "Bundle") -> None:
     """The same for a launcher up to 1.2.0, which made no child records: its launcher.json names the workbench runtime
-    and the Viewer. Such a runtime keeps the conversations it had open, so none of them can go on in the new one.
-    A process is stopped only when it was there before launcher.json was written, which rules out a reused ID, and its
-    program is the Node.js or Python of an OS Optics folder."""
+    and the Viewer, and its VIEWER_STATUS the projects whose own Viewer it had started. Such a runtime keeps the
+    conversations it had open, so none of them can go on in the new one. A process is stopped only when it was there
+    before the file that names it was written, which rules out a reused ID, and its program is the Node.js or Python of
+    an OS Optics folder."""
     record = bundle.data / "oso" / "run" / "launcher.json"
     doc = read_json(record)
     try:
@@ -2670,9 +2671,9 @@ def stop_children_of_1_2(bundle: "Bundle") -> None:
     except OSError:
         return
 
-    def named(pid, program: str) -> bool:
+    def named(pid, program: str, before: float = written) -> bool:
         found = process_start(pid) if isinstance(pid, int) else None
-        return found is not None and found[0] <= written and \
+        return found is not None and found[0] <= before and \
             f"/runtime/{program}/" in os.path.normcase(found[1]).replace("\\", "/")
 
     launcher = doc.get("pid")
@@ -2688,6 +2689,21 @@ def stop_children_of_1_2(bundle: "Bundle") -> None:
                   file=sys.stderr, flush=True)
             if pid == viewer.get("pid"):
                 together([lambda: retract_descriptor(bundle, viewer, wait_s=0.5)], RETRACT_LIMIT_S)
+    status = read_json(bundle.data / VIEWER_STATUS)
+
+    def stop_project_viewer(entry: dict) -> None:
+        descriptor = Path(entry["path"]).joinpath(*DESCRIPTOR_REL)
+        info = read_json(descriptor)
+        if entry.get("state") == "running" and entry.get("instance_id") == info.get("instance_id") and \
+                named(info.get("pid"), "python", descriptor.stat().st_mtime + 2) and \
+                _stop_recorded(info["pid"], process_marker(info["pid"])):
+            print(f"Stopped the Viewer (process {info['pid']}) of an earlier start that ended without its cleanup.",
+                  file=sys.stderr, flush=True)
+            retract_descriptor(bundle, {**info, "endpoint_file": str(descriptor)}, wait_s=0.5)
+
+    if status.get("pid") == launcher:  # the limit: a project folder may lie on a drive that is away
+        together([lambda entry=entry: stop_project_viewer(entry) for entry in status.get("workspaces") or []],
+                 limit_s=6.0)
 
 
 #: How long the main loop or a quit waits for a Viewer's descriptor to be removed: it lies in the project folder, and

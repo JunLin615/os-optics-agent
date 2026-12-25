@@ -228,6 +228,31 @@ def test_only_the_recorded_process_of_a_launcher_that_is_gone_is_stopped(tmp_pat
     assert sleeper.wait(10) is not None and not left.exists() and retracted == ["abc"]
 
 
+def test_the_project_viewers_of_a_killed_launcher_of_1_2_0_are_stopped(tmp_path, monkeypatch, sleeper):
+    """viewer-status.json names the projects, and the descriptor in each project folder its Viewer's process."""
+    bundle, project = oso_launcher.Bundle(tmp_path / "OSO", tmp_path / "data"), tmp_path / "项目 two"
+    monkeypatch.setattr(oso_launcher, "process_start", lambda pid, real=oso_launcher.process_start:
+                        real(pid) and (real(pid)[0], "/x/OSO/runtime/python/bin/python3"))
+    dead = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+    dead.wait(30)
+    write(bundle.data / "oso" / "run" / "launcher.json", pid=dead.pid)
+    descriptor = write(project.joinpath(*oso_launcher.DESCRIPTOR_REL), pid=sleeper.pid, instance_id="abc")
+    began, _ = oso_launcher.process_start(sleeper.pid)
+
+    def runs(pid=dead.pid, written=None, **entry) -> bool:
+        write(bundle.data / oso_launcher.VIEWER_STATUS, pid=pid,
+              workspaces=[{"path": str(project), "state": "running", "instance_id": "abc"} | entry])
+        os.utime(descriptor, (written or time.time(),) * 2)
+        oso_launcher.stop_left_children(bundle)
+        return sleeper.poll() is None
+
+    assert runs(instance_id="another")  # started by someone else since
+    assert runs(state="reused")
+    assert runs(pid=dead.pid + 1)  # another launcher's list
+    assert runs(written=began - 60)  # a reused ID
+    assert not runs()
+
+
 def test_what_a_killed_launcher_of_1_2_0_left_is_stopped(tmp_path, monkeypatch):
     """Its launcher.json is the only record. A process that started after it, or another program, is not its own."""
     bundle = oso_launcher.Bundle(tmp_path / "OSO", tmp_path / "data")
