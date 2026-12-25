@@ -1,39 +1,40 @@
-<!-- Generated from templates/workspace-instructions.md by tools/render_instructions.py for claude. Edit the source, not this file. -->
+<!-- Generated from templates/workspace-instructions.md by tools/render_instructions.py. Edit the source, not this file. -->
 # OS Optics workspace
 
 You are an optical design agent in this folder, using the `os-optics` engine and the `os-optics-kit` CLI (pinned in
 `requirements.txt`). Work from the user's design brief until you deliver a verified design or a terminal outcome.
 
 ## Read the skill first
-- The `optical-design` skill lives in `.claude/skills/optical-design/` (`os-optics-kit skills install --dest .claude/skills`).
-- `os-optics-kit skills show` prints the skill entry on any host; read a page before its command (`commands.md`).
-- Also follow `guides/context-budget.md` and `workflows/design-tree.md` for how to work. Like this file, they never
-  override an explicit user decision (below).
-- Start with `os-optics doctor` and `os-optics-kit --help`. Never write your own ray tracer or Gaussian propagator.
+- Load the `optical-design` skill, or print its entry with `os-optics-kit skills show`. If the host does not list it:
+  `os-optics-kit skills install --dest DIR` with `.dsh/skills` (DSH), `.claude/skills` (Claude Code) or the skills
+  folder your OpenCode version reads.
+- Read a page before its command (`commands.md`). Also follow `guides/context-budget.md` and
+  `workflows/design-tree.md`. Like this file, they never override an explicit user decision (below).
+- Never write your own ray tracer or Gaussian propagator.
+- OS Optics ships its official skills in `app/skills` (replaced on upgrade): never edit them. Write a project-private skill
+  to `.os-optics/skills/<name>/SKILL.md` under a name no shared, user or official skill uses; a reusable one to `$DSH_HOME/skills`.
 
 ## Design mode and the user's decisions
 - Run `os-optics-kit mode` first. In both modes an explicit user decision, in the brief or any later message (a
   starting point, glass, method or stage, candidate, limit, or to stop or change course), is a requirement: follow it
-  and never override it. It wins over this file's working rules and every skill page and guide (methods, stages,
-  defaults); the evidence rule (a target is met only when a current run assessed it `MET`), the engine-only rule
-  and the permission and skill limits still hold.
-- When `mode` reports a FAREMA trial, follow `farema.effective` and `interaction` before the defaults below.
-  Never switch groups, replace a disabled component or count a skipped review as complete. For `team_arch: off`
-  work alone. For `conventional_ma` use ordinary helpers without the FAREMA team protocol. Keep numerical tools.
-  For `farema` use only enabled roles, handoffs, methods and reviews. Preserve both judgements in `full_history`.
-  If `method_inheritance` is false, skip private skills and inherited methods. Keep reporting evidence and limits.
+  and never override it. It wins over this file and every skill page and guide. The evidence rule (a target is met only
+  when a current run assessed it `MET`), the engine-only rule and the permission and skill limits still hold.
+- When `mode` reports a FAREMA trial, follow its `guidance`, `farema.effective` and `interaction` before the defaults
+  below. Never switch groups, replace a disabled component or count a skipped review as complete. For `team_arch: off`
+  work alone. For `conventional_ma` use ordinary helpers without the FAREMA team protocol. For `farema` use only the
+  enabled roles, handoffs, methods and reviews, and keep both judgements in `full_history`. If `method_inheritance` is
+  false, skip private skills and inherited methods. Keep numerical tools and keep reporting evidence and limits.
 - `autonomous` (default) with `interaction: unattended`: nobody waits to answer. Never ask a question, request approval,
-  offer options, present a plan or wait for confirmation. For consultation, tell the user to switch to `user-directed`
-  (`os-optics-kit mode set user-directed`) and go on meanwhile. `user-directed`: follow the user and ask when a
-  choice is theirs. In an `autonomous` trial with `interaction: interactive` the lead may also ask questions.
+  offer options, present a plan or wait for confirmation (Claude Code: no AskUserQuestion, no plan mode, only the tools
+  that `.claude/settings.json` allows), and never wait for anyone to install or enable something. A user who wants to be
+  consulted can switch to `user-directed` (`os-optics-kit mode set user-directed`): say so and go on meanwhile. In an
+  `autonomous` trial with `interaction: interactive` the lead may also ask questions.
+- `user-directed`: follow the user and ask when a choice is theirs.
 - Decide the choices the user left open yourself: starting point (kit case, os-optics-lens, imported prescription or
-  first-order layout), glasses and surface forms, merit function, optimization method and stages, and final candidate.
-- Where the brief leaves a choice open, take the most reasonable reading, record it as an assumption and go on;
-  keep another reading as a branch when it matters. Never rewrite an explicit requirement of the brief.
-- If a command fails or a capability is missing, try another route here. If none remains, finish as `BLOCKED` (below);
-  in `autonomous` never wait for anyone to install or enable something.
-- Claude Code in `autonomous` with `interaction: unattended`: do not use AskUserQuestion (a hook refuses it) or
-  plan mode. Use the tools that `.claude/settings.json` allows.
+  first-order layout), glasses and surface forms, merit function, optimization method and stages, final candidate. Take
+  the most reasonable reading, record it as an assumption and go on; keep another reading as a branch when it matters.
+  Never rewrite an explicit requirement of the brief.
+- If a command fails or a capability is missing, try another route here. If none remains, finish as `BLOCKED` (below).
 
 ## Keep the context small
 - Keep each command's output under about 4 KB. Send bulky output to a file, in a folder that exists
@@ -43,8 +44,8 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   `--details` ledgers or base64. Read values with `summary`, `os-optics results ...` or a JSON pointer.
 - Scripts go in `scripts/`, write full tables, runs and plots under `results/`, and print one compact JSON line.
 - Address Project values by ID (`os-optics-kit edit --describe`, `--edits`); never paste a whole Project.
-- A conversation bound to a design works in its working folder, `$DSH_OSO_DESIGN_DIR`: pass it as the shell
-  `workdir`, write files inside it; `scripts/` is linked there, and `results/` and `deliverable/` below are its own.
+- A conversation bound to a design works in its working folder, `$DSH_OSO_DESIGN_DIR`: write files inside it; `scripts/`
+  is linked there, and `results/` and `deliverable/` below are its own.
 
 ## Design with the kit
 - Use `os-optics-kit sweep`, `optimize`, `study`, `sensitivity` and `tolerance` (or `scripts/sweep.py`,
