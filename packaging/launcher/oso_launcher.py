@@ -3157,6 +3157,27 @@ def retract_descriptor(bundle: Bundle, info: dict | None, wait_s: float = 2.0) -
     return bool(endpoint.retract(Path(info["endpoint_file"]), info["instance_id"], wait_s=wait_s))
 
 
+def keep_published(bundle: Bundle, info: dict, descriptor: dict | None) -> dict | None:
+    """Publish the ``descriptor`` of a Viewer this launcher runs again when its file has gone or names a Viewer that
+    does not answer: another OS Optics (another data folder) that opened the same project replaces it, and removes its
+    own when it quits. One that names another Viewer at work stays. Returns the descriptor to pass the next time."""
+    if not info.get("instance_id") or not info.get("endpoint_file"):
+        return None
+    sys.path.insert(0, str(_site_packages(bundle)))
+    try:
+        from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+    finally:
+        sys.path.pop(0)
+    place = Path(info["endpoint_file"])
+    with endpoint.locked(place, 0.5):
+        current = endpoint.read_descriptor(place)
+        if current is not None and current.get("instance_id") == info["instance_id"]:
+            return current
+        if descriptor is not None and (current is None or not endpoint.probe(current)):
+            endpoint.publish(place, descriptor)
+    return descriptor
+
+
 def exact_origin(origin: str) -> str:
     """``origin`` as a browser serializes it when it is a custom-scheme origin of one host label (``DSH-APP://APP`` is
     ``dsh-app://app``); any other value unchanged (the Kit, when it can be asked, decides those)."""
@@ -3632,8 +3653,9 @@ class ProjectViewers:
     instance check); one that is no longer listed is stopped (Child.stop: the process group on POSIX, CTRL_BREAK and
     then TerminateProcess on Windows) and its descriptor retracted when it still names the stopped instance. A
     Viewer the Kit reused (``--ensure`` found a healthy one of the same project and input that this launcher did not
-    start) is used but never stopped. Starts run one at a time on a worker thread, so the loop never waits for one, nor
-    for a file call on a project folder (a network drive may be unreachable): the worker makes those too.
+    start) is used but never stopped. One of this launcher's stays published (keep_published). Starts run one at a
+    time on a worker thread, so the loop never waits for one, nor for a file call on a project folder (a network
+    drive may be unreachable): the worker makes those too.
     At most PROJECT_VIEWERS_MAX run; a project whose Viewer fails VIEWER_TRIES times in a row is reported ``failed``
     until a later try succeeds (ViewerTries); one that is listed afresh is tried at once.
     ``close`` (the app quits, or the portable start ends) stops them all.
@@ -3689,7 +3711,8 @@ class ProjectViewers:
                 entry = self.entries.get(key)
                 if entry is None:
                     entry = self.entries[key] = {"path": path, "state": "new", "tries": ViewerTries(now),
-                                                 "child": None, "info": {}, "checked": now, "admitted": False}
+                                                 "child": None, "info": {}, "checked": now, "admitted": False,
+                                                 "descriptor": None}
                 self._advance(key, entry, now)
             self._write_status()
             stopping = list(self._ending)
@@ -3709,15 +3732,22 @@ class ProjectViewers:
             tries.failed(now)
             if tries.failures <= VIEWER_TRIES:
                 put_line(f"The Viewer of the project {entry['path']} stopped.", sys.stderr)
+        elif state == "running" and now - entry["checked"] >= REUSED_CHECK_S:
+            entry["checked"] = now
+            self._queue(key)
         elif state == "reused" and now - entry["checked"] >= REUSED_CHECK_S:
             entry["checked"] = now
             if not _record_alive({"pid": entry["info"].get("pid"), "process": entry["process"]}):
                 entry["state"], tries.next = "exited", now
         if entry["state"] in ("new", "exited") and now >= tries.next:
             entry["state"] = "starting"
+            self._queue(key)
+
+    def _queue(self, key: str) -> None:
+        if key not in self._jobs:
             self._jobs.append(key)
-            self._ensure_worker()
-            self._wake.set()
+        self._ensure_worker()
+        self._wake.set()
 
     def _ensure_worker(self) -> None:
         if self._worker is None or not self._worker.is_alive():
@@ -3740,6 +3770,9 @@ class ProjectViewers:
                             return
                 self._wake.clear()
                 continue
+            if entry is not None and entry["state"] == "running":
+                self._keep(key, entry)
+                continue
             if entry is None or entry["state"] != "starting":  # done already: it was listed twice before its turn
                 continue
             child, info, outcome = None, {}, "running"
@@ -3749,6 +3782,10 @@ class ProjectViewers:
                 child, info = start_viewer_or_off(self.bundle, path, self.parent_origin, self.env, self.warned,
                                                   target_of=project_viewer_target, on_spawn=self._on_spawn)
                 outcome = "off" if info.get("disabled") else "running" if child is not None else "reused"
+                entry["descriptor"] = None
+                if outcome == "running":
+                    with contextlib.suppress(Exception):
+                        entry["descriptor"] = keep_published(self.bundle, info, None)
             except LaunchError as exc:
                 outcome, info = "error", {"disabled": exc.code, "reason": str(exc)}
             except Exception as exc:  # noqa: BLE001 - any other failure is this project's, never the loop's end
@@ -3779,6 +3816,15 @@ class ProjectViewers:
                     self._write_status()
             if orphan is not None:
                 self._stop(orphan)
+
+    def _keep(self, key: str, entry: dict) -> None:
+        """Keep a running Viewer published (the worker thread: file calls on the project folder)."""
+        with contextlib.suppress(Exception):
+            entry["descriptor"] = keep_published(self.bundle, entry["info"], entry["descriptor"])
+        with self._lock:
+            kept = not self._closed and self.entries.get(key) is entry and entry["state"] == "running"
+        if not kept:  # released, ended or quitting meanwhile
+            self._retract(entry)
 
     def _admit(self, entry: dict) -> bool:
         """Whether a newly listed project gets a Viewer (the worker thread: file calls on the folder); else its state
