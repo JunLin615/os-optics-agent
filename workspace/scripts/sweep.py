@@ -51,6 +51,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.base:
             cmd += ["--base", args.base.resolve()]
         code, out, err = kit(*cmd, log=log_of(study))
+        if isinstance(out, dict) and out.get("no_result"):  # every sample ended in ERROR: the kit exits 4 (after 0.10.0)
+            first = out["no_result"].get("first") or {}
+            problems = (first.get("error") or {}).get("problems") or []
+            raise ScriptError("NO_RESULT", "no sample could be evaluated; samples/*/sample.json states each error",
+                              study=rel(study), errors=out["no_result"].get("errors"), first={
+                                  "sample_id": first.get("sample_id"),
+                                  "problems": [str(p.get("message"))[:400] for p in problems[:3]]})
         if not isinstance(out, dict) or code not in (0, 1):
             raise ScriptError("SWEEP_FAILED", f"os-optics-kit sweep exited {code}", stderr=err, log=rel(log_of(study)))
     except ScriptError as exc:

@@ -45,6 +45,14 @@ def test_evaluate_refuses_a_missing_project(workspace):
     assert code == 4 and out["status"] == "ERROR"
 
 
+def test_evaluate_says_why_the_engine_refused_the_project(workspace):
+    write_project(workspace, {**designs.galilean(), "no_such_field": 1}, "results/p.json")
+    code, out, text = script(workspace, "evaluate.py", "results/p.json")
+    assert code == 4 and out["error"]["code"] == "RUN_FAILED", text
+    assert "no_such_field" in out["error"]["problems"][0]["message"]
+    assert (workspace / out["error"]["log"]).is_file()
+
+
 def test_the_line_is_utf8_whatever_the_code_page(workspace):
     code, out, text = script(workspace, "evaluate.py", "镜头 é.json",
                              env_extra={"PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})
@@ -74,6 +82,24 @@ def test_sweep_compact_result(workspace):
     best = out["best"]["parameters"]["l2_x"]
     assert (best["value"] if isinstance(best, dict) else best) == 98.0
     assert out["node"]["status"] == "PENDING_KIT_NODE"
+
+
+def test_a_sweep_without_an_evaluated_sample_says_why(tmp_path, monkeypatch, capsys):
+    """The kit after 0.10.0 ends such a study with NO_RESULT, exit 4 and an empty stderr; its reason is in the document."""
+    module = _script_module(tmp_path, monkeypatch, "sweep")
+    (tmp_path / "s.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(module, "kit", lambda *args, **kw: (4, {
+        "status": "NO_RESULT", "best": None, "counts": {"requested": 2, "by_outcome": {"ERROR": 2}},
+        "no_result": {"message": "none of the 2 samples was evaluated", "errors": {"PROJECT_OP_INVALID": 2}, "first": {
+            "sample_id": "s0001", "error": {"stage": "edit", "code": "PROJECT_OP_INVALID", "problems": [
+                {"code": "PROJECT_OP_INVALID", "message": 'component "NOPE" does not exist' + " x" * 5000}] * 9}}}}, ""))
+    assert module.main([str(tmp_path / "s.json")]) == 4
+    line = capsys.readouterr().out
+    error = json.loads(line)["error"]
+    assert len(line) < 4096
+    assert error["code"] == "NO_RESULT" and error["errors"] == {"PROJECT_OP_INVALID": 2}
+    assert error["first"]["sample_id"] == "s0001"
+    assert error["first"]["problems"][0].startswith('component "NOPE" does not exist')
 
 
 def test_merit_staged_optimization(workspace):
@@ -212,11 +238,25 @@ def test_outcome_tolerates_bad_values(delivered, tmp_path):
     assert code == 1 and out["status"] == "INVALID"
 
 
-def _outcome_module(ws, monkeypatch, targets):
-    """outcome.py of a copied workspace, its run summary replaced by a fake one (no engine needed)."""
+def _script_module(ws, monkeypatch, name):
+    """scripts/NAME.py of a workspace, imported."""
     import importlib.util
     import shutil
     import sys
+
+    if not (ws / "scripts").is_dir():
+        shutil.copytree(REPO / "workspace" / "scripts", ws / "scripts")
+    monkeypatch.syspath_prepend(str(ws / "scripts"))
+    monkeypatch.delitem(sys.modules, "_common", raising=False)  # each copy resolves its own workspace
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", ws / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _outcome_module(ws, monkeypatch, targets):
+    """outcome.py of a copied workspace, its run summary replaced by a fake one (no engine needed)."""
+    import shutil
 
     if not (ws / "scripts").is_dir():  # a second call re-imports (for example after the host bound a design)
         shutil.copytree(REPO / "workspace" / "scripts", ws / "scripts")
@@ -225,11 +265,7 @@ def _outcome_module(ws, monkeypatch, targets):
         (ws / "results" / "runs" / "final" / "manifest.json").write_text("{}", encoding="utf-8")
         (ws / "deliverable").mkdir()
         (ws / "deliverable" / "project.json").write_text("{}", encoding="utf-8")
-    monkeypatch.syspath_prepend(str(ws / "scripts"))
-    monkeypatch.delitem(sys.modules, "_common", raising=False)  # each copy resolves its own workspace
-    spec = importlib.util.spec_from_file_location("outcome_under_test", ws / "scripts" / "outcome.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _script_module(ws, monkeypatch, "outcome")
     summary = {"identity": {"project_hash": "h"}, "requirement_outcome": "PASS", "targets": targets}
     monkeypatch.setattr(module, "run_record", lambda run: (
         {"path": "results/runs/final", "project_hash": "h", "result_hash": None, "requirement_outcome": "PASS"},
