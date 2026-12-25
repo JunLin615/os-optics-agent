@@ -134,6 +134,9 @@ SHORT_LIB_PTH = "oso-pylib.pth"
 #: folder, not site-packages, so -s, -P and -I launches and the venvs made from this Python load it too; it ships on
 #: every target (it does nothing outside Windows), so the POSIX builds exercise the same layout.
 SITECUSTOMIZE = "sitecustomize.py"
+#: Folders whose Python files are not compiled (BundleBuilder.python_bytecode, a regular expression on paths): test suites
+#: and tools that nothing in OS Optics imports, and package data (the Kit's cases hold scripts that a user copies).
+BYTECODE_SKIPPED = r"[\\/](tests?|idlelib|turtledemo|lib2to3|ensurepip|pip|_data)[\\/]"
 #: Folders of the installed app (relative to app/) that the bundle does not ship, because their paths alone exceed the
 #: Windows path budget of the desktop app's payload (os-optics-harness desktop: 258 - 60 - 36 = 162 characters below
 #: the bundle root). Measured limit, observed on @deepseek-ai/dsh 0.3.0-rc.2 and 0.2.2-rc.5: the Chrome DevTools issue
@@ -1488,8 +1491,8 @@ def clean_env() -> dict:
     """The build's child environment: the caller's, without variables that could redirect the bundled runtimes or
     pip's package sources (PIP_INDEX_URL, PIP_EXTRA_INDEX_URL, PIP_FIND_LINKS, ...)."""
     env = {k: v for k, v in os.environ.items() if k.upper() not in (
-        "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH",
-        "SOURCE_DATE_EPOCH") and not (k.upper().startswith("PIP_") and k.upper() not in PIP_KEPT)}
+        "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX",
+        "PYTHONOPTIMIZE", "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH", "SOURCE_DATE_EPOCH") and not (k.upper().startswith("PIP_") and k.upper() not in PIP_KEPT)}
     env.update({"PYTHONNOUSERSITE": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CONFIG_FILE": os.devnull,
                 "PYTHONUTF8": "1"})
     return env
@@ -2055,6 +2058,12 @@ def prune_app_paths(app: Path, paths: tuple[str, ...] = PRUNED_APP_PATHS) -> lis
     return pruned
 
 
+def pyc_flags(path: Path) -> int:
+    """The flags of a compiled Python file (PEP 552): 0 valid by the source's time, 0b01 unchecked-hash."""
+    with open(path, "rb") as handle:
+        return int.from_bytes(handle.read(8)[4:], "little")
+
+
 def crlf(text: str) -> bytes:
     return text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
@@ -2135,6 +2144,7 @@ class BundleBuilder:
             self.plugin()
             self.composition_and_launchers()
             self.workspace_and_data()
+            self.python_bytecode()
             if self.spec["archive"] == "zip":  # a zip holds no links: Windows junctions become real folders
                 self.computed["materialized_links"] = materialize_links(self.stage)
             if self.spec["os"] == "darwin":
@@ -2513,6 +2523,23 @@ class BundleBuilder:
         for cache_dir in list(self.stage.rglob("__pycache__")):
             if "node_modules" not in cache_dir.parts:
                 shutil.rmtree(cache_dir, ignore_errors=True)
+
+    def python_bytecode(self) -> None:
+        """Compile the Python packages with the bundled Python, after their last change and unchecked-hash (valid
+        whatever times an extraction gives the files): the agent's sandboxed commands cannot write a cache of their
+        own. The launcher recognises it (bundled_bytecode) and then lets nothing be written beside the program files.
+        Relative folders: the compiled files do not name the build folder. A fixed hash seed: the order of a set in
+        them is the same in every build. -B: compileall would keep the files that Python writes for its own imports,
+        which are of the other kind. A module that does not compile stops the build."""
+        tops = [self.stdlib().relative_to(self.stage), Path(SHORT_LIB)]
+        run([self.runtimes.python, "-s", "-P", "-B", "-W", "ignore", "-m", "compileall", "-q", "-f", "-j",
+             "0", "--invalidation-mode", "unchecked-hash", "-x", BYTECODE_SKIPPED, *tops],
+            env=clean_env() | {"PYTHONHASHSEED": "0"}, cwd=self.stage)
+        files = [p for top in tops for p in (self.stage / top).rglob("*.pyc")]
+        other = [p.relative_to(self.stage).as_posix() for p in files if pyc_flags(p) != 0b01]
+        if other or not files:
+            raise BuildError(f"{len(other)} of {len(files)} compiled files are not unchecked-hash: {other[:3]}")
+        self.computed["python_bytecode"] = {"files": len(files), "bytes": sum(p.stat().st_size for p in files)}
 
     def macos_signing(self) -> None:
         """Clear quarantine and ad-hoc sign every Mach-O whose signature does not verify (edited or unsigned)."""

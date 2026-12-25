@@ -10,6 +10,7 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -418,6 +419,38 @@ def test_deep_distributions_move_to_the_short_lib(tmp_path, windows):
               "-f2-8-r-lm-ois-wr-with-fujifilm-fujinon-xf1-4x-tc-wr/project.json")
     assert len(f"runtime/python/Lib/site-packages/{record}") > oso_bundle.WINDOWS_MAX_RELATIVE
     assert len(f"{oso_bundle.SHORT_LIB}/{record}") <= oso_bundle.WINDOWS_MAX_RELATIVE
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_build_ships_the_bytecode_that_the_launcher_recognises(tmp_path, monkeypatch, windows):
+    """Unchecked-hash bytecode of the packages, without the build folder's path; no test suites and no package data.
+    An older cache and the caller's PYTHONPYCACHEPREFIX do not get in the way."""
+    import py_compile
+
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(tmp_path / "elsewhere"))
+    builder = oso_bundle.BundleBuilder.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.windows, builder.lock, builder.computed = tmp_path / "tests" / "OSO", windows, LOCK, {}
+    builder.runtimes = SimpleNamespace(python=sys.executable)
+    site, short = builder.site_packages(), builder.stage / oso_bundle.SHORT_LIB
+    shipped = [builder.stdlib() / "os.py", site / "os_optics_kit" / "__init__.py", short / "os_optics_lens" / "a.py"]
+    for path in shipped + [site / "numpy" / "tests" / "test_a.py", site / "os_optics_kit" / "_data" / "case.py",
+                           builder.stage / "workspace" / "scripts" / "evaluate.py"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("def f():\n    pass\n", encoding="utf-8")
+    with monkeypatch.context() as own:
+        own.setattr(sys, "pycache_prefix", None)
+        py_compile.compile(str(shipped[0]), invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)  # by an import
+    builder.python_bytecode()
+    found = sorted(builder.stage.rglob("*.pyc"))
+    assert sorted((p.parent.parent, p.name.split(".")[0]) for p in found) == sorted((p.parent, p.stem) for p in shipped)
+    assert builder.computed["python_bytecode"] == {"files": 3, "bytes": sum(p.stat().st_size for p in found)}
+    assert {oso_bundle.pyc_flags(p) for p in found} == {0b01}
+    assert not any(str(tmp_path).encode() in p.read_bytes() for p in found)
+    launcher = load_launcher(REPO / "packaging" / "launcher" / "oso_launcher.py", "oso_launcher_for_bytecode")
+    assert launcher.bundled_bytecode(builder.stage)
+    (short / "os_optics_lens" / "broken.py").write_text("def (\n", encoding="utf-8")
+    with pytest.raises(oso_bundle.BuildError, match="compileall"):
+        builder.python_bytecode()
 
 
 def test_pruned_app_folders_leave_the_bundle_and_the_measured_depth(tmp_path):

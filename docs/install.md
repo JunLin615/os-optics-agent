@@ -129,8 +129,7 @@ MCP servers" never reads Claude Code's or Codex's settings) and, on Windows, `AP
 `LOCALAPPDATA=data/localappdata`. The runtime's plugin manager (pnpm) therefore never writes into a separate
 DeepSeek Harness installation's folders, and `~/.dsh`/`~/.agents` are never read. Two things are shared with
 programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`) and, on macOS, the font cache of the
-office document preview. With a data folder outside the OS Optics folder, Python's compiled-code cache is kept in
-it (`pyc`). Versions up to 1.0 used `data/home` as the home folder.
+office document preview. Python's compiled code ships with the packages (`__pycache__`). Versions up to 1.0 used `data/home` as the home folder.
 
 A separate DSH installation may also be configured through the environment. The launcher therefore drops every
 inherited `DSH_*`, `npm_config_*` / `NPM_CONFIG_*` and `PNPM_*` variable (case-insensitively) and sets only its own

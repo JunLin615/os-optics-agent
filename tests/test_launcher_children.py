@@ -802,13 +802,13 @@ def start_signalled(tmp_path, *hangup):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("signames, code", [("SIGTERM", 128 + 15), ("SIGHUP", 128 + 1), ("SIGINT", 0),
-                                            ("SIGINT SIGTERM", 0), ("SIGHUP SIGTERM", 128 + 1)])
-def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signames, code):
+@pytest.mark.parametrize("signames", ["SIGTERM", "SIGHUP", "SIGINT", "SIGINT SIGTERM", "SIGHUP SIGTERM"])
+def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signames):
     """Closing the Terminal behind launch.command sends SIGHUP; the children, in their own sessions, would not get
     it: the launcher's handler stops them and removes launcher.json. A second signal right after the first does not
-    interrupt that."""
+    interrupt that; which of the two the launcher handles first, and exits with, is up to the system."""
     import signal
+    exit_codes = {"SIGTERM": 128 + 15, "SIGHUP": 128 + 1, "SIGINT": 0}
     proc, data, pids = start_signalled(tmp_path, "SIG_DFL")
     try:
         assert (data / "oso" / "run" / "launcher.json").is_file()
@@ -816,7 +816,7 @@ def test_a_stop_signal_stops_the_viewer_and_the_workbench(tmp_path, signames, co
         for signame in signames.split():
             proc.send_signal(getattr(signal, signame))
         proc.send_signal(signal.SIGCONT)
-        assert proc.wait(30) == code
+        assert proc.wait(30) in {exit_codes[signame] for signame in signames.split()}
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1666,11 +1666,14 @@ def test_programs_in_os_optics_find_the_fonts_the_user_installed(python_bundle, 
 
 
 def test_the_portable_folder_and_shipped_bytecode_keep_their_rules(python_bundle):
-    """Shipped unchecked-hash bytecode: only the font list is made. A data folder inside the program folder: the
+    """Shipped unchecked-hash bytecode: only the font list is made, and an older version's cache goes. A data folder inside the program folder: the
     bytecode goes beside the modules, not under a mirrored path (Windows MAX_PATH)."""
     b = python_bundle
+    b.fill()  # an older version, in the same data folder
+    assert compiled(b.data)
+    (b.root / "SHA256SUMS").write_text("1  a build with bytecode\n", encoding="utf-8")
     b.fill(bytecode="shipped")
-    assert not compiled(b.root) | compiled(b.data) and (b.data / "mpl" / "fontlist-v9.json").is_file()
+    assert not compiled(b.root) and not (b.data / oso_launcher.PYCACHE_DIR).exists() and (b.data / "mpl" / "fontlist-v9.json").is_file()
     b.fill(folder=b.root / "data")
     assert compiled(b.root / "lib") == MODULES and not compiled(b.root / "data")
 

@@ -18,14 +18,15 @@ stage varies its variables from the best point so far and holds the rest; ``meth
 ``Powell`` or ``Nelder-Mead``. The merit is ``merit()`` below: edit it for another figure of merit. Every evaluation
 goes through one ``EvaluationSession`` of the engine; nothing is ray traced here.
 
-Writes results/merit/NAME/{history.jsonl, result.json, best-project.json, best-run/} and commits the best Project
-with its run. Prints one JSON line. Exit: 0 best point feasible, 1 not feasible, 4 refused spec.
+Writes results/merit/NAME/{history.jsonl, result.json, best-project.json with its modulator pattern files, best-run/}
+and commits the best Project with its run. Prints one JSON line. Exit: 0 best point feasible, 1 not feasible, 4 refused spec.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -74,7 +75,18 @@ def load_spec(path: Path) -> dict[str, Any]:
     return spec
 
 
+def copy_patterns(project: dict[str, Any], source: Path, target: Path) -> None:
+    """The modulator pattern files of ``project`` from folder ``source`` to ``target``: a Project names them without a
+    folder, and the Engine reads them beside it."""
+    for component in project["components"]:
+        pattern = component.get("modulator_pattern") or {}
+        for item in (pattern, *(pattern.get("subpixel_fields") or [])):
+            if item.get("file_name"):
+                shutil.copyfile(source / item["file_name"], target / item["file_name"])
+
+
 def build_adapter(spec: dict[str, Any], base: Path):
+    from os_optics.local import EvaluationSession
     from os_optics_kit.study.evaluation_adapter import Adapter, Constraint, Objective, Problem, Variable
 
     project = json.loads(base.read_text(encoding="utf-8"))
@@ -85,7 +97,8 @@ def build_adapter(spec: dict[str, Any], base: Path):
     constraints = [Constraint(c["name"], c["source"], minimum=c.get("minimum"), maximum=c.get("maximum"),
                               scale=float(c.get("scale", 1.0))) for c in spec.get("constraints") or []]
     try:
-        return Adapter(Problem(project=project, variables=variables, objectives=objectives, constraints=constraints))
+        return Adapter(Problem(project=project, variables=variables, objectives=objectives, constraints=constraints),
+                       EvaluationSession(pattern_dir=base.parent))
     except Exception as exc:  # noqa: BLE001 - ProblemError and engine refusals become one refusal line
         raise ScriptError("SPEC_INVALID", f"{type(exc).__name__}: {exc}") from exc
 
@@ -158,9 +171,13 @@ def main(argv: list[str] | None = None) -> int:
         adapter = build_adapter(spec, base)
         best_x, best, stages = optimize(adapter, spec, out / "history.jsonl")
         if best["result"] is None or not best["result"].get("valid"):
-            raise ScriptError("NO_VALID_CANDIDATE", "no candidate could be evaluated", history=rel(out / "history.jsonl"))
+            reason = (best["result"] or {}).get("reason") or {}  # of the nominal candidate, the first of equals
+            raise ScriptError("NO_VALID_CANDIDATE", "no candidate could be evaluated",
+                              reason=str(reason.get("message"))[:600], history=rel(out / "history.jsonl"))
         best_project = out / "best-project.json"
-        best_project.write_text(json.dumps(adapter.candidate(best_x), indent=1) + "\n", encoding="utf-8")
+        candidate = adapter.candidate(best_x)
+        copy_patterns(candidate, base.parent, out)
+        best_project.write_text(json.dumps(candidate, indent=1) + "\n", encoding="utf-8")
         feasible = best["result"].get("feasible")
         (out / "result.json").write_text(json.dumps({"schema": "os-optics-agent.merit-result", "schema_version": 1,
                                                      "best": best_x, "merit": best["merit"], "feasible": feasible,
