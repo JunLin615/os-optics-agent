@@ -1269,8 +1269,8 @@ os-optics-kit==0.10.0
 def test_starter_files_of_a_release_without_a_record_are_recognised(tmp_path):
     data = tmp_path / "data"
     new = make_bundle(tmp_path / "new", "1.3.0", plugin="new", extra_data={"workspace/requirements.txt": "new\n"})
-    write_tree(data / "workspace", {"AGENTS.md": "instructions of a user\n",
-                                    "requirements.txt": V1_2_0_REQUIREMENTS})
+    write_tree(data / "workspace", {"AGENTS.md": "instructions of a user\n"})
+    (data / "workspace/requirements.txt").write_bytes(V1_2_0_REQUIREMENTS.encode())  # LF on every system, as shipped
     _, report = started(new, data)
     assert report["starter_updated"] == ["requirements.txt"] and "AGENTS.md" in report["starter_kept"]
     assert read(data / "workspace/requirements.txt") == "new\n"
