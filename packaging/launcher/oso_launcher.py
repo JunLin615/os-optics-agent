@@ -45,6 +45,7 @@ import filecmp
 import functools
 import hashlib
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -4319,13 +4320,13 @@ def _windows_account_name(sid: str) -> str | None:
         kernel.LocalFree(binary)
 
 
-def windows_data_readers(data: Path, aces=None, own_sid=None, account_name=None) -> list[str]:
-    """The other accounts of this computer that can read the saved keys of the data folder ``data``: those that the
-    ACL of the credentials' folder (dsh, else the nearest folder that exists above it) hands down to new files - the
-    runtime writes the file anew at each save - and those of the file as it is now. ``aces``, ``own_sid`` and
-    ``account_name`` stand in for the Windows calls in tests."""
+def windows_reader_sids(data: Path, aces=None, own_sid=None) -> list[str]:
+    """The SIDs of the other accounts and groups that can read the saved keys of the data folder ``data``: those that
+    the ACL of the credentials' folder (dsh, else the nearest folder that exists above it) hands down to new files -
+    the runtime writes the file anew at each save - and those of the file as it is now. No account names are looked
+    up (windows_account_names), which can be slow on a computer whose domain is out of reach. ``aces`` and
+    ``own_sid`` stand in for the Windows calls in tests."""
     aces, own_sid = aces or _windows_aces, own_sid or _windows_own_sid
-    account_name = account_name or _windows_account_name
     secret = data / CREDENTIALS_FILE
     folder = secret.parent if secret.parent.is_dir() else data
     if not folder.is_dir():
@@ -4334,22 +4335,60 @@ def windows_data_readers(data: Path, aces=None, own_sid=None, account_name=None)
     sids = _readers_of_aces(aces(folder), own, for_files=True)
     if secret.is_file():
         sids += [sid for sid in _readers_of_aces(aces(secret), own, for_files=False) if sid not in sids]
-    return [name for name in map(account_name, sids) if name]
+    return sids
+
+
+def windows_account_names(sids, account_name=None) -> list[str]:
+    """The account names (``DOMAIN\\name``) of ``sids``, leaving out those that name no account of this computer or
+    its domain (_windows_account_name). ``account_name`` stands in for it in tests."""
+    return [name for name in map(account_name or _windows_account_name, sids) if name]
+
+
+def windows_data_readers(data: Path, aces=None, own_sid=None, account_name=None) -> list[str]:
+    """The names of the other accounts of this computer that can read the saved keys of the data folder ``data``
+    (windows_reader_sids, windows_account_names). ``aces``, ``own_sid`` and ``account_name`` stand in for the Windows
+    calls in tests."""
+    return windows_account_names(windows_reader_sids(data, aces, own_sid), account_name)
+
+
+#: The most entries of the account database a check reads for accounts whose primary group is the credentials file's
+#: group (posix_group_accounts): a directory service with very many accounts must not hold up a start.
+_MAX_POSIX_ACCOUNTS = 10000
+
+
+def posix_group_accounts(gid: int, group_entry=None, accounts=None):
+    """The names of the accounts in the group ``gid``, lazily: those its group entry lists (grp), then those whose
+    primary group it is (pwd, which group entries leave out; at most _MAX_POSIX_ACCOUNTS entries). A database that
+    cannot be read adds nobody. ``group_entry`` and ``accounts`` stand in for grp.getgrgid and pwd.getpwall."""
+    import grp  # noqa: PLC0415
+    import pwd  # noqa: PLC0415
+    try:
+        members = list((group_entry or grp.getgrgid)(gid).gr_mem)
+    except Exception:  # noqa: BLE001 - a gid without an entry, or no group database: nobody listed
+        members = []
+    yield from members
+    try:
+        for entry in itertools.islice((accounts or pwd.getpwall)(), _MAX_POSIX_ACCOUNTS):
+            if entry.pw_gid == gid:
+                yield entry.pw_name
+    except Exception:  # noqa: BLE001 - no account database (or a broken one): nobody more
+        return
 
 
 def posix_others_can_read(secret: Path, group_members=None, folders=None) -> bool:
     """Whether accounts other than the user can read the file ``secret``: it is readable by everyone and every folder
-    above it lets everyone through (o+x), or it is readable by its group, that group has other members
-    (``group_members``: the names in the group's entry, grp) and every folder above lets the group or everyone
-    through. A home folder that only its owner may enter (macOS, many Linux systems) keeps the file private.
-    ``group_members`` and ``folders`` (default: every folder above the file) stand in for the system in tests."""
-    import grp  # noqa: PLC0415
+    above it lets everyone through (o+x), or it is readable by its group, that group has another account
+    (``group_members``: posix_group_accounts, the group entry's members and the accounts whose primary group it is)
+    and every folder above lets the group or everyone through. A home folder that only its owner may enter (macOS,
+    many Linux systems) keeps the file private. ``group_members`` and ``folders`` (default: every folder above the
+    file) stand in for the system in tests."""
     import pwd  # noqa: PLC0415
     info = secret.stat()
     mode = stat.S_IMODE(info.st_mode)
     me = pwd.getpwuid(os.getuid()).pw_name
-    members = group_members(info.st_gid) if group_members else grp.getgrgid(info.st_gid).gr_mem
-    everyone, group = bool(mode & 0o004), bool(mode & 0o040) and any(name != me for name in members)
+    everyone = bool(mode & 0o004)
+    # the account database is read only when the group could read the file (posix_group_accounts is lazy)
+    group = bool(mode & 0o040) and any(name != me for name in (group_members or posix_group_accounts)(info.st_gid))
     for folder in (secret.parents if folders is None else folders):
         through = stat.S_IMODE(folder.stat().st_mode)
         everyone = everyone and bool(through & 0o001)
@@ -4359,23 +4398,53 @@ def posix_others_can_read(secret: Path, group_members=None, folders=None) -> boo
     return True
 
 
-def shared_data_problem(data: Path, os_name: str | None = None, readers=None, posix_readable=None) -> dict | None:
+def shared_data_problem(data: Path, os_name: str | None = None, readers=None, posix_readable=None,
+                        account_name=None, named: bool = True) -> dict | None:
     """What makes the saved keys of the data folder ``data`` readable by other accounts of this computer, None when
-    nothing does or it cannot be told (it never stops a start). Windows: ``{"folder", "readers"}`` (the account
-    names, windows_data_readers); elsewhere the credentials file that other accounts can read (``{"file", "mode"}``,
-    posix_others_can_read): the launcher writes it with 0o600. ``readers`` and ``posix_readable`` stand in for
-    windows_data_readers and posix_others_can_read."""
+    nothing does or it cannot be told. Windows: ``{"folder", "sids", "readers"}`` (windows_reader_sids, and their
+    account names, windows_account_names; None when no SID names an account here); with ``named`` false the account
+    names are not looked up and ``"readers"`` is left out (name_shared_data adds them). Elsewhere the credentials file
+    that other accounts can read (``{"folder", "file", "mode"}``, posix_others_can_read): the launcher writes it with
+    0o600. The failures of reading permissions (OSError and the like) give None; any other error is raised, and the
+    starts and --check (shared_data_or_none) ignore it. ``readers``, ``posix_readable`` and ``account_name`` stand in
+    for windows_reader_sids, posix_others_can_read and _windows_account_name."""
     os_name = os_name or sys.platform
     try:
         if os_name == "win32":
-            found = (readers or windows_data_readers)(data)
-            return {"folder": str(data), "readers": found} if found else None
+            sids = (readers or windows_reader_sids)(data)
+            if not sids:
+                return None
+            problem = {"folder": str(data), "sids": list(sids)}
+            return name_shared_data(problem, account_name) if named else problem
         secret = data / CREDENTIALS_FILE
         if not secret.is_file() or not (posix_readable or posix_others_can_read)(secret):
             return None
         return {"folder": str(data), "file": str(secret), "mode": f"{stat.S_IMODE(secret.stat().st_mode):04o}"}
     except (OSError, AttributeError, ValueError, TypeError, KeyError, ImportError):  # no answer is no warning
         return None
+
+
+def name_shared_data(problem: dict, account_name=None) -> dict | None:
+    """``problem`` (shared_data_problem) with the account names of its SIDs as ``"readers"``; None when none of them
+    names an account of this computer or its domain. A problem without SIDs (POSIX) stays as it is. A lookup that
+    fails raises (shared_data_or_none)."""
+    if "sids" not in problem:
+        return problem
+    names = windows_account_names(problem["sids"], account_name)
+    return dict(problem, readers=names) if names else None
+
+
+def shared_data_or_none(bundle: Bundle, find, *args, failed=None, **kwargs):
+    """``find(*args, **kwargs)`` (a step of the shared-data detection), or ``failed`` when it fails in any way: the
+    detection never stops a start or --check (the Windows calls through ctypes can raise ctypes.ArgumentError,
+    OverflowError or RuntimeError, beyond the errors shared_data_problem expects). The stack trace goes to
+    launcher.log when the logs folder exists."""
+    try:
+        return find(*args, **kwargs)
+    except Exception:  # noqa: BLE001 - no answer is no warning
+        with contextlib.suppress(Exception):
+            _keep_traceback(bundle)
+        return failed
 
 
 def shared_data_warning(problem: dict, language: str | None = None) -> str:
@@ -4385,11 +4454,16 @@ def shared_data_warning(problem: dict, language: str | None = None) -> str:
     return message("data.shared_posix", language, product=PRODUCT, file=problem["file"], mode=problem["mode"])
 
 
+_LOOKUP_FAILED = object()
+
+
 def warn_shared_data(bundle: Bundle, file=None) -> dict | None:
     """The warning of a start whose data folder other accounts can read (shared_data_problem), on ``file``: once for a
-    data folder and its readers (SHARED_DATA_RECORD), so that the next starts stay quiet until that changes;
-    --check warns every time. Never stops the start or changes a permission."""
-    problem = shared_data_problem(bundle.data)
+    data folder and the SIDs (or file mode) that let them read (SHARED_DATA_RECORD), so that the next starts stay
+    quiet until that changes; --check warns every time. The account names are looked up only for a warning that is
+    printed. Returns the problem the record holds, None when there is none (or the detection failed). Never stops the
+    start or changes a permission."""
+    problem = shared_data_or_none(bundle, shared_data_problem, bundle.data, named=False)
     record = bundle.data / SHARED_DATA_RECORD
     if problem is None:
         with contextlib.suppress(OSError):
@@ -4397,8 +4471,13 @@ def warn_shared_data(bundle: Bundle, file=None) -> dict | None:
         return None
     if read_json(record).get("problem") == problem:
         return problem
-    put_line(shared_data_warning(problem), file)
-    with contextlib.suppress(OSError):
+    named = shared_data_or_none(bundle, name_shared_data, problem, failed=_LOOKUP_FAILED)
+    if named is _LOOKUP_FAILED:
+        return None  # no record: the next start looks again
+    if named is not None:
+        with contextlib.suppress(Exception):  # an unprintable console is no reason to stop
+            put_line(shared_data_warning(named), file)
+    with contextlib.suppress(OSError):  # also when no SID names an account here: no lookups at the next start
         write_private(record, {"schema": "os-optics-agent.shared-data-warning", "problem": problem,
                                "warned_at": time_stamp()})
     return problem
@@ -8166,9 +8245,10 @@ def check(bundle: Bundle) -> int:
                     h.update(block)
             if h.hexdigest() != digest:
                 problems.append(f"changed: {rel}")
-    shared = shared_data_problem(bundle.data)
+    shared = shared_data_or_none(bundle, shared_data_problem, bundle.data)
     if shared is not None:
-        put_line(shared_data_warning(shared), sys.stderr)
+        with contextlib.suppress(Exception):  # an unprintable stderr is no reason to give no report
+            put_line(shared_data_warning(shared), sys.stderr)
     print(json.dumps({"product": PRODUCT, "version": bundle.version, "root": str(bundle.root),
                       "data": str(bundle.data), "checked": checked,
                       "status": "OK" if not problems else "DAMAGED", "problems": problems[:50],
