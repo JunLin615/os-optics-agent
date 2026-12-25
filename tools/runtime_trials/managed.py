@@ -28,6 +28,8 @@ REORGANIZE = ("add-post", "dissolve-post", "move-task")
 WORST = ("violated", "unknown", "unsupported", "observed")
 #: A process and its host's first event name the same wall clock. Nothing of an earlier process fits.
 CLOCK_US = 1_000_000
+#: The host names whole milliseconds, and Python before 3.13 reads the Windows wall clock in steps of 15.625 ms.
+CLOCK_STEP_US = 1000 + 15_625
 #: What makes a stream another run's evidence. Every other problem only leaves it incomplete.
 FOREIGN, STALE = "a record of another run", "the stream is older than the process"
 
@@ -610,8 +612,8 @@ class ManagedTeam:
         return {k: v for k, v in names.items() if k}
 
     def _offset(self, record: Record, facts: dict, calls) -> int | None:
-        """Time 0 of the run on the clock of the calls. The host names its wall clock in whole milliseconds. Within that
-        one, a judgement cannot be sealed before the call that carried it has ended. A larger gap stays as it is."""
+        """Time 0 of the run on the clock of the calls. A judgement cannot be sealed before the call that carried it
+        has ended: a gap within one step of the two clocks is theirs. A larger one stays as it is."""
         if record.utc is None:
             return None
         offset = record.utc - self.model.origin_utc_us
@@ -620,7 +622,7 @@ class ManagedTeam:
             for call in calls:
                 if (call["actor"], call["step"], call["status"]) == (item["actor"], item["seal_step"], "ok"):
                     late = call["ended_us"] - event["at_us"] - offset
-                    offset += late if 0 < late < 1000 else 0
+                    offset += late if 0 < late < CLOCK_STEP_US else 0
         return offset
 
     def _place(self, record: Record, facts: dict, offset: int | None, calls, lead: str) -> None:
