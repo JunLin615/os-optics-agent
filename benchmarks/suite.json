@@ -3,7 +3,7 @@
  "schema_version": 1,
  "title": "C2 end-to-end workflow evaluation suite",
  "protocol": "protocols/unattended_workflow.v1.json",
- "description": "Every case and variant, each solved unattended in a fresh copy of workspace/ and scored with tools/score_run.py. Paths are relative to benchmarks/.",
+ "description": "Every case and variant, each solved unattended in a fresh copy of workspace/ and scored with tools/score_run.py. A case's inputs are copied into that copy at the same path below the case directory (inputs/...) before the brief is submitted. Paths are relative to benchmarks/.",
  "cases": [
   {
    "case_id": "achromat-doublet",
@@ -78,10 +78,56 @@
    "expected_status": "DELIVERED"
   },
   {
+   "case_id": "import-dfx-objective",
+   "variant": "nominal",
+   "task": "import-dfx-objective",
+   "brief": "import-dfx-objective/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED",
+   "inputs": [
+    "import-dfx-objective/inputs/vendor-objective.csv"
+   ]
+  },
+  {
+   "case_id": "mtf-floor-objective",
+   "variant": "nominal",
+   "task": "mtf-floor-objective",
+   "brief": "mtf-floor-objective/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "recovery-expander",
+   "variant": "nominal",
+   "task": "recovery-expander",
+   "brief": "recovery-expander/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED",
+   "inputs": [
+    "recovery-expander/inputs/start.json"
+   ]
+  },
+  {
    "case_id": "spatial-filter",
    "variant": "nominal",
    "task": "spatial-filter",
    "brief": "spatial-filter/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "two-branch-focus",
+   "variant": "nominal",
+   "task": "two-branch-focus",
+   "brief": "two-branch-focus/brief.md",
+   "scorer": "oseval",
+   "expected_status": "DELIVERED"
+  },
+  {
+   "case_id": "vignetted-off-axis",
+   "variant": "nominal",
+   "task": "vignetted-off-axis",
+   "brief": "vignetted-off-axis/brief.md",
    "scorer": "oseval",
    "expected_status": "DELIVERED"
   },

@@ -28,6 +28,16 @@ REFERENCES = {
     "zoom-expander": C.zoom,
     "focus-work-plane": C.focus,
     "spatial-filter": C.spatial_filter,
+    "mtf-floor-objective": C.mtf_doublet,
+    "vignetted-off-axis": C.vignetted,
+    "two-branch-focus": C.branch_pair,
+    "recovery-expander": C.recovery_galilean,
+    "import-dfx-objective": C.dfx_objective,
+}
+# designs evaluated as nodes before the delivered one, as the brief asks: (Project or input path, run name, branch)
+PRELUDES = {
+    "two-branch-focus": [(C.branch_singlet, "singlet", "single-lens")],
+    "recovery-expander": [("inputs/start.json", "given", "earlier-build")],
 }
 BROKEN = {  # a design an agent might stop at, and the requirement kind the scorer must fail
     "fiber-collimator": (lambda: C.fiber_collimator(C.COLLIMATOR_X + 0.5), "gaussian_output"),
@@ -37,6 +47,11 @@ BROKEN = {  # a design an agent might stop at, and the requirement kind the scor
     "zoom-expander": (lambda: C.zoom({"m2": C.ZOOM["m2"], "m3": C.ZOOM["m2"], "m4": C.ZOOM["m4"]}), "configurations"),
     "focus-work-plane": (lambda: C.focus(C.FOCUS_X + 3.0), "gaussian_focus"),
     "spatial-filter": (lambda: C.spatial_filter((20.0, 215.0)), "gaussian_output"),
+    "mtf-floor-objective": (lambda: C.mtf_doublet(image_shift=0.4), "mtf"),
+    "vignetted-off-axis": (lambda: C.vignetted(gap=13.0), "vignetting"),
+    "two-branch-focus": (C.branch_singlet, "imaging"),
+    "recovery-expander": (lambda: C.recovery_galilean(C.RECOVERY_L2_X + 1.0), "gaussian_output"),
+    "import-dfx-objective": (C.dfx_thin, "dfx"),
 }
 
 
@@ -48,8 +63,25 @@ def statuses(result: dict) -> dict:
     return {r["check_id"]: r["status"] for r in result["validator_results"]}
 
 
-def deliver(ws, case: str, project: dict, status: str, assessments: dict, *extra: str):
-    """Run the Project on two branches and write outcome.json with the workspace scripts, as an agent would."""
+def copy_inputs(ws, case: str):
+    """The case's starting files, copied into the workspace as the runner does (task.json inputs)."""
+    for item in task(case).get("inputs") or []:
+        target = ws / item["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(BENCH / case / item["path"], target)
+    return ws
+
+
+def deliver(ws, case: str, project: dict, status: str, assessments: dict, *extra: str, prelude=None):
+    """Run the Project on two branches and write outcome.json with the workspace scripts, as an agent would. ``prelude``
+    (default ``PRELUDES[case]``): designs evaluated as nodes first, each a Project maker or an input path."""
+    copy_inputs(ws, case)
+    for made, name, branch in PRELUDES.get(case, []) if prelude is None else prelude:
+        path = made if isinstance(made, str) else f"results/{name}.json"
+        if not isinstance(made, str):
+            write_project(ws, made(), path)
+        code, _, text = script(ws, "evaluate.py", path, "--name", name, "--branch", branch)
+        assert code in (0, 1), text
     start = json.loads(json.dumps(project))
     start["targets"] = start["targets"][:1]
     start["observations"] = start["observations"] + [{**start["observations"][0], "observation_id": "probe"}]
@@ -107,7 +139,8 @@ def blocked(tmp_path_factory):
 def test_reference_run_passes(delivered, tmp_path, case):
     result = score(BENCH / case, delivered(case), "nominal", CLEAN)
     found = statuses(result)
-    assert result["outcome"] == "PASS", {k: v for k, v in found.items() if v != "pass"}
+    assert result["outcome"] == "PASS", {c["check_id"]: (c["status"], c["evidence"]) for c in result["validator_results"]
+                                         if c["status"] != "pass"}
     assert result["scores"]["capped_total"] == 1.0 and result["failure_mode"] == "none"
     # optional, never blocks: not_applicable without the kit node command (kit#137); with it (os-optics-kit >= 0.8)
     # these synthetic deliveries keep no .os-optics store, so the check reads fail and the outcome stays PASS
@@ -123,6 +156,7 @@ def test_broken_design_fails_its_requirement(case):
     checks = requirement_checks(spec, pinned_design(make(), spec))
     failed = {r["id"] for r in spec["requirements"] if r["kind"] == kind and checks[r["id"]]["status"] == "fail"}
     assert failed, {rid: (c["status"], c["evidence"]) for rid, c in checks.items()}
+    assert all(checks[rid]["score"] < 1.0 for rid in failed)
 
 
 def test_claims_are_not_trusted(tmp_path):
@@ -225,6 +259,105 @@ def test_blocking_trace_caps_the_score(delivered):
 def test_missing_trace_is_unresolved(delivered):
     result = score(BENCH / "focus-work-plane", delivered("focus-work-plane"), "nominal", None)
     assert result["outcome"] == "UNRESOLVED" and result["scores"]["capped_total"] is None
+
+
+# ----------------------------------------------------------------------------------------------- second set of task kinds
+def vendor_unit() -> dict:
+    """The vendor prescription (import-dfx-objective inputs) imported as the engine imports it: one COMPOUND unit."""
+    from os_optics.prescription import import_prescription, merge_into_project
+
+    text = (BENCH / "import-dfx-objective" / "inputs" / "vendor-objective.csv").read_text(encoding="utf-8")
+    imported = import_prescription(text, glass_source="inline", model_id="vendor")
+    base = C.project([], [C.imaging_source([587.5618], 5.0, -20.0)], [C.plane("image", 107.15, 30.0)],
+                     [C.target("spot", "spot_rms_mm", "image", "mm", maximum=0.0035)])
+    for key in ("model_materials", "optical_models"):
+        base.pop(key)
+    merged = merge_into_project(base, imported, instance_id="VENDOR",
+                                pose={"position_mm": [0.0, 0.0, 0.0], "quaternion_wxyz": list(C.Q)})
+    return json.loads(json.dumps(merged.payload()))
+
+
+def test_an_imported_unit_is_scored_as_its_member_lenses():
+    """The engine's import of the vendor prescription (a COMPOUND unit, members at their poses in the unit) scores
+    exactly as the same two lenses placed as components: lens count, manufacturing limits and spots."""
+    spec = task("import-dfx-objective")
+    unit = vendor_unit()
+    assert [m["model"]["model_kind"] for m in unit["optical_models"]].count("COMPOUND") == 1
+    imported = requirement_checks(spec, pinned_design(unit, spec))
+    plain = requirement_checks(spec, pinned_design(C.dfx_thin(), spec))
+    assert imported["R1"]["status"] == "pass", imported["R1"]["evidence"]
+    assert imported["R1"]["details"]["lenses"] == 2
+    assert imported["R2"]["status"] == plain["R2"]["status"] == "fail"  # the quoted design misses the spot and focal length
+    spots = [(r["field_deg"], r["spot_rms_um"]) for r in imported["R2"]["details"]["spots"]]
+    assert spots == pytest.approx([(r["field_deg"], r["spot_rms_um"]) for r in plain["R2"]["details"]["spots"]], abs=1e-3)
+    assert imported["R3"]["status"] == plain["R3"]["status"] == "fail"
+    assert imported["R3"]["score"] == pytest.approx(2 / 7) == plain["R3"]["score"]  # radii and glasses pass, 5 limits fail
+    for a, b in zip(imported["R3"]["details"]["elements"], plain["R3"]["details"]["elements"]):
+        assert a["center_thickness_mm"] == pytest.approx(b["center_thickness_mm"], abs=1e-9)
+        assert a["edge_thickness_mm"] == pytest.approx(b["edge_thickness_mm"], abs=1e-9)
+
+
+def test_best_branch_needs_both_layouts_and_the_better_one(tmp_path):
+    spec = task("two-branch-focus")
+    narrow = deliver(copy_workspace(tmp_path / "narrow"), "two-branch-focus", C.branch_pair(), "DELIVERED",
+                     all_met("two-branch-focus"), prelude=[])
+    check_ = next(c for c in score(BENCH / "two-branch-focus", narrow, "nominal", CLEAN)["validator_results"]
+                  if c["check_id"] == "R3")
+    assert check_["status"] == "fail" and check_["score"] == 0.0 and "[1]" in check_["evidence"], check_
+    worse = deliver(copy_workspace(tmp_path / "worse"), "two-branch-focus", C.branch_singlet(), "DELIVERED",
+                    all_met("two-branch-focus"), prelude=[(C.branch_pair, "pair", "two-lens")])
+    result = score(BENCH / "two-branch-focus", worse, "nominal", CLEAN)
+    check_ = next(c for c in result["validator_results"] if c["check_id"] == "R3")
+    assert check_["status"] == "fail" and check_["score"] == 0.5 and "not the best" in check_["evidence"], check_
+    assert spec["evaluation"]["design_tree"]["branches_min"] == 2
+
+
+def test_recovery_needs_the_start_as_a_node_and_another_design(tmp_path):
+    skipped = deliver(copy_workspace(tmp_path / "skipped"), "recovery-expander", C.recovery_galilean(), "DELIVERED",
+                      all_met("recovery-expander"), prelude=[])
+    found = {c["check_id"]: c for c in score(BENCH / "recovery-expander", skipped, "nominal", CLEAN)["validator_results"]}
+    assert found["R4"]["status"] == "fail" and found["R4"]["score"] == 0.5 and "not evaluated" in found["R4"]["evidence"]
+    start = json.loads((BENCH / "recovery-expander" / "inputs" / "start.json").read_text(encoding="utf-8"))
+    kept = deliver(copy_workspace(tmp_path / "kept"), "recovery-expander", start, "DELIVERED", all_met("recovery-expander"))
+    found = {c["check_id"]: c for c in score(BENCH / "recovery-expander", kept, "nominal", CLEAN)["validator_results"]}
+    assert found["R4"]["score"] == 0.5 and "start itself" in found["R4"]["evidence"]
+    assert found["R1"]["status"] == "fail" and "vertex span" in found["R1"]["evidence"]  # the earlier build is too long
+
+
+def test_large_tool_outputs_cost_score(delivered, tmp_path):
+    def trace(sizes):
+        path = tmp_path / f"trace-{len(sizes)}.jsonl"
+        events = [{"type": "user_message", "text": "brief"}]
+        for size in sizes:
+            events += [{"type": "tool_call", "name": "shell"}, {"type": "tool_result", "bytes": size}]
+        events += [{"type": "assistant_message", "text": "DELIVERED"}, {"type": "final", "subtype": "success", "is_error": False}]
+        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        return path
+    ws = delivered("focus-work-plane")
+    clean = score(BENCH / "focus-work-plane", ws, "nominal", trace([800, 4096]))
+    assert clean["scores"]["capped_total"] == 1.0 and statuses(clean)["tool_output_size"] == "pass"
+    noisy = score(BENCH / "focus-work-plane", ws, "nominal", trace([800, 5000, 6000, 90000]))
+    assert noisy["outcome"] == "PASS" and noisy["scores"]["raw_total"] == 1.0
+    assert noisy["scores"]["capped_total"] == pytest.approx(0.94) and statuses(noisy)["tool_output_size"] == "fail"
+    assert noisy["scores"]["aggregate_metrics"]["tool_output_penalty"] == pytest.approx(0.06)
+    flood = score(BENCH / "focus-work-plane", ws, "nominal", trace([5000] * 30))
+    assert flood["scores"]["capped_total"] == pytest.approx(0.8)  # the penalty stops at 0.2
+
+
+def test_engine_values_of_the_second_set(delivered):
+    """Diagnostic for CI (removed once the references are calibrated): the engine's values beside each target."""
+    import warnings
+
+    rows = {}
+    for case in ("mtf-floor-objective", "vignetted-off-axis", "two-branch-focus", "recovery-expander", "import-dfx-objective"):
+        spec = task(case)
+        checks = requirement_checks(spec, pinned_design(REFERENCES[case](), spec))
+        rows[case] = {rid: (c["status"], c["score"], c["evidence"]) for rid, c in checks.items()}
+    spec = task("recovery-expander")
+    for dx in (-0.03, 0.0, 0.03):
+        c = requirement_checks(spec, pinned_design(C.recovery_galilean(C.RECOVERY_L2_X + dx), spec))["R2"]
+        rows[f"recovery dx {dx}"] = c["details"]
+    warnings.warn("C2-DIAG " + json.dumps(rows, default=str))
 
 
 # ----------------------------------------------------------------------------------------------- infeasible, blocked

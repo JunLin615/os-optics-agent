@@ -1,0 +1,258 @@
+{
+ "schema": "opensci.project",
+ "project_schema_version": "2.0",
+ "design_intent": "OPTICAL_SYSTEM",
+ "environment": {
+  "air_model": "EDLEN_1953_OPTICSTUDIO",
+  "pressure_pa": "101325",
+  "temperature_c": "20"
+ },
+ "materials": [],
+ "model_materials": [
+  {
+   "absorption_coefficient_per_mm": "0",
+   "basis": "Sellmeier dispersion formula of N-BK7 (SCHOTT data sheet)",
+   "dispersion": {
+    "b": [
+     "1.03961212",
+     "0.231792344",
+     "1.01046945"
+    ],
+    "c_um2": [
+     "0.00600069867",
+     "0.0200179144",
+     "103.560653"
+    ],
+    "kind": "SELLMEIER"
+   },
+   "display_name": "N-BK7",
+   "material_id": "N-BK7",
+   "valid_band_nm": {
+    "max_nm": "2500",
+    "min_nm": "300",
+    "status": "SPECIFIED"
+   }
+  }
+ ],
+ "optical_models": [
+  {
+   "model_id": "pcx25",
+   "model": {
+    "approximations": [
+     "CATALOG_MATERIAL_DISPERSION",
+     "EDGE_AS_OPAQUE_RIM",
+     "GHOST_REFLECTIONS_NOT_TRACED",
+     "IDEAL_SURFACE_FIGURE",
+     "NOMINAL_PRESCRIPTION"
+    ],
+    "edge_radius_mm": "3.3000000000000003",
+    "fidelity": "SURFACE_PRESCRIPTION",
+    "media": [
+     "N-BK7"
+    ],
+    "model_kind": "SURFACE_SEQUENCE",
+    "model_version": "2",
+    "status": "SPECIFIED",
+    "surfaces": [
+     {
+      "surface_id": "S1",
+      "radius_mm": null,
+      "vertex_z_mm": "0.0",
+      "clear_radius_mm": "3.0",
+      "traced": "TRANSMITTED",
+      "status": "SPECIFIED"
+     },
+     {
+      "surface_id": "S2",
+      "radius_mm": "-12.9868",
+      "vertex_z_mm": "3.0",
+      "clear_radius_mm": "3.0",
+      "traced": "TRANSMITTED",
+      "status": "SPECIFIED"
+     }
+    ],
+    "valid_band_nm": {
+     "min_nm": "450",
+     "max_nm": "650",
+     "status": "SPECIFIED"
+    }
+   }
+  },
+  {
+   "model_id": "pcx50",
+   "model": {
+    "approximations": [
+     "CATALOG_MATERIAL_DISPERSION",
+     "EDGE_AS_OPAQUE_RIM",
+     "GHOST_REFLECTIONS_NOT_TRACED",
+     "IDEAL_SURFACE_FIGURE",
+     "NOMINAL_PRESCRIPTION"
+    ],
+    "edge_radius_mm": "6.6000000000000005",
+    "fidelity": "SURFACE_PRESCRIPTION",
+    "media": [
+     "N-BK7"
+    ],
+    "model_kind": "SURFACE_SEQUENCE",
+    "model_version": "2",
+    "status": "SPECIFIED",
+    "surfaces": [
+     {
+      "surface_id": "S1",
+      "radius_mm": "25.9736",
+      "vertex_z_mm": "0.0",
+      "clear_radius_mm": "6.0",
+      "traced": "TRANSMITTED",
+      "status": "SPECIFIED"
+     },
+     {
+      "surface_id": "S2",
+      "radius_mm": null,
+      "vertex_z_mm": "3.5",
+      "clear_radius_mm": "6.0",
+      "traced": "TRANSMITTED",
+      "status": "SPECIFIED"
+     }
+    ],
+    "valid_band_nm": {
+     "min_nm": "450",
+     "max_nm": "650",
+     "status": "SPECIFIED"
+    }
+   }
+  }
+ ],
+ "components": [
+  {
+   "instance_id": "SRC",
+   "optical_role": "source",
+   "custom_part": {
+    "custom_part_key": "laser",
+    "description": "laser"
+   },
+   "nominal_pose": {
+    "position_mm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.7071067811865476,
+     0.0,
+     0.7071067811865476,
+     0.0
+    ]
+   },
+   "retained_dofs": [],
+   "selected_parameters": [],
+   "source_model": {
+    "model_kind": "GAUSSIAN_BEAM",
+    "waist_radius_mm": 0.75,
+    "waist_position_mm": 0.0,
+    "m2": 1.0,
+    "polarization": {
+     "kind": "LINEAR",
+     "angle_deg": 0.0
+    },
+    "wavelength_nm": 532.0,
+    "power_w": 0.001
+   }
+  },
+  {
+   "instance_id": "L1",
+   "optical_role": "lens",
+   "optical_model_id": "pcx25",
+   "custom_part": {
+    "custom_part_key": "l1",
+    "description": "plano-convex, f 25 mm (earlier build)"
+   },
+   "nominal_pose": {
+    "position_mm": [
+     20.0,
+     0.0,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.7071067811865476,
+     0.0,
+     0.7071067811865476,
+     0.0
+    ]
+   },
+   "retained_dofs": [],
+   "selected_parameters": []
+  },
+  {
+   "instance_id": "L2",
+   "optical_role": "lens",
+   "optical_model_id": "pcx50",
+   "custom_part": {
+    "custom_part_key": "l2",
+    "description": "plano-convex, f 50 mm (earlier build)"
+   },
+   "nominal_pose": {
+    "position_mm": [
+     98.05993889706936,
+     0.0,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.7071067811865476,
+     0.0,
+     0.7071067811865476,
+     0.0
+    ]
+   },
+   "retained_dofs": [],
+   "selected_parameters": []
+  }
+ ],
+ "observations": [
+  {
+   "observation_id": "output",
+   "absorbing": false,
+   "medium": "air",
+   "pose": {
+    "position_mm": [
+     301.55993889706934,
+     0.0,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.7071067811865476,
+     0.0,
+     0.7071067811865476,
+     0.0
+    ]
+   },
+   "aperture": {
+    "shape": "circle",
+    "radius_mm": 25.0,
+    "center_offset_mm": [
+     0.0,
+     0.0
+    ],
+    "obstruction_radius_mm": 0.0
+   }
+  }
+ ],
+ "targets": [
+  {
+   "target_id": "waist",
+   "metric": "waist_radius_x_mm",
+   "observation_id": "output",
+   "unit": "mm",
+   "parameters": [],
+   "target_value": 1.5,
+   "tolerance_rel": 0.05
+  },
+  {
+   "target_id": "divergence",
+   "metric": "divergence_half_angle_x_rad",
+   "observation_id": "output",
+   "unit": "rad",
+   "parameters": [],
+   "maximum": 0.00016
+  }
+ ]
+}

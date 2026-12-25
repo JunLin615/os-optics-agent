@@ -1,0 +1,104 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "mtf-floor-objective",
+ "case_revision": "1",
+ "title": "MTF floor for a 60 mm f/10 objective",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "x",
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 1,
+   "max": 3,
+   "first_vertex_mm": {
+    "min": 0.0
+   },
+   "vertex_span_mm": {
+    "max": 20.0
+   },
+   "clear_radius_mm": {
+    "min": 4.2,
+    "max": 12.7
+   },
+   "text": "One to three real refracting lenses; first to last surface vertex at most 20 mm; clear radius 4.2-12.7 mm on every surface (at least 1.4 times the beam radius, so the beams are not clipped)."
+  },
+  {
+   "id": "R2",
+   "kind": "imaging",
+   "image_observation": "image",
+   "wavelengths_nm": [
+    546.074
+   ],
+   "fields_deg": [
+    0.0,
+    2.0
+   ],
+   "entrance_beam_radius_mm": 3.0,
+   "source_gap_mm": 20.0,
+   "spot_rms_um": {
+    "max": 10.0
+   },
+   "efl_mm": {
+    "min": 59.4,
+    "max": 60.6
+   },
+   "efl_wavelength_nm": 546.074,
+   "text": "Collimated 546.074 nm beams of 3.0 mm 1/e² radius at 0° and 2° field: RMS spot radius at most 10 µm on the image plane; focal length 59.4-60.6 mm from the 2° image height."
+  },
+  {
+   "id": "R3",
+   "kind": "mtf",
+   "image_observation": "image",
+   "wavelength_nm": 546.074,
+   "fields_deg": [
+    0.0,
+    2.0
+   ],
+   "entrance_beam_radius_mm": 3.0,
+   "source_gap_mm": 20.0,
+   "pupil_beam_radii": 1.0,
+   "launch_grid": 64,
+   "frequency_cyc_per_mm": 50.0,
+   "mtf": {
+    "min": 0.5
+   },
+   "text": "Diffraction MTF at 50 cycles/mm of at least 0.50, tangential and sagittal, at 0° and 2°: each field a point object at infinity whose 546.074 nm light fills a 3.0 mm radius disc of the entrance beam uniformly (f/10 at 60 mm), traced again on a 64 x 64 pupil grid by the engine's imaging analysis on the image plane."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "spot_rms_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.1,
+    "R2": 0.2,
+    "R3": 0.3,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid"
+ ]
+}

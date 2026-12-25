@@ -46,7 +46,8 @@ def validator(path):
 def test_found_the_tasks():
     assert len(OSEVAL) >= 9
     kinds = {r["kind"] for t in OSEVAL for r in load(t / "task.json")["requirements"]}
-    assert kinds >= {"lenses", "gaussian_output", "imaging", "tolerance_yield", "configurations"}
+    assert kinds >= {"lenses", "gaussian_output", "imaging", "tolerance_yield", "configurations", "mtf", "vignetting",
+                     "best_branch", "dfx", "start"}
     statuses = {v["expected_status"] for t in OSEVAL for v in load(t / "task.json")["variants"].values()}
     assert statuses == {"DELIVERED", "INFEASIBLE", "BLOCKED"}
 
@@ -75,7 +76,27 @@ def test_suite_lists_every_case_and_variant():
     assert listed == {(t.name, v) for t in TASKS for v in load(t / "task.json")["variants"]}
     for case in suite["cases"]:
         assert (BENCH / case["brief"]).is_file()
+        inputs = [f"{case['task']}/{i['path']}" for i in load(BENCH / case["task"] / "task.json").get("inputs") or []]
+        assert case.get("inputs", []) == inputs, case["case_id"]
     assert (BENCH / suite["protocol"]).is_file()
+
+
+@pytest.mark.parametrize("task_dir", [t for t in TASKS if load(t / "task.json").get("inputs")], ids=lambda p: p.name)
+def test_inputs_are_pinned_and_named_in_the_brief(task_dir):
+    """A case's starting files exist, match their pinned SHA-256, are named in every brief, and a start requirement
+    reads one of them; a start Project loads."""
+    task = load(task_dir / "task.json")
+    paths = [i["path"] for i in task["inputs"]]
+    for item in task["inputs"]:
+        assert hashlib.sha256((task_dir / item["path"]).read_bytes()).hexdigest() == item["sha256"], item["path"]
+        for variant in task["variants"].values():
+            assert item["path"] in (task_dir / variant["brief"]).read_text(encoding="utf-8")
+    for req in task["requirements"]:
+        if req["kind"] == "start":
+            assert req["input"] in paths
+            from os_optics.local import load_project
+
+            load_project(load(task_dir / req["input"]))
 
 
 # ----------------------------------------------------------------------------------------------- bench records
@@ -138,15 +159,20 @@ def corpus():
 REFERENCES = {"fiber-collimator": C.fiber_collimator, "achromat-doublet": C.achromat, "aspheric-imager": C.aspheric,
               "focus-tolerance-yield": C.tolerance_doublet, "zoom-expander": C.zoom, "focus-work-plane": C.focus,
               "spatial-filter": C.spatial_filter, "focus-spot-infeasible": C.focus,
-              "doublet-opticstudio-blocked": C.achromat}
+              "doublet-opticstudio-blocked": C.achromat, "mtf-floor-objective": C.mtf_doublet,
+              "vignetted-off-axis": C.vignetted, "two-branch-focus": C.branch_pair, "recovery-expander": C.recovery_galilean,
+              "import-dfx-objective": C.dfx_objective}
+OTHER_REFERENCES = {"two-branch-focus": [C.branch_singlet]}  # the losing branch's design is a reference too
 
 
 @pytest.mark.parametrize("task_dir", OSEVAL, ids=lambda p: p.name)
 def test_no_overlap_with_kit_cases(corpus, tmp_path, task_dir):
     assert len(corpus) >= 10
-    reference = tmp_path / "reference.json"
-    reference.write_text(json.dumps(REFERENCES[task_dir.name]()), encoding="utf-8")
-    result = check_case(task_dir, corpus, [reference])
+    references = []
+    for i, make in enumerate([REFERENCES[task_dir.name], *OTHER_REFERENCES.get(task_dir.name, [])]):
+        references.append(tmp_path / f"reference-{i}.json")
+        references[-1].write_text(json.dumps(make()), encoding="utf-8")
+    result = check_case(task_dir, corpus, references)
     assert result["ok"], result["problems"]
 
 
