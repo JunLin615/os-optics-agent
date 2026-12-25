@@ -421,6 +421,45 @@ def test_a_running_workbench_that_refuses_the_folder_is_said_and_opened_unmarked
     assert "opens the workspace" not in said.out
 
 
+def list_workspace(bundle, folder: Path) -> None:
+    """The runtime's own list names ``folder``, as after an earlier start with it."""
+    storage = bundle.data / oso_launcher.WORKSPACE_STORAGE
+    storage.parent.mkdir(parents=True, exist_ok=True)
+    storage.write_text(json.dumps({"unit": {"name": "workspace", "version": 2}, "global": {"workspaceIds": ["w-1"]},
+                                   "tables": {"workspaces": {"w-1": {"path": str(folder), "sessionIds": []}}}}),
+                       encoding="utf-8")
+
+
+@pytest.mark.parametrize("already", [False, True], ids=["a new start", "already running"])
+def test_a_used_folder_that_is_gone_is_said_and_not_made_again(request, already, tmp_path):
+    bundle, run, events = request.getfixturevalue("running" if already else "launch_with")
+    folder = (tmp_path / "designs" / "My 项目").resolve()
+    list_workspace(bundle, folder)
+    with pytest.raises(oso_launcher.LaunchError) as caught:
+        run(workspace=folder)
+    assert caught.value.code == "WORKSPACE_MISSING" and caught.value.values == {"folder": folder}
+    assert not folder.parent.exists() and not events
+    folder.mkdir(parents=True)  # put back
+    assert run(workspace=folder) == 0
+
+
+def test_a_folder_that_cannot_be_made_is_said_by_name(launch_with, tmp_path, monkeypatch):
+    """--workspace on a drive that is not connected: FileNotFoundError on Windows, PermissionError elsewhere."""
+    bundle, run, events = launch_with
+    folder = tmp_path / "away" / "designs"
+    mkdir = Path.mkdir
+
+    def refuse(self, *args, **kwargs):
+        if self == folder.resolve():
+            raise FileNotFoundError(3, "The system cannot find the path specified", str(self))
+        return mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    with pytest.raises(oso_launcher.LaunchError) as caught:
+        run(workspace=folder)
+    assert caught.value.code == "WORKSPACE_MISSING" and caught.value.values == {"folder": folder.resolve()}
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege on Windows")
 def test_a_link_to_the_folder_is_the_same_workspace(running, runtime, tmp_path):
     bundle, run, events = running

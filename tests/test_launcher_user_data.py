@@ -4,6 +4,7 @@ user's files of an older OS Optics without overwriting anything, repeatably and 
 separate DeepSeek Harness installation (~/.dsh, ~/.agents). Folder names hold Chinese characters and spaces."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -1286,6 +1287,61 @@ def test_an_import_from_a_bare_data_folder_knows_its_untouched_starter_files(new
     report = oso_launcher.import_user_data(bundle, oso_launcher.import_source_data(data))
     assert "workspace/scripts/evaluate.py" in report["old_defaults_kept"]
     assert "workspace/AGENTS.md" in report["conflicts"] and "workspace/scripts/evaluate.py" not in report["conflicts"]
+
+
+@pytest.mark.parametrize("cut", ["opensci/catalog/release.json", "workspace/scripts/evaluate.py"])
+def test_a_first_start_that_fills_the_disk_is_completed_by_the_next(tmp_path, monkeypatch, cut):
+    """A half-copied file would count as the user's own and stay so: with a cut catalog the Engine refuses every design
+    until the catalog is downloaded again."""
+    root, data = tmp_path / "program", tmp_path / "数据"
+    make_bundle(root, "1.4.0", plugin="1.4.0", extra_data={"data/opensci/catalog/release.json": "the whole catalog\n",
+                                                           "workspace/scripts/evaluate.py": "# evaluate\n"})
+    real_copy = shutil.copyfile
+
+    def full_disk(src, dst, **kwargs):
+        if Path(src) != root / ("data" if cut.startswith("opensci") else "") / cut:
+            return real_copy(src, dst, **kwargs)
+        Path(dst).write_bytes(Path(src).read_bytes()[:5])
+        raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+
+    monkeypatch.setattr(shutil, "_winapi", None, raising=False)  # copy2 on Windows: through copyfile, as elsewhere
+    monkeypatch.setattr(shutil, "copyfile", full_disk)
+    with pytest.raises(OSError):
+        started(root, data)
+    assert not (data / cut).exists()
+    monkeypatch.setattr(shutil, "copyfile", real_copy)
+    started(root, data)
+    assert read(data / "opensci/catalog/release.json") == "the whole catalog\n"
+    assert read(data / "workspace/scripts/evaluate.py") == "# evaluate\n"
+    assert read(data / "workspace/AGENTS.md") == "instructions 1.4.0\n"
+    assert not list(data.rglob("*.new-oso"))
+
+
+def test_a_first_copy_waits_for_a_virus_scanner_and_a_full_disk_leaves_no_probe(tmp_path, monkeypatch):
+    """Windows refuses to rename a folder while another program reads a file in it."""
+    replace, refused = os.replace, []
+
+    def scanned(src, dst):
+        if Path(dst).name == "workspace" and len(refused) < 2:
+            refused.append(dst)
+            raise PermissionError(errno.EACCES, "Access is denied", str(src))
+        return replace(src, dst)
+
+    root, data = tmp_path / "program", tmp_path / "data"
+    make_bundle(root, "1.4.0", plugin="1.4.0")
+    monkeypatch.setattr(oso_launcher.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(oso_launcher.os, "replace", scanned)
+    bundle, _report = started(root, data)
+    assert len(refused) == 2 and read(data / "workspace/AGENTS.md") == "instructions 1.4.0\n"
+
+    def full_disk(self, content):
+        self.touch()
+        raise OSError(errno.ENOSPC, "No space left on device", str(self))
+
+    monkeypatch.setattr(Path, "write_bytes", full_disk)
+    with pytest.raises(oso_launcher.LaunchError) as caught:
+        oso_launcher.check_data_folder(bundle)
+    assert caught.value.code == "DATA_FOLDER" and not list(data.rglob(".probe-*"))
 
 
 def test_files_that_lost_their_text_in_a_power_loss_are_set_aside_and_named_once(tmp_path, capsys):

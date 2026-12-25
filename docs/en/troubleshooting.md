@@ -33,6 +33,8 @@ detail. On Windows the window then waits for a key, so the message stays readabl
 | `TREE_STORE` | the workspace's design history (`.os-optics/`) cannot be opened or created | make sure the workspace folder is yours and writable; a workspace from a newer version needs that version |
 | `VIEWER_*`, `VIEW_*` | the 3D viewer did not start or failed its identity check | start again; check that the workspace folder is yours and writable; read `viewer.log` |
 | `EMBED_*` | the 3D viewer could not open its private local connection | allow `127.0.0.1` in the firewall or security software |
+| `DATA_FOLDER` | nothing can be written to the data folder: its drive is not connected, it is read-only or belongs to somebody else, or its disk is full | connect the drive, make the folder yours and writable, or free space. `OSO_DATA_DIR` or `--data-dir`, when used, says where it is |
+| `WORKSPACE_MISSING` | the folder given with `--workspace` is not there: moved, renamed, deleted, or on a drive that is not connected | connect the drive, or name the folder's new place. For a new, empty workspace in the old place, create the folder first |
 | `MISSING_FILE` | a program or file of OS Optics is missing | run `--check`; extract the whole archive again into a new folder |
 | `OS_ERROR` | a file or folder could not be read or written | check that the OS Optics folder and the workspace are yours, writable and not on a full disk |
 

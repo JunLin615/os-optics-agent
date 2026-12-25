@@ -463,6 +463,16 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.what": "a file or folder could not be read or written.",
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
+        "DATA_FOLDER.what": "the data folder {folder} cannot be written.",
+        "DATA_FOLDER.hint": "OS Optics keeps your settings and conversations there. If it is on a drive or network share "
+                            "that is not connected, connect it; otherwise make sure the folder is yours, writable and "
+                            "its disk not full. OSO_DATA_DIR or --data-dir, when used, says where it is. Then start "
+                            "OS Optics again.",
+        "WORKSPACE_MISSING.what": "the workspace folder {folder} is not there.",
+        "WORKSPACE_MISSING.hint": "if it is on a drive or network share that is not connected, connect it; if you moved "
+                                  "or renamed the folder, name its new place. Your conversations are kept. For a new, "
+                                  "empty workspace there, create the folder first. Without --workspace, OS Optics "
+                                  "starts with its own workspace.",
         "MISSING_FILE.what": "a file that OS Optics needs is missing.",
         "MISSING_FILE.hint": "run {check} --check to list missing or changed files, then extract the whole archive "
                              "again into a new folder.",
@@ -731,6 +741,12 @@ MESSAGES: dict[str, dict[str, str]] = {
         "EMBED.hint": "确认防火墙或安全软件没有拦截 127.0.0.1，且工作区文件夹属于你，然后重新启动 OS Optics。",
         "OS_ERROR.what": "无法读取或写入某个文件或文件夹。",
         "OS_ERROR.hint": "确认 OS Optics 文件夹和工作区属于你、可写且磁盘未满，然后重新启动 OS Optics。",
+        "DATA_FOLDER.what": "数据文件夹 {folder} 无法写入。",
+        "DATA_FOLDER.hint": "OS Optics 把你的设置和对话保存在这里。如果它位于尚未连接的磁盘或网络共享上，请先连接；否则请确认该文件夹属于你、可写且磁盘未满。"
+                            "如果使用了 OSO_DATA_DIR 或 --data-dir，它的位置由该设置决定。然后重新启动 OS Optics。",
+        "WORKSPACE_MISSING.what": "工作区文件夹 {folder} 不存在。",
+        "WORKSPACE_MISSING.hint": "如果它位于尚未连接的磁盘或网络共享上，请先连接；如果你移动或重命名了该文件夹，请指定它的新位置。你的对话都会保留。"
+                                  "如果要在那里新建一个空工作区，请先创建该文件夹。不带 --workspace 时，OS Optics 使用自己的工作区启动。",
         "MISSING_FILE.what": "缺少 OS Optics 需要的文件。",
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
@@ -1543,6 +1559,27 @@ def copy_any(src: Path, dest: Path) -> None:
         shutil.copy2(src, dest, follow_symlinks=False)
 
 
+def copy_whole(src: Path, dest: Path) -> None:
+    """Copy a file or folder to ``dest``, which is not there yet: beside it first, then a rename. A copy that a full disk
+    or a stop cuts short leaves no ``dest``, which later starts would take for the user's own and never complete."""
+    staged = dest.with_name(dest.name + STAGED_SUFFIX)
+    try:
+        remove_any(staged)
+        copy_any(src, staged)
+        for wait in (0.2, 0.8, 2.0, None):
+            try:
+                os.replace(staged, dest)
+                break
+            except PermissionError:  # Windows, while a virus scanner still reads a new file (a folder's: any in it)
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except OSError:
+        with contextlib.suppress(OSError):
+            remove_any(staged)
+        raise
+
+
 def aside_place(dest: Path) -> Path:
     """``dest``, or ``dest.2``, ``dest.3``... when that is taken: where move_aside puts a file."""
     candidate, number = dest, 1
@@ -2070,8 +2107,7 @@ class Bundle:
                 source, dest = seed / rel, self.data / rel
                 if is_managed(rel) or not (source.is_file() or is_link(source)) or dest.exists() or is_link(dest):
                     continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, dest, follow_symlinks=False)
+                copy_whole(source, dest)
             return
         for dirpath, dirnames, filenames in os.walk(seed):
             base = Path(dirpath)
@@ -2082,7 +2118,7 @@ class Bundle:
             for name in filenames:
                 dest = self.data / base.relative_to(seed) / name
                 if not is_managed(prefix + name) and not (dest.exists() or is_link(dest)):
-                    shutil.copy2(base / name, dest, follow_symlinks=False)
+                    copy_whole(base / name, dest)
 
     def managed_fingerprint(self) -> str:
         """A digest of the bundle's product-managed seed files: their lines in SHA256SUMS, else (a source checkout)
@@ -2315,8 +2351,10 @@ class Bundle:
 
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"
+        if is_link(workspace) and not workspace.exists():  # to a drive that is away (named_workspace)
+            return workspace
         if not workspace.exists() and (self.root / "workspace").is_dir():
-            shutil.copytree(self.root / "workspace", workspace)
+            copy_whole(self.root / "workspace", workspace)
             write_private(self.data / MANAGED_RECORD, read_json(self.data / MANAGED_RECORD)
                           | {"starter": self.starter_files()})
             for folder in STARTER_FOLDERS:  # empty in the bundle, so not shipped (a desktop packager drops them)
@@ -4014,10 +4052,40 @@ def workspace_link(url: str, opened: dict) -> str:
     return f"{url}#{OPEN_MARK}={opened['id']}.{os.urandom(8).hex()}"
 
 
-def named_workspace(folder: str | Path) -> Path:
-    """The start's workspace folder, created when it is not there yet."""
-    workspace = Path(folder).resolve()
-    workspace.mkdir(parents=True, exist_ok=True)
+def check_data_folder(bundle: Bundle) -> None:
+    """Refuse a data folder that nothing can be written to, by name (its drive is away, it is read-only or somebody
+    else's), before a start or an import meets it at some file."""
+    probe = bundle.data / "oso" / "run" / f".probe-{os.getpid()}"
+    try:
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            probe.write_bytes(b"\n")
+        finally:  # a full disk can make the file and refuse its content
+            probe.unlink(missing_ok=True)
+    except OSError as exc:
+        raise LaunchError("DATA_FOLDER", f"{type(exc).__name__}: {exc}", values={"folder": bundle.data}) from exc
+
+
+def named_workspace(bundle: Bundle, folder: str | Path | None) -> Path:
+    """The start's workspace folder (``--workspace``, else the data folder's own), created when it is new. One the
+    workbench has listed before and that is gone now (renamed, moved, on a drive that is away) is not made again: the
+    empty folder would hide why the designs are gone, and be in the way of the real one when it comes back."""
+    workspace = Path(folder or bundle.default_workspace()).resolve()
+    if workspace.is_dir():
+        return workspace
+    try:
+        records = _workspace_records(read_json(bundle.data / WORKSPACE_STORAGE))[0].values()
+    except UnknownStorageFormat:
+        records = ()
+    if any(_path_key(record["path"]) == _path_key(str(workspace)) for record in records):
+        raise LaunchError("WORKSPACE_MISSING", f"{workspace} was used before and is not there now",
+                          values={"folder": workspace})
+    try:
+        workspace.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if os.path.lexists(workspace):
+            raise
+        raise LaunchError("WORKSPACE_MISSING", f"{type(exc).__name__}: {exc}", values={"folder": workspace}) from exc
     return workspace
 
 
@@ -4080,7 +4148,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             say("already_running", product=PRODUCT)
             url = running["url"].split("#", 1)[0]  # the mark was for that start
             if args.workspace:
-                workspace = named_workspace(args.workspace)
+                workspace = named_workspace(bundle, args.workspace)
                 opened = register_workspace_or_warn(url, workspace)
                 url = workspace_link(url, opened)
                 if opened["registered"]:
@@ -4099,7 +4167,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
     env = bundle.environment(shell="portable")
-    workspace = named_workspace(args.workspace or bundle.default_workspace())
+    workspace = named_workspace(bundle, args.workspace)
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None
@@ -4501,8 +4569,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                     say("import.deferred", file=sys.stderr, product=PRODUCT)
                     imported = deferred_import(bundle.data, users)
             env = bundle.environment(shell="desktop")
-            workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-            workspace.mkdir(parents=True, exist_ok=True)
+            workspace = named_workspace(bundle, args.workspace)
             write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
         finally:
             hold.release()
@@ -4649,8 +4716,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
-        workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-        workspace.mkdir(parents=True, exist_ok=True)  # as a workbench start does
+        workspace = named_workspace(bundle, args.workspace)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
@@ -7828,6 +7894,8 @@ def main(argv: list[str] | None = None) -> int:
                               f"installed program folder {root}, which an update or uninstall replaces")
         if sys.platform == "win32":
             check_windows_paths(bundle, long_paths_enabled())
+        if not (args.print_env or args.check):
+            check_data_folder(bundle)
         if args.desktop_supervisor:
             return desktop_supervisor(bundle, args)
         if args.print_env:
