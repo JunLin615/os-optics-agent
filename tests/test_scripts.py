@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +56,30 @@ def test_evaluate_says_why_the_engine_refused_the_project(workspace):
     assert code == 4 and out["error"]["code"] == "RUN_FAILED", text
     assert "no_such_field" in out["error"]["problems"][0]["message"]
     assert (workspace / out["error"]["log"]).is_file()
+
+
+def test_two_commands_never_write_one_run_folder_at_the_same_time(workspace):
+    """Two projects called project.json have one default run name: the second command is refused while the first works
+    (with --overwrite too), instead of removing its files or reporting its numbers."""
+    for name in ("wide", "tight"):
+        (workspace / name).mkdir()
+        write_project(workspace, designs.galilean(), f"{name}/project.json")
+    first = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'scripts')\n"
+         "import _common\nout = _common.fresh_dir(_common.RESULTS / 'runs' / 'project', False)\n"
+         "out.mkdir(); (out / 'mine').write_text('x'); print('ready', flush=True); sys.stdin.read()"],
+        cwd=workspace, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert first.stdout.readline().strip() == "ready"
+        for extra in ([], ["--overwrite"]):
+            code, out, text = script(workspace, "evaluate.py", "tight/project.json", *extra)
+            assert code == 4 and out["error"]["code"] == "OUTPUT_IN_USE", text
+        assert (workspace / "results" / "runs" / "project" / "mine").is_file()
+    finally:
+        first.communicate("", timeout=60)
+    code, out, text = script(workspace, "evaluate.py", "tight/project.json", "--overwrite")
+    assert code == 0 and out["project"] == "tight/project.json", text
+    assert sorted(p.name for p in (workspace / "results" / "runs").iterdir()) == ["project", "project.log"]
 
 
 def test_the_line_is_utf8_whatever_the_code_page(workspace):

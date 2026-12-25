@@ -331,13 +331,58 @@ def log_of(out_dir: Path) -> Path:
     return out_dir.with_name(out_dir.name + ".log")
 
 
+def _lock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unreserve(lock: Path, fd: int) -> None:
+    if os.name == "nt":  # an open file cannot be removed there; one that another command holds stays
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        lock.unlink()
+    if os.name != "nt":
+        os.close(fd)
+
+
+def reserve(path: Path) -> None:
+    """Keep the output folder ``path`` for this process until it ends: two commands with one name at the same time
+    (two projects called ``project.json`` have the same default name) would mix their files, and one of them would
+    report the other's numbers. The system frees the lock of a command that was killed."""
+    lock = path.with_name(f".{path.name}.lock")
+    for _ in range(5):
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return  # the folder itself cannot be written either: the run says so
+        try:
+            _lock(fd)
+        except (BlockingIOError, PermissionError):
+            os.close(fd)
+            raise ScriptError("OUTPUT_IN_USE", f"another command is writing {rel(path)} now; choose another --name, "
+                                               "or wait until it has finished") from None
+        except OSError:  # a file system without locks
+            os.close(fd)
+            return
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), os.stat(lock)):
+                atexit.register(_unreserve, lock, fd)
+                return
+        os.close(fd)  # its last holder removed the file meanwhile
+
+
 def fresh_dir(path: Path, overwrite: bool) -> Path:
     require_binding()  # nothing is written under a binding that cannot be read
+    path.parent.mkdir(parents=True, exist_ok=True)
+    reserve(path)
     if path.exists() and any(path.iterdir()):
         if not overwrite:
             raise ScriptError("OUTPUT_EXISTS", f"{rel(path)} exists; pass --overwrite or choose another --name")
         shutil.rmtree(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
