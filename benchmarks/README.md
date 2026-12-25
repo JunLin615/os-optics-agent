@@ -79,7 +79,7 @@ Requirement kinds added for the second set of cases:
 - `start`: recovery from an input Project: the start was evaluated as a design-tree node, and the delivered Project is
   another design.
 
-These kinds score partial credit: the share of their parts that hold (MTF values, the two halves of vignetting,
+The `lenses` kind may also list the allowed `glasses` (two-branch-focus: N-BK7 only). These kinds score partial credit: the share of their parts that hold (MTF values, the two halves of vignetting,
 exploration and choice of the best branch, the manufacturing limits, the two halves of start). A lens component
 whose model is a `COMPOUND` unit (`os-optics project import-prescription`) counts as its member lenses, each placed at
 its pose in the unit.
