@@ -288,8 +288,8 @@ def test_an_imported_unit_is_scored_as_its_member_lenses():
     assert imported["R1"]["status"] == "pass", imported["R1"]["evidence"]
     assert imported["R1"]["details"]["lenses"] == 2
     assert imported["R2"]["status"] == plain["R2"]["status"] == "fail"  # the quoted design misses the spot and focal length
-    spots = [(r["field_deg"], r["spot_rms_um"]) for r in imported["R2"]["details"]["spots"]]
-    assert spots == pytest.approx([(r["field_deg"], r["spot_rms_um"]) for r in plain["R2"]["details"]["spots"]], abs=1e-3)
+    for a, b in zip(imported["R2"]["details"]["spots"], plain["R2"]["details"]["spots"], strict=True):
+        assert a["field_deg"] == b["field_deg"] and a["spot_rms_um"] == pytest.approx(b["spot_rms_um"], abs=1e-3)
     assert imported["R3"]["status"] == plain["R3"]["status"] == "fail"
     assert imported["R3"]["score"] == pytest.approx(2 / 7) == plain["R3"]["score"]  # radii and glasses pass, 5 limits fail
     for a, b in zip(imported["R3"]["details"]["elements"], plain["R3"]["details"]["elements"]):
@@ -304,7 +304,9 @@ def test_best_branch_needs_both_layouts_and_the_better_one(tmp_path):
     check_ = next(c for c in score(BENCH / "two-branch-focus", narrow, "nominal", CLEAN)["validator_results"]
                   if c["check_id"] == "R3")
     assert check_["status"] == "fail" and check_["score"] == 0.0 and "[1]" in check_["evidence"], check_
-    worse = deliver(copy_workspace(tmp_path / "worse"), "two-branch-focus", C.branch_singlet(), "DELIVERED",
+    singlet = C.branch_singlet()
+    singlet["targets"][0]["maximum"] = 0.02  # an agent that settled for its own looser target
+    worse = deliver(copy_workspace(tmp_path / "worse"), "two-branch-focus", singlet, "DELIVERED",
                     all_met("two-branch-focus"), prelude=[(C.branch_pair, "pair", "two-lens")])
     result = score(BENCH / "two-branch-focus", worse, "nominal", CLEAN)
     check_ = next(c for c in result["validator_results"] if c["check_id"] == "R3")
@@ -342,22 +344,6 @@ def test_large_tool_outputs_cost_score(delivered, tmp_path):
     assert noisy["scores"]["aggregate_metrics"]["tool_output_penalty"] == pytest.approx(0.06)
     flood = score(BENCH / "focus-work-plane", ws, "nominal", trace([5000] * 30))
     assert flood["scores"]["capped_total"] == pytest.approx(0.8)  # the penalty stops at 0.2
-
-
-def test_engine_values_of_the_second_set(delivered):
-    """Diagnostic for CI (removed once the references are calibrated): the engine's values beside each target."""
-    import warnings
-
-    rows = {}
-    for case in ("mtf-floor-objective", "vignetted-off-axis", "two-branch-focus", "recovery-expander", "import-dfx-objective"):
-        spec = task(case)
-        checks = requirement_checks(spec, pinned_design(REFERENCES[case](), spec))
-        rows[case] = {rid: (c["status"], c["score"], c["evidence"]) for rid, c in checks.items()}
-    spec = task("recovery-expander")
-    for dx in (-0.03, 0.0, 0.03):
-        c = requirement_checks(spec, pinned_design(C.recovery_galilean(C.RECOVERY_L2_X + dx), spec))["R2"]
-        rows[f"recovery dx {dx}"] = c["details"]
-    warnings.warn("C2-DIAG " + json.dumps(rows, default=str))
 
 
 # ----------------------------------------------------------------------------------------------- infeasible, blocked
