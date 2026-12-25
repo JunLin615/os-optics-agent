@@ -1566,7 +1566,14 @@ def copy_whole(src: Path, dest: Path) -> None:
     try:
         remove_any(staged)
         copy_any(src, staged)
-        os.replace(staged, dest)
+        for wait in (0.2, 0.8, 2.0, None):
+            try:
+                os.replace(staged, dest)
+                break
+            except PermissionError:  # Windows, while a virus scanner still reads a new file (a folder's: any in it)
+                if wait is None:
+                    raise
+                time.sleep(wait)
     except OSError:
         with contextlib.suppress(OSError):
             remove_any(staged)
@@ -4051,8 +4058,10 @@ def check_data_folder(bundle: Bundle) -> None:
     probe = bundle.data / "oso" / "run" / f".probe-{os.getpid()}"
     try:
         probe.parent.mkdir(parents=True, exist_ok=True)
-        probe.write_bytes(b"\n")
-        probe.unlink()
+        try:
+            probe.write_bytes(b"\n")
+        finally:  # a full disk can make the file and refuse its content
+            probe.unlink(missing_ok=True)
     except OSError as exc:
         raise LaunchError("DATA_FOLDER", f"{type(exc).__name__}: {exc}", values={"folder": bundle.data}) from exc
 
