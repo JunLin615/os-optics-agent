@@ -394,8 +394,13 @@ def test_evaluate_commits_a_project_with_configurations(workspace):
     assert sorted(out["targets"]) == ["m2/waist_m2", "m3/waist_m3", "m4/waist_m4"]
     metrics = json.loads((workspace / "results/runs/zoom.metrics.json").read_text(encoding="utf-8"))["metrics"]
     assert {m["id"]: m["value"] for m in metrics} == {k: t["value"] for k, t in out["targets"].items()}
-    code, out, text = script(workspace, "post.py", "results/runs/zoom", "--no-snapshot")
-    assert code == 4 and "configurations/m2" in out["error"]["reason"]["message"], text
+    code, out, text = script(workspace, "post.py", "results/runs/zoom", "--views", "iso", "--mtf", "output")
+    assert code == 0 and out["status"] == "DONE" and sorted(out["mtf"]) == ["m2/output", "m3/output", "m4/output"], text
+    roles = dict(item.split("=", 1) for item in out["artifacts"])
+    assert {"summary", "monitors", *(f"{c}-layout-iso" for c in ("m2", "m3", "m4"))} <= set(roles)
+    assert len({(workspace / path).read_bytes() for role, path in roles.items() if role.endswith("-layout-iso")}) == 3
+    rows = json.loads((workspace / roles["monitors"]).read_text(encoding="utf-8"))
+    assert [(row["configuration_id"], row["id"]) for row in rows] == [(c, "output") for c in ("m2", "m3", "m4")]
 
 
 def test_a_configuration_that_did_not_run_is_an_error_not_a_pass(workspace):
@@ -406,6 +411,8 @@ def test_a_configuration_that_did_not_run_is_an_error_not_a_pass(workspace):
     code, out, text = script(workspace, "evaluate.py", "zoom.json", env_extra={"OS_OPTICS_NODE": "1"})
     assert code == 1 and out["status"] == out["requirement_outcome"] == "ERROR" and "node" not in out, text
     assert out["execution"] == "FAILED" and "overlap" in out["not_run"]["m3"]
+    code, out, text = script(workspace, "post.py", "results/runs/zoom", "--no-snapshot")
+    assert code == 1 and out["status"] == "PARTIAL" and [f["artifact"] for f in out["failed"]] == ["m3"], text
 
 
 def test_evaluate_refuses_a_malformed_binding(workspace):
