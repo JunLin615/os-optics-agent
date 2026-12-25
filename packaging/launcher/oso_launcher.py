@@ -508,6 +508,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "data.skill_user_copy": "{product}: your own copy of the skill {names} ({paths}) is used instead of the "
                                 "official one, and upgrades do not update it. Rename or remove it to use the official "
                                 "skill.",
+        "data.shared": "{product}: other accounts on this computer can read the API keys and sign-ins {product} saves "
+                       "in {folder} (readable by: {who}). This does not stop {product}, which changes no permissions "
+                       "itself. To keep them private, keep the data folder inside your own user profile, as the "
+                       "desktop app's default %LOCALAPPDATA%\\OS Optics is, or remove the read access of the other "
+                       "accounts in the Security tab of the folder's Properties.",
+        "data.shared_posix": "{product}: other accounts on this computer can read the API keys and sign-ins {product} "
+                             "saves in {file} (permissions {mode}). This does not stop {product}, which changes no "
+                             "permissions itself. To keep them private, run: chmod 600 \"{file}\"",
         "import.done": "{product}: imported {copied} files from {source} into {data}; {present} were already there.",
         "import.nothing": "{product}: everything in {source} is already in {data} ({present} files); nothing was "
                           "copied.",
@@ -771,6 +779,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "data.starter_deferred": "{product}：另一个实例正在使用此数据文件夹，工作区的脚本和说明将在下次启动时更新。",
         "data.skill_user_copy": "{product}：正在使用你自己的技能副本 {names}（{paths}），而不是官方技能，升级不会更新它。"
                                 "如需使用官方技能，请将其重命名或删除。",
+        "data.shared": "{product}：这台电脑上的其他账户可以读取 {product} 保存在 {folder} 中的 API 密钥和登录信息"
+                       "（可读取者：{who}）。这不会阻止 {product} 运行，{product} 也不会自行更改权限。要让它们保持私密，"
+                       "请把数据文件夹放在你自己的用户配置文件夹中（桌面应用默认的 %LOCALAPPDATA%\\OS Optics 就是"
+                       "这样），或在该文件夹“属性”的“安全”选项卡中去掉其他账户的读取权限。",
+        "data.shared_posix": "{product}：这台电脑上的其他账户可以读取 {product} 保存在 {file} 中的 API 密钥和登录信息"
+                             "（权限 {mode}）。这不会阻止 {product} 运行，{product} 也不会自行更改权限。要让它们保持"
+                             "私密，请运行：chmod 600 \"{file}\"",
         "import.done": "{product}：已从 {source} 导入 {copied} 个文件到 {data}；另有 {present} 个文件已经存在。",
         "import.nothing": "{product}：{source} 中的内容已全部存在于 {data}（{present} 个文件），未复制任何文件。",
         "import.conflicts": "有 {count} 个文件与现有文件不同，现有文件保持不变；导入的副本保存在 {folder}：{paths}",
@@ -4146,6 +4161,249 @@ def check_data_folder(bundle: Bundle) -> None:
         raise LaunchError("DATA_FOLDER", f"{type(exc).__name__}: {exc}", values={"folder": bundle.data}) from exc
 
 
+# ------------------------------------------------------------------------------------------------- shared data folder
+
+#: The file of the data folder that holds the saved API keys and provider sign-ins. The runtime replaces it with a new
+#: file at each save, so on Windows the new file takes the permissions its folder hands down.
+CREDENTIALS_FILE = "dsh/.credentials.yaml"
+#: The record of the shared-data-folder warning a start gave (warn_shared_data): a start warns once for a data folder
+#: and its readers, --check every time.
+SHARED_DATA_RECORD = "oso/run/shared-data-warning.json"
+#: Windows accounts and groups whose read access is no warning: the system, the Administrators (who can take any file
+#: anyway), TrustedInstaller, CREATOR OWNER and OWNER RIGHTS (they stand for the owner of each file: the user).
+_TRUSTED_SIDS = frozenset({"S-1-5-18", "S-1-5-32-544", "S-1-3-0", "S-1-3-4",
+                           "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"})
+#: SID prefixes that name no other account: the user's own logon session and app-container capabilities.
+_TRUSTED_SID_PREFIXES = ("S-1-5-5-", "S-1-15-")
+_EVERYONE_SID = "S-1-1-0"
+#: The rights of an ACE that let its account read a file: FILE_READ_DATA, GENERIC_ALL, GENERIC_READ, MAXIMUM_ALLOWED.
+_READ_RIGHTS = 0x1 | 0x10000000 | 0x80000000 | 0x02000000
+_ALLOWED_ACE, _DENIED_ACE = 0, 1
+_OBJECT_INHERIT_ACE, _INHERIT_ONLY_ACE = 0x1, 0x8
+
+
+def _readers_of_aces(aces, own: str | None, for_files: bool) -> list[str]:
+    """The SIDs other than ``own`` (the user's) and _TRUSTED_SIDS that ``aces`` (a DACL's (type, flags, mask, SID
+    string) in order) let read: with ``for_files``, the files a folder's ACEs hand down to (OBJECT_INHERIT_ACE), else
+    the object itself (not INHERIT_ONLY_ACE). Windows takes the first ACE that decides a right, so a deny of a SID, or
+    of Everyone, before an allow takes that allow back."""
+    readers: list[str] = []
+    denied: set[str] = set()
+    for kind, flags, mask, sid in aces:
+        applies = bool(flags & _OBJECT_INHERIT_ACE) if for_files else not flags & _INHERIT_ONLY_ACE
+        if not applies or not mask & _READ_RIGHTS:
+            continue
+        if kind == _DENIED_ACE:
+            if sid == _EVERYONE_SID:
+                break
+            denied.add(sid)
+        elif kind == _ALLOWED_ACE and sid not in denied and sid != own and sid not in _TRUSTED_SIDS and \
+                not sid.startswith(_TRUSTED_SID_PREFIXES) and sid not in readers:
+            readers.append(sid)
+    return readers
+
+
+@functools.lru_cache(maxsize=1)
+def _advapi32():
+    """The Windows security functions used here, with their signatures."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    dll = ctypes.WinDLL("advapi32", use_last_error=True)
+    pointer = ctypes.POINTER
+    for name, restype, argtypes in (
+            ("GetNamedSecurityInfoW", w.DWORD, [w.LPCWSTR, ctypes.c_int, w.DWORD, pointer(w.LPVOID),
+                                                pointer(w.LPVOID), pointer(w.LPVOID), pointer(w.LPVOID),
+                                                pointer(w.LPVOID)]),
+            ("GetAce", w.BOOL, [w.LPVOID, w.DWORD, pointer(w.LPVOID)]),
+            ("ConvertSidToStringSidW", w.BOOL, [w.LPVOID, pointer(w.LPWSTR)]),
+            ("ConvertStringSidToSidW", w.BOOL, [w.LPCWSTR, pointer(w.LPVOID)]),
+            ("LookupAccountSidW", w.BOOL, [w.LPCWSTR, w.LPVOID, w.LPWSTR, pointer(w.DWORD), w.LPWSTR,
+                                           pointer(w.DWORD), pointer(ctypes.c_int)]),
+            ("OpenProcessToken", w.BOOL, [w.HANDLE, w.DWORD, pointer(w.HANDLE)]),
+            ("GetTokenInformation", w.BOOL, [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD, pointer(w.DWORD)])):
+        function = getattr(dll, name)
+        function.restype, function.argtypes = restype, argtypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LocalFree.restype, kernel.LocalFree.argtypes = w.LPVOID, [w.LPVOID]
+    kernel.GetCurrentProcess.restype, kernel.GetCurrentProcess.argtypes = w.HANDLE, []
+    kernel.CloseHandle.restype, kernel.CloseHandle.argtypes = w.BOOL, [w.HANDLE]
+    return dll, kernel
+
+
+def _sid_string(address: int) -> str:
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    advapi, kernel = _advapi32()
+    text = w.LPWSTR()
+    if not advapi.ConvertSidToStringSidW(w.LPVOID(address), ctypes.byref(text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return text.value
+    finally:
+        kernel.LocalFree(ctypes.cast(text, w.LPVOID))
+
+
+def _windows_own_sid() -> str:
+    """The SID of the account this process runs as (its token's TokenUser)."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    advapi, kernel = _advapi32()
+    token = w.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x8, ctypes.byref(token)):  # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = w.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser: asks for the size first
+        buffer = ctypes.create_string_buffer(max(size.value, 1))
+        if not advapi.GetTokenInformation(token, 1, ctypes.cast(buffer, w.LPVOID), size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return _sid_string(ctypes.c_void_p.from_buffer(buffer).value)  # TOKEN_USER.User.Sid comes first
+    finally:
+        kernel.CloseHandle(token)
+
+
+def _windows_aces(path: Path) -> list[tuple[int, int, int, str]]:
+    """The allow and deny ACEs of ``path``'s DACL, in order, as (type, flags, mask, SID string); a NULL DACL, which
+    lets every account do everything, as one inheritable allow of all rights to Everyone."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    advapi, kernel = _advapi32()
+
+    class Acl(ctypes.Structure):
+        _fields_ = [("revision", ctypes.c_ubyte), ("sbz1", ctypes.c_ubyte), ("size", ctypes.c_ushort),
+                    ("count", ctypes.c_ushort), ("sbz2", ctypes.c_ushort)]
+
+    class Ace(ctypes.Structure):  # ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE: the SID starts at SidStart
+        _fields_ = [("type", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("size", ctypes.c_ushort),
+                    ("mask", ctypes.c_uint32), ("sid_start", ctypes.c_uint32)]
+
+    dacl, descriptor = w.LPVOID(), w.LPVOID()
+    error = advapi.GetNamedSecurityInfoW(str(path), 1, 0x4, None, None, ctypes.byref(dacl), None,  # SE_FILE_OBJECT,
+                                         ctypes.byref(descriptor))  # DACL_SECURITY_INFORMATION
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        if not dacl.value:
+            return [(_ALLOWED_ACE, _OBJECT_INHERIT_ACE, _READ_RIGHTS, _EVERYONE_SID)]
+        aces = []
+        for index in range(Acl.from_address(dacl.value).count):
+            entry = w.LPVOID()
+            if not advapi.GetAce(dacl, index, ctypes.byref(entry)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            ace = Ace.from_address(entry.value)
+            if ace.type in (_ALLOWED_ACE, _DENIED_ACE):  # object and callback ACEs are not used on files
+                aces.append((ace.type, ace.flags, ace.mask, _sid_string(entry.value + Ace.sid_start.offset)))
+        return aces
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _windows_account_name(sid: str) -> str | None:
+    """``DOMAIN\\name`` of a SID string (``Everyone``, ``BUILTIN\\Users``); None for a SID that names no account of
+    this computer or its domain (an account of another computer, on a drive brought from there, or a deleted one);
+    the SID itself when the name cannot be told otherwise."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes as w  # noqa: PLC0415
+    advapi, kernel = _advapi32()
+    binary = w.LPVOID()
+    if not advapi.ConvertStringSidToSidW(sid, ctypes.byref(binary)):
+        return sid
+    try:
+        name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        name_size, domain_size, use = w.DWORD(len(name)), w.DWORD(len(domain)), ctypes.c_int()
+        if not advapi.LookupAccountSidW(None, binary, name, ctypes.byref(name_size), domain,
+                                        ctypes.byref(domain_size), ctypes.byref(use)):
+            return None if ctypes.get_last_error() == 1332 else sid  # ERROR_NONE_MAPPED
+        return f"{domain.value}\\{name.value}" if domain.value else name.value
+    finally:
+        kernel.LocalFree(binary)
+
+
+def windows_data_readers(data: Path, aces=None, own_sid=None, account_name=None) -> list[str]:
+    """The other accounts of this computer that can read the saved keys of the data folder ``data``: those that the
+    ACL of the credentials' folder (dsh, else the nearest folder that exists above it) hands down to new files - the
+    runtime writes the file anew at each save - and those of the file as it is now. ``aces``, ``own_sid`` and
+    ``account_name`` stand in for the Windows calls in tests."""
+    aces, own_sid = aces or _windows_aces, own_sid or _windows_own_sid
+    account_name = account_name or _windows_account_name
+    secret = data / CREDENTIALS_FILE
+    folder = secret.parent if secret.parent.is_dir() else data
+    if not folder.is_dir():
+        return []
+    own = own_sid()
+    sids = _readers_of_aces(aces(folder), own, for_files=True)
+    if secret.is_file():
+        sids += [sid for sid in _readers_of_aces(aces(secret), own, for_files=False) if sid not in sids]
+    return [name for name in map(account_name, sids) if name]
+
+
+def posix_others_can_read(secret: Path, group_members=None, folders=None) -> bool:
+    """Whether accounts other than the user can read the file ``secret``: it is readable by everyone and every folder
+    above it lets everyone through (o+x), or it is readable by its group, that group has other members
+    (``group_members``: the names in the group's entry, grp) and every folder above lets the group or everyone
+    through. A home folder that only its owner may enter (macOS, many Linux systems) keeps the file private.
+    ``group_members`` and ``folders`` (default: every folder above the file) stand in for the system in tests."""
+    import grp  # noqa: PLC0415
+    import pwd  # noqa: PLC0415
+    info = secret.stat()
+    mode = stat.S_IMODE(info.st_mode)
+    me = pwd.getpwuid(os.getuid()).pw_name
+    members = group_members(info.st_gid) if group_members else grp.getgrgid(info.st_gid).gr_mem
+    everyone, group = bool(mode & 0o004), bool(mode & 0o040) and any(name != me for name in members)
+    for folder in (secret.parents if folders is None else folders):
+        through = stat.S_IMODE(folder.stat().st_mode)
+        everyone = everyone and bool(through & 0o001)
+        group = group and bool(through & 0o011)
+        if not (everyone or group):
+            return False
+    return True
+
+
+def shared_data_problem(data: Path, os_name: str | None = None, readers=None, posix_readable=None) -> dict | None:
+    """What makes the saved keys of the data folder ``data`` readable by other accounts of this computer, None when
+    nothing does or it cannot be told (it never stops a start). Windows: ``{"folder", "readers"}`` (the account
+    names, windows_data_readers); elsewhere the credentials file that other accounts can read (``{"file", "mode"}``,
+    posix_others_can_read): the launcher writes it with 0o600. ``readers`` and ``posix_readable`` stand in for
+    windows_data_readers and posix_others_can_read."""
+    os_name = os_name or sys.platform
+    try:
+        if os_name == "win32":
+            found = (readers or windows_data_readers)(data)
+            return {"folder": str(data), "readers": found} if found else None
+        secret = data / CREDENTIALS_FILE
+        if not secret.is_file() or not (posix_readable or posix_others_can_read)(secret):
+            return None
+        return {"folder": str(data), "file": str(secret), "mode": f"{stat.S_IMODE(secret.stat().st_mode):04o}"}
+    except (OSError, AttributeError, ValueError, TypeError, KeyError, ImportError):  # no answer is no warning
+        return None
+
+
+def shared_data_warning(problem: dict, language: str | None = None) -> str:
+    if "readers" in problem:
+        return message("data.shared", language, product=PRODUCT, folder=problem["folder"],
+                       who=", ".join(problem["readers"]))
+    return message("data.shared_posix", language, product=PRODUCT, file=problem["file"], mode=problem["mode"])
+
+
+def warn_shared_data(bundle: Bundle, file=None) -> dict | None:
+    """The warning of a start whose data folder other accounts can read (shared_data_problem), on ``file``: once for a
+    data folder and its readers (SHARED_DATA_RECORD), so that the next starts stay quiet until that changes;
+    --check warns every time. Never stops the start or changes a permission."""
+    problem = shared_data_problem(bundle.data)
+    record = bundle.data / SHARED_DATA_RECORD
+    if problem is None:
+        with contextlib.suppress(OSError):
+            record.unlink(missing_ok=True)  # warn again if the folder is shared later
+        return None
+    if read_json(record).get("problem") == problem:
+        return problem
+    put_line(shared_data_warning(problem), file)
+    with contextlib.suppress(OSError):
+        write_private(record, {"schema": "os-optics-agent.shared-data-warning", "problem": problem,
+                               "warned_at": time_stamp()})
+    return problem
+
+
 def named_workspace(bundle: Bundle, folder: str | Path | None) -> Path:
     """The start's workspace folder (``--workspace``, else the data folder's own), created when it is new. One the
     workbench has listed before and that is gone now (renamed, moved, on a drive that is away) is not made again: the
@@ -4219,6 +4477,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     stop_left_children(bundle)
     recovered = recover_at_start(bundle, hold)  # before prepare_data, which would recreate what a stop took out
     announce_data(bundle, bundle.prepare_data())
+    warn_shared_data(bundle)
     run_dir = bundle.data / "oso" / "run"
     state_file = bundle.data / "oso" / "state.json"
     lock_file = run_dir / "launcher.json"
@@ -4639,6 +4898,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
             stop_left_children(bundle)
             recovered = recover_at_start(bundle, hold, file=sys.stderr)  # before prepare_data (see there)
             announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
+            warn_shared_data(bundle, file=sys.stderr)
             imported, relaunched, deferred = None, None, None
             # the earlier instance of a relaunched app may still be stopping: a pending request waits for it
             users = (handover_users(bundle.data) if import_request_key(bundle.data) else data_users(bundle.data)) \
@@ -4797,6 +5057,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
     with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
+        warn_shared_data(bundle, file=sys.stderr)
         env = bundle.environment()
         workspace = named_workspace(bundle, args.workspace)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
@@ -7867,7 +8128,9 @@ def check(bundle: Bundle) -> int:
     """Verify the shipped files against SHA256SUMS - the program files, and under data/ the installed plugin code
     (in the data directory in use, OSO_DATA_DIR included) - and report the versions. A separate data directory that this
     version has not started from yet has no plugin code of its own to check: the next start installs it from the
-    bundle's data/, which is checked instead."""
+    bundle's data/, which is checked instead. ``shared_data`` names what lets other accounts of this computer read the
+    saved keys of the data folder in use (shared_data_problem, also a warning on stderr), null when nothing does: it
+    never changes the status."""
     import hashlib  # noqa: PLC0415
     sums = bundle.root / "SHA256SUMS"
     problems: list[str] = []
@@ -7903,9 +8166,13 @@ def check(bundle: Bundle) -> int:
                     h.update(block)
             if h.hexdigest() != digest:
                 problems.append(f"changed: {rel}")
+    shared = shared_data_problem(bundle.data)
+    if shared is not None:
+        put_line(shared_data_warning(shared), sys.stderr)
     print(json.dumps({"product": PRODUCT, "version": bundle.version, "root": str(bundle.root),
                       "data": str(bundle.data), "checked": checked,
-                      "status": "OK" if not problems else "DAMAGED", "problems": problems[:50]}, indent=1))
+                      "status": "OK" if not problems else "DAMAGED", "problems": problems[:50],
+                      "shared_data": shared}, indent=1))
     return 0 if not problems else 1
 
 

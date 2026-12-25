@@ -31,6 +31,8 @@ OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的
   回环连接）无法运行 v1 工作台：启动器会停止，并给出 `IPV4_LOOPBACK_UNAVAILABLE` 或指明问题的 `EMBED_*` 错误。
 - **私有文件夹。** 解压到属于你自己的文件夹，例如你的主文件夹或 `C:\OSO`。在 Windows 上，这台电脑的其他账户
   可以读取 `C:\OSO` 这样的新文件夹，包括其中 `data` 文件夹里的 API 密钥；多人共用的电脑请使用你的用户配置文件夹中的文件夹。
+  这样的数据文件夹第一次启动时，以及每次运行 `--check` 时，都会警告其他账户可以读取保存的密钥，指出文件夹和账户，并说明
+  怎么做（见下文 `OSO_DATA_DIR`）；OS Optics 仍会启动，也不会更改任何权限。
   在 Linux 和 macOS 上，3D 查看器把它的私有端点
   保存在工作区中；如果某个上级文件夹属于其他用户，或在没有粘滞位（sticky bit）的情况下可被其他用户写入，查看器会拒绝启动
   （`EMBED_ENDPOINT_UNPROTECTED`）。这时 OS Optics 会在不带嵌入式 3D 查看器的情况下启动：启动器输出一条指明该文件夹的警告，
@@ -115,6 +117,15 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 
 设置 `OSO_DATA_DIR` 可以把 `data/` 放到别处。`launch.sh --check`（或 `launch.cmd --check`）会对照 `SHA256SUMS` 校验每个
 随附文件，包括 `data/dsh/profiles/*/node_modules` 下已安装的工作台插件代码。
+
+保存的 API 密钥和服务商登录信息位于 `data/dsh/.credentials.yaml`。在 Windows 上，便携文件夹或 `OSO_DATA_DIR` 文件夹沿用
+其所在文件夹的权限，因此在共享驱动器上或 `C:\OSO` 这样的新文件夹中，这台电脑的其他账户可以读取它们；桌面应用默认的
+`%LOCALAPPDATA%\OS Optics` 是私有的。当其他账户可以读取密钥时（Linux 和 macOS 上：该文件可被其所属组或所有人读取），
+数据文件夹第一次启动时会打印一条警告，指出文件夹和账户；`--check` 每次都会在 stderr 上打印这条警告，并在其 JSON 中记为
+`"shared_data"`（密钥私有时为 `null`），状态仍为 `OK`。文件夹或可读取的账户发生变化时会再次警告。OS Optics 从不自行
+更改权限，以便有意由两个账户共用的文件夹，或在第二台电脑上使用的驱动器继续可用。要让密钥保持私密，请把数据文件夹放在你
+自己的用户配置文件夹中，或在该文件夹“属性”的“安全”选项卡中去掉其他账户的读取权限（Linux 和 macOS：
+`chmod 600 data/dsh/.credentials.yaml`）。
 
 每个 OS Optics 进程都保留你自己的主文件夹（`HOME`，Windows 上为 `USERPROFILE`），因此“选择工作区”、`~` 和智能体终端都能
 访问你的文件。OS Optics 自身的状态逐项指定在 `data/` 中：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、

@@ -31,7 +31,9 @@ extracting (`sha256sum -c`, `shasum -a 256 -c`, or `Get-FileHash` in PowerShell)
   with `IPV4_LOOPBACK_UNAVAILABLE` or an `EMBED_*` error naming the problem.
 - **A private folder.** Extract into a folder you own, for example your home folder or `C:\OSO`. On Windows, the other
   accounts of the computer can read a new folder such as `C:\OSO`, with the API keys in its `data` folder; on a shared
-  computer use a folder in your user profile. On Linux and macOS
+  computer use a folder in your user profile. The first start of such a data folder, and every `--check`, warns that
+  other accounts can read the saved keys, names the folder and the accounts, and says what to do (see `OSO_DATA_DIR`
+  below); OS Optics still starts and changes no permissions. On Linux and macOS
   the Viewer keeps its private endpoint in the workspace and refuses to start (`EMBED_ENDPOINT_UNPROTECTED`) when a
   parent folder belongs to another user or is writable by others without the sticky bit. OS Optics then starts
   without the embedded 3D viewer: the launcher prints a warning that names the folder, records
@@ -118,6 +120,17 @@ inherited `OSO_*` variable. In the desktop app, list the hosts in `oso/lan-model
 Set `OSO_DATA_DIR` to keep `data/` elsewhere. `launch.sh --check` (or `launch.cmd --check`) verifies every shipped
 file against `SHA256SUMS`, including the installed workbench plugin code under `data/dsh/profiles/*/node_modules` (the
 program folder's copy as long as this version has not started with the `OSO_DATA_DIR` folder).
+
+The saved API keys and provider sign-ins live in `data/dsh/.credentials.yaml`. On Windows a portable folder or an
+`OSO_DATA_DIR` folder takes the permissions of the folder it is in, so on a shared drive or in a new folder such as
+`C:\OSO` other accounts of the computer can read them; the desktop app's default `%LOCALAPPDATA%\OS Optics` is private.
+When other accounts can read the keys (on Linux and macOS: when that file is readable by its group or by everyone), the
+first start of the data folder prints a warning that names the folder and the accounts, and `--check` prints it every
+time on stderr and records it as `"shared_data"` in its JSON (`null` when the keys are private); the status stays
+`OK`. The warning comes again when the folder or its readers change. OS Optics never changes the permissions itself, so
+that a folder two accounts share on purpose, or a drive used on a second computer, keeps working. To keep the keys
+private, keep the data folder inside your own user profile, or remove the other accounts' read access in the Security
+tab of the folder's Properties (Linux and macOS: `chmod 600 data/dsh/.credentials.yaml`).
 
 Every OS Optics process keeps your own home folder (`HOME`, on Windows `USERPROFILE`), so **Choose workspace**, `~`
 and the agent's terminal reach your files. OS Optics' own state is named folder by folder in `data/`:
