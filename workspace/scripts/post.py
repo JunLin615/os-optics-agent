@@ -25,7 +25,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import RESULTS, ScriptError, compact_summary, emit, engine, fail, fresh_dir, kit, rel, run_summary  # noqa: E402
+from _common import (RESULTS, ScriptError, compact_summary, emit, engine_step, fail, fresh_dir, kit_step, rel,  # noqa: E402
+                     run_summary)
 
 
 def sha256(path: Path) -> str:
@@ -51,7 +52,7 @@ def role_of(name: str, path: Path, taken: dict[str, Path]) -> str:
 
 
 def monitors(run: Path, out: Path) -> Path:
-    code, data, _ = engine("results", "monitors", run, log=out / "monitors.log")
+    code, data, _ = engine_step("results", "monitors", run, log=out / "monitors.log")
     if code != 0 or not isinstance(data, list):
         reason = data.get("error") if isinstance(data, dict) else None  # the Engine's refusal, on stdout
         raise ScriptError("MONITORS_FAILED", "os-optics results monitors failed", reason=reason,
@@ -90,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             cmd = ["view", str(run), "--no-browser", "--snapshot", str(out / "snapshot"), "--views", args.views]
             if args.section:
                 cmd += ["--section", "ALL"]
-            code, _, _ = engine(*cmd, log=out / "snapshot.log")
+            code, _, _ = engine_step(*cmd, log=out / "snapshot.log")
             pngs = sorted((out / "snapshot").glob("*.png")) if code == 0 else []
             if pngs:
                 for png in pngs:
@@ -100,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         for plane in args.mtf:
             target = out / f"mtf-{plane}"
             extra = [] if importlib.util.find_spec("matplotlib") else ["--no-figures"]  # figures need os-optics-kit[plot]
-            code, data, _ = kit("mtf", run, "--monitor", plane, "--out", target, *extra, log=out / f"mtf-{plane}.log")
+            code, data, _ = kit_step("mtf", run, "--monitor", plane, "--out", target, *extra, log=out / f"mtf-{plane}.log")
             files = sorted(p for p in target.glob("*") if p.is_file()) if target.is_dir() else []
             counts = data.get("counts", {}) if isinstance(data, dict) else {}
             mtf[plane] = {"exit": code, **{k: counts[k] for k in ("usable_curves", "declined_curves",

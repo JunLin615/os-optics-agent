@@ -275,6 +275,7 @@ STEP = """
         os._exit(7)
     if word == "stray":
         os.write(1, b"not an answer\\n")
+        os.write(2, b"from a worker\\n")
     if word == "raise":
         raise ValueError("no")
     print(os.getpid(), os.getcwd(), sys.argv[1:], repr(sys.stdin.read()), "\\u00e9")
@@ -301,6 +302,7 @@ def test_kit_steps_answer_as_processes_of_their_own(tmp_path, monkeypatch):
         assert step.returncode == alone.returncode, args
         assert step.stdout.split()[1:] == alone.stdout.replace("not an answer\n", "").split()[1:], args
         assert step.stderr.splitlines()[-1:] == alone.stderr.splitlines()[-1:], args
+        assert ("from a worker" in step.stderr) == ("from a worker" in alone.stderr) == (args == ["stray"]), args
         assert "\r" not in step.stdout + step.stderr, args  # Windows line ends are translated, as subprocess.run does
         pids += step.stdout.split()[:1]
     assert len(set(pids[:-1])) == 1 and pids[-1] != pids[0]
@@ -336,13 +338,21 @@ def test_ctrl_c_lets_a_step_clean_up(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="sends SIGINT")
-def test_an_interrupted_evaluate_leaves_no_process(workspace):
-    """Ctrl-C while the Engine runs and the helper loads: the script ends, and its helper with it."""
+@pytest.mark.parametrize("command", [["evaluate.py", "results/p.json"], ["sweep.py", "results/s.json", "--workers", "2"]])
+def test_an_interrupted_script_leaves_no_process(workspace, command):
+    """Ctrl-C while the Engine runs and the helper loads, or while a sweep's workers run: the script ends, and every
+    process it started with it."""
     write_project(workspace, designs.galilean(), "results/p.json")
-    proc = subprocess.Popen([sys.executable, "scripts/evaluate.py", "results/p.json"], cwd=workspace,
+    write_project(workspace, {"base_project": "p.json", "max_evaluations": 500, "parameters": [
+        {"name": "x", "unit": "mm", "range": {"start": 97, "stop": 99, "count": 500}, "ops": [
+            {"op": "set_component_pose", "instance_id": "L2", "position_mm": ["$value", 0.0, 0.0]}]}]}, "results/s.json")
+    proc = subprocess.Popen([sys.executable, f"scripts/{command[0]}", *command[1:]], cwd=workspace,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     with pytest.raises(subprocess.TimeoutExpired):
         proc.communicate(timeout=0.5)
+    deadline = time.monotonic() + 60
+    while command[0] == "sweep.py" and time.monotonic() < deadline and not list(workspace.glob("results/sweeps/s/samples/*/run")):
+        time.sleep(0.02)
     os.killpg(proc.pid, signal.SIGINT)
     out, _ = proc.communicate(timeout=60)
     assert proc.returncode != 0 and out == b""

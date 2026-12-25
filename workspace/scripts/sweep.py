@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import RESULTS, ScriptError, commit_node, emit, fail, fresh_dir, kit, log_of, rel  # noqa: E402
+from _common import RESULTS, ScriptError, commit_node, emit, fail, fresh_dir, kit_step, log_of, rel  # noqa: E402
 
 
 def compact_best(best: dict | None) -> dict | None:
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         cmd: list = ["sweep", args.spec.resolve(), "--out", study, "--ray-data", "summary", "--workers", args.workers]
         if args.base:
             cmd += ["--base", args.base.resolve()]
-        code, out, err = kit(*cmd, log=log_of(study))
+        code, out, err = kit_step(*cmd, log=log_of(study))
         if isinstance(out, dict) and out.get("no_result"):  # every sample ended in ERROR: the kit exits 4 (after 0.10.0)
             first = out["no_result"].get("first") or {}
             problems = (first.get("error") or {}).get("problems") or []
