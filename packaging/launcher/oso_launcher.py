@@ -454,6 +454,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.what": "a file or folder could not be read or written.",
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
+        "WORKSPACE_MISSING.what": "the workspace folder {folder} is not there.",
+        "WORKSPACE_MISSING.hint": "if it is on a drive or network share that is not connected, connect it; if you moved "
+                                  "or renamed the folder, name its new place. Your conversations are kept. For a new, "
+                                  "empty workspace there, create the folder first. Without --workspace, OS Optics "
+                                  "starts with its own workspace.",
         "MISSING_FILE.what": "a file that OS Optics needs is missing.",
         "MISSING_FILE.hint": "run {check} --check to list missing or changed files, then extract the whole archive "
                              "again into a new folder.",
@@ -716,6 +721,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "EMBED.hint": "确认防火墙或安全软件没有拦截 127.0.0.1，且工作区文件夹属于你，然后重新启动 OS Optics。",
         "OS_ERROR.what": "无法读取或写入某个文件或文件夹。",
         "OS_ERROR.hint": "确认 OS Optics 文件夹和工作区属于你、可写且磁盘未满，然后重新启动 OS Optics。",
+        "WORKSPACE_MISSING.what": "工作区文件夹 {folder} 不存在。",
+        "WORKSPACE_MISSING.hint": "如果它位于尚未连接的磁盘或网络共享上，请先连接；如果你移动或重命名了该文件夹，请指定它的新位置。你的对话都会保留。"
+                                  "如果要在那里新建一个空工作区，请先创建该文件夹。不带 --workspace 时，OS Optics 使用自己的工作区启动。",
         "MISSING_FILE.what": "缺少 OS Optics 需要的文件。",
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
@@ -2258,6 +2266,8 @@ class Bundle:
 
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"
+        if is_link(workspace) and not workspace.exists():  # to a drive that is away (named_workspace)
+            return workspace
         if not workspace.exists() and (self.root / "workspace").is_dir():
             copy_whole(self.root / "workspace", workspace)
             write_private(self.data / MANAGED_RECORD, read_json(self.data / MANAGED_RECORD)
@@ -3873,10 +3883,26 @@ def workspace_link(url: str, opened: dict) -> str:
     return f"{url}#{OPEN_MARK}={opened['id']}.{os.urandom(8).hex()}"
 
 
-def named_workspace(folder: str | Path) -> Path:
-    """The start's workspace folder, created when it is not there yet."""
-    workspace = Path(folder).resolve()
-    workspace.mkdir(parents=True, exist_ok=True)
+def named_workspace(bundle: Bundle, folder: str | Path | None) -> Path:
+    """The start's workspace folder (``--workspace``, else the data folder's own), created when it is new. One the
+    workbench has listed before and that is gone now (renamed, moved, on a drive that is away) is not made again: the
+    empty folder would hide why the designs are gone, and be in the way of the real one when it comes back."""
+    workspace = Path(folder or bundle.default_workspace()).resolve()
+    if workspace.is_dir():
+        return workspace
+    try:
+        records = _workspace_records(read_json(bundle.data / WORKSPACE_STORAGE))[0].values()
+    except UnknownStorageFormat:
+        records = ()
+    if any(_path_key(record["path"]) == _path_key(str(workspace)) for record in records):
+        raise LaunchError("WORKSPACE_MISSING", f"{workspace} was used before and is not there now",
+                          values={"folder": workspace})
+    try:
+        workspace.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if os.path.lexists(workspace):
+            raise
+        raise LaunchError("WORKSPACE_MISSING", f"{type(exc).__name__}: {exc}", values={"folder": workspace}) from exc
     return workspace
 
 
@@ -3939,7 +3965,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             say("already_running", product=PRODUCT)
             url = running["url"].split("#", 1)[0]  # the mark was for that start
             if args.workspace:
-                workspace = named_workspace(args.workspace)
+                workspace = named_workspace(bundle, args.workspace)
                 opened = register_workspace_or_warn(url, workspace)
                 url = workspace_link(url, opened)
                 if opened["registered"]:
@@ -3958,7 +3984,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
     env = bundle.environment(shell="portable")
-    workspace = named_workspace(args.workspace or bundle.default_workspace())
+    workspace = named_workspace(bundle, args.workspace)
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None
@@ -4349,8 +4375,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                     say("import.deferred", file=sys.stderr, product=PRODUCT)
                     imported = deferred_import(bundle.data, users)
             env = bundle.environment(shell="desktop")
-            workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-            workspace.mkdir(parents=True, exist_ok=True)
+            workspace = named_workspace(bundle, args.workspace)
             write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
         finally:
             hold.release()
@@ -4494,8 +4519,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         env = bundle.environment()
-        workspace = Path(args.workspace).resolve() if args.workspace else bundle.default_workspace()
-        workspace.mkdir(parents=True, exist_ok=True)  # as a workbench start does
+        workspace = named_workspace(bundle, args.workspace)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
