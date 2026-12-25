@@ -645,6 +645,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                                "folder: delete that file and import again.",
         "IMPORTING.what": "an import into this data folder (--import-data) is still running.",
         "IMPORTING.hint": "wait until the import has printed its summary, then start OS Optics again.",
+        "DESKTOP_RUNNING.what": "the OS Optics desktop app is open and uses this data folder.",
+        "DESKTOP_RUNNING.hint": "go on in the desktop app, or quit it first and then start OS Optics again.",
         "IMPORT_FAILED.what": "the import stopped before it finished; what it had put in place was taken back, so this "
                               "folder is as it was.",
         "IMPORT_FAILED.hint": "fix the cause shown below (often a full disk or a file in use), then run the same "
@@ -865,6 +867,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                                "删除该文件后重新导入。",
         "IMPORTING.what": "仍有导入（--import-data）正在向这个数据文件夹写入。",
         "IMPORTING.hint": "等导入打印出摘要后，再重新启动 OS Optics。",
+        "DESKTOP_RUNNING.what": "OS Optics 桌面应用正在运行，并使用这个数据文件夹。",
+        "DESKTOP_RUNNING.hint": "请在桌面应用中继续使用，或先退出它，再重新启动 OS Optics。",
         "IMPORT_FAILED.what": "导入在完成前中止；已放到位的内容都已撤回，本文件夹保持原样。",
         "IMPORT_FAILED.hint": "排除下面显示的原因（通常是磁盘已满或文件被占用），然后再次运行同样的导入。",
         "IMPORT_REQUEST_INVALID.what": "无法读取应用内的导入请求。",
@@ -1818,6 +1822,10 @@ HANDOVER_WAIT_S = 15.0
 HANDOVER_POLL_S = 0.2
 #: While the desktop supervisor imports, it prints OSO_DESKTOP_IMPORTING this often (the app's start timeout).
 IMPORT_PROGRESS_S = 10.0
+
+
+#: How long a start in the browser waits for a desktop app that was just quit.
+DESKTOP_QUIT_WAIT_S = 5.0
 
 
 def handover_users(data: Path, wait_s: float = HANDOVER_WAIT_S, poll_s: float = HANDOVER_POLL_S) -> list[str]:
@@ -4215,6 +4223,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                     write_private(lock_file, running | {"url": url})
             _open(url, args)
             return 0
+    if "desktop" in handover_users(bundle.data, wait_s=DESKTOP_QUIT_WAIT_S):  # each would undo the other's changes
+        raise LaunchError("DESKTOP_RUNNING", f"the desktop app runs with the data folder {bundle.data}")
     imported = None  # an in-app import or rollback the plugin requested: before the workbench starts (C3)
     users = (handover_users(bundle.data) if import_request_key(bundle.data) else data_users(bundle.data)) \
         if hold.holding else ["lock"]
