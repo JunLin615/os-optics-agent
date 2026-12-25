@@ -228,6 +228,38 @@ def test_only_the_recorded_process_of_a_launcher_that_is_gone_is_stopped(tmp_pat
     assert sleeper.wait(10) is not None and not left.exists() and retracted == ["abc"]
 
 
+def test_what_a_killed_launcher_of_1_2_0_left_is_stopped(tmp_path, monkeypatch):
+    """Its launcher.json is the only record. A process that started after it, or another program, is not its own."""
+    bundle = oso_launcher.Bundle(tmp_path / "OSO", tmp_path / "data")
+    workbench, viewer = (subprocess.Popen(SLEEP, stdin=subprocess.DEVNULL, start_new_session=not WINDOWS)
+                         for _ in range(2))
+    try:
+        began, program = oso_launcher.process_start(workbench.pid)
+        assert abs(began - time.time()) < 30 and "python" in os.path.basename(program).lower()
+        programs = {workbench.pid: "/x/OSO/runtime/node/bin/node", viewer.pid: r"C:\OSO\runtime\python\python.exe"}
+        monkeypatch.setattr(oso_launcher, "process_start", lambda pid, real=oso_launcher.process_start:
+                            real(pid) and (real(pid)[0], programs.get(pid, "/usr/bin/other").replace("\\", "/")))
+        record = write(bundle.data / "oso" / "run" / "launcher.json", pid=os.getpid(), workbench_pid=workbench.pid,
+                       viewer={"pid": viewer.pid})
+
+        def left(written: float, **changes) -> int:
+            write(record, **json.loads(record.read_text(encoding="utf-8")) | changes)
+            os.utime(record, (written, written))
+            oso_launcher.stop_left_children(bundle)
+            return sum(proc.poll() is None for proc in (workbench, viewer))
+
+        dead = subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL)
+        dead.wait(30)
+        assert left(time.time()) == 2  # its launcher (this process) runs
+        assert left(began - 60, pid=dead.pid) == 2  # these processes got the IDs later
+        assert left(time.time(), workbench_pid=viewer.pid, viewer={"pid": workbench.pid}) == 2  # another program
+        assert left(time.time(), workbench_pid=workbench.pid, viewer={"pid": viewer.pid}) == 0
+    finally:
+        for proc in (workbench, viewer):
+            proc.kill()
+            proc.wait(10)
+
+
 def test_records_of_ended_runs_are_removed_at_the_next_start(tmp_path, sleeper):
     bundle = oso_launcher.Bundle(tmp_path / "OSO", tmp_path / "data")
     run = bundle.data / "oso" / "run"

@@ -39,6 +39,7 @@ if __name__ == "__main__":  # nothing is written beside the program files before
     sys.dont_write_bytecode = True  # (own_bytecode); compiling the few modules imported until then takes ~0.1 s
 
 import argparse  # noqa: E402 - after the bytecode rule above, which applies to every import
+import calendar
 import contextlib
 import filecmp
 import functools
@@ -145,6 +146,10 @@ MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.ya
 #: leaves a new package.json or lockfile beside an older node_modules (only the reverse, which the next start completes).
 MANAGED_SWAP_ORDER = ("dsh/profiles/web/node_modules/", "dsh/profiles/web/pnpm-lock.yaml",
                       "dsh/profiles/web/package.json")
+#: The text files that keep the runtime from starting, or silently lose the user's choices, once a power loss has left
+#: them without their text (lost_text; move_lost_files_aside).
+TEXT_FILES = ("dsh/.env", "dsh/.credentials.yaml", "dsh/profiles/*/cordis.patch.yml", "dsh/storages/*.json",
+              KIT_USER_SETTINGS, "oso/lan-model-hosts.txt", "oso/designs/bindings.json")
 #: The suffix of a refresh's staged copy, beside the path it replaces.
 STAGED_SUFFIX = ".new-oso"
 #: What the data folder last received of MANAGED_PATHS (version and fingerprint) and the official skills it has seen.
@@ -384,6 +389,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "stop_hint": "Press Ctrl+C to stop OS Optics.",
         "headless.help": "OS Optics uses its bundled DSH and private data. Place --data-dir, --workspace and "
                          "--lan-only before --headless. Set OS_OPTICS_FAREMA for an ablation.",
+        "viewer_not_started": "The 3D viewer could not start ({reason}). {product} goes on without it and tries again "
+                              "by itself, less and less often. [{code}]",
+        "viewer.project_unread": "{path} is not an OS Optics Project that can be read ({why}), so the 3D viewer opens "
+                                 "with an example instead. The file was not changed.",
         "viewer_restart": "The Viewer stopped; restarting it.",
         "viewer_restart_failed": "The 3D viewer could not be restarted ({reason}). Everything else goes on without it; "
                                  "{product} tries again by itself, less and less often. [{code}]",
@@ -469,6 +478,9 @@ MESSAGES: dict[str, dict[str, str]] = {
                              "again into a new folder.",
         "UNKNOWN.what": "an unexpected problem stopped the start.",
         "UNKNOWN.hint": "run {check} --check to verify the installation, then look at the logs.",
+        "data.lost_files": "{product}: these files had lost their content, as after a power loss: {paths}. They were "
+                           "moved to {backup} and new ones are used. Check the models, API keys and design mode in "
+                           "Settings.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -667,6 +679,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "stop_hint": "按 Ctrl+C 停止 OS Optics。",
         "headless.help": "OS Optics 使用内置 DSH 和独立数据目录。请把 --data-dir、--workspace、--lan-only 放在 "
                          "--headless 前。消融实验可设置 OS_OPTICS_FAREMA。",
+        "viewer_not_started": "3D 查看器无法启动（{reason}）。{product} 在没有查看器的情况下继续运行，并会自动重试，间隔逐渐加长。"
+                              "[{code}]",
+        "viewer.project_unread": "{path} 不是可以读取的 OS Optics 项目（{why}），因此 3D 查看器先打开一个示例。该文件没有改动。",
         "viewer_restart": "3D 查看器已停止，正在重新启动。",
         "viewer_restart_failed": "3D 查看器无法重新启动（{reason}）。其余功能继续运行；{product} 会自动重试，间隔逐渐加长。"
                                  "[{code}]",
@@ -736,6 +751,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "MISSING_FILE.hint": "运行“{check} --check”列出缺失或被修改的文件，然后把完整的压缩包重新解压到一个新文件夹。",
         "UNKNOWN.what": "启动被一个意外问题中止。",
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
+        "data.lost_files": "{product}：以下文件的内容已丢失（断电后可能出现这种情况）：{paths}。它们已移到 {backup}，并改用新文件。请在"
+                           "“设置”中检查模型、API 密钥和设计模式。",
         "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
                           "确认本版本工作正常后可删除该文件夹。",
         "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 未能更新（{error}），保持原样；下次启动时会再次尝试更新。",
@@ -1597,6 +1614,28 @@ def read_json(path: Path) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
+def lost_text(path: Path, empty: bool = True) -> bool:
+    """Whether the text file ``path`` lost its content in a power loss: the file system kept its name and size, but the
+    text not yet written reads as NUL bytes, or (``empty``) nothing is left. A file written or appended to in UTF-16
+    (``>`` and ``>>`` of Windows PowerShell) is not lost: it has never more than two NUL bytes in a row."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return b"\0\0\0" in data or not data.strip(b"\0") and (empty or bool(data))
+
+
+def lost_copy(source: Path, copy: Path) -> bool:
+    """Whether ``copy`` of the file or folder ``source`` holds a file that starts with nothing but NUL bytes, or is
+    empty, where the source's is not: a power loss soon after it was copied."""
+    for path in source.rglob("*") if source.is_dir() else (source,):
+        if path.is_file() and path.stat().st_size:
+            with contextlib.suppress(OSError), open(copy / path.relative_to(source), "rb") as handle:
+                if not handle.read(4096).strip(b"\0"):
+                    return True
+    return False
+
+
 def frontmatter_name(skill_file: Path) -> str | None:
     """The ``name`` of a skill file's YAML frontmatter (the name DSH loads it by), read without a YAML parser: the
     first ``name:`` line between the opening and closing ``---``. None when there is none."""
@@ -1981,6 +2020,7 @@ class Bundle:
                     in_use.append(not locked or data_in_use(self.data))
                 return in_use[0]
 
+            report["lost_files"] = self.move_lost_files_aside(busy)
             seed = self.root / "data"
             if self.data.resolve() != seed.resolve() and seed.is_dir():
                 self._copy_missing(seed)
@@ -1997,6 +2037,35 @@ class Bundle:
             with contextlib.suppress(OSError):
                 self.remember_workspace_location()
         return report
+
+    def move_lost_files_aside(self, busy) -> dict:
+        """Move the TEXT_FILES and the starter files of the workspace that lost their text (lost_text) to
+        oso/backup/<n>/, and put this version's starter files in place of theirs; the runtime and _copy_missing make the
+        others anew. Returns {"paths", "backup"}, {} when there is nothing to do."""
+        # an empty .env, credentials or host list works, and the user may have emptied an instruction file
+        lost = [path for pattern in TEXT_FILES for path in sorted(self.data.glob(pattern))
+                if path.is_file() and lost_text(path, empty=path.suffix in (".json", ".yml"))]
+        starters = {self.data / "workspace" / rel: self.root / "workspace" / rel for rel in self.starter_files()}
+        lost += [path for path in starters if path.is_file() and lost_text(path, empty=path.suffix in (".py", ".json"))]
+        if not lost or busy():
+            return {}
+        backup, moved = new_numbered_folder(self.data / BACKUP_DIR), []
+        for path in lost:
+            rel = path.relative_to(self.data).as_posix()
+            fresh = path.with_name(path.name + STAGED_SUFFIX)
+            try:
+                if path in starters:  # never missing in between: a missing one counts as deleted by the user
+                    shutil.copy2(starters[path], fresh)
+                    move_aside_copy(path, backup / rel)
+                    os.replace(fresh, path)
+                else:
+                    move_aside(path, backup / rel)
+                moved.append(rel)
+            except OSError:  # in use: the next start tries again
+                with contextlib.suppress(OSError):
+                    fresh.unlink()
+        prune_up(backup, backup)
+        return {"paths": moved, "backup": backup} if moved else {}
 
     def workspace_locations(self) -> list[str]:
         """The folders this data folder's own workspace has had, newest first (WORKSPACE_LOCATIONS)."""
@@ -2081,7 +2150,8 @@ class Bundle:
         pending = record.get("pending") if isinstance(record.get("pending"), dict) else None
         seed = self.root / "data"
         missing = [m for m in MANAGED_PATHS if (seed / m.rstrip("/")).exists()
-                   and not ((self.data / m.rstrip("/")).exists() or is_link(self.data / m.rstrip("/")))]
+                   and (not ((self.data / m.rstrip("/")).exists() or is_link(self.data / m.rstrip("/")))
+                        or lost_copy(seed / m, self.data / m))]
         if pending is None and not missing and record.get("version") == self.version \
                 and record.get("fingerprint") == fingerprint:
             return {}
@@ -2350,6 +2420,7 @@ def _kernel32():
     for name, result, arguments in (
             ("OpenProcess", w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]), ("CloseHandle", w.BOOL, [w.HANDLE]),
             ("WaitForSingleObject", w.DWORD, [w.HANDLE, w.DWORD]), ("GetProcessTimes", w.BOOL, [w.HANDLE, *times]),
+            ("QueryFullProcessImageNameW", w.BOOL, [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]),
             ("TerminateProcess", w.BOOL, [w.HANDLE, w.UINT]), ("CreateJobObjectW", w.HANDLE, [w.LPVOID, w.LPCWSTR]),
             ("SetInformationJobObject", w.BOOL, [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD]),
             ("AssignProcessToJobObject", w.BOOL, [w.HANDLE, w.HANDLE])):
@@ -2419,6 +2490,30 @@ def process_marker(pid: int) -> str | None:
                              env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}, stdin=subprocess.DEVNULL)
         return " ".join(out.stdout.split()) or None
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def process_start(pid: int) -> tuple[float, str] | None:
+    """When the running process ``pid`` started (seconds since the epoch, to about a second) and its program's path,
+    None when either cannot be told."""
+    marker = process_marker(pid)
+    if marker is None:
+        return None
+    try:
+        if sys.platform == "win32":
+            import ctypes  # noqa: PLC0415
+            with _windows_process(pid) as handle:
+                name = ctypes.create_unicode_buffer(32768)
+                if not _kernel32().QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(ctypes.c_ulong(len(name)))):
+                    return None
+            return int(marker) / 1e7 - 11644473600, name.value  # 100 ns steps since 1601
+        if sys.platform.startswith("linux"):
+            [boot] = re.findall(r"^btime (\d+)$", Path("/proc/stat").read_text(), re.MULTILINE)
+            return int(boot) + int(marker.rpartition(":")[2]) / os.sysconf("SC_CLK_TCK"), os.readlink(f"/proc/{pid}/exe")
+        out = subprocess.run(["ps", "-ww", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL)
+        return calendar.timegm(time.strptime(marker, "%a %b %d %H:%M:%S %Y")), out.stdout.strip()
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
@@ -2543,6 +2638,39 @@ def stop_left_children(bundle: "Bundle") -> None:
         together([lambda doc=doc: retract_descriptor(bundle, doc, wait_s=0.5)], RETRACT_LIMIT_S)
         with contextlib.suppress(OSError):
             path.unlink()
+    stop_children_of_1_2(bundle)
+
+
+def stop_children_of_1_2(bundle: "Bundle") -> None:
+    """The same for a launcher up to 1.2.0, which made no child records: its launcher.json names the workbench runtime
+    and the Viewer. Such a runtime keeps the conversations it had open, so none of them can go on in the new one.
+    A process is stopped only when it was there before launcher.json was written, which rules out a reused ID, and its
+    program is the Node.js or Python of an OS Optics folder."""
+    record = bundle.data / "oso" / "run" / "launcher.json"
+    doc = read_json(record)
+    try:
+        written = record.stat().st_mtime + 2  # process_start is good to about a second
+    except OSError:
+        return
+
+    def named(pid, program: str) -> bool:
+        found = process_start(pid) if isinstance(pid, int) else None
+        return found is not None and found[0] <= written and \
+            f"/runtime/{program}/" in os.path.normcase(found[1]).replace("\\", "/")
+
+    launcher = doc.get("pid")
+    if doc.get("process") or not isinstance(launcher, int):  # a later version's, or no record
+        return
+    if _alive(launcher) and (process_start(launcher) or (0.0, ""))[0] <= written:  # it still runs
+        return
+    viewer = doc.get("viewer") if isinstance(doc.get("viewer"), dict) else {}
+    for name, pid, program in (("workbench", doc.get("workbench_pid"), "node"),
+                               ("Viewer", None if viewer.get("reused") else viewer.get("pid"), "python")):
+        if named(pid, program) and _stop_recorded(pid, process_marker(pid)):
+            print(f"Stopped the {name} (process {pid}) of an earlier start that ended without its cleanup.",
+                  file=sys.stderr, flush=True)
+            if pid == viewer.get("pid"):
+                together([lambda: retract_descriptor(bundle, viewer, wait_s=0.5)], RETRACT_LIMIT_S)
 
 
 #: How long the main loop or a quit waits for a Viewer's descriptor to be removed: it lies in the project folder, and
@@ -2862,7 +2990,7 @@ def descriptor_file(workspace: Path) -> Path:
 def ensure_tree_store(bundle: Bundle, workspace: Path, env: dict) -> bool:
     """Whether the workspace holds a design-tree store (``.os-optics/VERSION``), creating one through the bundled
     Kit's API when there is none. False only for a Kit without design trees; a store the Kit refuses (another
-    schema version, damaged) is a startup error."""
+    schema version, damaged) keeps the Viewer from starting."""
     if (workspace / ".os-optics" / "VERSION").is_file():
         return True
     argv = [str(bundle.python), "-s", "-P", "-c", _CREATE_STORE, str(workspace)]
@@ -2889,16 +3017,45 @@ def viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[str]:
     workspace = workspace.resolve()
     if not ensure_tree_store(bundle, workspace, env):
         return [str(starter_file(bundle, workspace, env))]
-    delivered = workspace / "deliverable" / "project.json"
-    project = delivered if delivered.is_file() else starter_file(bundle, workspace, env)
+    project = delivered_project(workspace) or starter_file(bundle, workspace, env)
     return [str(project), "--tree", str(workspace)]  # --tree after PATH (os-optics-kit view)
 
 
+def project_problem(path: Path) -> str | None:
+    """Why the Viewer could not open ``path`` as a Project at all (damaged by a power loss, half written, another
+    document), None when it looks like one."""
+    try:
+        doc = json.loads(path.read_bytes())  # as the Kit reads it: UTF-16 and a byte order mark are fine
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    except ValueError:
+        return "not JSON"
+    return None if isinstance(doc, dict) and doc.get("schema") == "opensci.project" else "not a Project document"
+
+
+def delivered_project(workspace: Path) -> Path | None:
+    """The workspace's delivered Project, for the Viewer to open with; one it could not open is only named."""
+    delivered = workspace / "deliverable" / "project.json"
+    if not delivered.is_file():
+        return None
+    why = project_problem(delivered)
+    if why:
+        say("viewer.project_unread", file=sys.stderr, path=delivered, why=why)
+    return None if why else delivered
+
+
+def starter_at(path: Path, bundle: Bundle, env: dict) -> Path:
+    """The starter Project at ``path``, OS Optics' own file: written when it is missing or can no longer be read."""
+    if not path.is_file() or project_problem(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(path.name + STAGED_SUFFIX)
+        staged.write_bytes(starter_project(bundle, env))
+        os.replace(staged, path)
+    return path
+
+
 def starter_file(bundle: Bundle, workspace: Path, env: dict) -> Path:
-    start = workspace / ".os-optics-viewer-start.json"
-    if not start.is_file():
-        start.write_bytes(starter_project(bundle, env))
-    return start
+    return starter_at(workspace / ".os-optics-viewer-start.json", bundle, env)
 
 
 #: A catalog-free Kit case: the Viewer's starter Project must not need the online catalog.
@@ -3071,6 +3228,9 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
             message = (error or {}).get("message", "the Viewer exited before it was ready")
             hint = " (IPv4 loopback 127.0.0.1 is required)" \
                 if str(code).startswith("EMBED_") and code not in VIEWER_OPTIONAL_ERRORS else ""
+            path = (error or {}).get("path")
+            if path and str(path) not in str(message):
+                message = f"{message} ({path})"
             raise LaunchError(code, f"the OS Optics Viewer could not start: {message}{hint}",
                               "\n".join(child.stderr[-20:]))
         if record.get("reused"):
@@ -3087,8 +3247,8 @@ def start_viewer(bundle: Bundle, workspace: Path, parent_origin: str, env: dict,
 
 #: Viewer startup errors after which OS Optics still starts, without the embedded Viewer: a folder above the
 #: workspace that another user owns or may write to (the Kit's endpoint rule, like ssh's StrictModes, refuses to
-#: publish the Viewer's private descriptor there). A folder ownership quirk must not stop the whole application; every
-#: other Viewer error still does.
+#: publish the Viewer's private descriptor there). It stays off for this start; after any other error it is tried again
+#: (WorkspaceViewer).
 VIEWER_OPTIONAL_ERRORS = ("EMBED_ENDPOINT_UNPROTECTED",)
 _UNSAFE_ANCESTOR = re.compile(r"its ancestor (?P<folder>.+?) (?P<why>belongs to another user|is writable by other "
                               r"users|is writable by its group)")
@@ -3429,14 +3589,8 @@ def project_viewer_target(bundle: Bundle, workspace: Path, env: dict) -> list[st
     workspace = workspace.resolve()
     if not ensure_tree_store(bundle, workspace, env):
         return viewer_target(bundle, workspace, env)
-    delivered = workspace / "deliverable" / "project.json"
-    if delivered.is_file():
-        return [str(delivered), "--tree", str(workspace)]
-    home = workspace.joinpath(*PROJECT_HOME_REL)
-    if not home.is_file():
-        home.parent.mkdir(parents=True, exist_ok=True)
-        home.write_bytes(starter_project(bundle, env))
-    return [str(home), "--tree", str(workspace)]
+    project = delivered_project(workspace) or starter_at(workspace.joinpath(*PROJECT_HOME_REL), bundle, env)
+    return [str(project), "--tree", str(workspace)]
 
 
 def clear_viewer_requests(data: Path) -> None:
@@ -4035,7 +4189,17 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
             # (its page reads the Viewer's descriptor, and the browser opens once both are ready).
             workbench = start_workbench(bundle, workspace, port, env, lan_only=lan_only)
             viewer = WorkspaceViewer(bundle, workspace, origin, env, warned)
-            viewer_info = viewer.start()
+            try:
+                viewer_info = viewer.start()
+            except Exception as exc:  # noqa: BLE001 - an error of the Kit's own code, too
+                if args.exit_after_ready:  # a check of the installation
+                    raise
+                viewer_info = viewer.failed(exc)
+                say("viewer_not_started", file=sys.stderr, product=PRODUCT, reason=viewer_info["reason"],
+                    code=viewer_info["disabled"])
+                hint = error_texts(viewer_info["disabled"])[1]
+                if hint != "UNKNOWN.hint":
+                    say("error.try", file=sys.stderr, hint=message(hint, check=launcher_command()))
             try:
                 url = workbench_url(workbench, port)
                 break
@@ -4044,7 +4208,8 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
                 if exc.code != "WORKBENCH_PORT_BUSY" or attempt == 2:
                     raise
                 step("step.port_busy")
-        write_private(state_file, {"workbench_port": port})
+        if read_json(state_file).get("workbench_port") != port:  # the page's own settings belong to this address
+            write_private(state_file, {"workbench_port": port})
         projects = ProjectViewers(bundle, origin, env, workspace, warned, clear=False)
         # before the browser opens: its first page opens a Session in the workspace the Viewer runs for
         opened = register_workspace_or_warn(url, workspace)
@@ -4458,6 +4623,9 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
 
 def announce_data(bundle: Bundle, report: dict, file=None) -> None:
     """The notices of prepare_data, one line each (stdout; the headless profile's JSON events keep it, so stderr)."""
+    if report.get("lost_files"):
+        say("data.lost_files", file=file, product=PRODUCT, backup=report["lost_files"]["backup"],
+            paths=", ".join(report["lost_files"]["paths"]))
     if report.get("refreshed") and report.get("moved"):
         say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"],
             paths=", ".join(report["moved"]))
