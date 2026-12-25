@@ -1,4 +1,4 @@
-"""AGENTS.md / CLAUDE.md: generated from one source, within the size limits, host blocks in the right files."""
+"""AGENTS.md / CLAUDE.md: generated from one source, the same text, within the size limits."""
 import json
 
 from conftest import REPO, run
@@ -19,16 +19,14 @@ def test_size_limits():
         assert data.count(b"\n") <= limits["max_lines"]
 
 
-def test_host_blocks():
-    agents = (REPO / "workspace" / "AGENTS.md").read_text(encoding="utf-8")
-    claude = (REPO / "workspace" / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "AskUserQuestion" in claude and "AskUserQuestion" not in agents
-    assert ".dsh/skills" in agents and ".dsh/skills" not in claude
-    assert ".claude/skills" in claude
-    for text in (agents, claude):
-        assert "<!-- host:" not in text
-        assert "os-optics-kit node commit" in text
-        assert "INFEASIBLE" in text and "BLOCKED" in text
+def test_both_files_are_the_same_bytes():
+    """DSH loads AGENTS.md and CLAUDE.md of a folder, and drops the second only when it equals the first. Different files
+    put the instructions into every request twice."""
+    agents = (REPO / "workspace" / "AGENTS.md").read_bytes()
+    assert agents == (REPO / "workspace" / "CLAUDE.md").read_bytes()
+    text = agents.decode("utf-8")
+    for line in (".dsh/skills", ".claude/skills", "AskUserQuestion", "os-optics-kit node commit", "INFEASIBLE", "BLOCKED"):
+        assert line in text, line
 
 
 def test_drift_is_detected(tmp_path):
@@ -58,15 +56,12 @@ def test_the_agent_answers_in_the_users_language():
         assert "Simplified Chinese if the brief is written in Chinese" in text and "otherwise English" in text, name
 
 
-def test_the_dsh_instructions_say_where_new_skills_go():
+def test_the_instructions_say_where_new_skills_go():
     """os-optics-agent#15: project-private skills in .os-optics/skills, reusable ones in $DSH_HOME/skills, and the
     official skills in app/skills are never edited."""
-    agents = (REPO / "workspace" / "AGENTS.md").read_text(encoding="utf-8")
-    claude = (REPO / "workspace" / "CLAUDE.md").read_text(encoding="utf-8")
-    assert ".os-optics/skills/<name>/SKILL.md" in agents and "$DSH_HOME/skills" in agents
-    assert "`app/skills`" in agents and "never edit them" in agents
-    assert ".os-optics/skills" not in claude
-
+    text = (REPO / "workspace" / "AGENTS.md").read_text(encoding="utf-8")
+    assert ".os-optics/skills/<name>/SKILL.md" in text and "$DSH_HOME/skills" in text
+    assert "`app/skills`" in text and "never edit them" in text
 
 
 GATE = REPO / "workspace" / ".claude" / "hooks" / "ask_gate.py"
