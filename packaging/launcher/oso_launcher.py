@@ -454,6 +454,11 @@ MESSAGES: dict[str, dict[str, str]] = {
         "OS_ERROR.what": "a file or folder could not be read or written.",
         "OS_ERROR.hint": "check that the OS Optics folder and the workspace are yours, writable and not full, then "
                          "start OS Optics again.",
+        "DATA_FOLDER.what": "the data folder {folder} cannot be written.",
+        "DATA_FOLDER.hint": "OS Optics keeps your settings and conversations there. If it is on a drive or network share "
+                            "that is not connected, connect it; otherwise make sure the folder is yours, writable and "
+                            "its disk not full. OSO_DATA_DIR or --data-dir, when used, says where it is. Then start "
+                            "OS Optics again.",
         "WORKSPACE_MISSING.what": "the workspace folder {folder} is not there.",
         "WORKSPACE_MISSING.hint": "if it is on a drive or network share that is not connected, connect it; if you moved "
                                   "or renamed the folder, name its new place. Your conversations are kept. For a new, "
@@ -721,6 +726,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "EMBED.hint": "确认防火墙或安全软件没有拦截 127.0.0.1，且工作区文件夹属于你，然后重新启动 OS Optics。",
         "OS_ERROR.what": "无法读取或写入某个文件或文件夹。",
         "OS_ERROR.hint": "确认 OS Optics 文件夹和工作区属于你、可写且磁盘未满，然后重新启动 OS Optics。",
+        "DATA_FOLDER.what": "数据文件夹 {folder} 无法写入。",
+        "DATA_FOLDER.hint": "OS Optics 把你的设置和对话保存在这里。如果它位于尚未连接的磁盘或网络共享上，请先连接；否则请确认该文件夹属于你、可写且磁盘未满。"
+                            "如果使用了 OSO_DATA_DIR 或 --data-dir，它的位置由该设置决定。然后重新启动 OS Optics。",
         "WORKSPACE_MISSING.what": "工作区文件夹 {folder} 不存在。",
         "WORKSPACE_MISSING.hint": "如果它位于尚未连接的磁盘或网络共享上，请先连接；如果你移动或重命名了该文件夹，请指定它的新位置。你的对话都会保留。"
                                   "如果要在那里新建一个空工作区，请先创建该文件夹。不带 --workspace 时，OS Optics 使用自己的工作区启动。",
@@ -3881,6 +3889,18 @@ def workspace_link(url: str, opened: dict) -> str:
     if not opened.get("registered") or not opened.get("id"):
         return url
     return f"{url}#{OPEN_MARK}={opened['id']}.{os.urandom(8).hex()}"
+
+
+def check_data_folder(bundle: Bundle) -> None:
+    """Refuse a data folder that nothing can be written to, by name (its drive is away, it is read-only or somebody
+    else's), before a start or an import meets it at some file."""
+    probe = bundle.data / "oso" / "run" / f".probe-{os.getpid()}"
+    try:
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        probe.write_bytes(b"\n")
+        probe.unlink()
+    except OSError as exc:
+        raise LaunchError("DATA_FOLDER", f"{type(exc).__name__}: {exc}", values={"folder": bundle.data}) from exc
 
 
 def named_workspace(bundle: Bundle, folder: str | Path | None) -> Path:
@@ -7697,6 +7717,8 @@ def main(argv: list[str] | None = None) -> int:
                               f"installed program folder {root}, which an update or uninstall replaces")
         if sys.platform == "win32":
             check_windows_paths(bundle, long_paths_enabled())
+        if not (args.print_env or args.check):
+            check_data_folder(bundle)
         if args.desktop_supervisor:
             return desktop_supervisor(bundle, args)
         if args.print_env:

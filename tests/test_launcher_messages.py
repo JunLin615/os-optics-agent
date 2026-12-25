@@ -250,6 +250,23 @@ def test_an_os_errors_stack_trace_goes_to_the_launcher_log(monkeypatch, capsys, 
     assert "Traceback (most recent call last)" in log and "in fail" in log and "PermissionError" in log
 
 
+@pytest.mark.parametrize("command", [[], ["--headless", "task"], ["--import-data", "old"], ["--desktop-supervisor"]],
+                         ids=["start", "headless", "import", "desktop"])
+def test_a_data_folder_that_cannot_be_written_is_named(monkeypatch, capsys, tmp_path, command):
+    """Its drive is away, or it is not the user's: here a file stands where its parent folder should be."""
+    monkeypatch.setattr(oso_launcher, "_desktop_root", None)
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path / "app"))
+    monkeypatch.setenv("OSO_LANG", "en")
+    (tmp_path / "drive").write_text("not a folder")
+    data = tmp_path / "drive" / "我的 data"
+    assert oso_launcher.main(["--data-dir", str(data), *command]) == 3
+    out = capsys.readouterr()
+    assert f"the data folder {data.resolve()} cannot be written." in out.err and "[DATA_FOLDER]" in out.err
+    assert "Traceback" not in out.err
+    if "--desktop-supervisor" in command:
+        assert "DATA_FOLDER" in out.out
+
+
 def test_a_missing_program_points_to_the_installation_check(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("OSO_ROOT", str(tmp_path))
 
