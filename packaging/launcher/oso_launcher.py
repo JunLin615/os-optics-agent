@@ -499,8 +499,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                                       "instead of this version's official skill.",
         "data.starter_updated": "{product}: these files of the workspace, unchanged since an earlier version put them "
                                 "there, were updated for this version: {paths}. The old ones are in {backup}.",
-        "data.starter_kept": "{product}: these files of the workspace were not updated for this version, because you "
-                             "changed them or a script they need: {paths}. This version's own are in {folder}.",
+        "data.starter_kept": "{product}: these files of the workspace were not updated or added for this version, "
+                             "because you changed them or a script they need: {paths}. This version's own are in {folder}.",
         "data.starter_failed": "{product}: not all files of the workspace's scripts and instructions could be updated "
                                "for this version ({error}); this is tried again at the next start.",
         "data.starter_deferred": "{product}: another start uses this data folder, so the workspace's scripts and "
@@ -764,7 +764,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "data.skill_retire_deferred": "{product}：另一个实例正在使用此数据文件夹，旧版官方技能 {name} 暂时保留在你的技能文件夹中，"
                                       "下次启动时再移走；在此之前它会代替本版本的官方技能被使用。",
         "data.starter_updated": "{product}：工作区中的以下文件自旧版本放入后未被修改，现已更新到本版本：{paths}。旧文件保存在 {backup}。",
-        "data.starter_kept": "{product}：工作区中的以下文件没有更新到本版本，因为你修改过它们，或修改过它们所需的脚本：{paths}。"
+        "data.starter_kept": "{product}：工作区中的以下文件没有更新到本版本或没有加入，因为你修改过它们，或修改过它们所需的脚本：{paths}。"
                              "本版本自带的文件在 {folder}。",
         "data.starter_failed": "{product}：工作区的脚本和说明未能全部更新到本版本（{error}）；下次启动时会再试。",
         "data.starter_deferred": "{product}：另一个实例正在使用此数据文件夹，工作区的脚本和说明将在下次启动时更新。",
@@ -1605,12 +1605,20 @@ def starter_digest(path: Path) -> str:
     return file_sha256(path)[:16]
 
 
+def copied_starter_files(record: dict) -> dict:
+    """The starter files ``record`` (managed.json) knows in the workspace, with their digests. ``starter_held_back``: what
+    is there instead of the files that a changed _common.py held back (None: nothing)."""
+    doc = {}
+    for key in ("starter", "starter_held_back"):
+        doc |= record[key] if isinstance(record.get(key), dict) else {}
+    return {rel: digest for rel, digest in doc.items() if digest}
+
+
 def known_starter_file(rel: str, path: Path, record: dict) -> bool:
     """Whether ``path`` is the starter file ``rel`` as OS Optics copied it: a version up to 1.2.0, or the one that
     ``record`` (managed.json) names. Any other content is the user's."""
-    copied = record.get("starter") if isinstance(record.get("starter"), dict) else {}
     return path.is_file() and not is_link(path) \
-        and starter_digest(path) in {*EARLY_STARTER_FILES.get(rel, ()), copied.get(rel)}
+        and starter_digest(path) in {*EARLY_STARTER_FILES.get(rel, ()), copied_starter_files(record).get(rel)}
 
 
 def read_json(path: Path) -> dict:
@@ -2316,12 +2324,15 @@ class Bundle:
             return {}
         outdated = [rel for rel, digest in shipped.items() if (workspace / rel).is_file()
                     and starter_digest(workspace / rel) != digest]
-        update = [rel for rel in outdated if known_starter_file(rel, workspace / rel, record)]
-        if STARTER_COMMON in outdated and STARTER_COMMON not in update:
-            update = [rel for rel in update if not rel.startswith("scripts/")]
         # a file this version adds, unless the user deleted the one an earlier version copied
-        before = {*EARLY_STARTER_FILES, *(record.get("starter") or {})}
-        update += [rel for rel in shipped if rel not in before and not os.path.lexists(workspace / rel)]
+        before = {*EARLY_STARTER_FILES, *copied_starter_files(record)}
+        added = [rel for rel in shipped if rel not in before and not os.path.lexists(workspace / rel)]
+        update = [rel for rel in outdated if known_starter_file(rel, workspace / rel, record)] + added
+        held = {}
+        if STARTER_COMMON in outdated and STARTER_COMMON not in update:
+            held = {rel: None if rel in added else starter_digest(workspace / rel) for rel in update
+                    if rel.startswith("scripts/")}
+            update = [rel for rel in update if rel not in held]
         if update and busy():
             return {"starter_deferred": True}
         backup, replaced, error = None, [], ""
@@ -2345,9 +2356,9 @@ class Bundle:
                 error = f"{type(exc).__name__}: {exc}"
                 break
         if not error:
-            write_private(record_file, record | {"starter": shipped})
+            write_private(record_file, record | {"starter": shipped, "starter_held_back": held})
         return {"starter_updated": replaced, "starter_backup": backup, "starter_error": error,
-                "starter_kept": [rel for rel in outdated if rel not in update]}
+                "starter_kept": [rel for rel in outdated + added if rel not in update]}
 
     def default_workspace(self) -> Path:
         workspace = self.data / "workspace"

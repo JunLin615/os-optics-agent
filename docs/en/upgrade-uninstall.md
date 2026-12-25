@@ -32,7 +32,8 @@ The starter workspace's own files in `workspace/` (`AGENTS.md`, `CLAUDE.md`, `RE
 `.gitignore`, `.claude/`, `scripts/` and `schemas/`) work with one version of the Engine and the Kit. When a new version
 starts with a data folder that has older ones, it updates those that are still exactly as OS Optics put them there and
 keeps the old ones in `oso/backup/<n>/workspace/`; the start lists them. A file you changed or deleted stays as you
-left it. If you changed `scripts/_common.py`, all of `scripts/` stays, because the scripts depend on it.
+left it. If you changed `scripts/_common.py`, all of `scripts/` stays and no new
+script is added, because the scripts depend on it.
 
 The official `optical-design` skill is not in the data folder: it ships in `app/skills/` of the OS Optics folder and
 comes with every new version. Older versions installed it in `data/agents/skills/optical-design`. A start moves an
