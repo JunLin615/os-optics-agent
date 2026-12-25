@@ -537,10 +537,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.workspaces": "Workspace entries of folders that no longer exist ({old}) were joined with the "
                              "folder each became; duplicate entries merged: {merged}.",
         "import.sessions_moved": "{count} conversations were started in the older folder. They stay exactly as they "
-                                 "were, listed under the workspace \"{title}\". When OS Optics starts, each one is "
-                                 "continued in this workspace as a new conversation that carries its whole history; "
-                                 "Continue here does the same for any that is not. The older folder is only read, "
-                                 "never changed.",
+                                 "were, under the workspace \"{title}\". When OS Optics starts, each one is "
+                                 "continued in this workspace as a new conversation that carries its whole history, "
+                                 "and the older one is archived (sidebar, Archived). Continue here does the same "
+                                 "for any that is not. The older folder is only read, never changed.",
         "import.sessions_listed": "{count} conversations were started in the older folder. They stay exactly as they "
                                   "were, listed under the workspace \"{title}\". Continue here continues one in this "
                                   "workspace as a new conversation that carries its whole history. The older folder "
@@ -569,9 +569,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                                          "there changes that folder. To continue them in this workspace instead, "
                                          "import again and add --import-conversations-from with that folder. It "
                                          "carries over their history only and gives no access to the folder.",
-        "import.older_records": "The workspace \"{title}\" is the older folder's own; it stays listed so that its "
-                                "conversations can still be read. Work on in this workspace: a new conversation "
-                                "started in that entry would write into the older folder.",
+        "import.older_records": "The workspace \"{title}\" is the older folder's own. Work on in this workspace: a new "
+                                "conversation started in that entry would write into the older folder.",
         "import.older_workspace_title": "{title} (older OS Optics folder)",
         "import.live": "Live history of the older folder added to this workspace: {count} designs ({names}).",
         "import.live_conflicts": "Live designs with the same name but other runs are here already, so the older "
@@ -792,15 +791,15 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.profile_plugins": "配置 {names} 中已安装的插件（node_modules）未导入，但其插件列表已导入。请在本版本中重新安装"
                                   "这些插件。",
         "import.workspaces": "已不存在的文件夹（{old}）的工作区条目已并入它们各自现在的文件夹；合并了 {merged} 个重复条目。",
-        "import.sessions_moved": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，列在工作区“{title}”下。OS Optics "
-                                 "启动时，会在本工作区中把每个对话继续为一个带有完整历史的新对话；尚未继续的对话可以用“在此继续”"
-                                 "继续。旧文件夹只会被读取，不会被修改。",
-        "import.sessions_listed": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，列在工作区“{title}”下。用“在此继续”"
+        "import.sessions_moved": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，属于工作区“{title}”。OS Optics "
+                                 "启动时，会在本工作区中把每个对话继续为一个带有完整历史的新对话，并将原对话归档（侧栏“已归档”）；"
+                                 "尚未继续的对话可以用“在这里继续”继续。旧文件夹只会被读取，不会被修改。",
+        "import.sessions_listed": "有 {count} 个对话是在旧文件夹中开始的。它们保持原样，列在工作区“{title}”下。用“在这里继续”"
                                   "可以在本工作区把其中一个对话继续为一个带有完整历史的新对话。旧文件夹只会被读取，不会被修改。",
         "import.sessions_listed_only": "旧文件夹的工作区“{title}”下列有 {count} 个对话。在旧文件夹的对话记录中没有找到它们的日志，"
                                        "因此它们不会在本工作区中继续。",
         "import.sessions_no_list": "有 {count} 个对话是在旧文件夹中开始的。旧文件夹没有本版本可读取的工作区列表。"
-                                   "每个对话都可以在本工作区继续为一个带有完整历史的新对话：在 OS Optics 启动时，或使用“在此继续”。"
+                                   "每个对话都可以在本工作区继续为一个带有完整历史的新对话：在 OS Optics 启动时，或使用“在这里继续”。"
                                    "旧文件夹只会被读取，不会被修改。",
         "import.sessions_chosen": "在你指定的文件夹（{folders}）中开始的 {count} 个对话也会在本工作区中继续。",
         "import.sessions_left_out": "旧文件夹中有 {count} 个对话未放入：本版本的运行时无法加载它们的日志，放入后会导致所有对话都无法列出："
@@ -813,8 +812,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "import.sessions_elsewhere_new": "有 {count} 个对话是在旧工作区之外开始的：{folders}。如果该文件夹仍然存在，工作台会在它下面列出这些"
                                          "对话；在那里进行的新工作会修改该文件夹。如需改为在本工作区继续它们，请重新导入，并用 "
                                          "--import-conversations-from 指定该文件夹。这只会带入对话历史，不会授予对该文件夹的访问权限。",
-        "import.older_records": "工作区“{title}”属于旧文件夹；保留它是为了仍能查看其中的对话。请在本工作区继续工作："
-                                "在那个条目中开始的新对话会写入旧文件夹。",
+        "import.older_records": "工作区“{title}”属于旧文件夹。请在本工作区继续工作：在那个条目中"
+                                "开始的新对话会写入旧文件夹。",
         "import.older_workspace_title": "{title}（旧 OS Optics 文件夹）",
         "import.live": "旧文件夹的 Live 历史已加入本工作区：{count} 个设计（{names}）。",
         "import.live_conflicts": "本工作区已有同名但运行记录不同的 Live 设计，因此旧文件夹的这些设计保存在 {folder}：{names}",
@@ -2669,9 +2668,10 @@ def stop_left_children(bundle: "Bundle") -> None:
 
 def stop_children_of_1_2(bundle: "Bundle") -> None:
     """The same for a launcher up to 1.2.0, which made no child records: its launcher.json names the workbench runtime
-    and the Viewer. Such a runtime keeps the conversations it had open, so none of them can go on in the new one.
-    A process is stopped only when it was there before launcher.json was written, which rules out a reused ID, and its
-    program is the Node.js or Python of an OS Optics folder."""
+    and the Viewer, and its VIEWER_STATUS the projects whose own Viewer it had started. Such a runtime keeps the
+    conversations it had open, so none of them can go on in the new one. A process is stopped only when it was there
+    before the file that names it was written, which rules out a reused ID, and its program is the Node.js or Python of
+    an OS Optics folder."""
     record = bundle.data / "oso" / "run" / "launcher.json"
     doc = read_json(record)
     try:
@@ -2679,9 +2679,9 @@ def stop_children_of_1_2(bundle: "Bundle") -> None:
     except OSError:
         return
 
-    def named(pid, program: str) -> bool:
+    def named(pid, program: str, before: float = written) -> bool:
         found = process_start(pid) if isinstance(pid, int) else None
-        return found is not None and found[0] <= written and \
+        return found is not None and found[0] <= before and \
             f"/runtime/{program}/" in os.path.normcase(found[1]).replace("\\", "/")
 
     launcher = doc.get("pid")
@@ -2697,6 +2697,21 @@ def stop_children_of_1_2(bundle: "Bundle") -> None:
                   file=sys.stderr, flush=True)
             if pid == viewer.get("pid"):
                 together([lambda: retract_descriptor(bundle, viewer, wait_s=0.5)], RETRACT_LIMIT_S)
+    status = read_json(bundle.data / VIEWER_STATUS)
+
+    def stop_project_viewer(entry: dict) -> None:
+        descriptor = Path(entry["path"]).joinpath(*DESCRIPTOR_REL)
+        info = read_json(descriptor)
+        if entry.get("state") == "running" and entry.get("instance_id") == info.get("instance_id") and \
+                named(info.get("pid"), "python", descriptor.stat().st_mtime + 2) and \
+                _stop_recorded(info["pid"], process_marker(info["pid"])):
+            print(f"Stopped the Viewer (process {info['pid']}) of an earlier start that ended without its cleanup.",
+                  file=sys.stderr, flush=True)
+            retract_descriptor(bundle, {**info, "endpoint_file": str(descriptor)}, wait_s=0.5)
+
+    if status.get("pid") == launcher:  # the limit: a project folder may lie on a drive that is away
+        together([lambda entry=entry: stop_project_viewer(entry) for entry in status.get("workspaces") or []],
+                 limit_s=6.0)
 
 
 #: How long the main loop or a quit waits for a Viewer's descriptor to be removed: it lies in the project folder, and
