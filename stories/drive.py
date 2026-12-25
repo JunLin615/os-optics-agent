@@ -16,7 +16,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--app", type=Path, required=True); ap.add_argument("--out", type=Path, required=True)
 ap.add_argument("--old", type=Path); ap.add_argument("--only", default="all"); ap.add_argument("--home", type=Path)
 A = ap.parse_args()
-A.app, A.out = A.app.resolve(), A.out.resolve()
+A.app, A.out = A.app.resolve(), A.out.resolve(); A.old = A.old and A.old.resolve()
 A.out.mkdir(parents=True, exist_ok=True)
 for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
 RESULT = {}
@@ -117,14 +117,15 @@ def second(d, mock, r):
     r["workspaces"] = d.page().evaluate("() => [...document.querySelectorAll('[data-row-key^=\"workspace:\"]')].map(e => e.innerText.slice(0,60))")
     r["last_error"] = (d.out / f"app-{d.starts}.log").read_text(errors="replace")[-500:]
 
+def confirm_overlay(d):
+    return d.insp.e("""const out = []; for (const w of require('electron').webContents.getAllWebContents()) { const u = w.getURL(); if (u.startsWith('dsh-app://app/') || w.getType() !== 'window' && !/dialog|update|file:|data:/.test(u)) { out.push([w.getType(), u.slice(0, 60)]); continue }
+        out.push([w.getType(), u.slice(-60), await w.executeJavaScript("(() => { const b = [...document.querySelectorAll('button')].filter(x => x.offsetParent && !x.disabled); const t = document.body.innerText.slice(0, 200); if (b.length) b.at(-1).click(); return [t, b.map(x => x.innerText)] })()").catch(e => String(e))]) } return out""")
+
 @story("close-reopen")
 def close_reopen(d, mock, r):
     d.insp.e("main().close(); return 1"); time.sleep(2)
     r["windows_after_close"] = d.windows(); d.shot("after-close", desktop=True)
-    pg = [p for p in d.pages() if not p.url.startswith("dsh-app://app/")]
-    r["other_pages"] = [(p.url[:80], p.evaluate("() => document.body.innerText")[:500]) for p in pg]
-    if WIN and pg:
-        d.shot("close-notice", pg[0]); pg[0].locator("button").last.click(); time.sleep(2); r["windows_after_ok"] = d.windows()
+    if WIN: r["notice"] = confirm_overlay(d); time.sleep(2); r["windows_after_ok"] = d.windows(); d.shot("after-confirm", desktop=True)
     r["roles_hidden"] = d.roles()
     t = time.monotonic()
     p = subprocess.Popen(d.argv(), env=d.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); p.wait(60)
@@ -137,6 +138,7 @@ def close_reopen(d, mock, r):
 
 @story("design-turn")
 def design(d, mock, r):
+    r['data'] = str(d.data)
     mock.script_tools("d1", [(oso_gui_check.AGENT_SHELL_TOOLS, {"description": "Copy a case", "command": "os-optics-kit cases copy expansion-focus --dest cases", "timeoutMs": 300000}),
         (oso_gui_check.AGENT_SHELL_TOOLS, {"description": "Run the design", "command": "os-optics project run cases/expansion-focus/project.json --progress json --out-dir results/runs/r1", "timeoutMs": 600000})])
     ask(d, "Design a beam expander for 1064 nm. [os-optics-mock-tag:d1]"); t = time.monotonic()
@@ -183,6 +185,7 @@ def links(d, mock, r):
             except Exception as exc: r["viewer_open"] = str(exc)[:200]
             break
     time.sleep(1.5); r["opened"] = d.insp.e("return globalThis.__opened"); r["still_here"] = [page.url, d.viewer()]
+    d.detach(); d.attach(); d.usable()
 
 @story("copy-paste")
 def copy_paste(d, mock, r):
@@ -362,10 +365,73 @@ def renderer_killed(d, mock, r):
 def uninstall(d, mock, r):
     r["quit"] = d.quit()
     if not WIN: return
-    root = d.exe.parent; un = next(root.glob("*ninstall*.exe")); r["uninstaller"] = un.name; t = time.monotonic()
-    subprocess.run([str(un), "/S", f"_?={root}"], timeout=600); r["s"] = round(time.monotonic() - t, 1)
-    r["left_in_program"] = [str(p.relative_to(root)) for p in list(root.rglob("*"))[:20]] if root.exists() else "gone"
-    r["data_kept"] = [p.name for p in d.data.iterdir()] if d.data.exists() else "gone"; r["user_data"] = d.user_data.exists()
+    r["uninstall"] = remove(d); r["data_kept"] = [p.name for p in d.data.iterdir()] if d.data.exists() else "gone"; r["user_data"] = d.user_data.exists()
+
+def remove(d):
+    root = d.exe.parent; un = next(root.glob("*ninstall*.exe")); t = time.monotonic()
+    code = subprocess.run([str(un), "/S"], timeout=600).returncode
+    while d.exe.exists() and time.monotonic() - t < 400: time.sleep(1)
+    time.sleep(3)
+    return {"exit": code, "s": round(time.monotonic() - t, 1), "left": [str(p.relative_to(root)) for p in list(root.rglob("*"))[:20]] if root.exists() else "gone"}
+
+@story("quit-in-start")
+def quit_in_start(d, mock, r):
+    """Closed during the start, and at once started again."""
+    r["quit"] = d.quit(); d.spawn(); until(lambda: "login-shell-read" in d.milestones(), "the launcher begins", 40, .05)
+    d.insp = __import__("desk").Inspector(d.port + 1); d.insp.e("setTimeout(() => app.quit(), 20); return 1"); t = time.monotonic(); first = d.child; d.detach(); time.sleep(.3)
+    second = subprocess.Popen(d.argv(), env=d.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    r["at"] = d.milestones()
+    try: r["second_exit"] = [second.wait(20), round(time.monotonic() - t, 1)]
+    except subprocess.TimeoutExpired: r["second"] = "runs"
+    try: first.wait(30); r["first_exit_s"] = round(time.monotonic() - t, 1)
+    except subprocess.TimeoutExpired: r["first"] = "still runs"
+    time.sleep(15); r["roles_after"] = d.roles(); d.shot("quit-in-start", desktop=True); d.sweep(); time.sleep(2); start(d)
+
+@story("no-network")
+def no_network(d, mock, r):
+    if not WIN: return
+    r["quit"] = d.quit(); progs = [p for p in d.exe.parent.rglob("*.exe") if p.name.lower() in (d.exe.name.lower(), "python.exe", "node.exe", "pythonw.exe")]
+    for i, p in enumerate(progs): subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name=oso-story-{i}", "dir=out", "action=block", f"program={p}", "remoteip=1.0.0.0-126.255.255.255,128.0.0.0-223.255.255.255"], capture_output=True)
+    try:
+        r["programs"] = len(progs); r["usable_s"] = start(d); r["fetch"] = d.insp.e("try { return (await require('electron').net.fetch('https://example.com')).status } catch (e) { return String(e) }")
+        ask(d, "Offline. [os-optics-mock-tag:off]"); until(lambda: "[task off]" in chat(d), "the offline answer", 60); r["turn"] = "ok"; r["viewer"] = d.viewer(); d.shot("offline")
+    finally:
+        for i in range(len(progs)): subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name=oso-story-{i}"], capture_output=True)
+
+@story("upgrade")
+def upgrade(d, mock, r):
+    """The released 1.2.0 with a conversation, then this build over it: while it runs, then closed; killed while the first start refreshes."""
+    if not WIN or not A.old: return
+    if d.insp: d.quit()
+    r["remove"] = remove(d); shutil.rmtree(d.data, ignore_errors=True); shutil.rmtree(d.user_data, ignore_errors=True)
+    exe, r["old"] = install(A.old); r["old_version"] = version(exe)
+    d.spawn().attach(180); w = until(lambda: d.page("welcome"), "welcome", 240); w.wait_for_selector("#get-started"); w.click("#get-started"); d.usable(); d.quit(); preseed(d, mock); start(d)
+    ask(d, "Before the upgrade. [os-optics-mock-tag:old]"); until(lambda: "[task old]" in chat(d), "the old answer", 90); d.shot("old-app")
+    setup = next(A.app.glob("*-setup.exe")); t = time.monotonic()
+    r["while_running"] = [subprocess.run([str(setup), "/S"], timeout=900).returncode, round(time.monotonic() - t, 1), d.roles(), d.viewer()]
+    r["quit"] = d.quit(); _, r["new"] = install(A.app); r["new_version"] = version(exe); r["children"] = [p.name for p in d.data.iterdir()]
+    d.spawn(); until(lambda: "login-shell-read" in d.milestones(), "the launcher begins", 60, .02); time.sleep(.5); r["killed_at"] = d.milestones(); r["killed"] = d.roles(); d.sweep(); time.sleep(3)
+    r["usable_s"] = start(d); r["milestones"] = d.milestones(); time.sleep(3); d.shot("upgraded"); r["chat"] = chat(d)[-400:]
+    r["left"] = [str(p.relative_to(d.data)) for p in d.data.glob("oso/run/*")] + [p.name for p in d.data.iterdir()]
+    ask(d, "After the upgrade. [os-optics-mock-tag:new]"); until(lambda: "[task new]" in chat(d), "the new answer", 90); r["turn"] = "ok"; r["log"] = (d.logs() / "supervisor.log").read_text(errors="replace")[-2500:]
+
+def version(exe): return json.loads((exe.parent / "resources/payload/build-info.json").read_text(encoding="utf-8")).get("version"), exe.stat().st_mtime
+
+@story("chinese-user")
+def chinese_user(d, mock, r):
+    """Everything (program, data, profile) below a Chinese user folder."""
+    if not WIN: return
+    if d.insp: d.quit()
+    home = Path("C:/Users/张伟"); local, roam = home / "AppData/Local", home / "AppData/Roaming"
+    for p in (local / "Temp", roam, home / "Documents", home / "Downloads"): p.mkdir(parents=True, exist_ok=True)
+    root = local / "Programs" / APP; t = time.monotonic(); setup = next(A.app.glob("*-setup.exe"))
+    code = subprocess.run(f'"{setup}" /S /D={str(root)}', timeout=900).returncode; r["install"] = [code, round(time.monotonic() - t, 1), [p.name for p in root.glob("*.exe")]]
+    d.exe = next(p for p in root.glob("OS*.exe")); d.data, d.user_data = local / APP, roam / APP
+    d.env |= {"USERPROFILE": str(home), "HOMEPATH": "\\Users\\张伟", "HOMEDRIVE": "C:", "LOCALAPPDATA": str(local), "APPDATA": str(roam), "TEMP": str(local / "Temp"), "TMP": str(local / "Temp")}
+    was = d.argv; d.argv = lambda *a: was(f"--user-data-dir={d.user_data}", *a)
+    d.spawn().attach(180); w = until(lambda: d.page("welcome"), "welcome", 240); w.wait_for_selector("#get-started"); w.click("#get-started"); d.usable(); r["usable_s"] = d.since()
+    r["paths"] = d.insp.e("return [app.getPath('userData'), process.env.DSH_HOME, app.getPath('logs')]"); d.quit(); preseed(d, mock); start(d); design(d, mock, r)
+    r["quit"] = d.quit()
 
 def main():
     pick = None if A.only == "all" else set(A.only.split(","))

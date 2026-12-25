@@ -89,7 +89,11 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             home=$(mktemp -d /tmp/oso.XXXXXX)/张伟; mkdir -p "$home"
             xvfb-run -a -s '-screen 0 1600x1000x24' python stories/drive.py --app app --out stories-out --only "$ONLY" --home "$home"
-          else python stories/drive.py --app app --out stories-out --only "$ONLY"; fi
+          else
+            old=""
+            if [ "$RUNNER_OS" = Windows ] && [[ "$ONLY" == *upgrade* ]]; then
+              mkdir old; curl -sSfL -o old/OSO-1.2.0-win-x64-setup.exe https://github.com/JunLin615/os-optics-agent/releases/download/v1.2.0/OSO-1.2.0-win-x64-setup.exe; old="--old old"; fi
+            python stories/drive.py --app app --out stories-out --only "$ONLY" $old; fi
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: 'stories-${{ matrix.target }}', path: stories-out, retention-days: 3}
