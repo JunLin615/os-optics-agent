@@ -673,6 +673,36 @@ def test_launch_starts_anew_when_the_record_is_stale(children, monkeypatch, tmp_
     assert oso_launcher.launch(bundle, args) == 0 and started == [1]
 
 
+def test_a_browser_start_on_the_data_folder_of_the_open_desktop_app_is_refused(children, monkeypatch, tmp_path):
+    """launch.sh --desktop beside the app: two runtimes on one set of session and workspace files, each of which writes
+    them from its own memory (a project added in one is gone from the list at the other's next change)."""
+    bundle, _fake = children
+    run_dir = bundle.data / "oso" / "run"
+    run_dir.mkdir(parents=True)
+    monkeypatch.setattr(oso_launcher, "check_ipv4_loopback", lambda: None)
+    monkeypatch.setattr(oso_launcher, "DESKTOP_QUIT_WAIT_S", 0.3)
+    started = []
+    monkeypatch.setattr(oso_launcher, "start_workbench",
+                        lambda *a, **k: started.append(1) or FakeChild("workbench", [], env={}, cwd=tmp_path, log=None))
+    monkeypatch.setattr(oso_launcher, "start_viewer", lambda *a: (None, {"url": "http://127.0.0.1:2/"}))
+    monkeypatch.setattr(oso_launcher, "workbench_url", lambda child, port: "http://127.0.0.1:3/?token=t")
+    args = types.SimpleNamespace(workspace=str(tmp_path / "ws"), no_browser=True, lan_only=False,
+                                 exit_after_ready=False)
+    FakeChild.script = {"workbench": {"returncode": 0}}
+    app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        (run_dir / f"headless-{app.pid}.json").write_text(json.dumps({"pid": app.pid, "kind": "desktop"}),
+                                                          encoding="utf-8")
+        with pytest.raises(oso_launcher.LaunchError) as caught:
+            oso_launcher.launch(bundle, args)
+        assert caught.value.code == "DESKTOP_RUNNING" and not started
+        assert not (run_dir / oso_launcher.DATA_LOCK).exists()  # the refused start leaves nothing behind
+    finally:
+        app.kill()
+        app.wait()
+    assert oso_launcher.launch(bundle, args) == 0 and started == [1]  # the app has quit
+
+
 def test_a_start_beside_one_that_is_still_starting_opens_that_one(children, monkeypatch, tmp_path, capsys, http_origin):
     """Two double-clicks in a row: one workbench, not two on the same data folder."""
     import threading

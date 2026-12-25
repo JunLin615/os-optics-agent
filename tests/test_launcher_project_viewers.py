@@ -294,6 +294,50 @@ def test_a_project_viewer_that_ran_well_for_a_while_starts_counting_again(projec
         projects.starts.viewers[-1].proc.code = 1
 
 
+def test_a_running_viewer_is_published_again_after_another_os_optics_replaced_it_and_quit(projects, monkeypatch):
+    """Two OS Optics (two data folders) show one project: the later one's Viewer takes the project's one descriptor
+    and removes it when it quits. The earlier one's page would say for ever that the Viewer is starting."""
+    from os_optics_kit.viewer import endpoint  # noqa: PLC0415
+    from os_optics_kit.viewer.embed import EmbedConfig  # noqa: PLC0415
+
+    a = project(projects.tmp, "a")
+    place = endpoint.default_endpoint_file(a)
+
+    def descriptor(origin: str, port: int) -> dict:
+        instance, secret = endpoint.new_identity()
+        config = EmbedConfig(parent_origins=(origin,), instance_id=instance, secret=secret, workspace=str(a))
+        return endpoint.build_descriptor(port=port, config=config, tree_root=str(a), channel=None,
+                                         started_at=endpoint.utc_now())
+
+    place.parent.mkdir(parents=True)
+    endpoint.protect_dir(place.parent, managed=True)
+    mine, others = descriptor(ORIGIN, 41001), descriptor("http://127.0.0.1:42222", 41002)
+    viewer = FakeViewer()
+
+    def start(*_args, **_kwargs):
+        endpoint.publish(place, mine)
+        return viewer, {"url": mine["url"], "instance_id": mine["instance_id"], "endpoint_file": str(place)}
+
+    monkeypatch.setattr(oso_launcher, "start_viewer_or_off", start)
+    monkeypatch.setattr(oso_launcher, "REUSED_CHECK_S", 0.05)
+    alive = [others["instance_id"]]
+    looked: list[str] = []
+    monkeypatch.setattr(endpoint, "probe", lambda doc, **_: looked.append(doc["instance_id"]) or
+                        doc["instance_id"] in alive)
+    request(projects.bundle, a)
+    settle(projects.pv, lambda: (state_of(projects.bundle, a) or {}).get("state") == "running")
+
+    endpoint.publish(place, others)
+    settle(projects.pv, lambda: len(looked) >= 2)
+    assert endpoint.read_descriptor(place) == others  # another Viewer at work is left alone
+    endpoint.retract(place, others["instance_id"])  # the other OS Optics quits
+    settle(projects.pv, lambda: endpoint.read_descriptor(place) == mine)
+    endpoint.publish(place, others)  # it opens the project again, and is killed
+    alive.clear()
+    settle(projects.pv, lambda: endpoint.read_descriptor(place) == mine)
+    assert not viewer.stopped  # the page that shows it goes on
+
+
 def test_a_reused_viewer_is_used_but_never_stopped(projects):
     a = project(projects.tmp, "a")
     projects.starts.plan["a"] = "reused"
@@ -571,6 +615,41 @@ def test_a_new_project_without_an_endpoint_gets_a_real_kit_viewer_and_loses_it_w
         assert not descriptor.exists()  # and its descriptor retracted
     finally:
         pv.close()
+
+
+@pytest.mark.skipif(not KIT_VENV or sys.platform == "win32",
+                    reason="OSO_TEST_KIT_VENV names no Kit virtual environment (POSIX layout)")
+def test_two_launchers_with_one_project_and_the_first_shows_it_again_when_the_second_quits(tmp_path, monkeypatch):
+    root = kit_bundle(tmp_path)
+    if root is None:
+        pytest.skip("OSO_TEST_KIT_VENV is not a usable virtual environment")
+    monkeypatch.setattr(oso_launcher, "REUSED_CHECK_S", 0.5)
+    env = dict(os.environ, XDG_CACHE_HOME=str(tmp_path / "xdg"))
+    env.pop("OS_OPTICS_KIT_LIVE_CHANNEL", None)
+    a = project(tmp_path, "a")
+    published = a / ".os-optics" / "run" / "viewer.json"
+
+    def show(name: str, origin: str):
+        bundle = oso_launcher.Bundle(root, tmp_path / name)
+        pv = oso_launcher.ProjectViewers(bundle, origin, env, None)
+        started.append(pv)
+        request(bundle, a)
+        settle(pv, lambda: (state_of(bundle, a) or {}).get("state") in ("running", "failed", "off"), timeout=180)
+        return pv, state_of(bundle, a)["instance_id"]
+
+    started: list = []
+    try:
+        first, instance = show("data 1", ORIGIN)
+        second, other = show("data 2", "http://127.0.0.1:42222")
+        assert json.loads(published.read_text(encoding="utf-8"))["instance_id"] == other != instance
+        second.close()
+        settle(first, lambda: published.exists(), timeout=60)
+        assert json.loads(published.read_text(encoding="utf-8"))["instance_id"] == instance
+        first.close()
+        assert not published.exists()
+    finally:
+        for pv in started:
+            pv.close()
 
 
 KILLED_LAUNCHER = """
