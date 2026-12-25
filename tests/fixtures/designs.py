@@ -76,3 +76,36 @@ def wrong_source() -> dict:
     project = galilean()
     project["components"][0]["source_model"]["wavelength_nm"] = 1030.0
     return project
+
+
+def modulator(file_name: str, sha256: str) -> dict:
+    """A beam on a reflecting LCOS device of 32 x 20 pixels that shows the drive levels of a pattern file."""
+    half_widths = ["8", "5"]
+    return {
+        "schema": "opensci.project", "project_schema_version": "2.0", "design_intent": "OPTICAL_SYSTEM",
+        "environment": {"air_model": "EDLEN_1953_OPTICSTUDIO", "pressure_pa": "0", "temperature_c": "20"}, "materials": [],
+        "optical_models": [{"model_id": "lcos", "model": {
+            "model_kind": "MODULATOR", "model_version": "1", "mechanism": "LCOS_PHASE", "status": "DESIGN_BASIS",
+            "pixel_count": [32, 20], "pitch_mm": ["0.5", "0.5"], "fill_factor": "0.95", "plane_z_mm": "0",
+            "edge_half_widths_mm": half_widths, "modulated_polarization_angle_deg": "0",
+            "phase_responses": [{"kind": "LINEAR", "levels": 256, "stroke_rad": "6.283185307179586",
+                                 "wavelength_nm": "532", "data_kind": "ASSUMED", "source": "test"}]}}],
+        "components": [
+            {"instance_id": "LASER", "optical_role": "source",
+             "custom_part": {"custom_part_key": "laser-532", "description": "532 nm TEM00 laser"},
+             "nominal_pose": {"position_mm": [0.0, 0.0, 100.0], "quaternion_wxyz": [0.0, 1.0, 0.0, 0.0]},
+             "retained_dofs": [], "selected_parameters": [],
+             "source_model": {"model_kind": "GAUSSIAN_BEAM", "wavelength_nm": 532.0, "waist_radius_mm": 0.5,
+                              "waist_position_mm": 100.0, "m2": 1.0, "power_w": 0.001,
+                              "polarization": {"kind": "LINEAR", "angle_deg": 0.0}}},
+            {"instance_id": "SLM", "optical_role": "other_optical", "optical_model_id": "lcos",
+             "custom_part": {"custom_part_key": "lcos", "description": "LCOS phase modulator"},
+             "modulator_pattern": {"kind": "FILE", "content": "LEVELS", "file_name": file_name, "sha256": sha256},
+             "nominal_pose": {"position_mm": [0.0, 0.0, 0.0], "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0]},
+             "retained_dofs": [], "selected_parameters": []}],
+        "observations": [{"observation_id": "OUT", "absorbing": False, "medium": "air",
+                          "pose": {"position_mm": [0.0, 0.0, 150.0], "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0]},
+                          "aperture": {"shape": "circle", "radius_mm": 25.0, "center_offset_mm": [0.0, 0.0],
+                                       "obstruction_radius_mm": 0.0}}],
+        "targets": [{"target_id": "direction", "metric": "direction_cosine_u", "observation_id": "OUT",
+                     "minimum": -0.001, "maximum": 0.001, "unit": "1", "parameters": []}]}
