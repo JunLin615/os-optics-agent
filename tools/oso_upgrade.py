@@ -296,8 +296,8 @@ class Scenario:
         self.check.record(f"{self.name}-{check}", "FAIL" if problems else "PASS", detail=problems or evidence)
 
     def kit(self, which: str, args: list, log: str) -> subprocess.CompletedProcess:
-        smoke = self.old if which == "old" else self.new
-        return self.check.run(smoke.bin("os-optics-kit") + [str(a) for a in args],
+        root = self.old_root if which == "old" else self.new_root
+        return self.check.run(kit_command(root) + [str(a) for a in args],
                               env=self.env(which, {"MPLCONFIGDIR": str(self.check.work / "mpl")}),
                               cwd=self.check.work, timeout=600, log=self.check.outputs / f"{self.name}-{log}.log")
 
@@ -696,6 +696,8 @@ class Upgrade:
         self.results.append({"check": name, "status": status, **evidence})
         detail = evidence.get("detail") or evidence.get("error") or ""
         print(f"[upgrade] {status:4} {name} {str(detail)[:4000 if status == 'FAIL' else 400]}", flush=True)
+        if evidence.get("trace"):
+            print(evidence["trace"], flush=True)
 
     def user_env(self, extra: dict | None = None) -> dict:
         """One user, with a home of this check's own (no DSH_*, OSO_* or npm settings of the runner)."""
@@ -839,6 +841,12 @@ def task_problems(task: subprocess.CompletedProcess, requests: list[dict], key: 
         if agent and marker not in agent[0]["text"]:
             problems.append(f"{who}: the model did not get the {what} ({marker})")
     return problems
+
+
+def kit_command(root: Path) -> list[str]:
+    """The bundled os-optics-kit: bin/os-optics-kit (Windows: .exe, or the .cmd wrapper of OS Optics 1.2 and older)."""
+    names = ("os-optics-kit.exe", "os-optics-kit.cmd") if WINDOWS else ("os-optics-kit",)
+    return [str(next((root / "bin" / n for n in names if (root / "bin" / n).is_file()), root / "bin" / names[0]))]
 
 
 def kill_tree(proc: subprocess.Popen) -> None:

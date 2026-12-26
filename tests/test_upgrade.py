@@ -132,3 +132,13 @@ def test_the_published_release_is_one_the_check_can_start_from():
     hosts = json.loads((REPO / ".github" / "distribution-hosts.json").read_text(encoding="utf-8"))
     coexist = {t for t, h in hosts["platforms"].items() if h.get("coexist")}
     assert coexist <= portable  # every platform the upgrade check runs on has an older archive to start from
+
+
+def test_the_kit_of_an_older_windows_folder_is_its_cmd_wrapper(tmp_path, monkeypatch):
+    monkeypatch.setattr(oso_upgrade, "WINDOWS", True)
+    write_tree(tmp_path / "old", {"bin/os-optics-kit.cmd": "@echo off\n"})
+    write_tree(tmp_path / "new", {"bin/os-optics-kit.exe": "", "bin/os-optics-kit.cmd": ""})
+    assert oso_upgrade.kit_command(tmp_path / "old") == [str(tmp_path / "old" / "bin" / "os-optics-kit.cmd")]
+    assert oso_upgrade.kit_command(tmp_path / "new") == [str(tmp_path / "new" / "bin" / "os-optics-kit.exe")]
+    monkeypatch.setattr(oso_upgrade, "WINDOWS", False)
+    assert oso_upgrade.kit_command(tmp_path / "new") == [str(tmp_path / "new" / "bin" / "os-optics-kit")]
