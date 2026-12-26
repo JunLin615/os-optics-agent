@@ -218,6 +218,15 @@ OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)�
 如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
 `gui_bundles_from_run=<run id>` 触发该工作流；重新固定版本后，普通的触发会重新构建发行包并对其运行这项检查。
 
+`coexistence` 作业对 Linux x86_64 和 Windows x64 的发行包运行 `tools/oso_coexist.py`（即
+`.github/distribution-hosts.json` 中有 `coexist` 主机的平台）。它用 npm 把锁定的 `@deepseek-ai/dsh` 安装到单独的文件夹，
+为其准备自己的 `~/.dsh` 和 `~/.agents`（模型设置、虚构的密钥、私有 Skill、全局指令），并让它在自己的端口上持续运行。
+在它旁边，以同一用户安装、启动、重启 OS Optics，运行一个无界面任务，用 `--import-data` 导入到第二个文件夹，然后删除。
+若独立安装的任何文件发生变化（它空闲时自身的改动单独列出）、任一运行时把对方的密钥或 Skill 发给模型，
+或 OS Optics 的日志、输出或报告中出现对方的密钥，检查即失败。记录为工作流产物 `coexist-<target>`。
+如只想重新运行这项检查，请以 `coexistence_bundles_from_run=<run id>` 触发。开发构建的触发可用 `targets`
+只构建部分平台（例如 `linux-x64,win-x64`）；标签和 release_grade 运行始终构建全部平台。
+
 ```sh
 python tools/oso_bundle.py check-lock [--strict]
 python tools/oso_bundle.py sources --out sources --engine-repo <os-optics 克隆> --kit-repo <os-optics-kit 克隆>

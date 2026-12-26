@@ -1,7 +1,7 @@
 {
   "schema": "os-optics-agent.distribution-hosts",
   "schema_version": 1,
-  "note": "Where the distribution workflow runs each check of a platform: workflow data, not release data. versions.lock.json says what a release ships (release.portable, release.desktop); `python tools/oso_bundle.py plan` joins that selection with this file into the build, smoke, packaged-GUI and desktop matrices, and fails when a selected platform has no host for a check it needs. A runner image change edits this file only (never the lock or its cache keys). A host of a platform that is not selected is never used.",
+  "note": "Where the distribution workflow runs each check of a platform: workflow data, not release data. versions.lock.json says what a release ships (release.portable, release.desktop); `python tools/oso_bundle.py plan` joins that selection with this file into the build, smoke, packaged-GUI, coexistence and desktop matrices, and fails when a selected platform has no host for a check it needs. A runner image change edits this file only (never the lock or its cache keys). A host of a platform that is not selected is never used.",
   "tools": {
     "python": "3.12",
     "playwright": "1.66.0",
@@ -14,6 +14,8 @@
       "smoke": [{"runner": "windows-latest"}],
       "gui": {"runner": "windows-latest", "time_scale": "2.5", "budget": "60", "angle": "d3d11-warp",
               "note": "software WebGL on the hosted Windows runner"},
+      "coexist": {"runner": "windows-latest",
+                  "note": "tools/oso_coexist.py: beside a separate DSH of the user's own, installed with npm (online)"},
       "desktop": {"runner": "windows-latest"}
     },
     "linux-x64": {
@@ -26,6 +28,8 @@
          "note": "the glibc 2.28 floor (RHEL 8 family); runs as root in the container (the namespace is unshare -n where the container allows it, else the checks run online), in the same fresh /tmp work folder as linux-x64"}
       ],
       "gui": {"runner": "ubuntu-22.04", "time_scale": "1", "budget": "40", "angle": "swiftshader"},
+      "coexist": {"runner": "ubuntu-22.04",
+                  "note": "tools/oso_coexist.py (#1 VM 6, #15 acceptance 1): OS Optics installed, started, restarted, upgraded and removed beside a separate, running DSH of the same user, installed with npm (online, so not in the smoke's offline namespace)"},
       "desktop_note": "no desktop host: Linux desktop is not a release target (owner, 2026-12-15; versions.lock.json platforms.linux-x64.desktop says why). os-optics-harness builds and smoke-tests its Linux AppImage in its own CI, never as a release artifact. Add a desktop host here only together with a reviewed change of that status."
     },
     "darwin-arm64": {

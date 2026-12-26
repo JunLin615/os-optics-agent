@@ -12,7 +12,8 @@
                                                [--lens-wheel WHEEL] [--write]
     python tools/oso_bundle.py lock-refresh --mark-released --write
     python tools/oso_bundle.py notes [--build-info FILE]...
-    python tools/oso_bundle.py plan [--hosts FILE] [--lock FILE] [--desktop-candidates T,T] [--github-output FILE]
+    python tools/oso_bundle.py plan [--hosts FILE] [--lock FILE] [--desktop-candidates T,T] [--targets T,T]
+                                    [--github-output FILE]
     python tools/oso_bundle.py release --dist DIR --tag vX.Y.Z [--notes FILE] [--assets-list FILE] [--lock FILE]
     python tools/oso_bundle.py desktop-record --target T --build-out DIR --dest DIR [--candidate] [--summary FILE]
                                               [--lock FILE]
@@ -43,7 +44,8 @@ SHA256SUMS, the release manifest and the notes; ``docs`` writes the download tab
 published release (``product.published``; never from the candidate ``product.version``) and the platform tables of the
 guides from the lock; ``notices`` writes the versions and package lists of THIRD_PARTY_NOTICES.md from the lock, the
 constraints and the app lockfile. ``plan --desktop-candidates`` adds unsigned desktop candidate builds of platforms
-outside release.desktop to a dev run, named like a dev build and never part of a release.
+outside release.desktop to a dev run, named like a dev build and never part of a release. ``plan --targets`` keeps
+only some platforms of the selection in a dev run's matrices (a check of one platform, never a release).
 
 Build each target on its own platform (natively): node_modules and site-packages hold per-platform binaries and are
 never copied between platforms. Only the platform-independent sources (the git-built wheels, the plugin tarball and the
@@ -3216,11 +3218,34 @@ def candidate_artifact(lock: dict, target: str, version: str | None = None) -> s
     return str(spec.get("artifact", "")).format(version=f"{version}-dev", target=target)
 
 
-def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = (), dev: bool = False) -> dict:
+def parse_targets(text: str | None, lock: dict, *, dev: bool) -> list[str] | None:
+    """The platforms a dispatch keeps (``--targets``): None for the whole selection (nothing, or ``all``), else
+    platforms of release.portable joined by commas, each at most once. Only a dev run checks part of the selection: a
+    release-grade run (and a tag) builds all of it."""
+    raw = (text or "").strip()
+    if raw in ("", "all"):
+        return None
+    names = [n.strip() for n in raw.split(",")]
+    allowed = selection(lock, "portable")
+    problems = []
+    if not dev:
+        problems.append("only a dev run (not a tag, not release_grade) builds part of the release selection")
+    problems += [f"{n!r} is not a platform of release.portable ({', '.join(allowed)})" for n in names
+                 if n not in allowed]
+    if len(set(names)) != len(names):
+        problems.append("a target is named twice")
+    if problems:
+        raise BuildError("targets: " + "; ".join(problems))
+    return names
+
+
+def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = (), dev: bool = False,
+         targets: list[str] | None = None) -> dict:
     """The distribution workflow's matrices: the release selection joined with the CI hosts, and the desktop
     ``candidates`` (parse_desktop_candidates) as unsigned dev desktop builds marked ``candidate``. In a ``dev`` run
     (dev payloads) every desktop app, a release.desktop one too, has the dev name (candidate_artifact): the desktop
-    build names an app from a payload that is not release grade so. Raises BuildError when the selection is not
+    build names an app from a payload that is not release grade so. ``targets`` (parse_targets; a dev run only) keeps
+    the entries of those platforms in every matrix and drops the others. Raises BuildError when the selection is not
     buildable or a selected platform has no host for a check it needs."""
     problems = platform_problems(lock, repo) + release_problems(lock)
     if hosts.get("schema") != HOSTS_SCHEMA or hosts.get("schema_version") != 1:
@@ -3233,7 +3258,7 @@ def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = 
         problems.append(f"distribution hosts: {name} is not a platform of versions.lock.json")
     py = str(tools.get("python", "")).replace(".", "")
     container_python = f"/opt/python/cp{py}-cp{py}/bin"
-    out: dict = {"build": [], "smoke": [], "gui": [], "desktop": []}
+    out: dict = {"build": [], "smoke": [], "gui": [], "coexist": [], "desktop": []}
 
     def entry(target: str, host: dict, **extra) -> dict:
         item = {"target": target, **_host_entry(host), **extra}
@@ -3254,6 +3279,9 @@ def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = 
             out["smoke"].append(entry(target, smoke, name=smoke.get("name") or target))
         if host.get("gui"):
             out["gui"].append(entry(target, host["gui"]))
+        # the coexistence check with a separate DSH of the user's own (tools/oso_coexist.py, #1 VM 6, #15)
+        if host.get("coexist"):
+            out["coexist"].append(entry(target, host["coexist"]))
     for target in selection(lock, "desktop"):
         host = (host_table.get(target) or {}).get("desktop")
         if not isinstance(host, dict) or not host.get("runner"):
@@ -3269,12 +3297,19 @@ def plan(lock: dict, hosts: dict, repo: Path = REPO, *, candidates: list[str] = 
             continue
         out["desktop"].append(entry(target, host_table[target]["desktop"], artifact=candidate_artifact(lock, target),
                                     candidate=True))
+    if targets is not None:
+        if not dev:
+            problems.append("targets: only a dev run builds part of the release selection")
+        for key in ("build", "smoke", "gui", "coexist", "desktop"):
+            out[key] = [e for e in out[key] if e["target"] in targets]
     if problems:
         raise BuildError("the release cannot be planned:\n  " + "\n  ".join(problems))
     harness = lock["harness"]["repo"].removesuffix(".git").rstrip("/").split("/")
     out.update({"version": lock["product"]["version"], "tool_python": tools["python"],
                 "ci_python": [".".join(lock["python"]["version"].split(".")[:2])],
                 "playwright": tools.get("playwright", ""), "pillow": tools.get("pillow", ""),
+                # the Node.js of a user's own standalone DSH in the coexistence check: the lock's version
+                "node": lock["node"]["version"],
                 "harness_repository": "/".join(harness[-2:]), "harness_commit": lock["harness"]["commit"],
                 # the packages CI builds from their pinned commits (its sources job) for its test job to install
                 "git_builds": list(git_builds(lock)),
@@ -3582,6 +3617,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--github-output", type=Path, help="append key=value lines (JSON) to this file ($GITHUB_OUTPUT)")
     p.add_argument("--desktop-candidates", default=NO_CANDIDATES,
                    help="unsigned desktop candidates of platforms outside release.desktop, comma-separated (none)")
+    p.add_argument("--targets", default="",
+                   help="only these platforms of release.portable, comma-separated (a dev run only; default: all)")
     p.add_argument("--dev", action="store_true", help="the run builds dev bundles (desktop candidates need it)")
     p = sub.add_parser("release", help="check a draft folder against the release selection; write SHA256SUMS, "
                                        "release-manifest.json and the notes")
@@ -3616,7 +3653,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "plan":
             hosts = load_hosts(args.hosts)
             planned = plan(lock, hosts, candidates=parse_desktop_candidates(args.desktop_candidates, lock, hosts,
-                                                                            dev=args.dev), dev=args.dev)
+                                                                            dev=args.dev), dev=args.dev,
+                           targets=parse_targets(args.targets, lock, dev=args.dev))
             if args.github_output:
                 with open(args.github_output, "a", encoding="utf-8") as handle:
                     handle.write(github_output(planned))
