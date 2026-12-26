@@ -370,6 +370,14 @@ def redact(text: str) -> str:
     return re.sub(r"(dsh-auth-)[^\s;\"']+", r"\1<redacted>", text)
 
 
+def annotation(kind: str, title: str, text: str) -> str:
+    """A GitHub Actions workflow command (``::warning title=...::...``): the title is a property, whose ``%``, CR, LF,
+    ``:`` and ``,`` are escaped (a bare comma would end it), the text is the message, whose ``%``, CR and LF are."""
+    def data(value: str) -> str:
+        return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::{kind} title={data(title).replace(':', '%3A').replace(',', '%2C')}::{data(text)}"
+
+
 # ------------------------------------------------------------------------------------------------------- record
 
 class Record:
@@ -459,14 +467,14 @@ class Record:
             entry["observed"]["known_failure"] = {"issue": handle.known_issue, "findings": handle.known}
             print(f"[gui]   KNOWN FAILURE {sid} ({handle.known_issue}): {'; '.join(handle.known)[:1500]}", flush=True)
             if os.environ.get("GITHUB_ACTIONS") == "true":
-                print(f"::warning title=Packaged-GUI check {sid} (known failure, not counted)::{handle.known_issue}: "
-                      f"{'; '.join(handle.known)[:700]}", flush=True)
+                print(annotation("warning", f"Packaged-GUI check {sid} (known failure, not counted)",
+                                 f"{handle.known_issue}: {'; '.join(handle.known)[:700]}"), flush=True)
         if handle.warnings:
             entry["observed"]["warnings"] = [redact(w) for w in handle.warnings]
             for w in entry["observed"]["warnings"]:
                 print(f"[gui]   WARNING {sid}: {w[:1500]}", flush=True)
                 if os.environ.get("GITHUB_ACTIONS") == "true":  # an annotation on the run, beside the verdict
-                    print(f"::warning title=Packaged-GUI check {sid}::{w[:900]}", flush=True)
+                    print(annotation("warning", f"Packaged-GUI check {sid}", w[:900]), flush=True)
         entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
         print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
@@ -1635,6 +1643,18 @@ def plugin_preset_copy(root: Path) -> dict:
         raise CheckFailed(f"the bundled {tarballs[0].name} has an empty lib/client.js")
     markers = [m for m in PRESET_COPY_MARKERS if m in text]
     return {"plugin": tarballs[0].name, "preset_copy": bool(markers), "markers": markers}
+
+
+def stale_marker_warning(gate: dict, findings: int) -> str | None:
+    """The warning of an Agent presets step whose bundled plugin lacks PRESET_COPY_MARKERS (``gate``, from
+    plugin_preset_copy) although the page showed none of the runtime's naming (``findings``: 0): the fix is there
+    under another name, so the markers are stale and a later regression would read KNOWN instead of FAIL. None
+    otherwise."""
+    if gate.get("preset_copy") or findings:
+        return None
+    return (f"the bundled {gate.get('plugin')} holds none of the preset-copy markers {list(PRESET_COPY_MARKERS)}, yet "
+            f"the page already shows the fixed wording: the markers look stale (update PRESET_COPY_MARKERS), and until "
+            f"then a regression here would be labelled a known failure of {PRESET_COPY_ISSUE.split(':', 1)[0]}")
 
 
 def preset_findings(text: str, runtime: dict, where: str) -> list[str]:
@@ -2887,6 +2907,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             else:
                 s.known_failure(problem, PRESET_COPY_ISSUE)
         dialogs = page.locator('[role="dialog"]')
+        findings = 0
         for lang, theme in (("en", "light"), ("zh", "dark")):
             wb.set_prefs(lang, theme)
             _dialog, section = wb.open_agent_presets()
@@ -2918,9 +2939,12 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             else:
                 observed["guide"] = "no Creator mode in the roster"
             s.observe(f"agent_presets_{lang}_{theme}", observed)
+            findings += len(problems)
             for problem in problems:
                 found(problem)
             wb.close_settings()
+        if (stale := stale_marker_warning(gate, findings)) is not None:
+            s.warn(stale)
         wb.set_prefs("en", "light")  # the look the next steps start from
     record.run("agent-presets", "Settings -> Agent presets names OS Optics, not the runtime",
                "in English/light and Chinese/dark, Settings -> Agent presets and Creator mode's guide show no DSH, "

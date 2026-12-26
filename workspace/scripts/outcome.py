@@ -24,8 +24,9 @@ It refuses an outcome that does not hold together:
   BLOCKED     --blocker names the missing capability
 
 It also records 'review': whether independent reviews were required (a design team record exists, the design tree
-has more than one branch, or the host saw substantive design work: DSH_OSO_REVIEW_EXPECTED=1), which optical and
-mission reviews `os-optics-kit team status` shows, and the scope nobody reviewed independently:
+has more than one branch (unbound: counted over every requirement's tree), or the host saw substantive design work:
+DSH_OSO_REVIEW_EXPECTED=1), which optical and mission reviews `os-optics-kit team status` shows, and the scope
+nobody reviewed independently:
   REVIEWED      a final optical review and mission review that the kit reports independent, with no design commit
                 that changed the Project (below) and no change of the mandate (a requirement, user change,
                 constraint or criterion) after they started,
@@ -375,14 +376,36 @@ def team_status(design: str | None = None) -> dict[str, Any] | None:
     return out if design is None or out.get("design") == design else None
 
 
-def design_branches() -> set[str]:
-    """The design tree's branches (``node log --all``) and those of nodes still pending kit#137."""
+def requirement_trees() -> list[str | None]:
+    """The trees of an unbound workspace that hold nodes (``requirement list``): every requirement's id, then ``none``
+    for the workspace-wide tree of earlier kits. ``[None]`` (the Kit's own choice: the current requirement) when the
+    Kit lists none or cannot list them."""
+    code, out, _ = kit("requirement", "list", "--workspace", WORKSPACE)
+    if code != 0 or not isinstance(out, dict) or not isinstance(out.get("requirements"), list):
+        return [None]
+    trees: list[str | None] = sorted(str(r["id"]) for r in out["requirements"]
+                                     if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("nodes"))
+    if isinstance(out.get("history"), dict) and out["history"].get("nodes"):
+        trees.append("none")
+    return trees or [None]
+
+
+def design_branches(bound: dict[str, Any] | None = None) -> set[str]:
+    """The design tree's branches (``node log --all``) and those of nodes still pending kit#137. Bound to a design
+    (``bound``), the Kit reads that design's tree; otherwise every requirement's tree of the workspace is read
+    (requirement_trees), and with more than one a branch is named ``<requirement>/<branch>``."""
     names: set[str] = set()
     if node_available():
-        code, out, _ = kit("node", "log", "--all", "--workspace", WORKSPACE)
-        if code == 0 and isinstance(out, dict):
-            for node in out.get("nodes") or []:
-                names.update(r for r in (node.get("refs") or []) if isinstance(r, str) and r != "HEAD")
+        trees = [None] if (bound or {}).get("design") else requirement_trees()
+        for tree in trees:
+            args = ["node", "log", "--all", "--workspace", WORKSPACE]
+            if tree is not None:
+                args += ["--requirement", tree]
+            code, out, _ = kit(*args)
+            if code == 0 and isinstance(out, dict):
+                for node in out.get("nodes") or []:
+                    names.update(r if len(trees) == 1 else f"{tree}/{r}" for r in (node.get("refs") or [])
+                                 if isinstance(r, str) and r != "HEAD")
     names.update(n["branch"] for n in pending_nodes() if isinstance(n.get("branch"), str) and n["branch"])
     return names
 
@@ -502,7 +525,7 @@ def review_block(waived: str | None, bound: Any = _FROM_ENV, run_hash: str | Non
     because = []
     if journal:
         because.append(f"a design team record exists ({path.parent.relative_to(WORKSPACE).as_posix()})")
-    branches = design_branches()
+    branches = design_branches(bound)
     if len(branches) > 1:
         shown = sorted(branches)
         because.append(f"{len(shown)} design branches: {', '.join(shown[:8])}" + (" ..." if len(shown) > 8 else ""))

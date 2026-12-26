@@ -811,6 +811,50 @@ def test_kit_tree_reads_the_recorded_log(monkeypatch, tmp_path):
     assert O.tree_records(ws)["records"] == found["records"]  # the same answers, the same records
 
 
+def test_each_run_is_verified_once(monkeypatch, tmp_path):
+    """os-optics-agent#118: records of the same design name the same run; the engine verifies it once per reading."""
+    ws = tmp_path / "ws"
+    fake_kit(monkeypatch, ws)
+    verified = []
+    monkeypatch.setattr(O, "run_backs", lambda run, committed=None: verified.append(run) or True)
+    found = O.tree_records(ws)
+    assert len(found["records"]) == 4 and len(verified) == len(set(verified)) == 3, verified
+
+
+def test_design_tree_and_best_branch_count_the_same_branches(tmp_path, monkeypatch):
+    """os-optics-agent#118: a Kit node and a pending record on the branch "main" are one branch for design_tree and
+    for best_branch alike (branch_key)."""
+    runs = {}
+    for name in ("k", "p", "w"):
+        run = tmp_path / name
+        run.mkdir()
+        (run / "project.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        runs[name] = run
+    found = {"sources": ["os-optics-kit node log", "results/pending-nodes.jsonl"], "rejected": 0,
+             "kit": {"nodes": [], "problems": [], "store_files": 0},
+             "records": [{"source": "kit", "node_id": "n1", "branch": "main", "project_hash": "h1", "run": runs["k"]},
+                         {"source": "pending", "line": 1, "branch": "main", "project_hash": "h2", "run": runs["p"]},
+                         {"source": "pending", "line": 2, "branch": "wide", "project_hash": "h3", "run": runs["w"]}]}
+    assert design_tree(tmp_path, found)["branches"] == 2
+    assert {O.branch_key(r) for r in found["records"]} == {"main", "wide"}
+    monkeypatch.setattr(S, "branch_metric", lambda project, task, reqs, imaging: {
+        "worst_spot_rms_um": {"k": 3.0, "p": 2.0, "w": 1.0}[project["name"]], "lenses": 1 if project["name"] != "w"
+        else 2, "eligible": True, "evidence": ""})
+    out = S.req_best_branch("B", {"imaging": "I", "lens_counts": [1, 2]}, NS(project=None, task={}), {"I": {}},
+                            {"workspace": tmp_path, "tree": found, "project_hash": "h3"})
+    assert set(out["details"]["branches"]) == {"main", "wide"}
+    assert out["details"]["branches"]["main"]["project_hash"] == "h2"  # the better of the branch's two designs
+
+
+def test_the_scorers_kit_commands_get_no_binding_or_host_identity():
+    """os-optics-agent#118: neither a design binding nor the scorer's own conversation or review lane reaches the
+    Kit's read-only commands."""
+    env = O.kit_env({"DSH_OSO_DESIGN_ID": "d-1", "DSH_SESSION_ID": "s-1", "DSH_OSO_ROOT_SESSION_ID": "r",
+                     "DSH_OSO_PARENT_SESSION_ID": "p", "OS_OPTICS_REVIEW_DIR": "/review", "PATH": "/usr/bin",
+                     "DSH_OSO_PRESET": "kept"})
+    assert env == {"PATH": "/usr/bin", "DSH_OSO_PRESET": "kept", "PYTHONIOENCODING": "utf-8"}
+
+
 def test_kit_nodes_count_only_with_a_current_run_of_their_project(monkeypatch, tmp_path):
     """A node whose Project has no run under results/, or only a stale one, is rejected: the node's own metrics are
     never read."""

@@ -194,6 +194,16 @@ def test_the_design_mode_is_the_data_folders_kit_settings():
     assert not oso_launcher.is_managed(oso_launcher.KIT_USER_SETTINGS)
 
 
+def test_a_callers_lens_index_never_reaches_a_child():
+    """os-optics-agent#118: like the Kit's settings (KIT_SCRUBBED), the caller's OS_OPTICS_LENS_INDEX would point every
+    child's os-optics-lens at another index; it is dropped, in any letter case."""
+    for os_name in ("linux", "darwin", "win32"):
+        env = env_for({"OS_OPTICS_LENS_INDEX": "/elsewhere/index.sqlite", "os_optics_lens_index": "/x",
+                       "PATH": "/usr/bin"}, os_name=os_name)
+        assert not [k for k in env if k.upper() == "OS_OPTICS_LENS_INDEX"], os_name
+    assert "OS_OPTICS_LENS_INDEX" in oso_launcher.LENS_SCRUBBED
+
+
 def test_windows_appdata_points_into_data_and_the_home_stays_the_users():
     """npm and pnpm keep global state under (LOCAL)APPDATA: both point into the data folder. USERPROFILE (Node's
     os.homedir() on Windows) stays the user's: the workspace picker and ``~`` reach the user's own files."""

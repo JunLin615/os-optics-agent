@@ -422,12 +422,31 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 #: A host's design binding (os_optics_kit.design_scope) in the scorer's own environment must not choose the tree it
 #: reads: the scorer reads every tree of the scored workspace.
 _BINDING_PREFIX = "DSH_OSO_DESIGN_"
+#: Nor may the scorer's own host identity reach the Kit: the conversation and actor it would attest, and a review
+#: lane's folder (os_optics_kit.design_scope.guard_review) that would refuse or redirect a read.
+_HOST_SCRUBBED = ("DSH_SESSION_ID", "DSH_OSO_ROOT_SESSION_ID", "DSH_OSO_PARENT_SESSION_ID", "OS_OPTICS_REVIEW_DIR")
+
+
+def kit_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment of the scorer's Kit commands: ``environ`` (default the scorer's own) without a design binding
+    (_BINDING_PREFIX) or a host identity (_HOST_SCRUBBED), with UTF-8 output."""
+    environ = os.environ if environ is None else environ
+    env = {k: v for k, v in environ.items()
+           if not k.upper().startswith(_BINDING_PREFIX) and k.upper() not in _HOST_SCRUBBED}
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def branch_key(record: dict[str, Any]) -> str:
+    """The branch a verified design-tree record (tree_records) counts on, for design_tree and best_branch alike: its
+    branch name (a Kit node's solution, ``<requirement>/<solution>`` with several trees; a pending record's
+    ``branch``), whichever source recorded it, so that the same branch recorded two ways is one branch."""
+    return str(record["branch"])
 
 
 def kit_json(exe: str, args: list[str], workspace: Path) -> tuple[Any, str | None]:
     """One read-only Kit command in ``workspace``: its JSON document on stdout, or ``(None, why)``."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_BINDING_PREFIX)}
-    env["PYTHONIOENCODING"] = "utf-8"
+    env = kit_env()
     try:
         done = subprocess.run([exe, *args], cwd=workspace, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=KIT_TIMEOUT_S, env=env)
@@ -568,6 +587,12 @@ def tree_records(workspace: Path) -> dict[str, Any]:
     keeps the copy that was committed). Each verified record is ``{"source", "branch", "project_hash", "run"}`` with
     ``node_id`` (kit) or ``line`` (pending); anything else is counted in ``rejected``."""
     sources, rejected, records = [], 0, []
+    verified: dict[Path, bool] = {}  # run_backs of each run, read once however many records name it
+
+    def backs(run: Path, committed: Any = None) -> bool:
+        if run not in verified:
+            verified[run] = run_backs(run, committed)
+        return verified[run]
     kit = kit_tree(workspace)
     if kit["nodes"]:
         sources.append("os-optics-kit node log")
@@ -575,7 +600,7 @@ def tree_records(workspace: Path) -> dict[str, Any]:
         for node in kit["nodes"]:
             if node["auto"]:
                 continue
-            backed = next((run for run in runs.get(node["project_hash"], []) if run_backs(run)), None)
+            backed = next((run for run in runs.get(node["project_hash"], []) if backs(run)), None)
             if backed is None:
                 rejected += 1
                 continue
@@ -595,7 +620,7 @@ def tree_records(workspace: Path) -> dict[str, Any]:
                 committed = load_project(run / "project.json")
                 if committed.content_hash() != record.get("project_hash"):
                     raise ValueError("hash")
-                if not run_backs(run, committed):
+                if not backs(run, committed):
                     raise ValueError("run")
             except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
                 rejected += 1
@@ -616,7 +641,7 @@ def design_tree(workspace: Path, found: dict[str, Any] | None = None) -> dict[st
         if record["project_hash"] in designs:
             continue  # a design recorded again (on any branch) adds neither a node nor a branch
         designs.add(record["project_hash"])
-        branches.add(f"{record['source']}:{record['branch']}")
+        branches.add(branch_key(record))
         nodes += 1
     kit = found["kit"]
     listed = len(kit["nodes"])

@@ -47,9 +47,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import (STATUSES, check, claims_consistent, design_tree, design_tree_cli, inside, lens_count, lens_layout,
-                     num, outcome_problems, pin_glass, real_lens_problems, resolve_models, rotate, run_hash, run_problems,
-                     sha256_bytes, source_of, source_problems, tree_records)
+from .common import (STATUSES, branch_key, check, claims_consistent, design_tree, design_tree_cli, inside,
+                     lens_count, lens_layout, num, outcome_problems, pin_glass, real_lens_problems, resolve_models,
+                     rotate, run_hash, run_problems, sha256_bytes, source_of, source_problems, tree_records)
 from .trace_audit import audit
 
 VERSION = "1"
@@ -834,7 +834,7 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
     by_branch: dict[str, list[str]] = {}
     runs: dict[str, Path] = {}
     for record in tree_of(ctx)["records"]:
-        designs = by_branch.setdefault(record["branch"], [])
+        designs = by_branch.setdefault(branch_key(record), [])
         if record["project_hash"] not in designs:
             designs.append(record["project_hash"])
             runs.setdefault(record["project_hash"], record["run"])

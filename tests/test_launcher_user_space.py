@@ -243,6 +243,106 @@ def test_print_paths_lists_the_user_space_and_changes_nothing(space, monkeypatch
     assert after == before
 
 
+def _print_paths(space, monkeypatch, capsys, workspace: Path) -> dict:
+    monkeypatch.setenv("OSO_ROOT", str(space["root"]))
+    monkeypatch.setenv("OSO_DATA_DIR", str(space["data"]))
+    monkeypatch.setenv("HOME", str(space["home"]))
+    monkeypatch.setenv("USERPROFILE", str(space["home"]))
+    assert launcher.main(["--print-paths", "--workspace", str(workspace)]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_print_paths_lists_only_the_skills_the_runtime_loads(space, monkeypatch, capsys):
+    """The runtime (@deepseek-ai/dsh-skill-filesystem, and the plugin's project skills) skips a skill whose frontmatter
+    lacks a ``name`` or a ``description`` or gives a name it does not accept, and the ``.system`` folder of the user's
+    dsh/skills: --print-paths lists none of them (os-optics-agent#118)."""
+    user = space["data"] / "dsh" / "skills"
+    skill(user, "listed", "a real skill")
+    write_tree(user, {"no-description/SKILL.md": "---\nname: no-description\n---\nbody\n",
+                      "empty-description/SKILL.md": "---\nname: empty-description\ndescription: \"\"\n---\n",
+                      "no-name/SKILL.md": "---\ndescription: has no name\n---\n",
+                      "no-frontmatter/SKILL.md": "# just a heading\n",
+                      "Bad_Name/SKILL.md": "---\nname: Bad_Name\ndescription: not kebab-case\n---\n",
+                      "numeric.md": "---\nname: numeric\ndescription: 42\n---\n",
+                      "folded.md": "---\nname: folded\ndescription: >-\n  a folded\n  description\n---\n",
+                      ".system/system-only/SKILL.md": "---\nname: system-only\ndescription: runtime's own\n---\n",
+                      ".system/SKILL.md": "---\nname: system-root\ndescription: runtime's own\n---\n"})
+    write_tree(space["data"] / "agents" / "skills", {
+        ".system/SKILL.md": "---\nname: agents-system\ndescription: read: only dsh/skills skips .system\n---\n"})
+    doc = _print_paths(space, monkeypatch, capsys, space["a"])
+    assert {n: s["source"] for n, s in doc["skills"].items()} == {
+        "listed": "user", "folded": "user", "agents-system": "user", "optical-design": "official"}
+    # the launcher's own bookkeeping (official skill copies, retirement) still finds every folder by its name
+    assert {"no-description", "no-name", "Bad_Name"} <= set(launcher.skill_folders(user))
+
+
+def test_frontmatter_fields_reads_strings_only():
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "SKILL.md"
+        path.write_text("\ufeff---\nname: 'quoted'\ndescription: plain text # a comment\nlist:\n  - a\n"
+                        "map:\n  k: v\nnull: ~\nflag: true\nnumber: 1.5\nversion: 1.2.0\nblock: |\n  line one\n"
+                        "  line two\ncontinued: first\n  second\n---\nbody\n", encoding="utf-8")
+        fields = launcher.frontmatter_fields(path)
+        assert fields == {"name": "quoted", "description": "plain text", "list": None, "map": None, "null": None,
+                          "flag": None, "number": None, "version": "1.2.0", "block": "line one line two",
+                          "continued": "first second"}
+        assert launcher.frontmatter_name(path) == "quoted"
+        path.write_text("---\nname: open\n", encoding="utf-8")
+        assert launcher.frontmatter_fields(path) is None and launcher.frontmatter_name(path) is None
+
+
+def test_with_a_home_repository_the_shared_rows_follow_the_skill_lists_root(space, monkeypatch, capsys):
+    """A home folder that is a git repository is the shared project root of a project without its own: --print-paths
+    shows the shared rows (and the skill list) there, the private ones with the project, and says so; a start warns
+    (os-optics-agent#118)."""
+    home = space["home"]
+    (home / ".git").mkdir()
+    loose = home / "designs 设计" / "collimator"
+    loose.mkdir(parents=True)
+    skill(home / ".dsh" / "skills", "home-shared", "the home repository's shared skill")
+    doc = _print_paths(space, monkeypatch, capsys, loose)
+    rows = {(r["scope"], r["asset"]): r for r in doc["entries"]}
+    resolved = loose.resolve()
+    assert doc["project"] == str(resolved) and doc["shared_project"] == str(home.resolve())
+    assert rows[("project", "shared-skills")]["paths"][0] == str(home.resolve() / ".dsh" / "skills") + os.sep
+    assert rows[("project", "instructions")]["paths"][0] == str(home.resolve() / "AGENTS.md")
+    assert rows[("project", "skills")]["paths"][0] == str(resolved / ".os-optics" / "skills") + os.sep
+    # the skill list reads the same shared folder the rows name
+    assert doc["skills"]["home-shared"]["source"] == "project-shared"
+    assert doc["skills"]["home-shared"]["path"].startswith(rows[("project", "shared-skills")]["paths"][0])
+    assert len(doc["warnings"]) == 1 and ".dsh/skills" in doc["warnings"][0]
+    assert launcher.home_repository_shared(loose, home)
+    out = __import__("io").StringIO()
+    assert launcher.warn_home_repository(loose, home, file=out) and "git init" in out.getvalue()
+    # a project with its own repository, or no home repository, gets neither
+    (loose / ".git").mkdir()
+    assert not launcher.home_repository_shared(loose, home)
+    assert not launcher.warn_home_repository(loose, home, file=out)
+    doc = _print_paths(space, monkeypatch, capsys, space["a"])
+    assert doc["warnings"] == [] and doc["shared_project"] == doc["project"]
+
+
+def test_the_table_names_every_file_the_launcher_keeps_in_oso():
+    """Every ``oso/...`` path the launcher writes is in the user space table (os-optics-agent#118)."""
+    source = (REPO / "packaging" / "launcher" / "oso_launcher.py").read_text(encoding="utf-8")
+    used = set(re.findall(r'"(oso/[^"\s{]+)"', source))
+    used |= {"oso/" + "/".join(parts) for parts in
+             (re.findall(r'"([\w.-]+)"', m) for m in re.findall(r'"oso"((?:\s*/\s*"[\w.-]+")+)', source))}
+    places = [fixed(p) for r in launcher.USER_SPACE if r["scope"] == "user" for p in r["paths"]]
+    missing = sorted(u for u in used if not any(u.rstrip("/") == p or u.startswith(p + "/") for p in places))
+    assert not missing, missing
+    rows = {(r["scope"], r["asset"]): r for r in launcher.USER_SPACE}
+    assert ".os-optics/designs/<name>/team/skills/" in rows[("project", "task-skills")]["paths"]
+
+
+@pytest.mark.parametrize("script", ("launch.sh", "launch.cmd"))
+def test_the_launch_scripts_usage_names_print_paths(script):
+    text = (REPO / "packaging" / "launcher" / script).read_text(encoding="utf-8")
+    usage = text.split("LAN model hosts", 1)[0]
+    assert "--print-paths [--workspace DIR]" in usage
+
+
 # ------------------------------------------------------------------------------------------------- a real runtime
 
 def _api(origin: str, cookie: str, method: str, request: dict) -> dict:

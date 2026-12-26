@@ -3,7 +3,8 @@
     python tools/oso_coexist.py --archive OSO-...tar.gz|zip [--work DIR] [--out DIR] [--report FILE] [--npm NPM]
 
 os-optics-agent #1 (VM 6) and #15 (release acceptance 1): on a machine where the user installed, configured and
-started DSH themselves, installing, starting, restarting, upgrading (--import-data) and removing OS Optics must leave
+started DSH themselves, installing, starting, restarting, importing into a second folder (--import-data, same version;
+the upgrade from an older release is tools/oso_upgrade.py) and removing OS Optics must leave
 that DSH as it was and usable, each runtime must load its own runtime, settings, credential and private skills, and no
 OS Optics log or test report may hold the other installation's credential.
 
@@ -34,7 +35,8 @@ Checks, each PASS or FAIL with its evidence (the smoke report's format):
   standalone-unchanged  every file of the standalone's home folders (.dsh, .agents) and of its install prefix is as it
                         was before OS Optics was installed (content, type, mode and modification time), except the
                         files the standalone itself changed while idle in a control window of the same length of
-                        probes (listed as its own churn); other new or changed files in the shared home are listed
+                        probes (its own churn: those that changed again while OS Optics ran are reported, not
+                        failed); other new or changed files in the shared home are listed
   standalone-usable     the standalone web server answered throughout and still answers; its stub model got no
                         request between its two tasks; a second standalone task still runs with its own key
   no-credential-leak    the standalone's key appears in no OS Optics log, command output, data folder, import report
@@ -194,6 +196,19 @@ def diff_snapshots(before: dict[str, tuple], after: dict[str, tuple], ignore=())
 
 def changed_paths(diff: dict[str, list[str]]) -> list[str]:
     return sorted(p for paths in diff.values() for p in paths)
+
+
+def standalone_changes(baseline: dict[str, tuple], after: dict[str, tuple], churn, trees) -> dict[str, dict]:
+    """What changed from ``baseline`` to ``after``, in three parts: ``strict`` (in the standalone's ``trees``, not its
+    own ``churn``: each one fails the check), ``churn`` (paths the idle standalone changed by itself in the control
+    window that changed again: reported, not failed, as OS Optics cannot be told from the standalone there) and
+    ``others`` (the rest of the shared home: reported)."""
+    churn = set(churn)
+    diff = diff_snapshots(baseline, after)
+    inside = {k: [p for p in v if any(p == t or p.startswith(t + "/") for t in trees)] for k, v in diff.items()}
+    return {"strict": {k: [p for p in v if p not in churn] for k, v in inside.items()},
+            "churn": {k: [p for p in v if p in churn] for k, v in diff.items()},
+            "others": {k: [p for p in v if p not in inside[k] and p not in churn] for k, v in diff.items()}}
 
 
 def split_by_prefix(snapshot: dict[str, tuple], prefixes) -> tuple[dict[str, tuple], dict[str, tuple]]:
@@ -803,10 +818,8 @@ class Coexist:
         self.record("oso-remove", "FAIL" if problems else "PASS", detail=problems or {"removed": len(self.bundles)})
 
         after = self.snapshot()
-        diff = diff_snapshots(baseline, after, ignore=churn)
-        strict = {k: [p for p in v if any(p == t or p.startswith(t + "/") for t in self.STANDALONE_TREES)]
-                  for k, v in diff.items()}
-        others = {k: [p for p in v if p not in strict[k]] for k, v in diff.items()}
+        parts = standalone_changes(baseline, after, churn, self.STANDALONE_TREES)
+        strict, churned, others = parts["strict"], parts["churn"], parts["others"]
         since_install = diff_snapshots(before, after)
         changed = changed_paths(strict)
         self.record("standalone-unchanged", "FAIL" if changed else "PASS",
@@ -815,7 +828,11 @@ class Coexist:
                                                                 for t in self.STANDALONE_TREES)),
                         "own_churn": sorted(churn)[:40]},
                     own_churn=sorted(churn)[:200], other_home_changes={k: v[:40] for k, v in others.items() if v},
+                    own_churn_changed_again={k: v[:200] for k, v in churned.items() if v},
                     changed_since_control_window_start=len(changed_paths(since_install)))
+        if any(churned.values()):
+            print(f"[coexist] NOTE files the idle standalone changes by itself changed again while OS Optics ran "
+                  f"(not failed): {churned}", flush=True)
         if any(others.values()):
             print(f"[coexist] NOTE other files of the shared home changed: {others}", flush=True)
 

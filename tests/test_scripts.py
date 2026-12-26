@@ -456,6 +456,38 @@ def test_review_required_but_missing_never_changes_the_physics_status(tmp_path, 
     assert any("host saw substantive design work" in b for b in doc["review"]["required_because"])
 
 
+def test_design_branches_read_every_requirement_tree_of_an_unbound_workspace(tmp_path, monkeypatch):
+    """os-optics-agent#118: an unbound outcome counts the branches of every requirement's tree (and of the
+    workspace-wide tree of earlier kits), not only the current requirement's; a design-bound one reads its own tree."""
+    ws = tmp_path / "ws"
+    mod = _outcome_module(ws, monkeypatch, MET)
+    trees = {"d-a": ["main"], "d-b": ["main", "wide"], None: ["old"]}
+    calls = []
+
+    def kit(*args, **kw):
+        calls.append(args)
+        if args[:2] == ("requirement", "list"):
+            return 0, {"status": "COMPLETED", "requirements": [{"id": "d-a", "nodes": 2}, {"id": "d-b", "nodes": 3},
+                                                               {"id": "d-empty", "nodes": 0}],
+                       "history": {"nodes": 1}}, ""
+        if args[:2] == ("node", "log"):
+            tree = args[args.index("--requirement") + 1] if "--requirement" in args else "d-a"  # d-a: the current
+            refs = trees[None if tree == "none" else tree]
+            return 0, {"status": "COMPLETED", "nodes": [{"node_id": r, "refs": [r, "HEAD"]} for r in refs]}, ""
+        return 4, None, "unexpected"
+
+    monkeypatch.setattr(mod, "kit", kit)
+    monkeypatch.setattr(mod, "node_available", lambda: True)
+    assert mod.design_branches() == {"d-a/main", "d-b/main", "d-b/wide", "none/old"}
+    assert not any("d-empty" in c for c in calls)
+    calls.clear()
+    assert mod.design_branches({"design": "d-b"}) == {"main"}  # the Kit reads the bound design's tree
+    assert calls == [("node", "log", "--all", "--workspace", mod.WORKSPACE)]
+    # a Kit that cannot list its requirements: its own choice, as before
+    monkeypatch.setattr(mod, "kit", lambda *a, **k: kit(*a, **k) if a[:2] == ("node", "log") else (4, None, "x"))
+    assert mod.design_branches() == {"main"}
+
+
 def test_review_status_follows_the_teams_reviews(tmp_path, monkeypatch, capsys):
     import jsonschema
 
