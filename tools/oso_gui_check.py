@@ -108,7 +108,9 @@ so; every state on the way is recorded (language_switches). After each step, wha
 and after a failed one the look it started from is set again, so one slow switch fails one step.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names, each
-step's browser console errors, passed or not; a step reads PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
+step's browser console errors with their whole stacks, passed or not, its seconds, its longest waits, the runner's
+pace before and after it and a Viewer reload during it, so that a slow runner can be told from a hang; a step reads
+PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
 is written: the launcher's sign-in link is never logged or stored, the mock's key is a fixed placeholder and the
 request log keeps only the length of the Authorization header. Exit status 0 when no step failed (a KNOWN step is
 reported, not counted).
@@ -150,6 +152,8 @@ MOCK_KEY = "mock-not-a-secret"
 WELCOME_NOTICE_VERSION = "2026-09-28.1"
 FALLBACK_CASE = "expansion-focus"  # catalog-free, also a Keplerian beam expander
 DEFAULT_TIMEOUT_S = 30.0
+#: A Playwright action's time limit, a screenshot's at browser scale 1 included (times TIME_SCALE; new_context).
+ACTION_TIMEOUT_S = 30.0
 #: Every wait is multiplied by this (OSO_GUI_TIME_SCALE; the hosted Windows runner renders WebGL in software and
 #: needs about twice as long). A wait still ends as soon as its condition holds.
 TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
@@ -300,9 +304,26 @@ def _pause(seconds: float) -> None:
     time.sleep(seconds)
 
 
+#: The waits of the running step (Record.run sets it): each wait of at least WAIT_KEPT_S, and every one that timed out,
+#: as {what, s, limit, ok}, so that the record shows where a step spent its time: a hang is one wait that ran to its
+#: limit while the others were quick, a slow runner is many long waits (and a slow pace, runner_pace).
+_STEP_WAITS: list = []
+WAIT_KEPT_S = 1.0
+WAITS_KEPT = 60
+
+
+def _note_wait(what: str, waited: float, limit: float, ok: bool) -> None:
+    if not _STEP_WAITS or (ok and waited < WAIT_KEPT_S):
+        return
+    waits = _STEP_WAITS[0]
+    waits.append({"what": redact(what)[:160], "s": round(waited, 1), "limit": round(limit), "ok": ok})
+    if len(waits) > WAITS_KEPT:  # keep the failed waits and the longest ones
+        waits.remove(min((w for w in waits if w["ok"]), key=lambda w: w["s"], default=waits[0]))
+
+
 def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: float = 0.25):
     """Poll ``fn`` until it returns a truthy value; CheckFailed naming ``what`` and the last value otherwise. A wait
-    for a condition, never a sleep standing in for an assertion."""
+    for a condition, never a sleep standing in for an assertion. Its time goes to the step's record (_note_wait)."""
     timeout *= TIME_SCALE
     started = time.monotonic()
     deadline = started + timeout
@@ -315,13 +336,59 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
                 waited = time.monotonic() - started
                 if waited >= 15:  # timing for a slow runner's log; the wait itself still ends on its condition
                     print(f"[gui]   waited {waited:.0f} s for {what}", flush=True)
+                _note_wait(what, waited, timeout, True)
                 return last
         except Exception as exc:  # noqa: BLE001 - a page that is still changing
             error = f"{type(exc).__name__}: {exc}"
         if time.monotonic() >= deadline:
-            raise CheckFailed(f"timed out after {timeout:.0f} s waiting for {what}; last value {last!r}"
+            waited = time.monotonic() - started
+            _note_wait(what, waited, timeout, False)
+            # the wait's own time: past its limit when fn itself took long (a nested wait, a slow page call)
+            took = f" (it took {waited:.0f} s)" if waited > timeout + max(1.0, 0.25 * timeout) else ""
+            raise CheckFailed(f"timed out after {timeout:.0f} s{took} waiting for {what}; last value {last!r}"
                               + (f"; last error {error}" if error else ""))
         _pause(interval)
+
+
+#: The fixed piece of work runner_pace times: about 10 ms on an idle hosted runner.
+_PACE_WORK = 150_000
+
+
+def runner_pace(page=None) -> dict:
+    """How fast this machine runs now: ``cpu_ms``, the time of a fixed piece of Python work; with ``page``, how long its
+    main thread takes for one animation frame and one ordinary task (``frame_ms``, ``task_ms``, each capped at 5 s);
+    the load average where the OS has one. Compared with the check's first sample (Record.meta pace_baseline), it
+    tells a slow runner from a hang."""
+    started = time.perf_counter()
+    total = 0
+    for i in range(_PACE_WORK):
+        total += i * i
+    out: dict = {"cpu_ms": round((time.perf_counter() - started) * 1000, 1)}
+    if hasattr(os, "getloadavg"):
+        with contextlib.suppress(OSError):
+            out["load"] = round(os.getloadavg()[0], 2)
+    if page is not None:
+        try:
+            if not page.is_closed():
+                out.update(page.evaluate("""async () => {
+                    const capped = (p) => Promise.race([p, new Promise(r => setTimeout(r, 5000))])
+                    const time = async (step) => { const t = performance.now(); await capped(step());
+                        return Math.round(performance.now() - t) }
+                    const channel = new MessageChannel()
+                    return {frame_ms: await time(() => new Promise(r => requestAnimationFrame(r))),
+                            task_ms: await time(() => new Promise(r => {
+                                channel.port1.onmessage = r; channel.port2.postMessage(0) }))}
+                }"""))
+        except Exception as exc:  # noqa: BLE001 - a page being replaced: the CPU sample still counts
+            out["page"] = f"{type(exc).__name__}"
+    return out
+
+
+def pace_ratio(sample: dict | None, baseline: dict | None) -> float | None:
+    """How many times slower than the baseline the sample's CPU work ran (None without both)."""
+    if not sample or not baseline or not baseline.get("cpu_ms") or sample.get("cpu_ms") is None:
+        return None
+    return round(sample["cpu_ms"] / max(baseline["cpu_ms"], 0.1), 1)
 
 
 def pumped(fn, what: str, timeout: float = 960):
@@ -350,14 +417,17 @@ def top_processes(n: int = 8) -> list | str:
             command = ("Get-Process | Sort-Object CPU -Descending | Select-Object -First " + str(int(n)) + " Name,Id,"
                        "@{n='CPU_s';e={[math]::Round($_.CPU,1)}},@{n='WS_MB';e={[math]::Round($_.WorkingSet64/1MB)}} "
                        "| ConvertTo-Json -Compress")
+            # a starved runner has needed more than 20 s for this (#121): the wait scales like every other one
             out = subprocess.run(["powershell", "-NoProfile", "-Command", command],
-                                 capture_output=True, text=True, timeout=20, check=False)
+                                 capture_output=True, text=True, timeout=20 * TIME_SCALE, check=False)
             if out.returncode != 0 or not out.stdout.strip():
                 return f"powershell exit {out.returncode}: {(out.stderr or '').strip()[:300]}"
             rows = json.loads(out.stdout)
             return rows if isinstance(rows, list) else [rows]  # ConvertTo-Json gives an object for one row
-        out = subprocess.run(["ps", "-eo", "pid,comm,pcpu,time,rss", "--sort=-pcpu"], capture_output=True, text=True,
-                             timeout=20, check=False)
+        # GNU ps sorts with --sort; BSD (macOS) ps has no --sort and sorts by CPU with -r
+        sort = ["-r"] if sys.platform == "darwin" else ["--sort=-pcpu"]
+        out = subprocess.run(["ps", "-Ao", "pid,comm,pcpu,time,rss", *sort], capture_output=True, text=True,
+                             timeout=20 * TIME_SCALE, check=False)
         if out.returncode != 0 or not out.stdout.strip():
             return f"ps exit {out.returncode}: {(out.stderr or '').strip()[:300]}"
         return out.stdout.splitlines()[: n + 1]
@@ -391,6 +461,11 @@ class Record:
         self._running: dict | None = None  # the step the browser's console errors belong to
         #: () -> (step, failed) -> None: called before a step, gives what puts the page back after it (page_guard)
         self.guard = None
+        #: () -> the workbench page or None: runner_pace times its main thread before and after each step
+        self.pace_page = None
+        #: () -> the workbench's Viewer iframe generation (its frameKey) or None: a change within a step means the
+        #: Viewer was reloaded or its frame recreated during it (recorded as viewer_frame_key)
+        self.frame_key = None
 
     def console_error(self, line: str) -> None:
         """Keep one browser console error with the step it came in, passed or not (each text once, with its count)."""
@@ -424,6 +499,11 @@ class Record:
             return
         print(f"[gui] .... {sid}: {title}", flush=True)
         handle = _Step(self, entry)
+        pace_start = self._pace()
+        self.meta.setdefault("pace_baseline", pace_start)
+        key_start = self._frame_key()
+        waits: list[dict] = []
+        _STEP_WAITS[:] = [waits]
         started = time.monotonic()
         self._running = entry
         restore = None
@@ -444,8 +524,20 @@ class Record:
         if _PUMP:
             _pause(0.05)  # the errors already on their way to the script belong to this step
         self._running = None
+        _STEP_WAITS.clear()
+        entry["seconds"] = round(time.monotonic() - started, 1)
+        entry["waits"] = sorted(waits, key=lambda w: -w["s"])
+        entry["pace"] = {"start": pace_start, "end": self._pace()}
+        key_end = self._frame_key()
+        if key_start != key_end:  # the Viewer was reloaded (or its frame recreated) while the step ran
+            entry["viewer_frame_key"] = {"start": key_start, "end": key_end}
+            print(f"[gui]   the Viewer iframe was recreated during {sid} (frameKey {key_start} -> {key_end})", flush=True)
         if entry.get("console_errors"):
             print(f"[gui]   {sum(entry['console_errors'].values())} browser console errors in {sid}", flush=True)
+            for line, count in entry["console_errors"].items():
+                print(f"[gui]     {count} x {line.splitlines()[0][:300]}", flush=True)
+        if entry["status"] == "FAIL":
+            print(f"[gui] timing {sid}: {timing_summary(entry, self.meta.get('pace_baseline'))}", flush=True)
         if entry["status"] == "FAIL" and self.diagnose is not None:
             try:
                 entry["observed"]["diagnosis"] = self.diagnose()
@@ -475,9 +567,23 @@ class Record:
                 print(f"[gui]   WARNING {sid}: {w[:1500]}", flush=True)
                 if os.environ.get("GITHUB_ACTIONS") == "true":  # an annotation on the run, beside the verdict
                     print(annotation("warning", f"Packaged-GUI check {sid}", w[:900]), flush=True)
-        entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
-        print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
+        print(f"[gui] {entry['status']:4} {sid} ({entry['seconds']:.1f} s) {str(detail)[:1500]}", flush=True)
+
+    def _pace(self) -> dict:
+        page = None
+        if self.pace_page is not None:
+            with contextlib.suppress(Exception):
+                page = self.pace_page()
+        return runner_pace(page)
+
+    def _frame_key(self):
+        if self.frame_key is None:
+            return None
+        try:
+            return self.frame_key()
+        except Exception:  # noqa: BLE001 - no workbench page (yet), or one being replaced
+            return None
 
     def status(self, sid: str) -> str | None:
         return next((s["status"] for s in self.steps if s["id"] == sid), None)
@@ -499,13 +605,35 @@ class Record:
                   f"- Browser: {self.meta.get('browser')}",
                   f"- Optical project: {self.meta.get('case')}",
                   f"- Result: {doc['summary']}", ""]
-        lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
+        baseline = self.meta.get("pace_baseline")
+        lines += ["| Step | Status | Seconds | Expected | Observed | Screenshots |",
+                  "| --- | --- | --- | --- | --- | --- |"]
         for s in self.steps:
             observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
             if s.get("console_errors"):
                 observed += f"; browser console errors: {sum(s['console_errors'].values())}"
-            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
-                         f"{', '.join(s['screenshots'])} |")
+            if s.get("viewer_frame_key"):
+                observed += (f"; the Viewer iframe was recreated (frameKey {s['viewer_frame_key']['start']} -> "
+                             f"{s['viewer_frame_key']['end']})")
+            ratio = pace_ratio(((s.get("pace") or {}).get("end")), baseline)
+            seconds = "" if s.get("seconds") is None else f"{s['seconds']}" + (f" (pace x{ratio})" if ratio else "")
+            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {seconds} | {_cell(s['expected'])} | "
+                         f"{_cell(observed)} | {', '.join(s['screenshots'])} |")
+        timed = [s for s in self.steps if s["status"] == "FAIL" and s.get("seconds") is not None]
+        if timed:
+            lines += ["", "## Time of the failed steps", "",
+                      f"Pace x1 is the runner's speed at the start of the check ({_pace_text(baseline, baseline)}): a "
+                      "slow runner shows a high pace and many long waits, a hang one wait that ran to its limit.", ""]
+            lines += [f"- {s['id']}: {_cell(timing_summary(s, baseline, waits=8))}" for s in timed]
+        errors = [s for s in self.steps if s.get("console_errors")]
+        if errors:
+            lines += ["", "## Browser console errors (passed steps too)", ""]
+            for s in errors:
+                for line, count in s["console_errors"].items():
+                    head = line.splitlines()[0][:300]
+                    frames = [f.strip() for f in line.splitlines()[1:4]]
+                    lines.append(f"- {s['id']}: {count} x `{_cell(head).replace('`', chr(39))}`"
+                                 + (f" ({_cell(' / '.join(frames)).replace('`', chr(39))})" if frames else ""))
         known = [s for s in self.steps if s["status"] == "KNOWN"]
         if known:
             lines += ["", "## Known failures (seen, labelled, not counted as failed)", ""] + [
@@ -520,10 +648,47 @@ class Record:
         (self.out / "gui-check.md").write_text(redact("\n".join(lines)) + "\n", encoding="utf-8")
 
 
+def _pace_text(sample: dict | None, baseline: dict | None) -> str:
+    if not sample:
+        return "no sample"
+    ratio = pace_ratio(sample, baseline)
+    parts = [f"pace x{ratio}" if ratio is not None else "pace ?", f"cpu {sample.get('cpu_ms')} ms"]
+    parts += [f"{k.split('_')[0]} {sample[k]} ms" for k in ("frame_ms", "task_ms") if sample.get(k) is not None]
+    if sample.get("load") is not None:
+        parts.append(f"load {sample['load']}")
+    return ", ".join(parts)
+
+
+def timing_summary(entry: dict, baseline: dict | None, waits: int = 4) -> str:
+    """One line on where a step spent its time: its seconds, the runner's pace at its start and end against the
+    check's first sample (pace x1 is as fast as at the start; the page's frame and task times show a starved browser),
+    its longest waits (a timed-out one with "timed out") and a Viewer reload during it."""
+    pace = entry.get("pace") or {}
+    text = (f"{entry.get('seconds')} s; at the start {_pace_text(pace.get('start'), baseline)}; at the end "
+            f"{_pace_text(pace.get('end'), baseline)}")
+    longest = (entry.get("waits") or [])[:waits]
+    if longest:
+        text += "; longest waits: " + "; ".join(
+            f"{w['what']} {w['s']} s of {w['limit']}{'' if w['ok'] else ' (timed out)'}" for w in longest)
+    key = entry.get("viewer_frame_key")
+    if key:
+        text += f"; the Viewer iframe was recreated during the step (frameKey {key['start']} -> {key['end']})"
+    return text
+
+
+#: The JS stack depth the check's pages keep (V8's default is 10, which cut the React #185 stack off at the store's
+#: setter, before its caller: #121); set by an init script in every page of new_context.
+STACK_TRACE_LIMIT = 60
+CONSOLE_LINE_CHARS = 8000
+
+
 def console_line(kind: str, text: str) -> str:
-    """One console message for the record: redacted, and with the runtime's combined script URLs (one names dozens of
-    packages) cut to their position, so that an error's stack stays readable within the limit."""
-    return redact(f"{kind}: " + re.sub(r"\?\?@[^\s)]*?(:\d+:\d+)", r"??...\1", text))[:2000]
+    """One console message for the record: redacted, with the runtime's combined script URLs (one names dozens of
+    packages) cut to their position and a script's cache-busting ``?rev=`` left out, so that an error's whole stack
+    stays readable within the limit."""
+    text = re.sub(r"\?\?@[^\s)]*?(:\d+:\d+)", r"??...\1", text)
+    text = re.sub(r"\?rev=[0-9a-f]+(:\d+:\d+)", r"\1", text)
+    return redact(f"{kind}: " + text)[:CONSOLE_LINE_CHARS]
 
 
 def _short(value) -> str:
@@ -567,11 +732,13 @@ class _Step:
         if warning not in self.warnings:
             self.warnings.append(warning)
 
-    def shot(self, name: str, page=None, full_page: bool = False) -> str:
+    def shot(self, name: str, page=None, full_page: bool = False, timeout_ms: float | None = None) -> str:
+        """A screenshot kept in the record; ``timeout_ms`` (default: the context's, 30 s times TIME_SCALE) for a page
+        with more pixels to draw."""
         page = page or self.page
         file = f"{len(self.record.steps):02d}-{name}.png"
         path = self.record.out / file
-        page.screenshot(path=str(path), full_page=full_page)
+        page.screenshot(path=str(path), full_page=full_page, **({} if timeout_ms is None else {"timeout": timeout_ms}))
         self.entry["screenshots"].append(file)
         if self.record.log_screenshots:
             log_thumbnail(path)
@@ -1003,13 +1170,19 @@ class Workbench:
             authenticated: v?.authenticated, page: v?.page, url: v?.endpoint?.url,
             statuses: a.runStatusHistory().map(s => [s.sessionId, s.status])} }""")
 
-    def viewer_frame(self):
-        """The Viewer document inside the visible boundary iframe (the Viewer is its only child frame)."""
+    def viewer_frame(self, wait: bool = True):
+        """The Viewer document inside the visible boundary iframe (the Viewer is its only child frame). ``wait=False``:
+        the frame as it is now, or None (for a caller that waits itself, so that its own time limit holds)."""
         def find():
             handle = self.page.locator("[data-os-optics-viewer-frame]").first.element_handle(timeout=2000 * TIME_SCALE)
             boundary = handle.content_frame() if handle else None
             frames = boundary.child_frames if boundary else []
             return frames[0] if frames and frames[0].url.startswith("http") else None
+        if not wait:
+            try:
+                return find()
+            except Exception:  # noqa: BLE001 - no frame yet, or one being replaced
+                return None
         return wait_until(find, "the Viewer document inside the workbench iframe")
 
     def classic_document(self, timeout: float = 30):
@@ -1017,7 +1190,10 @@ class Workbench:
         the Live page), or the Viewer document itself when the Kit's key A left the Live page for it (a Kit without
         the overlay). Returns (frame, how)."""
         def find():
-            viewer = self.viewer_frame()
+            # the frame as it is now: a wait for it here would spend this wait's own limit (#121)
+            viewer = self.viewer_frame(wait=False)
+            if viewer is None:
+                return None
             for child in viewer.child_frames:
                 if urlsplit(child.url).path == "/audit":
                     return child, "inspect-overlay"
@@ -2381,7 +2557,8 @@ def far_quarter(box: dict) -> dict:
 
 def new_context(browser, record: Record, **extra):
     ctx = browser.new_context(**({"viewport": VIEWPORT, "locale": "en-US", "color_scheme": "light"} | extra))
-    ctx.set_default_timeout(30_000 * TIME_SCALE)
+    ctx.set_default_timeout(ACTION_TIMEOUT_S * 1000 * TIME_SCALE)
+    ctx.add_init_script(f"Error.stackTraceLimit = {STACK_TRACE_LIMIT}")
     record.watch(ctx)
     return ctx
 
@@ -2659,6 +2836,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     origin = (state.get("ready") or {}).get("origin", "")
     wb = Workbench(page, origin)
     wb.stored = lambda: stored_settings(app)
+    record.pace_page = lambda: page
+    record.frame_key = lambda: (wb.probe() or {}).get("frameKey")
     console: list[str] = []
 
     def on_console(msg) -> None:
@@ -2711,7 +2890,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         out["session_creates"] = [{"sent_s_ago": round(time.monotonic() - c["sent"], 1),
                                    "answered_after_s": c["answered_after_s"]} for c in session_creates[-5:]]
         resource = [line for line in console if "Failed to load resource" in line]
-        out["console"] = [line for line in console if "Failed to load resource" not in line][-20:]
+        out["console"] = [line[:2000] for line in console if "Failed to load resource" not in line][-20:]
         out["console_failed_resources"] = {"count": len(resource), "last": resource[-3:]}
         out["failed_requests"] = failed_requests[-20:]
         with contextlib.suppress(Exception):
@@ -3913,12 +4092,17 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                 s.observe(f"dsf_{dsf}", ratio)
                 s.check(ratio == dsf, f"the page runs at {ratio}, not at {dsf}")
 
-                def drawn(w=w, p=p):
+                # a screenshot at scale dsf has dsf² times the pixels, drawn in software on a hosted runner: its time
+                # limit grows with them (#121: one at scale 2 ran past 30 s); the wait for the drawn Viewer too
+                shot_ms = ACTION_TIMEOUT_S * 1000 * TIME_SCALE * dsf * dsf
+
+                def drawn(w=w, p=p, shot_ms=shot_ms):
                     box = p.locator("[data-os-optics-viewer-frame]").first.bounding_box()
-                    got = box and pixels.measure([p.screenshot()], [far_quarter(box)], p.evaluate("innerWidth"))[0]
+                    got = box and pixels.measure([p.screenshot(timeout=shot_ms)], [far_quarter(box)],
+                                                 p.evaluate("innerWidth"))[0]
                     return got and got["spread"] > 16
-                wait_until(drawn, f"the Viewer drawn over its whole frame at scale {dsf}", 30)
-                s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p)
+                wait_until(drawn, f"the Viewer drawn over its whole frame at scale {dsf}", 30 * dsf * dsf)
+                s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p, timeout_ms=shot_ms)
             finally:
                 scaled.close()
         notes.append("The scale screenshots use Chromium's --force-device-scale-factor (browser scaling); OS display "

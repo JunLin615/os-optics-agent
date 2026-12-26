@@ -830,3 +830,116 @@ def test_in_language_tells_chinese_from_english_ui_text():
     assert not oso_gui_check.in_language("智能体团队协作\n开启", "en")
     assert oso_gui_check.in_language("Agent teamwork\nOn", "en")
     assert not oso_gui_check.in_language("Welcome to OS Optics", "zh")
+
+
+# ------------------------------------------------------------------------------------- step timings (#121)
+
+def test_a_step_records_its_waits_pace_and_time(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(oso_gui_check, "WAIT_KEPT_S", 0.0)
+    record = oso_gui_check.Record(tmp_path, log_screenshots=False)
+    record.meta = {"bundle": "OSO-x", "build": {"version": "0.1.0"}}
+
+    def body(step):
+        oso_gui_check.wait_until(lambda: True, "a quick condition", 1)
+        oso_gui_check.wait_until(lambda: False, "a condition that never holds", 0.05, interval=0.01)
+
+    record.run("slow", "Slow", "it works", body)
+    record.write()
+    (entry,) = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    assert entry["status"] == "FAIL" and entry["seconds"] >= 0.05
+    failed = [w for w in entry["waits"] if not w["ok"]]
+    assert [w["what"] for w in failed] == ["a condition that never holds"]
+    assert any(w["ok"] and w["what"] == "a quick condition" for w in entry["waits"])
+    assert entry["pace"]["start"]["cpu_ms"] > 0 and entry["pace"]["end"]["cpu_ms"] > 0
+    doc = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))
+    assert doc["pace_baseline"] == entry["pace"]["start"]
+    out = capsys.readouterr().out
+    assert "[gui] timing slow: " in out and "a condition that never holds" in out and "(timed out)" in out
+    assert "[gui] FAIL slow (" in out
+    markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+    assert "| Step | Status | Seconds |" in markdown and "## Time of the failed steps" in markdown
+    assert not oso_gui_check._STEP_WAITS  # no wait outside a step is recorded
+
+
+def test_waits_kept_are_the_failed_and_the_longest(monkeypatch):
+    waits: list = []
+    monkeypatch.setattr(oso_gui_check, "_STEP_WAITS", [waits])
+    monkeypatch.setattr(oso_gui_check, "WAITS_KEPT", 3)
+    oso_gui_check._note_wait("short", 0.2, 30, True)  # under WAIT_KEPT_S: not kept
+    for i, s in enumerate((5.0, 2.0, 9.0)):
+        oso_gui_check._note_wait(f"w{i}", s, 30, True)
+    oso_gui_check._note_wait("timed out", 30.0, 30, False)
+    assert sorted(w["what"] for w in waits) == ["timed out", "w0", "w2"]
+
+
+def test_a_wait_whose_condition_itself_took_long_says_so():
+    def slow():
+        time.sleep(1.2)
+        return False
+    with pytest.raises(oso_gui_check.CheckFailed) as caught:
+        oso_gui_check.wait_until(slow, "a slow lookup", 0.01, interval=0.01)
+    assert "timed out after 0 s (it took 1 s) waiting for a slow lookup" in str(caught.value)
+
+
+def test_pace_ratio_compares_with_the_first_sample():
+    assert oso_gui_check.pace_ratio({"cpu_ms": 30}, {"cpu_ms": 10}) == 3.0
+    assert oso_gui_check.pace_ratio(None, {"cpu_ms": 10}) is None
+    pace = oso_gui_check.runner_pace()
+    assert pace["cpu_ms"] > 0 and "frame_ms" not in pace
+
+
+def test_a_viewer_reload_within_a_step_is_recorded(tmp_path, capsys):
+    record = oso_gui_check.Record(tmp_path, log_screenshots=False)
+    keys = iter([1, 2, 2, 2])
+    record.frame_key = lambda: next(keys)
+    record.run("one", "First", "it works", lambda step: None)
+    record.run("two", "Second", "it works", lambda step: None)
+    record.write()
+    one, two = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    assert one["viewer_frame_key"] == {"start": 1, "end": 2} and "viewer_frame_key" not in two
+    assert "the Viewer iframe was recreated during one (frameKey 1 -> 2)" in capsys.readouterr().out
+    assert "the Viewer iframe was recreated (frameKey 1 -> 2)" in (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+
+
+def test_console_errors_are_listed_in_the_report_with_their_frames(tmp_path, capsys):
+    class Context:
+        def __init__(self):
+            self.on = lambda event, handler: self.__dict__.setdefault(event, handler)
+
+    record, context = oso_gui_check.Record(tmp_path, log_screenshots=False), Context()
+    record.watch(context)
+    stack = ("[client-store] subscriber failed: Error: Minified React error #185\n"
+             "    at getRootForUpdatedFiber (http://127.0.0.1:1/plugins/x/client.react-dom-client.js?rev=a6533ea91c00:29:48340)\n"
+             "    at forceStoreRerender (http://127.0.0.1:1/plugins/x/client.react-dom-client.js?rev=a6533ea91c00:29:108610)")
+    record.run("one", "First", "it works", lambda step: context.console(SimpleNamespace(type="error", text=stack)))
+    record.write()
+    (entry,) = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    (line,) = entry["console_errors"]
+    assert "?rev=" not in line and "client.react-dom-client.js:29:48340" in line
+    assert "1 x error: [client-store] subscriber failed: Error: Minified React error #185" in capsys.readouterr().out
+    markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+    assert "## Browser console errors (passed steps too)" in markdown
+    assert "- one: 1 x `error: [client-store] subscriber failed" in markdown and "getRootForUpdatedFiber" in markdown
+
+
+def test_a_long_stack_is_kept_whole():
+    frames = "".join(f"\n    at f{i} (http://127.0.0.1:1/assets/index-x.js:88:{i})" for i in range(60))
+    line = oso_gui_check.console_line("error", "Error: deep" + frames)
+    assert line.endswith("at f59 (http://127.0.0.1:1/assets/index-x.js:88:59)")
+    assert oso_gui_check.STACK_TRACE_LIMIT >= 50
+
+
+def test_the_classic_page_lookup_never_waits_for_the_viewer_frame_inside_its_own_wait():
+    w = oso_gui_check.Workbench.__new__(oso_gui_check.Workbench)
+    asked: list = []
+    w.viewer_frame = lambda wait=True: asked.append(wait)  # returns None: no Viewer document now
+    with pytest.raises(oso_gui_check.CheckFailed):
+        w.classic_document(0.05)
+    assert asked and not any(asked)
+
+
+def test_screenshots_at_a_browser_scale_get_time_for_their_pixels():
+    src = (Path(oso_gui_check.__file__)).read_text(encoding="utf-8")
+    step = src[src.index("def _step_9("):src.index('record.run("scale"')]
+    assert "ACTION_TIMEOUT_S * 1000 * TIME_SCALE * dsf * dsf" in step
+    assert "p.screenshot(timeout=shot_ms)" in step and "timeout_ms=shot_ms" in step
