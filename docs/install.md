@@ -96,6 +96,13 @@ settings. For its own processes it adds, after the entries you already have in `
 A public name is never added automatically, since the proxy may be its only route: list it in
 `lan-model-hosts.txt` if it must bypass the proxy. Restart OS Optics after changing the list.
 
+With the model on this computer or on the LAN, OS Optics itself sends nothing to the internet: no telemetry, update
+check, font or other asset. What reaches your proxy is what you ask for: a model endpoint on the internet, the agent's
+web tools, a plugin or package you install. The browser workbench and the Viewer are both on `127.0.0.1`; browsers
+never send loopback addresses to a proxy unless told to (Chromium, Edge and Chrome add an implicit loopback bypass to
+every proxy setting; Firefox does unless `network.proxy.allow_hijacking_localhost` is on), so a system or browser
+proxy setting needs no exception for OS Optics.
+
 `OSO_LAN_MODEL_HOSTS` and `OSO_LAN_ONLY` are read by the portable bundle only; the desktop app starts without any
 inherited `OSO_*` variable. In the desktop app, list the hosts in `oso/lan-model-hosts.txt` and create an empty file
 `oso/lan-only` for LAN-only mode, both in the desktop app's data folder: `%LOCALAPPDATA%\OS Optics` (Windows),
@@ -236,7 +243,15 @@ Chromium, and uploads screenshots and a test record (`gui-check.json`, `gui-chec
 run with no model (the Start view opens by itself and follows Light/Dark in English and Chinese); no DeepSeek Harness
 brand in the workbench chrome, and no DeepSeek session-log upload or chat import in Settings -> General (the forbidden strings and the fish logo are read from the
 bundled runtime, so a re-pin re-reads them); Settings -> Agent presets names OS Optics, never DSH or "DeepSeek Chat on the web" (os-optics-harness#8; with a workbench plugin older than its fix the step reads `KNOWN`, a labelled known failure that does not fail the check); and a Live run started by the agent's own shell tool, which the open
-Viewer must show without a restart (the check sets no Live channel of its own). To rerun only that check
+Viewer must show without a restart (the check sets no Live channel of its own). The same job then runs `tools/oso_proxy_check.py` on a
+second copy of the bundle: the launcher's caller has `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set to a recording
+proxy (with an inherited `NO_PROXY` entry and a LAN model host), and Chromium uses another one through its own proxy
+setting (`--proxy-server`, with no bypass list of the check's). The workbench must load, frame the authenticated Viewer
+and get one brief's answer from the mock model, the running Host and Viewer (Linux) must carry the merged bypass list,
+and neither proxy may receive a request for `127.0.0.1`, `localhost` or `::1`, nor an outside request of the product
+(the browser's own background requests are listed, not failed). Two controls show that the browser does use its proxy
+and that the recorder catches loopback traffic when a browser is told to proxy it. Its record is the artifact
+`proxy-<target>`. To rerun only these two checks
 on bundles an earlier run built (a change to the check only), dispatch the workflow with
 `gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
 

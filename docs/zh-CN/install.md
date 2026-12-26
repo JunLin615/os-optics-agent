@@ -94,6 +94,11 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 公开域名从不会被自动添加，因为代理可能是访问它的唯一途径：如果它必须绕过代理，请把它写进 `lan-model-hosts.txt`。
 修改该列表后请重新启动 OS Optics。
 
+模型在本机或局域网上时，OS Optics 本身不向互联网发送任何请求：没有遥测、更新检查、字体或其他资源。经过你的代理的只有你
+要求的内容：互联网上的模型端点、智能体的网络工具、你安装的插件或软件包。浏览器工作台和 3D 查看器都在 `127.0.0.1` 上；
+浏览器除非被明确要求，否则从不把回环地址发给代理（Chromium、Edge 和 Chrome 对每种代理设置都隐式绕过回环地址；Firefox
+在 `network.proxy.allow_hijacking_localhost` 未开启时也是如此），因此系统或浏览器的代理设置无需为 OS Optics 添加例外。
+
 只有便携包读取 `OSO_LAN_MODEL_HOSTS` 和 `OSO_LAN_ONLY`；桌面应用启动时不继承任何 `OSO_*` 变量。在桌面应用中，请把主机写入
 `oso/lan-model-hosts.txt`，并创建空文件 `oso/lan-only` 开启仅局域网模式，两者都位于桌面应用的数据文件夹：
 `%LOCALAPPDATA%\OS Optics`（Windows）、`~/Library/Application Support/OS Optics`（macOS）或
