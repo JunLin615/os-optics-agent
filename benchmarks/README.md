@@ -72,24 +72,31 @@ Requirement kinds added for the second set of cases:
   difference); any other value is undecided and fails.
 - `vignetting`: the traced power of an off-axis scorer beam on the image plane over the on-axis beam's (the engine's
   Gaussian truncation at every clear aperture, Fresnel losses alike; each source's primary arrivals only, not ghosts),
-  and the RMS spot of the pupil rays that pass. The power ratio is decided only where the engine's power-validity fields
-  allow: a power out of model scope or given only as an upper bound is undecided, and a share taken before the plane or
-  a pupil-sample power basis makes it an interval that must lie within the limit.
-- `best_branch`: the verified design-tree records are re-evaluated on an imaging requirement (worst RMS spot, up to
-  `max_designs_per_branch` designs per branch); only designs that meet every `lenses` requirement and the imaging
+  and, where the requirement states `spot_rms_um`, the RMS spot of the pupil rays that pass (`vignetted-off-axis` leaves
+  it to its imaging requirement, which already limits the 8 deg spot, so one spot is not scored twice). The power ratio
+  is decided only where the engine's power-validity fields allow: a power out of model scope, given only as an upper
+  bound, or reported by the results as an estimate under a model-scope finding of the run (`scoped_observation`, such
+  as a coating used outside its bands; the codes are recorded) is undecided, and a share taken before the plane or a
+  pupil-sample power basis makes it an interval that must lie within the limit.
+- `best_branch`: the verified design-tree records are re-evaluated on an imaging requirement (worst RMS spot; the last
+  `max_designs_per_branch` distinct designs recorded on each branch); only designs that meet every `lenses` requirement and the imaging
   requirement apart from its spot limit (the focal length included) are ranked. The branches must cover `lens_counts`
   (a branch's layout is the lens count of its best such design) and the delivered Project must be a recorded such
   design within `tolerance_rel` of the best.
 - `dfx`: manufacturing limits computed from the delivered prescription alone: centre and edge thickness (at the
-  element's outline radius), mounting land, outline diameter over centre thickness, smallest surface radius, the air
-  gap between neighbouring elements within their outlines, and the glasses. The profile is rotationally symmetric
+  outline of each glass: the larger edge of its two surfaces), mounting land, outline diameter over centre thickness,
+  smallest surface radius, every air gap (inside a multi-element model over the gap's outline, and between neighbouring
+  elements wherever both have glass within their outlines), and the glasses (an air or vacuum gap is no glass). A
+  surface with its own round `edge_radius_mm` is held flat at its rim height beyond it, as the engine builds the glass;
+  a face whose profile has no value at a sampled radius leaves its limit not computable. The profile is rotationally symmetric
   (radius, conic, even aspheric and axicon terms): a limit that depends on a shape it does not model (a `sag` shape, a
   `cylinder_axis` surface, a rectangular, shaped or decentred clear aperture, a rectangular edge or outline, holes) is
   reported as not computable and not met.
 - `start`: recovery from an input Project: the start was evaluated as a design-tree node, and the delivered Project is
   another design.
 
-The `lenses` kind may also list the allowed `glasses` (two-branch-focus: N-BK7 only). These kinds score partial credit: the share of their parts that hold (MTF values, the two halves of vignetting,
+The `lenses` kind may also list the allowed `glasses` (two-branch-focus: N-BK7 only; air or vacuum gaps inside a
+multi-element model are not glasses). These kinds score partial credit: the share of their parts that hold (MTF values, the stated parts of vignetting,
 exploration and choice of the best branch, the manufacturing limits, the two halves of start). A lens component
 whose model is a `COMPOUND` unit (`os-optics project import-prescription`) counts as its member lenses, each placed at
 its pose in the unit.
@@ -105,7 +112,10 @@ material is replaced by the pinned entry with its id and the environment is rese
 re-evaluation. An unknown glass id, data that differs from the pinned copy, engine-level `materials` or a changed
 environment fails the lens requirement. Imaging briefs set a clear-radius floor of 1.4 times the scorer's beam
 radius, so a design cannot shrink its spot by clipping the beams. A run that fails the interaction gate is an
-execution failure (`agent_error`, or `agent_timeout` when it was killed), not a design failure.
+execution failure (`agent_error`, or `agent_timeout` when it was killed), not a design failure. A design failure is
+`physics_fail` when a physics requirement (Gaussian output or focus, internal focus, imaging, tolerance yield,
+configurations, MTF, vignetting) is not fully met, partial credit included, and `constraint_fail` when only the other
+criteria (lenses, clear aperture, manufacturing limits, design tree, evidence, best branch, start) fall short.
 
 With `--run` (the run facts: run id, system, tokens, time, tools), `oseval/record.py` also writes an os-optics-bench
 result record and run record. CI validates both against the bench schemas pinned in `schema/bench/`

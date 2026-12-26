@@ -21,7 +21,8 @@ Requirement kinds (``task.json`` ``requirements``; the brief carries the same li
   mtf               the engine's imaging analysis of the scorer's fields (a uniformly filled pupil): diffraction MTF at
                     one frequency, tangential and sagittal, against a floor
   vignetting        an off-axis field's traced power on the image plane over the on-axis beam's (Gaussian truncation at
-                    the clear apertures) and its spot from the pupil rays that pass
+                    the clear apertures; an estimate under a model-scope finding decides nothing), optionally its spot
+                    from the pupil rays that pass
   best_branch       two-branch exploration: the design-tree records re-evaluated on an imaging requirement; the branches
                     cover the stated lens counts and the delivered Project is the best recorded design
   dfx               manufacturing limits from the prescription itself: centre and edge thickness, mounting land, aspect
@@ -58,6 +59,7 @@ PHYSICS_KINDS = {"gaussian_output", "gaussian_focus", "internal_focus", "imaging
 IMAGING_BUDGET = {"max_interactions_per_path": 32, "max_paths": 4096, "max_trace_steps": 100000,
                   "pupil_points_per_ring": 16, "pupil_ring_count": 8}
 HERE = Path(__file__).resolve().parent
+RESERVED_MEDIA = {"AIR", "VACUUM"}  # the engine's media that are no material (optical_catalog.RESERVED_MEDIA)
 
 
 # ----------------------------------------------------------------------------------------------- small helpers
@@ -111,6 +113,12 @@ def plane_obs(pid: str, position, quat, radius: float) -> dict[str, Any]:
             "pose": {"position_mm": list(position), "quaternion_wxyz": list(quat)},
             "aperture": {"shape": "circle", "radius_mm": radius, "center_offset_mm": [0.0, 0.0],
                          "obstruction_radius_mm": 0.0}}
+
+
+def is_glass(medium: Any) -> bool:
+    """A medium of a ``SURFACE_SEQUENCE`` that is a material, not the engine's reserved ``AIR`` or ``VACUUM`` (a gap inside
+    a multi-element model)."""
+    return str(medium).upper() not in RESERVED_MEDIA
 
 
 def bare(project: dict[str, Any]) -> dict[str, Any]:
@@ -229,7 +237,7 @@ def req_lenses(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
         if not within(count, req["aspheric_surfaces"]):
             problems.append(f"{count} aspheric surfaces (brief {span(req['aspheric_surfaces'])})")
     if "glasses" in req:
-        used = sorted({m for lens in d.lenses for m in lens["media"]})
+        used = sorted({m for lens in d.lenses for m in lens["media"] if is_glass(m)})  # not an internal air gap
         facts["glasses"] = used
         if any(m not in req["glasses"] for m in used):
             problems.append(f"glasses {used} (brief {', '.join(req['glasses'])} only)")
@@ -502,21 +510,44 @@ def enum_text(value: Any, default: str = "") -> str:
     return str(getattr(value, "value", value if value is not None else default))
 
 
-def mtf_curves(doc: Any, source: str) -> dict[str, dict[str, Any]]:
-    """The tangential and sagittal MTF of one field of an imaging analysis: per azimuth its values (``values``: the
-    array the quantity refers to, empty unless the quantity's state is ``KNOWN``), the quantity's ``state`` and
-    ``reason``, and its refinement (``converged``, ``difference``). The engine writes the MTF arrays before it decides
-    the quantity (a too small PSF window, an undersampled map or a model-scope finding leaves the array beside an
-    ``OUT_OF_MODEL_SCOPE`` quantity), so only a ``KNOWN`` quantity's values count, as with ``reading_value``."""
+WAVELENGTH_MATCH_NM = 1e-6  # a spectral line matches a requested wavelength within this (the engine's imaging analysis)
+
+
+def line_quantities(quantities: list[Any], source: str, name: str, wavelength_nm: float) -> list[Any]:
+    """The quantities ``<source>#<spectral index>.<name>`` of one monochromatic line of ``source`` whose scope states the
+    wavelength ``wavelength_nm`` (a polychromatic ``#poly`` quantity or one without a stated wavelength is not that
+    line's)."""
+    out = []
+    for q in quantities:
+        qid = str(getattr(q, "quantity_id", ""))
+        head, _, tail = qid.partition(".")
+        if tail != name or not head.startswith(f"{source}#") or not head[len(source) + 1:].isdigit():
+            continue
+        stated = num(getattr(getattr(q, "scope", None), "wavelength_nm", None))
+        if stated is not None and abs(stated - wavelength_nm) <= WAVELENGTH_MATCH_NM:
+            out.append(q)
+    return out
+
+
+def mtf_curves(doc: Any, source: str, wavelength_nm: float) -> dict[str, dict[str, Any]]:
+    """The tangential and sagittal MTF of one field of an imaging analysis at one wavelength: per azimuth its values
+    (``values``: the array the quantity refers to, empty unless the quantity's state is ``KNOWN``), the quantity's
+    ``state`` and ``reason``, and its refinement (``converged``, ``difference``). The quantity is the field's line at
+    ``wavelength_nm`` (``line_quantities``): none is ``ABSENT``, more than one ``AMBIGUOUS`` (both undecided). The engine
+    writes the MTF arrays before it decides the quantity (a too small PSF window, an undersampled map or a model-scope
+    finding leaves the array beside an ``OUT_OF_MODEL_SCOPE`` quantity), so only a ``KNOWN`` quantity's values count, as
+    with ``reading_value``."""
     arrays = getattr(doc, "arrays", None) or {}
     quantities = getattr(doc, "quantities", None) or []
     out = {}
     for direction in ("tangential", "sagittal"):
-        quantity = next((q for q in quantities if str(q.quantity_id).startswith(f"{source}#")
-                         and str(q.quantity_id).endswith(f".mtf_{direction}")), None)
-        if quantity is None:
-            out[direction] = {"values": [], "state": "ABSENT", "reason": None, "converged": None, "difference": None}
+        matches = line_quantities(quantities, source, f"mtf_{direction}", wavelength_nm)
+        if len(matches) != 1:
+            out[direction] = {"values": [], "state": "ABSENT" if not matches else "AMBIGUOUS",
+                              "reason": None if not matches else f"{len(matches)} lines at {wavelength_nm:g} nm",
+                              "converged": None, "difference": None}
             continue
+        quantity = matches[0]
         state = enum_text(getattr(quantity, "state", None), "ABSENT")
         convergence = getattr(quantity, "convergence", None)
         ref = getattr(quantity, "values_ref", None) or quantity.quantity_id
@@ -561,7 +592,7 @@ def req_mtf(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     floor = req["mtf"]["min"]
     rows, problems, met, total = [], [], 0, 0
     for i, field in enumerate(fields):
-        for direction, curve in mtf_curves(doc, f"scorer_field_{i}").items():
+        for direction, curve in mtf_curves(doc, f"scorer_field_{i}", wavelength).items():
             ok, value = mtf_decision(curve, floor)
             total += 1
             rows.append({"field_deg": field, "azimuth": direction, "mtf": value if ok is not None else None,
@@ -583,14 +614,42 @@ def req_mtf(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
                  version=VERSION, mtf=rows, worst_mtf=worst, frequency_cyc_per_mm=frequency)
 
 
-def arrival_powers(ev: Any, observation_id: str) -> dict[str, dict[str, Any]]:
+def _plain(value: Any) -> Any:
+    return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
+
+
+def scoped_power_bases(ev: Any, observation_id: str) -> tuple[dict[tuple[Any, int], Any] | None, str | None]:
+    """The value-basis entry of each arrival's power on the plane as the engine's results report it under the run's
+    model-scope findings (``RunResults.arrivals``: ``results.basis.scoped_observation`` adds an ``ESTIMATE`` with the
+    finding's validity checks to the power of every arrival a finding's ``affected_arrivals`` reaches, such as a catalog
+    coating used outside its bands), keyed by (path id, crossing index); ``(None, why)`` where the run's model-scope
+    findings are not available, so that no power can be read as the model's value."""
+    try:
+        results = ev.results()
+        manifest = getattr(results, "manifest", None)
+        facts = _plain(manifest if manifest is not None else (getattr(results, "recorded", None) or {}))
+        status = _plain((facts or {}).get("status") if isinstance(facts, dict) else None) or {}
+        if manifest is None and "model_scope_issues" not in status:
+            return None, "the evaluation did not compute the run's model-scope findings"
+        rows = results.arrivals(observation_id)
+    except Exception as exc:  # noqa: BLE001 - without the scoped arrivals no power is decided
+        return None, f"the run's arrivals under its model-scope findings cannot be read ({type(exc).__name__})"
+    out: dict[tuple[Any, int], Any] = {}
+    for row in rows or ():
+        row = _plain(row)
+        out[(row.get("path_id"), int(row.get("crossing_index") or 0))] = _plain((row.get("value_basis") or {}).get("power_W"))
+    return out, None
+
+
+def arrival_powers(ev: Any, observation_id: str, bases: dict[tuple[Any, int], Any] | None = None) -> dict[str, dict[str, Any]]:
     """Per scorer source: the traced power its primary arrivals bring to the plane (the arrivals of its own paths, not a
     ghost or other branch: no ``parent_path_id``, ``crossing_index`` 0) as an interval the engine's power-validity fields
     support (``power_W`` lower and upper end; ``power_W`` None where the power is not decided at all: no stated power,
-    ``power_out_of_scope_at``, a power known only as an upper bound), with the reasons (``undecided``), the power bases
-    and sampling resolutions, and the pupil-ray counts. A transparent plane: ``beam.power_W`` is the power crossing it,
-    less a share ``power_taken_before_at`` bounds (between its lower and upper W); a ``GEOMETRIC_PUPIL_SAMPLES`` power
-    lies within its ``power_sampling_resolution_W``."""
+    ``power_out_of_scope_at``, a power known only as an upper bound, or a power the results call an estimate under a
+    model-scope finding of the run, ``bases`` from ``scoped_power_bases``), with the reasons (``undecided``), the
+    finding codes (``scope_codes``), the power bases and sampling resolutions, and the pupil-ray counts. A transparent
+    plane: ``beam.power_W`` is the power crossing it, less a share ``power_taken_before_at`` bounds (between its lower and
+    upper W); a ``GEOMETRIC_PUPIL_SAMPLES`` power lies within its ``power_sampling_resolution_W``."""
     out: dict[str, dict[str, Any]] = {}
     for obs in getattr(ev.result, "observations", None) or []:
         if obs.observation_id != observation_id:
@@ -600,7 +659,8 @@ def arrival_powers(ev: Any, observation_id: str) -> dict[str, dict[str, Any]]:
                 continue  # a ghost (a branch of the primary path) or a later crossing of the plane
             row = out.setdefault(arrival.beam.source_id, {"power_W": [0.0, 0.0], "undecided": [], "power_basis": [],
                                                           "power_sampling_resolution_W": [], "pupil_rays": 0,
-                                                          "pupil_rays_arrived": 0, "arrivals": 0, "nominal_W": 0.0})
+                                                          "pupil_rays_arrived": 0, "arrivals": 0, "nominal_W": 0.0,
+                                                          "scope_codes": []})
             row["arrivals"] += 1
             power = num(arrival.beam.power_W)
             row["nominal_W"] = None if power is None or row["nominal_W"] is None else row["nominal_W"] + power
@@ -616,6 +676,15 @@ def arrival_powers(ev: Any, observation_id: str) -> dict[str, dict[str, Any]]:
                 why.append("no stated power" + ("" if bound is None else f" (at most {bound:.4g} W)"))
             if out_of_scope:
                 why.append("power out of model scope behind " + ", ".join(map(str, out_of_scope)))
+            entry = (bases or {}).get((getattr(arrival.beam, "path_id", None), int(getattr(arrival, "crossing_index", 0) or 0)))
+            kind = str((entry or {}).get("kind") or "MODEL") if isinstance(entry, dict) else "MODEL"
+            codes = sorted({str(c.get("code") or c.get("parameter")) for c in (entry or {}).get("validity") or ()
+                            if isinstance(c, dict) and c.get("within") is not True}) if isinstance(entry, dict) else []
+            row["scope_codes"] = sorted(set(row["scope_codes"]) | set(codes))
+            if kind not in ("MODEL", "UPPER_BOUND") and not out_of_scope:
+                # (an upper bound is the share taken before the plane, bounded below; an estimate has no proven relation)
+                why.append(f"the engine reports the power only as an {kind.lower().replace('_', ' ')}"
+                           + (f" (model-scope findings {', '.join(codes)})" if codes else ""))
             lo = hi = power
             if power is not None and taken:
                 upper = num(getattr(arrival, "power_taken_before_upper_W", None))
@@ -655,10 +724,13 @@ def power_ratio(off: dict[str, Any] | None, axis: dict[str, Any] | None) -> tupl
 
 
 def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Off-axis transmission and spot with the delivered clear apertures: the scorer's on-axis beam and its beam at
-    ``field_deg`` (the imaging requirement's beams) on the delivered image plane. ``relative_power``: the field's traced
-    power on the plane over the on-axis beam's (Gaussian truncation at every clear aperture, Fresnel losses); ``spot_rms_um``:
-    the RMS radius of the field's pupil rays that pass every aperture. Partial credit: half for each."""
+    """Off-axis transmission with the delivered clear apertures: the scorer's on-axis beam and its beam at ``field_deg``
+    (the imaging requirement's beams) on the delivered image plane. ``relative_power``: the field's traced power on the
+    plane over the on-axis beam's (Gaussian truncation at every clear aperture, Fresnel losses), decided only where the
+    engine's power-validity fields and the run's model-scope findings let the powers be read as the model's values
+    (``arrival_powers``). Optional ``spot_rms_um``: the RMS radius of the field's pupil rays that pass every aperture -- a
+    task whose imaging requirement already limits the spot at that field leaves it out, so one spot is not scored twice.
+    Partial credit: the share of the stated parts that hold."""
     imaging = reqs[req["imaging"]]
     field, wavelength = float(req["field_deg"]), float(req.get("wavelength_nm", imaging["wavelengths_nm"][0]))
     if not d.lenses:
@@ -666,17 +738,20 @@ def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dic
     evaluation, problem = imaging_project(d, imaging, [0.0, field], [wavelength])
     if problem:
         return check(rid, "fail", problem, version=VERSION)
-    readings = [{"reading_id": f"{i}|{m}", "metric": m, "observation_id": "scorer_image", "source_id": f"scorer_field_{i}",
-                 "wavelength_nm": wavelength} for i in range(2) for m in ("spot_rms_mm",)]
+    with_spot = "spot_rms_um" in req
+    readings = [{"reading_id": f"{i}|spot_rms_mm", "metric": "spot_rms_mm", "observation_id": "scorer_image",
+                 "source_id": f"scorer_field_{i}", "wavelength_nm": wavelength} for i in range(2)] if with_spot else []
     values, ev = evaluation_of(evaluation, readings)
-    powers = arrival_powers(ev, "scorer_image")
-    interval, undecided = power_ratio(powers.get("scorer_field_1"), powers.get("scorer_field_0"))
+    bases, unscoped = scoped_power_bases(ev, "scorer_image")
+    powers = arrival_powers(ev, "scorer_image", bases)
+    if unscoped:
+        interval, undecided = None, unscoped
+    else:
+        interval, undecided = power_ratio(powers.get("scorer_field_1"), powers.get("scorer_field_0"))
     axis, off = powers.get("scorer_field_0") or {}, powers.get("scorer_field_1") or {}
     relative = (off["nominal_W"] / axis["nominal_W"] if off.get("nominal_W") is not None and axis.get("nominal_W")
                 else (0.0 if axis and not off else None))  # the engine's own values, without their validity
-    spot = values.get("1|spot_rms_mm", (None, ""))[0]
-    spot_um = None if spot is None else spot * 1000
-    problems, parts = [], 0.0
+    problems, parts, stated = [], 0.0, 1 + with_spot
     shown = "none" if interval is None else (f"{interval[0]:.4f}" if interval[1] - interval[0] < 5e-5
                                              else f"{interval[0]:.4f}-{interval[1]:.4f}")
     limit = req["relative_power"]
@@ -685,25 +760,31 @@ def req_vignetting(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dic
     if interval is None:
         problems.append(f"relative power at {field:g} deg not decided ({undecided})")
     elif lo_limit <= interval[0] and interval[1] <= hi_limit:
-        parts += 0.5
+        parts += 1
     elif interval[1] < lo_limit or interval[0] > hi_limit:
         problems.append(f"relative power {shown} at {field:g} deg (brief {span(limit)})")
     else:
         problems.append(f"relative power {shown} at {field:g} deg straddles the brief's limit ({span(limit)}): not decided")
-    if spot_um is None:
-        problems.append(f"no spot at {field:g} deg ({values.get('1|spot_rms_mm', (None, 'no reading'))[1]})")
-    elif spot_um > req["spot_rms_um"]["max"] + 1e-12:
-        problems.append(f"RMS spot {spot_um:.3f} um at {field:g} deg (brief <= {req['spot_rms_um']['max']})")
-    else:
-        parts += 0.5
+    spot_um = None
+    if with_spot:
+        spot = values.get("1|spot_rms_mm", (None, ""))[0]
+        spot_um = None if spot is None else spot * 1000
+        if spot_um is None:
+            problems.append(f"no spot at {field:g} deg ({values.get('1|spot_rms_mm', (None, 'no reading'))[1]})")
+        elif spot_um > req["spot_rms_um"]["max"] + 1e-12:
+            problems.append(f"RMS spot {spot_um:.3f} um at {field:g} deg (brief <= {req['spot_rms_um']['max']})")
+        else:
+            parts += 1
     shares = {k: (v["pupil_rays_arrived"] / v["pupil_rays"] if v.get("pupil_rays") else None) for k, v in powers.items()}
     return check(rid, "fail" if problems else "pass", "; ".join(problems) or
-                 f"relative power {shown}, RMS spot {spot_um:.3f} um at {field:g} deg", score=parts,
-                 version=VERSION, relative_power=relative, relative_power_interval=interval,
+                 f"relative power {shown} at {field:g} deg" + (f", RMS spot {spot_um:.3f} um" if with_spot else ""),
+                 score=parts / stated, version=VERSION, relative_power=relative, relative_power_interval=interval,
                  powers_W={k: v["power_W"] for k, v in powers.items()},
                  power_basis={k: v["power_basis"] for k, v in powers.items()},
                  power_sampling_resolution_W={k: v["power_sampling_resolution_W"] for k, v in powers.items()},
-                 power_undecided={k: v["undecided"] for k, v in powers.items() if v["undecided"]}, pupil_ray_share=shares)
+                 power_undecided={k: v["undecided"] for k, v in powers.items() if v["undecided"]},
+                 power_scope_codes={k: v["scope_codes"] for k, v in powers.items() if v["scope_codes"]},
+                 model_scope_unavailable=unscoped, spot_rms_um=spot_um, pupil_ray_share=shares)
 
 
 def branch_metric(project: dict[str, Any], task: dict[str, Any], reqs: dict[str, dict[str, Any]],
@@ -831,13 +912,82 @@ def element_outline(model: Any) -> float | None:
     return max(radii) if radii else None
 
 
+def surface_edges(model: Any) -> list[float | None]:
+    """Each surface's round edge radius: its own ``edge_radius_mm``, else the element outline (the engine's
+    ``SurfaceSequenceModelV1.surface_edge_mm``)."""
+    outline = element_outline(model)
+    return [num(getattr(s, "edge_radius_mm", None)) or outline for s in getattr(model, "surfaces", None) or []]
+
+
+def glass_reach(model: Any) -> tuple[list[float | None], list[float | None]]:
+    """(per surface the radius of the glass it bounds, per gap between consecutive surfaces its outline radius), as the
+    engine has them (``glass_outline_mm``, ``gap_outline_mm``): a surface's glass reaches the largest edge of it and of its
+    neighbours across a glass; a glass gap extends to the larger of its two surfaces' edges, an air gap lies over the
+    smaller glass outline of the two surfaces that bound it."""
+    edges = surface_edges(model)
+    media = [str(m) for m in (getattr(model, "media", None) or [])]
+
+    def largest(values: list[float | None]) -> float | None:
+        return None if any(v is None for v in values) else max(values)
+
+    glass = []
+    for i, edge in enumerate(edges):
+        values = [edge]
+        if i > 0 and i - 1 < len(media) and is_glass(media[i - 1]):
+            values.append(edges[i - 1])
+        if i < len(media) and i + 1 < len(edges) and is_glass(media[i]):
+            values.append(edges[i + 1])
+        glass.append(largest(values))
+    gaps = []
+    for k in range(min(len(media), len(edges) - 1)):
+        if is_glass(media[k]):
+            gaps.append(largest([edges[k], edges[k + 1]]))
+        else:
+            ends = [glass[k], glass[k + 1]]
+            gaps.append(None if None in ends else min(ends))
+    return glass, gaps
+
+
 def axial_profile(lens: dict[str, Any], r: float) -> list[float | None]:
-    """Each surface's position along the system axis (s, mm) at radius r."""
+    """Each surface's position along the system axis (s, mm) at radius r: its profile inside its own edge, held flat at
+    the rim height beyond it (the engine's ``held_sag_at``); None where the profile has no value."""
     out = []
-    for vertex, surface in zip(lens["vertices_s_mm"], getattr(lens["model"], "surfaces", None) or []):
-        z = surface_sag(surface, r)
+    edges = surface_edges(lens["model"])
+    for vertex, surface, edge in zip(lens["vertices_s_mm"], getattr(lens["model"], "surfaces", None) or [], edges):
+        z = surface_sag(surface, r if edge is None else min(r, edge))
         out.append(None if z is None else vertex + lens["direction"] * z)
     return out
+
+
+def gap_width(lens: dict[str, Any], k: int, reach: float, samples: int) -> tuple[list[float] | None, float]:
+    """The axial width (mm) of gap k (between surfaces k and k + 1) of one element at ``samples + 1`` radii from the axis
+    to ``reach``, signed so that the width on the axis is positive; None where a face has no profile at one of them (not
+    computable: no radius is skipped)."""
+    widths: list[float] = []
+    sign = 0.0
+    for j in range(samples + 1):
+        p = axial_profile(lens, reach * j / samples)
+        if p[k] is None or p[k + 1] is None:
+            return None, sign or 1.0
+        if not sign:
+            sign = 1.0 if p[k + 1] >= p[k] else -1.0
+        widths.append(sign * (p[k + 1] - p[k]))
+    return widths, sign
+
+
+def glass_span(lens: dict[str, Any], r: float, gaps: list[float | None]) -> tuple[float, float] | None | str:
+    """The axial extent (lowest, highest s) of the element's glass at radius r: over the glass gaps whose outline
+    reaches r; None where no glass reaches r; ``"undefined"`` where a face bounding such a glass has no profile there."""
+    media = [str(m) for m in (getattr(lens["model"], "media", None) or [])]
+    p = axial_profile(lens, r)
+    span_: list[float] = []
+    for k, outline in enumerate(gaps):
+        if not is_glass(media[k]) or outline is None or r > outline + 1e-9:
+            continue
+        if p[k] is None or p[k + 1] is None:
+            return "undefined"
+        span_ += [p[k], p[k + 1]]
+    return (min(span_), max(span_)) if span_ else None
 
 
 DFX_PROFILE = ("center_thickness_mm", "edge_thickness_mm", "diameter_to_thickness", "air_gap_mm")
@@ -883,11 +1033,14 @@ def unmodelled_shapes(model: Any) -> dict[str, list[str]]:
 
 def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     """Design-for-manufacture limits computed from the delivered prescription (no engine physics): every glass
-    segment's centre and edge thickness (edge: at the element's outline radius), the mounting land (outline radius minus
-    the largest clear radius), the outline diameter over the centre thickness, the smallest surface radius, the glasses,
-    and the air gap between neighbouring elements over their common outline. A limit that depends on a shape the
-    profile does not model (``unmodelled_shapes``) is not computable and counts as not met. Partial credit: the share of
-    the stated limits met."""
+    segment's centre and edge thickness (edge: at the outline of that glass, the larger edge of its two surfaces), the
+    mounting land (outline radius minus the largest clear radius), the outline diameter over the centre thickness, the
+    smallest surface radius, the glasses (air or vacuum gaps inside a multi-element model are no glass), and every air
+    gap: inside a model over the gap's outline, and between neighbouring elements wherever both have glass within their
+    common outline. A surface with its own round ``edge_radius_mm`` keeps its profile out to that edge and is held flat at
+    its rim height beyond it, as the engine builds the glass (``held_sag_at``). A limit that depends on a shape the
+    profile does not model (``unmodelled_shapes``), or on a face whose profile has no value where it is sampled, is not
+    computable and counts as not met. Partial credit: the share of the stated limits met."""
     if not d.lenses:
         return check(rid, "fail", "no lens on the axis", version=VERSION)
     limits = {key: req[key] for key in ("center_thickness_mm", "edge_thickness_mm", "edge_land_mm", "diameter_to_thickness",
@@ -896,6 +1049,7 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
     rows = []
     samples = int(req.get("radial_samples", 64))
     blocked = {lens["id"]: unmodelled_shapes(lens["model"]) for lens in d.lenses}
+    reaches = {lens["id"]: glass_reach(lens["model"]) for lens in d.lenses}
     for lens in d.lenses:
         model, surfaces = lens["model"], list(getattr(lens["model"], "surfaces", None) or [])
         unmodelled = blocked[lens["id"]]
@@ -906,25 +1060,33 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
         outline = element_outline(model)
         clear = max((num(getattr(x, "clear_radius_mm", None)) or 0.0 for x in surfaces), default=0.0)
         media = [str(m) for m in (getattr(model, "media", None) or [])]
+        glasses = [m for m in media if is_glass(m)]
+        _, gap_outlines = reaches[lens["id"]]
         row: dict[str, Any] = {"element": lens["id"], "outline_radius_mm": outline}
-        centre, edge = [], []
-        reach = outline or clear
-        profiles = [axial_profile(lens, reach * j / samples) for j in range(samples + 1)]  # r = 0 ... outline
-        for i in range(len(surfaces) - 1):
-            if not media or i >= len(media) or media[i].lower() in ("air", "vacuum"):
-                continue  # an air space inside a multi-element model is not glass
-            sign = 1.0 if profiles[0][i + 1] >= profiles[0][i] else -1.0
-            centre.append(abs(profiles[0][i + 1] - profiles[0][i]))
-            through = [sign * (p[i + 1] - p[i]) for p in profiles if p[i] is not None and p[i + 1] is not None]
-            if profiles[-1][i] is None or profiles[-1][i + 1] is None or len(through) < len(profiles):
-                edge.append(None)  # a face has no profile out to the outline
-            elif min(through) <= 0:
-                edge.append(min(through))  # the faces cross before the outline
+        centre, edge, edge_at, inner = [], [], [], []
+        axis = axial_profile(lens, 0.0)
+        for k in range(min(len(media), len(surfaces) - 1)):
+            reach = gap_outlines[k] if gap_outlines[k] is not None else (outline or clear)
+            widths, _ = gap_width(lens, k, reach, samples)
+            if not is_glass(media[k]):  # an air space inside a multi-element model: an air gap, not glass
+                inner.append({"after": str(getattr(surfaces[k], "surface_id", f"S{k + 1}")),
+                              "outline_radius_mm": reach, "gap_mm": None if widths is None else min(widths)})
+                continue
+            centre.append(None if axis[k] is None or axis[k + 1] is None else abs(axis[k + 1] - axis[k]))
+            edge_at.append(reach)
+            if widths is None:
+                edge.append(None)  # a face has no profile out to the glass's outline
+            elif min(widths) <= 0:
+                edge.append(min(widths))  # the faces cross before the outline
             else:
-                edge.append(through[-1])
-        row.update(center_thickness_mm=centre, edge_thickness_mm=edge,
+                edge.append(widths[-1])
+        thick = [t for t in centre if t is not None]
+        row.update(center_thickness_mm=centre, edge_thickness_mm=edge, edge_radius_mm=edge_at,
                    edge_land_mm=None if outline is None else outline - clear,
-                   diameter_to_thickness=None if not outline or not centre or min(centre) <= 0 else 2 * outline / sum(centre))
+                   diameter_to_thickness=None if not outline or not thick or len(thick) < len(centre) or min(thick) <= 0
+                   else 2 * outline / sum(thick))
+        if inner:
+            row["internal_air_gaps"] = inner
         for key in ("center_thickness_mm", "edge_thickness_mm", "edge_land_mm", "diameter_to_thickness"):
             if key in unmodelled:
                 row[key] = None
@@ -932,10 +1094,10 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
             row["not_computable"] = unmodelled
         rows.append(row)
         if "center_thickness_mm" in limits and "center_thickness_mm" not in unmodelled and not all(within(t, limits["center_thickness_mm"]) for t in centre):
-            found["center_thickness_mm"].append(f"{lens['id']} centre thickness {[round(t, 3) for t in centre]} mm")
+            found["center_thickness_mm"].append(f"{lens['id']} centre thickness {[None if t is None else round(t, 3) for t in centre]} mm")
         if "edge_thickness_mm" in limits and "edge_thickness_mm" not in unmodelled and not all(t is not None and within(t, limits["edge_thickness_mm"]) for t in edge):
             found["edge_thickness_mm"].append(f"{lens['id']} edge thickness {[None if t is None else round(t, 3) for t in edge]} mm "
-                                              f"at r = {outline} mm")
+                                              f"at r = {edge_at} mm")
         if "edge_land_mm" in limits and "edge_land_mm" not in unmodelled and not within(row["edge_land_mm"], limits["edge_land_mm"]):
             found["edge_land_mm"].append(f"{lens['id']} outline radius {outline} mm, clear radius {clear} mm")
         if "diameter_to_thickness" in limits and "diameter_to_thickness" not in unmodelled and not within(row["diameter_to_thickness"], limits["diameter_to_thickness"]):
@@ -946,8 +1108,18 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
             steep = [abs(num(x.radius_mm)) for x in surfaces if num(getattr(x, "radius_mm", None))]
             if steep and not within(min(steep), limits["radius_abs_mm"]):
                 found["radius_abs_mm"].append(f"{lens['id']} surface radius {min(steep):.3f} mm")
-        if "glasses" in limits and any(m not in limits["glasses"] for m in media):
-            found["glasses"].append(f"{lens['id']} glass {media}")
+        if "glasses" in limits and any(m not in limits["glasses"] for m in glasses):
+            found["glasses"].append(f"{lens['id']} glass {glasses}")
+        if "air_gap_mm" in limits and inner:
+            if "air_gap_mm" in unmodelled:
+                found["air_gap_mm"].append(f"air gaps inside {lens['id']} not computable from the prescription "
+                                           f"({'; '.join(unmodelled['air_gap_mm'])}: not modelled by the scorer)")
+            else:
+                for gap in inner:
+                    if not within(gap["gap_mm"], limits["air_gap_mm"]):
+                        found["air_gap_mm"].append(f"air gap inside {lens['id']} after {gap['after']} "
+                                                   f"{'not computable (a face has no profile out to its outline)' if gap['gap_mm'] is None else round(gap['gap_mm'], 3)} mm")
+    between = []
     if "air_gap_mm" in limits:
         for a, b in zip(d.lenses, d.lenses[1:]):
             why = [w for lens in (a, b) for w in blocked[lens["id"]].get("air_gap_mm", [])]
@@ -956,21 +1128,27 @@ def req_dfx(rid: str, req: dict[str, Any], d: Design) -> dict[str, Any]:
                                            f"({'; '.join(why)}: not modelled by the scorer)")
                 continue
             reach = min(element_outline(a["model"]) or 0.0, element_outline(b["model"]) or 0.0)
-            gaps = []
+            gaps, undefined = [], []
             for j in range(samples + 1):
-                back, front = axial_profile(a, reach * j / samples), axial_profile(b, reach * j / samples)
-                if None in back or None in front:
-                    continue
-                gaps.append(min(front) - max(back))
-            gap = min(gaps) if gaps else None
-            if not within(gap, limits["air_gap_mm"]):
+                r = reach * j / samples
+                back, front = glass_span(a, r, reaches[a["id"]][1]), glass_span(b, r, reaches[b["id"]][1])
+                if "undefined" in (back, front):
+                    undefined.append(round(r, 4))
+                elif back is not None and front is not None:
+                    gaps.append(front[0] - back[1])
+            gap = None if undefined or not gaps else min(gaps)
+            between.append({"from": a["id"], "to": b["id"], "gap_mm": gap, "undefined_at_r_mm": undefined[:4]})
+            if undefined:
+                found["air_gap_mm"].append(f"air gap {a['id']} to {b['id']} not computable: a face has no profile at "
+                                           f"r = {undefined[0]} mm")
+            elif not within(gap, limits["air_gap_mm"]):
                 found["air_gap_mm"].append(f"air gap {a['id']} to {b['id']} {'none' if gap is None else round(gap, 3)} mm")
     met = sum(1 for key in limits if not found[key])
     problems = [f"{'; '.join(v[:2])} (brief {span(limits[k]) if k != 'glasses' else limits[k]})"
                 for k, v in found.items() if v]
     return check(rid, "fail" if problems else "pass", "; ".join(problems[:6]) or
                  f"{len(d.lenses)} elements within every manufacturing limit", score=met / len(limits) if limits else 1.0,
-                 version=VERSION, elements=rows, limits_met=met, limits=len(limits),
+                 version=VERSION, elements=rows, air_gaps=between, limits_met=met, limits=len(limits),
                  not_computable={k: v for k, v in blocked.items() if v})
 
 
@@ -1285,7 +1463,9 @@ def finish(task_dir: Path, task: dict[str, Any], variant: dict[str, Any], varian
         evidence = trace_gate["evidence"] or ""
         failure = "agent_timeout" if ("timeout" in evidence or "by signal" in evidence) else "agent_error"
     elif outcome == "FAIL":
-        physics = {c["criterion_id"] for c in criteria if c["score"] == 0.0 and kinds.get(c["criterion_id"]) in PHYSICS_KINDS}
+        # a physics requirement that is not fully met (partial credit included: an MTF value, the vignetted power) makes
+        # the failure a physics failure; only failures of the other criteria are constraint failures
+        physics = {c["criterion_id"] for c in scored if c["score"] < 1.0 and kinds.get(c["criterion_id"]) in PHYSICS_KINDS}
         failure = "physics_fail" if physics else "constraint_fail"
     elif outcome == "UNRESOLVED":
         failure = "validator_error" if raw is None else "none"

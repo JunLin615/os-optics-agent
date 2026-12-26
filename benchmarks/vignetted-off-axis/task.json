@@ -2,7 +2,7 @@
  "schema": "os-optics-agent.task",
  "schema_version": 1,
  "case_id": "vignetted-off-axis",
- "case_revision": "1",
+ "case_revision": "2",
  "title": "Off-axis spot of a bore-limited 780 nm objective",
  "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
  "pins": "../../versions.lock.json",
@@ -58,10 +58,7 @@
    "relative_power": {
     "min": 0.85
    },
-   "spot_rms_um": {
-    "max": 17.5
-   },
-   "text": "Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), and its RMS spot radius stays at most 17.5 µm."
+   "text": "Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), counted only where the engine states both powers as the model's values, not as estimates (the 8° spot is scored under R2)."
   }
  ],
  "evaluation": {
