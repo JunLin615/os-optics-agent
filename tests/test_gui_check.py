@@ -890,13 +890,14 @@ def test_pace_ratio_compares_with_the_first_sample():
 
 def test_a_viewer_reload_within_a_step_is_recorded(tmp_path, capsys):
     record = oso_gui_check.Record(tmp_path, log_screenshots=False)
-    keys = iter([1, 2, 2, 2])
+    keys = iter([1, 2, 2, 2, None, 1, 1, None])
     record.frame_key = lambda: next(keys)
-    record.run("one", "First", "it works", lambda step: None)
-    record.run("two", "Second", "it works", lambda step: None)
+    for sid in ("one", "two", "opens", "closes"):
+        record.run(sid, sid, "it works", lambda step: None)
     record.write()
-    one, two = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
-    assert one["viewer_frame_key"] == {"start": 1, "end": 2} and "viewer_frame_key" not in two
+    one, *others = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    assert one["viewer_frame_key"] == {"start": 1, "end": 2}
+    assert not any("viewer_frame_key" in s for s in others)  # no page to ask is no reload
     assert "the Viewer iframe was recreated during one (frameKey 1 -> 2)" in capsys.readouterr().out
     assert "the Viewer iframe was recreated (frameKey 1 -> 2)" in (tmp_path / "gui-check.md").read_text(encoding="utf-8")
 

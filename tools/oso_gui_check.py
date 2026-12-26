@@ -529,7 +529,9 @@ class Record:
         entry["waits"] = sorted(waits, key=lambda w: -w["s"])
         entry["pace"] = {"start": pace_start, "end": self._pace()}
         key_end = self._frame_key()
-        if key_start != key_end:  # the Viewer was reloaded (or its frame recreated) while the step ran
+        # the Viewer was reloaded (or its frame recreated) while the step ran; None is no workbench page to ask (before
+        # the workbench opens, while the app restarts), which says nothing about its frame
+        if None not in (key_start, key_end) and key_start != key_end:
             entry["viewer_frame_key"] = {"start": key_start, "end": key_end}
             print(f"[gui]   the Viewer iframe was recreated during {sid} (frameKey {key_start} -> {key_end})", flush=True)
         if entry.get("console_errors"):
