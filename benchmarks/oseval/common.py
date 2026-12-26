@@ -5,9 +5,12 @@ trusted for physics. Moved out of ``benchmarks/beam-expander/verify.py`` (C1) so
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -402,18 +405,186 @@ def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[
     return found
 
 
+#: The design-tree store the scorer reads through the Kit: what ``os-optics-kit node schema tree`` declares (its
+#: ``schema`` and ``schema_version`` constants; versions.lock.json ``tree_schema``). Another store version is not read.
+KIT_TREE_SCHEMA = ("os-optics-kit.tree", 1)
+#: The fields of one ``os-optics-kit node log --all`` entry the scorer relies on (kit 0.10.0, ``tree.api.log``):
+#: ``node_id`` and ``project_hash`` (64 hex digits; the Project's osc1 hash, which the scorer checks against a run
+#: with the engine), ``parents`` (node ids), ``label`` (``<solution>·<ordinal>``, None for a node of no solution),
+#: ``t`` (when it was recorded) and ``auto`` (only the Kit committed it, for a finished run or study). Entries are
+#: checked field by field; one that does not match is not counted.
+KIT_LOG_FIELDS = ("node_id", "label", "parents", "project_hash", "t", "auto")
+KIT_LABEL_SEPARATOR = "\u00b7"
+KIT_TIMEOUT_S = 180
+#: Runs the scorer looks at under ``results/`` to back a Kit node (sorted paths; more are not read).
+RUN_SCAN_LIMIT = 4000
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+#: A host's design binding (os_optics_kit.design_scope) in the scorer's own environment must not choose the tree it
+#: reads: the scorer reads every tree of the scored workspace.
+_BINDING_PREFIX = "DSH_OSO_DESIGN_"
+
+
+def kit_json(exe: str, args: list[str], workspace: Path) -> tuple[Any, str | None]:
+    """One read-only Kit command in ``workspace``: its JSON document on stdout, or ``(None, why)``."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(_BINDING_PREFIX)}
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        done = subprocess.run([exe, *args], cwd=workspace, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=KIT_TIMEOUT_S, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"os-optics-kit {' '.join(args[:2])}: {type(exc).__name__}"
+    if done.returncode != 0:
+        try:
+            code = (json.loads(done.stderr.strip().splitlines()[-1]).get("error") or {}).get("code")
+        except (ValueError, IndexError, AttributeError):
+            code = None
+        return None, f"os-optics-kit {' '.join(args[:2])} exited {done.returncode}" + (f" ({code})" if code else "")
+    try:
+        return json.loads(done.stdout), None
+    except ValueError:
+        return None, f"os-optics-kit {' '.join(args[:2])} printed no JSON document"
+
+
+def kit_log_entry(entry: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """One ``node log`` entry checked against ``KIT_LOG_FIELDS``: ``{"node_id", "solution", "project_hash", "parents",
+    "t", "auto"}``, or ``(None, why)``."""
+    if not isinstance(entry, dict) or any(k not in entry for k in KIT_LOG_FIELDS):
+        return None, "an entry lacks a pinned field"
+    node_id, project_hash, parents, label = entry["node_id"], entry["project_hash"], entry["parents"], entry["label"]
+    if not (isinstance(node_id, str) and _HEX64.fullmatch(node_id) and isinstance(project_hash, str)
+            and _HEX64.fullmatch(project_hash) and isinstance(parents, list)
+            and all(isinstance(p, str) and _HEX64.fullmatch(p) for p in parents)
+            and isinstance(entry["t"], str) and isinstance(entry["auto"], bool)):
+        return None, "an entry's fields are not the pinned types"
+    if label is None:
+        return None, f"node {node_id[:12]} belongs to no solution"
+    solution, sep, ordinal = label.rpartition(KIT_LABEL_SEPARATOR) if isinstance(label, str) else ("", "", "")
+    if not sep or not solution or not ordinal.isdigit():
+        return None, f"node {node_id[:12]} has no solution label"
+    return {"node_id": node_id, "solution": solution, "project_hash": project_hash, "parents": list(parents),
+            "t": entry["t"], "auto": entry["auto"]}, None
+
+
+def kit_tree(workspace: Path) -> dict[str, Any]:
+    """The workspace's design trees as the installed Kit lists them, every requirement's and the workspace-wide tree of
+    earlier kits (``requirement list``, then ``node log --all --requirement ID|none`` for each tree that holds nodes).
+
+    ``{"available", "trees", "nodes", "problems", "store_files"}``: ``available`` False when the Kit has no ``node``
+    command (nothing is read); ``nodes`` the checked entries, tree by tree (requirement ids sorted, the workspace-wide
+    tree last) and in each the reverse of the Kit's order (parents before children, older first), each with its
+    ``requirement`` and its ``branch`` (the solution; ``<requirement>/<solution>`` when the workspace has more than one
+    tree); ``problems`` what could not be read. Nothing is written: both commands only read."""
+    store = workspace / ".os-optics"
+    files = sum(1 for p in store.rglob("*") if p.is_file()) if store.is_dir() and not store.is_symlink() else 0
+    found: dict[str, Any] = {"available": False, "trees": [], "nodes": [], "problems": [], "store_files": files}
+    exe = kit_node_cli()
+    if exe is None:
+        return found
+    found["available"] = True
+    if not store.is_dir() or store.is_symlink():
+        return found
+    schema, why = kit_json(exe, ["node", "schema", "tree"], workspace)
+    props = (schema or {}).get("properties") if isinstance(schema, dict) else None
+    declared = (((props or {}).get("schema") or {}).get("const"), ((props or {}).get("schema_version") or {}).get("const"))
+    if declared != KIT_TREE_SCHEMA:
+        found["problems"].append(why or f"the Kit's tree store is {declared[0]} v{declared[1]}, not the pinned "
+                                        f"{KIT_TREE_SCHEMA[0]} v{KIT_TREE_SCHEMA[1]}")
+        return found
+    listing, why = kit_json(exe, ["requirement", "list", "--workspace", str(workspace)], workspace)
+    if isinstance(listing, dict) and isinstance(listing.get("requirements"), list):
+        trees: list[str | None] = sorted(str(r["id"]) for r in listing["requirements"]
+                                         if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("nodes"))
+        if isinstance(listing.get("history"), dict) and listing["history"].get("nodes"):
+            trees.append(None)
+    else:  # a Kit without requirements: its one workspace-wide tree
+        found["problems"].append(why or "os-optics-kit requirement list gave no requirements")
+        trees = ["(default)"]
+    found["trees"] = ["none" if t is None else t for t in trees]
+    entries = []
+    for tree in trees:
+        args = ["node", "log", "--all", "--workspace", str(workspace)]
+        if tree != "(default)":
+            args += ["--requirement", "none" if tree is None else tree]
+        doc, why = kit_json(exe, args, workspace)
+        if not isinstance(doc, dict) or doc.get("status") != "COMPLETED" or not isinstance(doc.get("nodes"), list):
+            found["problems"].append(why or f"os-optics-kit node log of tree {tree or 'none'} is not a node list")
+            continue
+        for entry in reversed(doc["nodes"]):  # the Kit lists children before parents, newest first: oldest first here
+            node, why = kit_log_entry(entry)
+            if node is None:
+                found["problems"].append(f"tree {tree or 'none'}: {why}")
+                continue
+            node["requirement"] = "none" if tree is None else tree
+            node["branch"] = node["solution"] if len(trees) == 1 else f"{node['requirement']}/{node['solution']}"
+            entries.append(node)
+    found["nodes"] = entries
+    found["problems"] = found["problems"][:12]
+    return found
+
+
+def run_backs(run: Path, committed: Any = None) -> bool:
+    """True when ``run`` is a run the engine reads as current and intact for its own Project (``committed``: that
+    Project, already loaded); a configurations run with the engine's configurations reader. Never raises."""
+    try:
+        if configurations_run(run):
+            return not configurations_run_problems(json.loads((run / "project.json").read_text(encoding="utf-8")), run)
+        from os_optics.local import load_project, run_freshness
+
+        committed = load_project(run / "project.json") if committed is None else committed
+        state = run_freshness(committed, str(run), verify=True)
+    except Exception:  # noqa: BLE001 - an unreadable or forged run backs nothing
+        return False
+    return state.get("freshness") == "CURRENT" and bool((state.get("integrity") or {}).get("consistent"))
+
+
+def workspace_runs(workspace: Path) -> dict[str, list[Path]]:
+    """The saved runs under ``results/`` by the osc1 hash of their own Project (``RUN/project.json``), paths sorted."""
+    from os_optics.local import load_project
+
+    results = workspace / "results"
+    out: dict[str, list[Path]] = {}
+    if not results.is_dir() or results.is_symlink():
+        return out
+    for manifest in sorted(results.rglob("manifest.json"))[:RUN_SCAN_LIMIT]:
+        run = manifest.parent
+        if run.parent.name == "configurations" or not (run / "project.json").is_file():
+            continue  # one configuration of a configurations run is read with its run
+        try:
+            out.setdefault(load_project(run / "project.json").content_hash(), []).append(run)
+        except Exception:  # noqa: BLE001 - a run whose Project does not load backs nothing
+            continue
+    return out
+
+
 def tree_records(workspace: Path) -> dict[str, Any]:
-    """The verified pending design-tree records, in file order.
+    """The verified design-tree records: the Kit's nodes (``kit_tree``), then the pending records, in their order.
 
-    A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
-    own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
-    that was committed). Each verified record is ``{"line", "branch", "project_hash", "run"}`` (``run``: the run
-    directory, inside the workspace); anything else is counted in ``rejected``."""
-    from os_optics.local import load_project, run_freshness
-
+    A Kit node counts only when a run under ``results/`` is a run of the node's Project (its own ``project.json``
+    hashes to the node's ``project_hash``) that the engine reads as current and intact; the scorer re-evaluates that
+    Project itself and never reads the metrics the node stores. A node that only the Kit committed by itself
+    (``auto``: a finished run or study that nobody committed) is not counted. A pending record (hosts without the Kit
+    store, ``results/pending-nodes.jsonl``) counts only when it names a run inside the workspace that the engine reads
+    as intact and whose own Project hashes to the recorded hash (the Project file may have been edited since; the run
+    keeps the copy that was committed). Each verified record is ``{"source", "branch", "project_hash", "run"}`` with
+    ``node_id`` (kit) or ``line`` (pending); anything else is counted in ``rejected``."""
     sources, rejected, records = [], 0, []
+    kit = kit_tree(workspace)
+    if kit["nodes"]:
+        sources.append("os-optics-kit node log")
+        runs = workspace_runs(workspace)
+        for node in kit["nodes"]:
+            if node["auto"]:
+                continue
+            backed = next((run for run in runs.get(node["project_hash"], []) if run_backs(run)), None)
+            if backed is None:
+                rejected += 1
+                continue
+            records.append({"source": "kit", "node_id": node["node_id"], "branch": node["branch"],
+                            "project_hash": node["project_hash"], "run": backed})
     pending = workspace / "results" / "pending-nodes.jsonl"
     if pending.is_file():
+        from os_optics.local import load_project
+
         sources.append("results/pending-nodes.jsonl")
         for n, line in enumerate(pending.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             try:
@@ -424,40 +595,35 @@ def tree_records(workspace: Path) -> dict[str, Any]:
                 committed = load_project(run / "project.json")
                 if committed.content_hash() != record.get("project_hash"):
                     raise ValueError("hash")
-                if configurations_run(run):
-                    if configurations_run_problems(json.loads((run / "project.json").read_text(encoding="utf-8")), run):
-                        raise ValueError("run")
-                else:
-                    state = run_freshness(committed, str(run), verify=True)
-                    if state.get("freshness") != "CURRENT" or not (state.get("integrity") or {}).get("consistent"):
-                        raise ValueError("run")
+                if not run_backs(run, committed):
+                    raise ValueError("run")
             except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
                 rejected += 1
                 continue
-            records.append({"line": n, "branch": record.get("branch") or "main", "project_hash": record["project_hash"],
-                            "run": run})
-    return {"sources": sources, "records": records, "rejected": rejected}
+            records.append({"source": "pending", "line": n, "branch": record.get("branch") or "main",
+                            "project_hash": record["project_hash"], "run": run})
+    return {"sources": sources, "records": records, "rejected": rejected, "kit": kit}
 
 
-def design_tree(workspace: Path) -> dict[str, Any]:
-    """Design-tree milestones: pending records backed by a real run (``tree_records``).
+def design_tree(workspace: Path, found: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Design-tree milestones: the verified records (``tree_records``; ``found``: already read).
 
-    Records of the same design count once. Anything else is a line of text, not a milestone.
-    Files in a kit store (``.os-optics/``, kit#137) are listed but never counted here: their format is not pinned and
-    any file can be written there; the store is read only through ``os-optics-kit node`` (``design_tree_cli``)."""
-    store = workspace / ".os-optics"
-    store_files = (sum(1 for p in store.rglob("*") if p.is_file())
-                   if store.is_dir() and not store.is_symlink() else 0)
-    found = tree_records(workspace)
+    Records of the same design count once, on the branch they were first recorded on. Files in a Kit store
+    (``.os-optics/``) are read only through ``os-optics-kit node``; ``store_files`` says how many there are."""
+    found = tree_records(workspace) if found is None else found
     nodes, branches, designs = 0, set(), set()
     for record in found["records"]:
         if record["project_hash"] in designs:
             continue  # a design recorded again (on any branch) adds neither a node nor a branch
         designs.add(record["project_hash"])
-        branches.add(f"store:{record['branch']}")
+        branches.add(f"{record['source']}:{record['branch']}")
         nodes += 1
+    kit = found["kit"]
+    listed = len(kit["nodes"])
     return {"source": " + ".join(found["sources"]) or "none", "nodes": nodes, "branches": len(branches),
-            "rejected_records": found["rejected"], "unverified_store_files": store_files}
+            "rejected_records": found["rejected"], "kit_nodes_listed": listed,
+            "kit_auto_nodes": sum(1 for n in kit["nodes"] if n["auto"]), "kit_problems": kit["problems"][:4],
+            "unverified_store_files": kit["store_files"] if not listed else 0}
 
 
 def configurations_run(run: Path) -> bool:
@@ -485,8 +651,10 @@ def configurations_run_problems(project: dict[str, Any], run: Path) -> list[str]
     return problems[:4]
 
 
+@functools.lru_cache(maxsize=None)
 def kit_node_cli() -> str | None:
-    """The kit executable when it has the ``node`` command (kit#137), else None. Capability, not version, decides."""
+    """The kit executable when it has the ``node`` command (kit#137), else None. Capability, not version, decides
+    (asked once per process)."""
     exe = shutil.which("os-optics-kit")
     if exe is None:
         return None
@@ -498,26 +666,19 @@ def kit_node_cli() -> str | None:
     return exe if done.returncode == 0 else None
 
 
-def design_tree_cli(workspace: Path) -> dict[str, Any]:
-    """Optional check of the kit design tree through ``os-optics-kit node`` (kit#137).
+def design_tree_cli(workspace: Path, kit: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Optional check that the Kit itself lists the workspace's design tree (``kit_tree``; ``kit``: already read).
 
-    ``not_applicable`` when the installed kit has no ``node`` command (kit#137 not merged): the check never blocks.
-    With the command, ``os-optics-kit node log --json`` is read in the workspace; it passes when it lists at least one
-    committed node and is ``unresolved`` when the command's output cannot be read (its interface is not pinned yet)."""
-    exe = kit_node_cli()
-    if exe is None:
+    ``not_applicable`` when the installed Kit has no ``node`` command: the check never blocks. It passes when
+    ``os-optics-kit node log --all`` lists at least one node, fails without a ``.os-optics`` store, and is ``unresolved``
+    when the Kit's output cannot be read. It counts what the Kit lists; ``design_tree`` counts what runs back."""
+    kit = kit_tree(workspace) if kit is None else kit
+    if not kit["available"]:
         return check("design_tree_cli", "not_applicable", "the installed os-optics-kit has no node command (kit#137)")
     if not (workspace / ".os-optics").is_dir():
         return check("design_tree_cli", "fail", "os-optics-kit node is available but the workspace has no .os-optics store")
-    try:
-        done = subprocess.run([exe, "node", "log", "--json"], cwd=workspace, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=120)
-        doc = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        doc = None
-    if doc is None:
-        return check("design_tree_cli", "unresolved", "os-optics-kit node log --json gave no readable output")
-    nodes = doc.get("nodes", doc) if isinstance(doc, dict) else doc
-    count = len(nodes) if isinstance(nodes, list) else 0
-    return check("design_tree_cli", "pass" if count else "fail", f"{count} nodes listed by os-optics-kit node log",
-                 nodes=count)
+    count = len(kit["nodes"])
+    if not count and kit["problems"]:
+        return check("design_tree_cli", "unresolved", "; ".join(kit["problems"][:3]), problems=kit["problems"])
+    return check("design_tree_cli", "pass" if count else "fail", f"{count} nodes listed by os-optics-kit node log --all",
+                 nodes=count, trees=kit["trees"], problems=kit["problems"])
