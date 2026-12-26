@@ -1,0 +1,99 @@
+{
+ "status": "COMPLETED",
+ "nodes": [
+  {
+   "node_id": "9bc63dae6e565eb2a8f7c494ec3e2077907f319875f01cee5981ed2179d01b89",
+   "label": "copy·1",
+   "parents": [
+    "1779f59f4df251f6b81aeb08fb52a5d84ad4eef833c7fdf0bc576cd1aab11d24"
+   ],
+   "project_hash": "e4ce8a9a0bec41b8dd47369405999e0d693c4a65a015842b55270b51d1ada4d4",
+   "message": "evaluate final-again",
+   "t": "2026-12-26T10:00:05Z",
+   "refs": [
+    "copy"
+   ],
+   "milestone": true,
+   "marks": [
+    "milestone"
+   ],
+   "auto": false,
+   "kind": null,
+   "metrics": 3
+  },
+  {
+   "node_id": "a84cfe8a8631a26c5ac192ef5c781daf48c6739b7e1a388057b2b2218d945a8b",
+   "label": "s1·1",
+   "parents": [],
+   "project_hash": "977c896ec9d03f0e22dc61d29471448820b31da73f3505c5a7cbc6751547c816",
+   "message": "run probe",
+   "t": "2026-12-26T10:00:04Z",
+   "refs": [
+    "s1"
+   ],
+   "milestone": false,
+   "marks": [],
+   "auto": true,
+   "kind": "run",
+   "metrics": 3
+  },
+  {
+   "node_id": "1779f59f4df251f6b81aeb08fb52a5d84ad4eef833c7fdf0bc576cd1aab11d24",
+   "label": "main·1",
+   "parents": [
+    "35971be6e9bb024a895582fe0e42e04848a86da550aaef0fccbfba86f99f617d"
+   ],
+   "project_hash": "e4ce8a9a0bec41b8dd47369405999e0d693c4a65a015842b55270b51d1ada4d4",
+   "message": "evaluate final",
+   "t": "2026-12-26T10:00:03Z",
+   "refs": [
+    "main",
+    "HEAD"
+   ],
+   "milestone": true,
+   "marks": [
+    "milestone"
+   ],
+   "auto": false,
+   "kind": null,
+   "metrics": 3
+  },
+  {
+   "node_id": "35971be6e9bb024a895582fe0e42e04848a86da550aaef0fccbfba86f99f617d",
+   "label": "first-order·1",
+   "parents": [],
+   "project_hash": "4d131f63b685bd0be67a81306c682c0bc9173275fa9bdce0a2e69d5ad40317cf",
+   "message": "evaluate start",
+   "t": "2026-12-26T10:00:02Z",
+   "refs": [
+    "first-order"
+   ],
+   "milestone": true,
+   "marks": [
+    "milestone"
+   ],
+   "auto": false,
+   "kind": null,
+   "metrics": 3
+  },
+  {
+   "node_id": "7c6cc41e6bf72e7a7cd7b752d70b12e79212cffc30e18a8b1c3f0b51db459950",
+   "label": "earlier-build·1",
+   "parents": [],
+   "project_hash": "871bbbd278adf4d0a4cead3217720ef8986222a67061ada7d932fc103e45677c",
+   "message": "evaluate given",
+   "t": "2026-12-26T10:00:01Z",
+   "refs": [
+    "earlier-build"
+   ],
+   "milestone": true,
+   "marks": [
+    "milestone"
+   ],
+   "auto": false,
+   "kind": null,
+   "metrics": 3
+  }
+ ],
+ "workspace": "/tmp/ws"
+}

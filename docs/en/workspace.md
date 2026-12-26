@@ -87,6 +87,82 @@ version OS Optics saves Matplotlib's font list (`mpl`) in the background, becaus
 not write it; deleting that folder is safe, the next start fills it again. After installing a font, restart OS Optics
 so that figures can use it.
 
+## Where your files are kept
+
+Every file of yours has one place, either in the data folder (`data/` in the OS Optics folder, the folder
+`OSO_DATA_DIR` names, or the desktop app's per-user folder) or in a project folder. The tables give the paths below
+those folders. **Owner** says who keeps the file: you, the agent on your behalf (it is yours just the same), or
+OS Optics itself. **On upgrade** says what a new version does with it; "imported" means that `--import-data` copies it
+from an older data folder ([Upgrade and uninstall](upgrade-uninstall.md)). `launch.sh --print-paths` (`launch.cmd`,
+`launch.command`) prints the same table as JSON with every path in full; with `--workspace DIR` it also lists that
+project's folders and, for each skill name, the skill that is used there and the ones it hides. It changes nothing.
+
+<!-- user-space -->
+In the data folder, shared by every project you open with this OS Optics:
+
+| What | Where, under the data folder | Owner | On upgrade | Read by |
+| --- | --- | --- | --- | --- |
+| Settings | `dsh/.env`, `dsh/profiles/<profile>/cordis.patch.yml` (Models), `oso/settings.json` (design mode), `oso/lan-model-hosts.txt`, `oso/lan-only` | you | kept, imported | the workbench |
+| API keys and sign-ins | `dsh/.credentials.yaml` | you | kept, imported | the workbench |
+| Memory | `dsh/AGENTS.md`, `agents/AGENTS.md`: your global instructions, which every session in every project receives | you | kept, imported | the workbench |
+| Skills | `dsh/skills/`, `agents/skills/`; `os-optics-kit team skill new --scope user` writes to `dsh/skills/` | you | kept, imported | the workbench |
+| Tools | `dsh/skills/<name>/`: a script or program kept in a skill's folder, whose `SKILL.md` says when and how to run it | you | kept, imported | the workbench |
+| Workflows | `dsh/skills/<name>/SKILL.md`: a procedure you reuse, written as a skill | you | kept, imported | the workbench |
+| Lens assets | `oso/lens/`: your own lens records and the indexes you build from them with `os-optics-lens`; pass one with `--index` (or `OS_OPTICS_LENS_INDEX`). Create the folder when you first need it | you | kept, imported | `os-optics-lens` |
+| Sessions | `dsh/sessions/`, `dsh/storages/`, `dsh/attachments/` | you | kept, imported | the workbench |
+| Projects | `workspace/` (the data folder's own workspace), `dsh/storages/workspace.json` (every project folder the workbench has opened; other project folders stay where you keep them) | you | kept, imported | the workbench |
+| Design bindings | `oso/designs/bindings.json`: which conversation works on which design | OS Optics | kept; made again after an import | the workbench |
+| Logs | `oso/logs/` | OS Optics | kept, not imported | — |
+| Backups | `oso/backup/`, `oso/i/`: what a refresh, a retired skill or an import set aside | OS Optics | kept, not imported; delete them once the new version works | — |
+| Workbench runtime | `dsh/profiles/web/package.json`, `dsh/profiles/web/pnpm-lock.yaml`, `dsh/profiles/web/node_modules/` | OS Optics | replaced; the old copies go to `oso/backup/<n>/` | the workbench |
+| Caches and working state | `tmp/`, `mpl/`, `pyc/`, `xdg/`, `appdata/`, `localappdata/`, `oso/run/`, `oso/foreign/`, `opensci/catalog/` | OS Optics | made again; not imported, not needed in a backup | — |
+
+In the OS Optics folder, replaced as a whole by every version:
+
+| What | Where, under the OS Optics folder | Owner | On upgrade | Read by |
+| --- | --- | --- | --- | --- |
+| Official skills | `app/skills/` (`optical-design`) | OS Optics | replaced | the workbench |
+| Official lens index | `runtime/` (the index inside the bundled `os-optics-lens`) | OS Optics | replaced | `os-optics-lens` |
+
+In each project folder (a workspace; the folder that holds `.git`, else the folder itself):
+
+| What | Where, under the project folder | Owner | On upgrade | Read by |
+| --- | --- | --- | --- | --- |
+| Instructions | `AGENTS.md`, `CLAUDE.md` | OS Optics (your edits stay) | updated only where unchanged, in the data folder's workspace | every agent tool |
+| Shared skills | `.dsh/skills/`, `.agents/skills/` | you | kept | every agent tool, a plain DeepSeek Harness included |
+| Private skills | `.os-optics/skills/` | the agent, or you | kept | OS Optics only |
+| Task skills | `.os-optics/team/skills/` | the agent | kept | `os-optics-kit team` |
+| Memory | `.os-optics/team/`, `.os-optics/designs/<name>/team/`: the design team's record (your request word for word, criteria, decisions, routes, reviews, lessons) | the agent | kept | `os-optics-kit team` |
+| Tools | `.os-optics/skills/<name>/`: a script kept in a private skill's folder | the agent, or you | kept | OS Optics only |
+| Workflows | `.os-optics/skills/<name>/SKILL.md`: a procedure for this project, written as a private skill | the agent, or you | kept | OS Optics only |
+| Design tree | `.os-optics/`: every accepted design state with its metrics and evidence | the agent | kept | `os-optics-kit`, the 3D viewer |
+| Lens designs | `deliverable/`, `results/` | the agent | kept | — |
+| Starter files | `scripts/`, `schemas/`, `requirements.txt` | OS Optics (your edits stay) | updated only where unchanged, in the data folder's workspace | — |
+| Viewer state | `.os-optics/run/`, `.os-optics/live/` | OS Optics | made again | the workbench |
+<!-- /user-space -->
+
+OS Optics keeps no memory, tool or workflow store of its own beside these. What every session knows is your global
+instructions and your skills; what one project has learnt is its design-team record and its private skills. A tool or
+a workflow is kept as a skill, so that the agent finds it, reads when to use it and runs it from the skill's folder.
+
+The places are the same for every data folder. With the default portable folder your skills are in
+`OSO-<version>-<platform>/data/dsh/skills/`; with `OSO_DATA_DIR=D:\OSO-data` they are in `D:\OSO-data\dsh\skills\`;
+in the desktop app in `%LOCALAPPDATA%\OS Optics\dsh\skills\` (macOS: `~/Library/Application Support/OS Optics/dsh/skills/`,
+Linux: `~/.local/share/os-optics/dsh/skills/`).
+
+- **Back up** with OS Optics stopped: copy the data folder, leaving out the rows marked "not needed in a backup" if
+  you like, and your project folders. To restore, put the copy back as the data folder of the same version, or run
+  `--import-data` on it from a newer version.
+- **Upgrade**: `--import-data` copies every row marked "imported" and never the product's rows, and the new version
+  brings its own official skills, runtime and lens index.
+- **Share or export** a private skill (with its tools) with other agent tools: copy `.os-optics/skills/<name>/` to
+  `.dsh/skills/<name>/` or `.agents/skills/<name>/` in the project (Claude Code: `.claude/skills/<name>/`). A shared
+  copy comes first in OS Optics too. To use one of your skills in a separate DeepSeek Harness, copy it to
+  `~/.dsh/skills/` yourself: OS Optics never writes there.
+- **A plain DeepSeek Harness** that opens the same project reads its `AGENTS.md`, `.dsh/skills/` and `.agents/skills/`
+  and its own `~/.dsh` and `~/.agents`, never `.os-optics/` or the OS Optics data folder. OS Optics reads the
+  project's `AGENTS.md` and shared skills too, and never `~/.dsh` or `~/.agents`.
+
 ## Skills
 
 A skill is a folder with a `SKILL.md`. OS Optics finds skills in these places, in this order; when two places hold a

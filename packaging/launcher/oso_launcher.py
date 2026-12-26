@@ -7,6 +7,7 @@ os-optics-kit for the Viewer's instance check.
     launch.sh [--workspace DIR] [--no-browser] [--lan-only]      start OS Optics (default)
     launch.sh --check                                            verify the installation (SHA256SUMS, versions)
     launch.sh --print-env                                        print the child environment as JSON and exit
+    launch.sh --print-paths [--workspace DIR]                    print where the user's files are kept, as JSON
     launch.sh --exit-after-ready                                 start, verify the Viewer and workbench, stop, exit 0
     launch.sh --headless [OPTIONS] TASK                          run one OS Optics task without a workbench
     launch.sh --import-data OLD [--desktop]                      import the user data of an older OS Optics, then exit
@@ -29,7 +30,8 @@ to this version: a separate data folder (OSO_DATA_DIR) gets them refreshed from 
 the replaced copies moved to ``oso/backup/<n>/``. Everything else is the user's and is never overwritten. The
 official skills live in ``app/skills`` (``DSH_BUNDLED_SKILL_DIR``), outside the data folder; ``--import-data`` copies
 the user's files of an older OS Optics into this one. A separate DeepSeek Harness installation (``~/.dsh``,
-``~/.agents``) is never read or changed.
+``~/.agents``) is never read or changed. ``USER_SPACE`` lists where each kind of the user's assets lives (data folder,
+project folder, program folder), who owns it and what an upgrade does with it; ``--print-paths`` prints it resolved.
 """
 from __future__ import annotations
 
@@ -137,6 +139,93 @@ KIT_USER_SETTINGS = "oso/settings.json"
 KIT_SCRUBBED = ("OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS", "OS_OPTICS_DESIGN_MODE")
 #: Where builds before os-optics-agent#15 installed the official skill, among the user's skills.
 LEGACY_SKILL_DIR = "agents/skills"
+#: The user's own lens assets in the data folder (os-optics-agent#15): lens records and indexes the user builds with
+#: ``os-optics-lens``, used with ``--index`` (or OS_OPTICS_LENS_INDEX); the lens index that ships with the bundled
+#: os-optics-lens stays in the program folder and is replaced by every version. Kept and imported like dsh/.
+USER_LENS_DIR = "oso/lens"
+#: The user space of OS Optics (os-optics-agent#15), one row per kind of asset: where it lives (``scope``: ``user`` in
+#: the data folder, ``project`` in a project folder, ``program`` in the OS Optics folder, which a new version
+#: replaces), who keeps it (``owner``: ``user``, ``agent`` for what the agent writes on the user's behalf, ``product``
+#: for what OS Optics itself writes), what an upgrade does with it (``upgrade``: ``kept``; ``replaced`` by the new
+#: version; ``updated``: a new version updates the starter copies of the data folder's workspace that nobody changed,
+#: as described in docs/en/upgrade-uninstall.md; ``disposable``, made again as needed), whether ``--import-data`` carries it to a new data folder
+#: (``imported``; project folders other than the data folder's workspace are never moved) and what reads it
+#: (``loaded_by``: ``runtime``, ``os-optics`` (the workbench plugin only, never a plain DeepSeek Harness), ``kit``,
+#: ``lens``, ``every host``, or None). A ``<name>`` in a path is a placeholder. The guides' tables
+#: (docs/en/workspace.md, docs/zh-CN/workspace.md) list the same rows; ``--print-paths`` prints them resolved.
+#: No row adds a runtime concept: OS Optics keeps no memory, tool or workflow store of its own. What a session
+#: remembers is the global instructions (AGENTS.md) and the skills; a private tool or workflow is a skill whose folder
+#: holds the scripts and the steps.
+USER_SPACE = (
+    {"asset": "settings", "scope": "user", "paths": ("dsh/.env", "dsh/profiles/<profile>/cordis.patch.yml",
+                                                     KIT_USER_SETTINGS, "oso/lan-model-hosts.txt", "oso/lan-only"),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "credentials", "scope": "user", "paths": ("dsh/.credentials.yaml",),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "memory", "scope": "user", "paths": ("dsh/AGENTS.md", "agents/AGENTS.md"),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "skills", "scope": "user", "paths": ("dsh/skills/", "agents/skills/"),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "tools", "scope": "user", "paths": ("dsh/skills/<name>/",),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "workflows", "scope": "user", "paths": ("dsh/skills/<name>/SKILL.md",),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "lens", "scope": "user", "paths": (USER_LENS_DIR + "/",),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "lens"},
+    {"asset": "sessions", "scope": "user", "paths": ("dsh/sessions/", "dsh/storages/", "dsh/attachments/"),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "projects", "scope": "user", "paths": ("workspace/", "dsh/storages/workspace.json"),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "design-bindings", "scope": "user", "paths": ("oso/designs/bindings.json",),
+     "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": "os-optics"},
+    {"asset": "logs", "scope": "user", "paths": ("oso/logs/",),
+     "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": None},
+    {"asset": "backups", "scope": "user", "paths": ("oso/backup/", "oso/i/"),
+     "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": None},
+    {"asset": "runtime", "scope": "user", "paths": ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.yaml",
+                                                    "dsh/profiles/web/node_modules/"),
+     "owner": "product", "upgrade": "replaced", "imported": False, "loaded_by": "runtime"},
+    {"asset": "caches", "scope": "user", "paths": ("tmp/", "mpl/", "pyc/", "xdg/", "appdata/", "localappdata/",
+                                                   "oso/run/", "oso/foreign/", "opensci/catalog/"),
+     "owner": "product", "upgrade": "disposable", "imported": False, "loaded_by": None},
+    {"asset": "official-skills", "scope": "program", "paths": ("app/skills/",),
+     "owner": "product", "upgrade": "replaced", "imported": False, "loaded_by": "runtime"},
+    {"asset": "official-lens", "scope": "program", "paths": ("runtime/",),
+     "owner": "product", "upgrade": "replaced", "imported": False, "loaded_by": "lens"},
+    {"asset": "instructions", "scope": "project", "paths": ("AGENTS.md", "CLAUDE.md"),
+     "owner": "product", "upgrade": "updated", "imported": None, "loaded_by": "every host"},
+    {"asset": "shared-skills", "scope": "project", "paths": (".dsh/skills/", ".agents/skills/"),
+     "owner": "user", "upgrade": "kept", "imported": None, "loaded_by": "every host"},
+    {"asset": "skills", "scope": "project", "paths": (".os-optics/skills/",),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "os-optics"},
+    {"asset": "task-skills", "scope": "project", "paths": (".os-optics/team/skills/",),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "kit"},
+    {"asset": "memory", "scope": "project", "paths": (".os-optics/team/", ".os-optics/designs/<name>/team/"),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "kit"},
+    {"asset": "tools", "scope": "project", "paths": (".os-optics/skills/<name>/",),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "os-optics"},
+    {"asset": "workflows", "scope": "project", "paths": (".os-optics/skills/<name>/SKILL.md",),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "os-optics"},
+    {"asset": "design-tree", "scope": "project", "paths": (".os-optics/",),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "kit"},
+    {"asset": "lens", "scope": "project", "paths": ("deliverable/", "results/"),
+     "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": None},
+    {"asset": "starter-files", "scope": "project", "paths": ("scripts/", "schemas/", "requirements.txt"),
+     "owner": "product", "upgrade": "updated", "imported": None, "loaded_by": None},
+    {"asset": "viewer-state", "scope": "project", "paths": (".os-optics/run/", ".os-optics/live/"),
+     "owner": "product", "upgrade": "disposable", "imported": None, "loaded_by": "os-optics"},
+)
+#: Where OS Optics looks for a skill, first match wins (os-optics-harness dsh-plugin-os-optics src/project-skills.ts;
+#: the agent preset's own skills come after the project's shared folders and the runtime's built-in skills after the
+#: official ones: both live inside the runtime and are not listed here). (source, scope, folder).
+SKILL_LOOKUP = (("project-shared", "project", ".dsh/skills"), ("project-shared", "project", ".agents/skills"),
+                ("user", "user", "dsh/skills"), ("user", "user", "agents/skills"),
+                ("official", "program", "/".join(OFFICIAL_SKILLS)),
+                ("project-private", "project", ".os-optics/skills"))
+#: Where a plain DeepSeek Harness looks (its own homes ~/.dsh and ~/.agents): never .os-optics/skills, which only the
+#: OS Optics workbench plugin reads, and never the OS Optics data folder.
+PLAIN_DSH_SKILL_LOOKUP = (("project-shared", "project", ".dsh/skills"), ("project-shared", "project", ".agents/skills"),
+                          ("dsh-user", "home", ".dsh/skills"), ("dsh-user", "home", ".agents/skills"))
 #: Product-managed paths in the data folder (a trailing "/" marks a folder): the workbench profile's runtime, which the
 #: bundle seeds and each version replaces. Everything else in the data folder is the user's: credentials, .env, the
 #: Models settings (dsh/profiles/web/cordis.patch.yml), sessions, storages, attachments, skills, AGENTS.md, agents/,
@@ -156,7 +245,8 @@ STAGED_SUFFIX = ".new-oso"
 #: What the data folder last received of MANAGED_PATHS (version and fingerprint) and the official skills it has seen.
 MANAGED_RECORD = "oso/managed.json"
 #: The parts of an older data folder that --import-data copies (files, or folders with everything below them)...
-IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", KIT_USER_SETTINGS)
+IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", KIT_USER_SETTINGS,
+                USER_LENS_DIR)
 #: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
 #: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
 #: copied; the profile's package.json and lockfile are imported), every profile's plugin-manager run state, a
@@ -1710,6 +1800,72 @@ def skill_folders(folder: Path) -> dict[str, Path]:
         if child.is_dir() and (child / "SKILL.md").is_file() or child.is_file() and child.name.endswith(".md"):
             skills.setdefault(skill_name(child), child)
     return skills
+
+
+def project_root(cwd: Path, home: Path | None = None) -> Path:
+    """The project folder of ``cwd`` as the runtime finds it: the nearest folder upwards holding a ``.git`` entry, else
+    ``cwd`` itself. With ``home`` (the rule of OS Optics' private project folders), a ``.git`` in the home folder does
+    not count, so a home-folder repository never makes every project share one private folder."""
+    cwd = Path(os.path.abspath(cwd))
+    skip = os.path.normcase(os.path.abspath(home)) if home is not None else None
+    for folder in (cwd, *cwd.parents):
+        if (folder / ".git").exists() and os.path.normcase(str(folder)) != skip:
+            return folder
+    return cwd
+
+
+def skill_lookup(project: Path, *, data: Path, root: Path, home: Path, plain: bool = False) -> list[tuple[str, Path]]:
+    """The skill folders, first match wins, of a session in ``project`` (any folder in it): OS Optics' order
+    (SKILL_LOOKUP) or, with ``plain``, a plain DeepSeek Harness's (PLAIN_DSH_SKILL_LOOKUP) for the same project."""
+    shared, private = project_root(project), project_root(project, home)
+    bases = {"user": data, "program": root, "home": home}
+    folders = []
+    for source, scope, rel in PLAIN_DSH_SKILL_LOOKUP if plain else SKILL_LOOKUP:
+        base = (private if source == "project-private" else shared) if scope == "project" else bases[scope]
+        folders.append((source, base.joinpath(*rel.split("/"))))
+    return folders
+
+
+def resolve_skills(folders: list[tuple[str, Path]]) -> dict[str, dict]:
+    """{name: {"source", "path", "shadowed": [{"source", "path"}]}}: the skill each name loads from ``folders``
+    (skill_lookup, first match wins) and the same-named ones it hides."""
+    found: dict[str, dict] = {}
+    for source, folder in folders:
+        for name, path in skill_folders(folder).items():
+            if name in found:
+                found[name]["shadowed"].append({"source": source, "path": str(path)})
+            else:
+                found[name] = {"source": source, "path": str(path), "shadowed": []}
+    return found
+
+
+def print_paths(bundle: "Bundle", workspace: str | None = None) -> dict:
+    """What ``--print-paths`` prints: the user space (USER_SPACE, resolved) of this data folder and of ``workspace``
+    (else the data folder's own workspace), and the skill each name loads in that project (SKILL_LOOKUP; the agent
+    preset's and the runtime's built-in skills are not listed). Reads only: nothing is created or changed."""
+    project = Path(workspace).expanduser().resolve() if workspace else bundle.data / "workspace"
+    home = Path.home()
+    return {"schema": "os-optics-agent.user-space", "schema_version": 1, "data": str(bundle.data),
+            "program": str(bundle.root), "project": str(project_root(project, home)),
+            "entries": user_space(data=bundle.data, root=bundle.root, project=project, home=home),
+            "skills": resolve_skills(skill_lookup(project, data=bundle.data, root=bundle.root, home=home))}
+
+
+def user_space(*, data: Path, root: Path, project: Path | None = None, home: Path | None = None) -> list[dict]:
+    """USER_SPACE with every path made absolute: the data folder's (``user``), the OS Optics folder's (``program``)
+    and, with ``project``, that project folder's (OS Optics' private-folder rule, project_root)."""
+    bases = {"user": data, "program": root}
+    if project is not None:
+        bases["project"] = project_root(project, home)
+    rows = []
+    for row in USER_SPACE:
+        base = bases.get(row["scope"])
+        if base is None:
+            continue
+        paths = [str(base.joinpath(*p.rstrip("/").split("/"))) + (os.sep if p.endswith("/") else "")
+                 for p in row["paths"]]
+        rows.append(row | {"paths": paths})
+    return rows
 
 
 def profile_plugins(package_json: Path) -> set[str]:
@@ -8285,6 +8441,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser; print the address")
     parser.add_argument("--lan-only", action="store_true", help="LAN-only deployment: no web search or fetch")
     parser.add_argument("--print-env", action="store_true", help="print the child environment as JSON and exit")
+    parser.add_argument("--print-paths", action="store_true", help="print where your settings, skills, sessions and "
+                        "other files are kept, who owns them and what an upgrade does with them, as JSON, and exit; "
+                        "with --workspace, also that project's folders and the skill each name loads there")
     parser.add_argument("--check", action="store_true", help="verify the installation and exit")
     parser.add_argument("--exit-after-ready", action="store_true", help="start, verify, stop and exit (smoke test)")
     parser.add_argument("--headless", action="store_true", help="run one OS Optics task without a workbench (options and task follow)")
@@ -8327,12 +8486,15 @@ def main(argv: list[str] | None = None) -> int:
                               f"installed program folder {root}, which an update or uninstall replaces")
         if sys.platform == "win32":
             check_windows_paths(bundle, long_paths_enabled())
-        if not (args.print_env or args.check):
+        if not (args.print_env or args.print_paths or args.check):
             check_data_folder(bundle)
         if args.desktop_supervisor:
             return desktop_supervisor(bundle, args)
         if args.print_env:
             print(json.dumps(bundle.environment(), indent=1, sort_keys=True))
+            return 0
+        if args.print_paths:
+            print(json.dumps(print_paths(bundle, args.workspace), indent=1, ensure_ascii=False))
             return 0
         if args.check:
             return check(bundle)

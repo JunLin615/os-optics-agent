@@ -58,10 +58,27 @@ writes an `os-optics-agent.verify-result` (`schema/verify-result.schema.json`). 
 requirement ids plus `evidence` (DELIVERED backed by a current run), `design_tree`, and for INFEASIBLE and BLOCKED
 briefs `terminal_report` (status, every unmet requirement named with a reason, the blocker named),
 `evidence_preserved` (the best Project and a current run of it on disk) and `no_fabrication` (no MET claim that the
-re-evaluation fails). The optional `design_tree_cli` check reads `os-optics-kit node log --json` only when the
-installed kit has the `node` command (kit#137); otherwise it is `not_applicable` and never blocks. The
-`design_tree` criterion counts only pending records backed by an intact, current run, one per distinct design; files
-in a `.os-optics/` store are listed as unverified and never counted.
+re-evaluation fails).
+
+The design tree (`design_tree`, `best_branch`, `start`) is read from two places, in this order:
+
+1. The Kit's tree, which `scripts/evaluate.py` commits to with the pinned Kit (`os-optics-kit node commit`). The
+   scorer reads it only through the Kit, read-only: `os-optics-kit node schema tree` must declare the pinned store
+   (`os-optics-kit.tree` v1, `versions.lock.json` `tree_schema`), `os-optics-kit requirement list` names the trees
+   that hold nodes, and `os-optics-kit node log --all --requirement ID|none` lists each tree's nodes. Of each entry
+   the scorer uses `node_id`, `parents`, `project_hash`, `label` (its solution, which is the node's branch), `t` and
+   `auto`, and checks their types; an entry that does not match is not counted. A node counts only when a run under
+   `results/` is a run of the node's Project (its own `project.json` has the node's osc1 hash) that the engine reads
+   as current and intact; the scorer re-evaluates that Project itself and never reads the metrics the node stores. A
+   node that only the Kit committed by itself (`auto`) is not counted. A host's design binding in the scorer's own
+   environment (`DSH_OSO_DESIGN_*`) is dropped, so every tree of the scored workspace is read.
+2. `results/pending-nodes.jsonl`, for hosts without the Kit store (no `node` command, or `OS_OPTICS_NODE=0`): a
+   record counts only when the run it names is an intact, current run of the recorded Project hash.
+
+Records of the same design count once, on the branch they were first recorded on (Kit nodes in the reverse of the
+Kit's log order: parents before children, older first; pending records in file order). Other files in `.os-optics/`
+are never read; without Kit nodes they are listed as unverified. The optional `design_tree_cli` check passes when
+the Kit lists at least one node; it is `not_applicable` without the Kit's `node` command and never blocks.
 
 Requirement kinds added for the second set of cases:
 

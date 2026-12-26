@@ -166,7 +166,7 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 ## 升级
 
 把新版本解压到旧版本旁边，然后运行一次 `launch.sh --import-data <旧版 OS Optics 文件夹>`（或 `launch.cmd`、
-`launch.command`）：它把你的密钥、设置、会话、技能、全局指令、局域网主机列表和工作区复制到新的数据文件夹，从不复制产品自己的
+`launch.command`）：它把你的密钥、设置、会话、技能、全局指令、镜头资产（`oso/lens/`）、局域网主机列表和工作区复制到新的数据文件夹，从不复制产品自己的
 运行时文件；内容不同的文件保持不变（旧副本放在 `data/oso/i/<n>/c/`；设计树作为一个整体导入），并且可以安全地重复运行。共享的
 `OSO_DATA_DIR` 不需要导入：新版本启动时会替换其中由产品管理的文件（`dsh/profiles/web/package.json`、`pnpm-lock.yaml`、
 `node_modules`），并把旧文件移到 `oso/backup/<n>/`。新版本运行正常后再删除旧文件夹和 `oso/backup/`。详细说明和手动复制清单见
@@ -178,6 +178,7 @@ os-optics-agent#1 的文件夹布局（`data/dsh`、`data/agents`），构建时
 ```
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
+launch.sh --print-paths [--workspace DIR]
 launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
 launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 ```
@@ -186,13 +187,17 @@ launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 自主模式默认支持完整 [FAREMA 和消融实验](farema.md)。传入 `-` 可读标准输入。
 OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)。
 
+`--print-paths` 以 JSON 输出你的各类文件（设置、密钥、记忆、技能、工具、工作流、镜头资产、会话、项目、日志）保存在哪里、归属于谁、
+升级时如何处理；加上 `--workspace` 时还会列出该项目的文件夹以及每个技能名称在其中实际加载的技能。该命令不做任何修改（见
+[你的文件保存在哪里](workspace.md#你的文件保存在哪里)）。
+
 `--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
 两者后退出；发布用的冒烟测试会使用它。
 
 启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定（便携包）。在桌面应用中，提示信息
 改为跟随应用的语言：应用启动启动器时不继承任何 `OSO_*` 变量，并把在其“设置”中选择的语言作为 `OSO_LANG` 传给启动器，因此启动
 错误以及导入和撤销导入的结果从更改后的下一次启动起使用该语言；在登录环境中设置的 `OSO_LANG` 不会改变它们。机器可读的输出（`--check`、
-`--print-env`、`OSO_READY`、`data/oso/run/launcher.json`）和退出码在两种语言下相同。出错后，普通双击启动的 `launch.cmd`
+`--print-env`、`--print-paths`、`OSO_READY`、`data/oso/run/launcher.json`）和退出码在两种语言下相同。出错后，普通双击启动的 `launch.cmd`
 （不带参数）会等待按键，让窗口保持可读；带任何参数的启动（`--headless`、`--check`、`--exit-after-ready`……）从不等待，
 以免阻塞脚本，设置 `OSO_NO_PAUSE=1` 也会关闭等待。各错误代码的含义见：[故障排除](troubleshooting.md)。
 
@@ -217,6 +222,15 @@ OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)�
 以及由智能体自己的 shell 工具启动的实时运行，已打开的查看器无需重启即须显示它（检查本身不设置实时通道）。
 如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
 `gui_bundles_from_run=<run id>` 触发该工作流；重新固定版本后，普通的触发会重新构建发行包并对其运行这项检查。
+
+`coexistence` 作业对 Linux x86_64 和 Windows x64 的发行包运行 `tools/oso_coexist.py`（即
+`.github/distribution-hosts.json` 中有 `coexist` 主机的平台）。它用 npm 把锁定的 `@deepseek-ai/dsh` 安装到单独的文件夹，
+为其准备自己的 `~/.dsh` 和 `~/.agents`（模型设置、虚构的密钥、私有 Skill、全局指令），并让它在自己的端口上持续运行。
+在它旁边，以同一用户安装、启动、重启 OS Optics，运行一个无界面任务，用 `--import-data` 导入到第二个文件夹，然后删除。
+若独立安装的任何文件发生变化（它空闲时自身的改动单独列出）、任一运行时把对方的密钥或 Skill 发给模型，
+或 OS Optics 的日志、输出或报告中出现对方的密钥，检查即失败。记录为工作流产物 `coexist-<target>`。
+如只想重新运行这项检查，请以 `coexistence_bundles_from_run=<run id>` 触发。开发构建的触发可用 `targets`
+只构建部分平台（例如 `linux-x64,win-x64`）；标签和 release_grade 运行始终构建全部平台。
 
 ```sh
 python tools/oso_bundle.py check-lock [--strict]

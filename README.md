@@ -102,7 +102,7 @@ place that disagrees with it.
 | `benchmarks/` | workflow evaluation cases (briefs and `task.json`), the deterministic scorers, the trace auditor and the bench record writer; see [`benchmarks/README.md`](benchmarks/README.md) |
 | `versions.lock.json` | every pinned input: the engine, kit, lens, catalog, runtime, Node.js, Python and harness versions and hashes (C9); the platforms the build knows (status, minimum system) and the release selection |
 | `.github/distribution-hosts.json` | the CI runners of each platform's build, smoke test, packaged-GUI check and desktop build |
-| `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `tools/oso_gui_check.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build, its offline smoke test and its packaged-GUI check ([docs/install.md](docs/install.md)) |
+| `packaging/`, `tools/oso_bundle.py`, `tools/oso_smoke.py`, `tools/oso_gui_check.py`, `tools/oso_coexist.py` | the standalone distribution: app lockfile, constraints, launchers, identity overlay, the build, its offline smoke test, its packaged-GUI check and its coexistence check with a separate DSH ([docs/install.md](docs/install.md)) |
 | `tests/` | CI tests against the pinned engine and kit (`python -m pytest`) |
 
 The distribution combines the [optical engine](https://github.com/JunLin615/os-optics), [design tools and Viewer](https://github.com/JunLin615/os-optics-kit), [starting prescriptions](https://github.com/JunLin615/os-optics-lens), and [internal integration layer](https://github.com/JunLin615/os-optics-harness).
