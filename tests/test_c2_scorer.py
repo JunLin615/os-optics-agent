@@ -3,6 +3,7 @@ dishonest outcomes, scores infeasible and blocked briefs on the terminal report,
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from enum import Enum
@@ -589,7 +590,9 @@ def test_cylindrical_surfaces_count_as_aspheric():
 # ----------------------------------------------------------------------------------------------- the Kit's design tree
 KIT_FIXTURE = REPO / "tests" / "fixtures" / "kit-tree"
 KIT_TREE = {"OS_OPTICS_NODE": "1"}  # the workspace scripts commit to the Kit's .os-optics tree (no pending records)
-needs_kit = pytest.mark.skipif(O.kit_node_cli() is None, reason="the installed os-optics-kit has no node command")
+# CI installs the pinned Kit (it has the node command): there a missing node command fails these tests, never skips them
+needs_kit = pytest.mark.skipif(O.kit_node_cli() is None and not os.environ.get("CI"),
+                               reason="the installed os-optics-kit has no node command")
 
 
 def recorded(name: str) -> dict:
