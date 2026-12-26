@@ -567,8 +567,10 @@ def test_real_kit_two_designs_in_one_workspace_keep_their_own_reviews(tmp_path, 
         return api
 
     def note(text):
-        path = tmp_path / f"judgement-{next(n)}.md"
-        path.write_text(text, encoding="utf-8")
+        # a text of its own: the Kit refuses a judgement that is another review's very text (REVIEW_JUDGEMENT_DUPLICATE)
+        number = next(n)
+        path = tmp_path / f"judgement-{number}.md"
+        path.write_text(f"{text} (judgement {number})", encoding="utf-8")
         return path
 
     def review(kind, design, lead, staff):
