@@ -350,12 +350,12 @@ def test_large_tool_outputs_cost_score(delivered, tmp_path):
 
 
 def branch_pair_wide() -> dict:
-    """The reference pair with 13 mm clear radii: the same spot, but R1 allows at most 12.7 mm."""
+    """The reference pair with 13 mm clear radii on its first lens: the same spot, but R1 allows at most 12.7 mm."""
     project = C.branch_pair()
-    for m in project["optical_models"]:
-        m["model"]["edge_radius_mm"] = C.fmt(14.3)
-        for surface in m["model"]["surfaces"]:
-            surface["clear_radius_mm"] = C.fmt(13.0)
+    first = project["optical_models"][0]["model"]
+    first["edge_radius_mm"] = C.fmt(14.3)
+    for surface in first["surfaces"]:
+        surface["clear_radius_mm"] = C.fmt(13.0)
     return project
 
 
