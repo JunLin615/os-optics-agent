@@ -108,9 +108,9 @@ so; every state on the way is recorded (language_switches). After each step, wha
 and after a failed one the look it started from is set again, so one slow switch fails one step.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names, each
-step's browser console errors with their whole stacks, passed or not, its seconds, its longest waits, the runner's
-pace before and after it and a Viewer reload during it, so that a slow runner can be told from a hang; a step reads
-PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
+step's browser console errors (deeper stacks with OSO_GUI_STACK_LIMIT), passed or not, its seconds, its longest
+waits, the runner's pace before and after it and a Viewer reload during it, so that a slow runner can be told from a
+hang; a step reads PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
 is written: the launcher's sign-in link is never logged or stored, the mock's key is a fixed placeholder and the
 request log keeps only the length of the Authorization header. Exit status 0 when no step failed (a KNOWN step is
 reported, not counted).
@@ -698,9 +698,10 @@ def timing_summary(entry: dict, baseline: dict | None, waits: int = 4) -> str:
     return text + (f"; looks like {verdict}" if verdict else "")
 
 
-#: The JS stack depth the check's pages keep (V8's default is 10, which cut the React #185 stack off at the store's
-#: setter, before its caller: #121); set by an init script in every page of new_context.
-STACK_TRACE_LIMIT = 60
+#: OSO_GUI_STACK_LIMIT: the JS stack depth the check's pages keep, set by an init script in every page of new_context
+#: (unset: V8's default of 10 frames, which cut the React #185 stack off at the store's setter, before its caller:
+#: #121, found with 60). Opt-in, because a deeper stack makes every exception the pages throw dearer to create.
+STACK_TRACE_LIMIT = int(os.environ.get("OSO_GUI_STACK_LIMIT") or 0)
 CONSOLE_LINE_CHARS = 8000
 
 
@@ -2580,7 +2581,8 @@ def far_quarter(box: dict) -> dict:
 def new_context(browser, record: Record, **extra):
     ctx = browser.new_context(**({"viewport": VIEWPORT, "locale": "en-US", "color_scheme": "light"} | extra))
     ctx.set_default_timeout(ACTION_TIMEOUT_S * 1000 * TIME_SCALE)
-    ctx.add_init_script(f"Error.stackTraceLimit = {STACK_TRACE_LIMIT}")
+    if STACK_TRACE_LIMIT > 0:
+        ctx.add_init_script(f"Error.stackTraceLimit = {STACK_TRACE_LIMIT}")
     record.watch(ctx)
     return ctx
 

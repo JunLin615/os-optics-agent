@@ -927,7 +927,19 @@ def test_a_long_stack_is_kept_whole():
     frames = "".join(f"\n    at f{i} (http://127.0.0.1:1/assets/index-x.js:88:{i})" for i in range(60))
     line = oso_gui_check.console_line("error", "Error: deep" + frames)
     assert line.endswith("at f59 (http://127.0.0.1:1/assets/index-x.js:88:59)")
-    assert oso_gui_check.STACK_TRACE_LIMIT >= 50
+
+
+def test_a_deeper_page_stack_is_opt_in(monkeypatch):
+    scripts: list = []
+    browser = SimpleNamespace(new_context=lambda **kw: SimpleNamespace(
+        set_default_timeout=lambda ms: None, add_init_script=scripts.append, on=lambda *a: None))
+    record = oso_gui_check.Record(Path("."), log_screenshots=False)
+    monkeypatch.setattr(oso_gui_check, "STACK_TRACE_LIMIT", 0)
+    oso_gui_check.new_context(browser, record)
+    assert scripts == []
+    monkeypatch.setattr(oso_gui_check, "STACK_TRACE_LIMIT", 60)
+    oso_gui_check.new_context(browser, record)
+    assert scripts == ["Error.stackTraceLimit = 60"]
 
 
 def test_the_classic_page_lookup_never_waits_for_the_viewer_frame_inside_its_own_wait():
