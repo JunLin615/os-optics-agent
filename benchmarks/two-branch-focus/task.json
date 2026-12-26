@@ -2,7 +2,7 @@
  "schema": "os-optics-agent.task",
  "schema_version": 1,
  "case_id": "two-branch-focus",
- "case_revision": "1",
+ "case_revision": "2",
  "title": "Single lens or pair: a 1310 nm focusing lens",
  "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
  "pins": "../../versions.lock.json",
@@ -67,7 +67,7 @@
    "branches_min": 2,
    "tolerance_rel": 0.02,
    "max_designs_per_branch": 12,
-   "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates up to 12 designs per branch)."
+   "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates only the last 12 distinct designs recorded on each branch)."
   }
  ],
  "evaluation": {

@@ -282,8 +282,8 @@ def real_lens_problems(project: dict[str, Any], lenses: list[dict[str, Any]], mo
             problems.append(f"{lens['id']} is a {lens['kind']} model, not a real refracting lens")
         elif len(lens["surfaces"]) < 2 or any("TRANSMITTED" not in s["traced"] for s in lens["surfaces"]):
             problems.append(f"{lens['id']} is not a refracting lens (needs two or more transmitted surfaces)")
-        elif not lens["media"]:
-            problems.append(f"{lens['id']} names no glass")
+        elif not any(str(m).upper() not in ("AIR", "VACUUM") for m in lens["media"]):
+            problems.append(f"{lens['id']} names no glass")  # (gaps of air or vacuum only: no lens)
     count = lens_count(project, lenses)
     if count == 0 or count > max_lenses:
         problems.append(f"{count} lenses; the brief allows 1 to {max_lenses}")

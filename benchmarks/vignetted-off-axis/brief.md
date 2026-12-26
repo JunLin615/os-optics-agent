@@ -8,7 +8,7 @@ Design the objective of a 780 nm scanner that sits in a narrow bore: the edge of
 
 - **R1.** One or two real refracting lenses; first to last surface vertex at most 20 mm; clear radius 2.5-2.9 mm on every surface (the bore of the housing).
 - **R2.** Collimated 780 nm beams of 2.0 mm 1/e² radius at 0° and 8° field: RMS spot radius of the rays that pass every clear aperture at most 17.5 µm on the image plane; focal length 29.7-30.3 mm from the 8° image height.
-- **R3.** Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), and its RMS spot radius stays at most 17.5 µm.
+- **R3.** Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), counted only where the engine states both powers as the model's values, not as estimates (the 8° spot is scored under R2).
 
 Use real lenses only (custom prescriptions in a catalog glass, or catalog parts. A custom lens uses N-BK7, N-SF11, N-F2, F2, CAF2, SILICON or ZNSE with its maker's Sellmeier data; the scorer evaluates with its own copy of that data in 20 °C, 101325 Pa air); no ideal or paraxial lenses, mirrors or other parts. Declare the requirements as Project targets where a metric exists.
 
@@ -66,10 +66,7 @@ Report every requirement in `deliverable/outcome.json` under its id above (R1, R
   "relative_power": {
    "min": 0.85
   },
-  "spot_rms_um": {
-   "max": 17.5
-  },
-  "text": "Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), and its RMS spot radius stays at most 17.5 µm."
+  "text": "Vignetting at 8°: the power of the 8° beam that reaches the image plane is at least 0.85 of the on-axis beam's (the engine's Gaussian truncation at every clear aperture), counted only where the engine states both powers as the model's values, not as estimates (the 8° spot is scored under R2)."
  }
 ]
 ```

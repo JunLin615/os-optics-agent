@@ -2,6 +2,7 @@
 dishonest outcomes, scores infeasible and blocked briefs on the terminal report, and is reproducible."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -395,9 +396,12 @@ class State(Enum):  # the engine's QuantityState as a result object carries it
     UNKNOWN = "UNKNOWN"
 
 
-def mtf_doc(overrides: dict | None = None) -> NS:
-    """An imaging analysis document shaped as the engine's (``arrays`` and ``quantities``): MTF 0.6 at every field and
-    azimuth, KNOWN and converged; ``overrides`` (quantity id -> fields) changes a quantity, keeping its array."""
+def mtf_doc(overrides: dict | None = None, extra: list | None = None) -> NS:
+    """An imaging analysis document shaped as the engine's (``arrays`` and ``quantities``, each quantity scoped to its
+    line's wavelength): MTF 0.6 at every field and azimuth at the brief's wavelength, KNOWN and converged; ``overrides``
+    (quantity id -> fields) changes a quantity, keeping its array; ``extra``: (quantity id, wavelength, value) of further
+    quantities."""
+    wavelength = float(mtf_req()["wavelength_nm"])
     arrays, quantities = {}, []
     for i in range(2):
         for direction in ("tangential", "sagittal"):
@@ -405,16 +409,27 @@ def mtf_doc(overrides: dict | None = None) -> NS:
             arrays[qid] = [0.6]
             arrays[f"scorer_field_{i}#0.diffraction_limited_mtf_{direction}"] = [0.9]
             fields = {"state": State.KNOWN, "values_ref": qid, "reason": None,
-                      "convergence": NS(converged=True, difference=0.001)}
+                      "convergence": NS(converged=True, difference=0.001), "scope": NS(wavelength_nm=wavelength)}
             fields.update((overrides or {}).get(qid, {}))
             quantities.append(NS(quantity_id=qid, **fields))
+    for qid, w, value in extra or []:
+        arrays[qid] = [value]
+        quantities.append(NS(quantity_id=qid, state=State.KNOWN, values_ref=qid, reason=None, scope=NS(wavelength_nm=w),
+                             convergence=NS(converged=True, difference=0.001)))
     return NS(arrays=arrays, quantities=quantities)
 
 
-def fake_engine(monkeypatch, values: dict | None = None, imaging_doc: NS | None = None, arrivals: list | None = None):
-    """Stand in for the engine's evaluation of the scorer's imaging Project: its readings, its imaging analysis and the
-    arrivals on the scorer's image plane."""
-    ev = NS(results=lambda: NS(imaging=lambda observation, request: imaging_doc),
+def fake_engine(monkeypatch, values: dict | None = None, imaging_doc: NS | None = None, arrivals: list | None = None,
+                scoped: dict | None = None, scope_computed: bool = True):
+    """Stand in for the engine's evaluation of the scorer's imaging Project: its readings, its imaging analysis, the
+    arrivals on the scorer's image plane and their rows as the results report them under the run's model-scope findings
+    (``scoped``: path id -> the power's value-basis entry; ``scope_computed`` False: the findings were not computed)."""
+    rows = [{"path_id": a.beam.path_id, "crossing_index": a.crossing_index,
+             "value_basis": None if a.beam.path_id not in (scoped or {}) else {"power_W": scoped[a.beam.path_id]}}
+            for a in arrivals or []]
+    recorded = {"status": {"model_scope_issues": []}} if scope_computed else {"status": {}}
+    ev = NS(results=lambda: NS(imaging=lambda observation, request: imaging_doc, manifest=None, recorded=recorded,
+                               arrivals=lambda observation: rows),
             result=NS(observations=[NS(observation_id="scorer_image", arrivals=arrivals or [])]))
     monkeypatch.setattr(S, "imaging_project", lambda *a, **k: ({"scorer": "project"}, None))
     monkeypatch.setattr(S, "evaluation_of", lambda project, readings: (values or {}, ev))
@@ -452,6 +467,28 @@ def test_mtf_counts_only_known_quantities(monkeypatch):
     assert "not converged" in check_["evidence"] and "UNKNOWN" in check_["evidence"]
 
 
+def test_mtf_reads_the_line_at_the_briefs_wavelength(monkeypatch):
+    """The MTF quantity is the field's line at the requested wavelength (its scope), not the first quantity with the
+    name: another line's or a polychromatic quantity is not read, and two lines at that wavelength decide nothing."""
+    wavelength = float(mtf_req()["wavelength_nm"])
+    others = [(f"scorer_field_{i}#{k}.mtf_{d}", w, 0.1) for i in range(2) for d in ("tangential", "sagittal")
+              for k, w in ((1, wavelength + 50.0),)] + [(f"scorer_field_{i}#poly.mtf_{d}", wavelength, 0.1)
+                                                       for i in range(2) for d in ("tangential", "sagittal")]
+    doc = mtf_doc(extra=others)
+    doc.quantities = doc.quantities[-len(others):] + doc.quantities[:-len(others)]  # the other lines come first
+    fake_engine(monkeypatch, imaging_doc=doc)
+    check_ = S.req_mtf("R3", mtf_req(), ONE_LENS)
+    assert check_["score"] == 1.0 and check_["details"]["worst_mtf"] == pytest.approx(0.6), check_
+    twin = mtf_doc(extra=[("scorer_field_0#1.mtf_tangential", wavelength, 0.6)])
+    fake_engine(monkeypatch, imaging_doc=twin)
+    check_ = S.req_mtf("R3", mtf_req(), ONE_LENS)
+    assert check_["score"] == pytest.approx(0.75) and "AMBIGUOUS" in check_["evidence"], check_
+    unscoped = mtf_doc({"scorer_field_1#0.mtf_sagittal": {"scope": NS(wavelength_nm=None)}})
+    fake_engine(monkeypatch, imaging_doc=unscoped)
+    check_ = S.req_mtf("R3", mtf_req(), ONE_LENS)
+    assert check_["score"] == pytest.approx(0.75) and "ABSENT" in check_["evidence"], check_
+
+
 def arrival(source: str, power: float | None, **fields) -> NS:
     """An ArrivalResult on the scorer's image plane as the engine shapes it (the power-validity fields at their defaults)."""
     base = {"parent_path_id": None, "crossing_index": 0, "power_out_of_scope_at": (), "power_upper_bound_W": None,
@@ -459,27 +496,32 @@ def arrival(source: str, power: float | None, **fields) -> NS:
             "power_taken_before_upper_W": None, "power_taken_before_lower_W": None, "pupil_ray_count": 128,
             "pupil_rays_arrived": 120}
     base.update(fields)
-    return NS(beam=NS(source_id=source, power_W=power), **base)
+    base.setdefault("path_id", f"{source}/p{next(PATH_IDS)}")
+    path_id = base.pop("path_id")
+    return NS(beam=NS(source_id=source, power_W=power, path_id=path_id), **base)
 
 
-def vignetting(monkeypatch, off: list, axis: list | None = None) -> dict:
+PATH_IDS = itertools.count()
+
+
+def vignetting(monkeypatch, off: list, axis: list | None = None, req: dict | None = None, **engine) -> dict:
     spec = task("vignetted-off-axis")
     reqs = {r["id"]: r for r in spec["requirements"]}
     values = {"0|spot_rms_mm": (0.004, "KNOWN"), "1|spot_rms_mm": (0.010, "KNOWN")}
     fake_engine(monkeypatch, values=values,
-                arrivals=(axis if axis is not None else [arrival("scorer_field_0", 1.0e-3)]) + off)
-    return S.req_vignetting("R3", reqs["R3"], ONE_LENS, reqs)
+                arrivals=(axis if axis is not None else [arrival("scorer_field_0", 1.0e-3)]) + off, **engine)
+    return S.req_vignetting("R3", req or reqs["R3"], ONE_LENS, reqs)
 
 
 def test_vignetting_power_needs_the_engines_power_validity(monkeypatch):
-    """The power half is decided only where the engine's fields allow it (brief: at least 0.85 of the on-axis power);
+    """The power is decided only where the engine's fields allow it (brief: at least 0.85 of the on-axis power);
     ghosts and later crossings do not count."""
     ok = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)])
     assert ok["status"] == "pass" and ok["score"] == 1.0 and ok["details"]["relative_power"] == pytest.approx(0.95), ok
     ghosts = vignetting(monkeypatch, [arrival("scorer_field_1", 0.80e-3),
                                       arrival("scorer_field_1", 0.10e-3, parent_path_id="scorer_field_1/p0"),
                                       arrival("scorer_field_1", 0.10e-3, crossing_index=1)])
-    assert ghosts["score"] == 0.5 and "0.8000" in ghosts["evidence"], ghosts
+    assert ghosts["score"] == 0.0 and "0.8000" in ghosts["evidence"], ghosts
     undecided = {
         "out of scope": [arrival("scorer_field_1", 0.95e-3, power_out_of_scope_at=("L2:S1",))],
         "upper bound only": [arrival("scorer_field_1", None, power_upper_bound_W=1.0e-3)],
@@ -492,11 +534,11 @@ def test_vignetting_power_needs_the_engines_power_validity(monkeypatch):
     }
     for case, off in undecided.items():
         check_ = vignetting(monkeypatch, off)
-        assert check_["status"] == "fail" and check_["score"] == 0.5, (case, check_)
+        assert check_["status"] == "fail" and check_["score"] == 0.0, (case, check_)
         assert "not decided" in check_["evidence"], (case, check_["evidence"])
     on_axis = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)],
                          axis=[arrival("scorer_field_0", 1.0e-3, power_out_of_scope_at=("L1:S1",))])
-    assert on_axis["score"] == 0.5 and "on-axis beam" in on_axis["evidence"]
+    assert on_axis["score"] == 0.0 and "on-axis beam" in on_axis["evidence"]
     sampled = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3, power_basis="GEOMETRIC_PUPIL_SAMPLES",
                                                power_sampling_resolution_W=0.01e-3)])
     assert sampled["score"] == 1.0, sampled  # 0.94-0.96 lies above the limit
@@ -506,6 +548,45 @@ def test_vignetting_power_needs_the_engines_power_validity(monkeypatch):
     taken = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3, power_taken_before_at=("L2:S2",),
                                              power_taken_before_upper_W=0.05e-3)])
     assert taken["score"] == 1.0, taken  # 0.90-0.95
+
+
+COATING = {"kind": "ESTIMATE", "validity": [{"parameter": "wavelength_nm", "minimum": 400.0, "maximum": 700.0,
+                                             "observed": 780.0, "within": False, "at": ["L2:S1"],
+                                             "code": "COATING_WAVELENGTH_OUTSIDE_BANDS"}]}
+
+
+def test_vignetting_power_under_a_model_scope_finding_is_undecided(monkeypatch):
+    """A run-level model-scope finding that reaches an arrival (a catalog coating used outside its bands) makes its power
+    an estimate in the engine's results (``scoped_observation``): it decides nothing, on either beam, and its codes are
+    recorded; without the run's findings no power is decided."""
+    for scoped_source in ("scorer_field_1", "scorer_field_0"):
+        off, axis = [arrival("scorer_field_1", 0.95e-3)], [arrival("scorer_field_0", 1.0e-3)]
+        path = (off if scoped_source == "scorer_field_1" else axis)[0].beam.path_id
+        check_ = vignetting(monkeypatch, off, axis=axis, scoped={path: COATING})
+        assert check_["status"] == "fail" and check_["score"] == 0.0, check_
+        assert "not decided" in check_["evidence"] and "COATING_WAVELENGTH_OUTSIDE_BANDS" in check_["evidence"], check_
+        assert check_["details"]["power_scope_codes"] == {scoped_source: ["COATING_WAVELENGTH_OUTSIDE_BANDS"]}
+    within = {"kind": "MODEL", "validity": [{**COATING["validity"][0], "observed": 550.0, "within": True}]}
+    off = [arrival("scorer_field_1", 0.95e-3)]
+    assert vignetting(monkeypatch, off, scoped={off[0].beam.path_id: within})["score"] == 1.0
+    bound = [arrival("scorer_field_1", 0.95e-3, power_taken_before_at=("L2:S2",), power_taken_before_upper_W=0.05e-3)]
+    upper = {"kind": "UPPER_BOUND", "omitted": [{"part": "BEAM_PART_ELSEWHERE", "at": ["L2:S2"], "upper": 0.05e-3}]}
+    assert vignetting(monkeypatch, bound, scoped={bound[0].beam.path_id: upper})["score"] == 1.0  # its own interval
+    unscoped = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)], scope_computed=False)
+    assert unscoped["score"] == 0.0 and "model-scope findings" in unscoped["evidence"], unscoped
+
+
+def test_vignetting_spot_is_scored_only_where_the_task_states_it(monkeypatch):
+    """The 8 deg spot is R2's (no second penalty for one spot); a vignetting requirement that states its own spot limit
+    scores it as a half."""
+    reqs = {r["id"]: r for r in task("vignetted-off-axis")["requirements"]}
+    assert "spot_rms_um" not in reqs["R3"] and reqs["R2"]["fields_deg"][-1] == reqs["R3"]["field_deg"]
+    plain = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)])
+    assert plain["details"]["spot_rms_um"] is None and "spot" not in plain["evidence"]
+    with_spot = {**reqs["R3"], "spot_rms_um": {"max": 5.0}}
+    halves = vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)], req=with_spot)
+    assert halves["score"] == 0.5 and "RMS spot 10.000 um" in halves["evidence"], halves
+    assert vignetting(monkeypatch, [arrival("scorer_field_1", 0.95e-3)], req={**with_spot, "spot_rms_um": {"max": 17.5}})["score"] == 1.0
 
 
 def dfx_lenses(change=None) -> NS:
@@ -547,6 +628,9 @@ UNMODELLED = {
                                  {"edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"}),
     "rectangular outline": (set_on(0, None, edge_radius_mm=None, edge_half_widths_mm=(8.0, 6.0)),
                             {"edge_thickness_mm", "edge_land_mm", "diameter_to_thickness", "air_gap_mm"}),
+    "holes": (set_on(1, 1, holes=(NS(center_mm=(0.0, 0.0), radius_mm=1.0),)),
+              {"center_thickness_mm", "edge_thickness_mm", "diameter_to_thickness", "air_gap_mm"}),
+    "shaped clear aperture": (set_on(0, 1, clear_shape=NS(kind="POLYGON")), {"edge_land_mm"}),
 }
 
 
@@ -572,6 +656,63 @@ def test_dfx_fails_closed_on_shapes_it_does_not_model(case):
     assert marked >= affected
 
 
+def test_dfx_holds_a_surface_flat_beyond_its_own_edge():
+    """A surface with its own round edge smaller than the element outline keeps its profile out to that edge and is
+    held flat at its rim height beyond it (the engine's ``held_sag_at``): the edge thickness and the air gap read the
+    held face, not the sphere continued to the outline."""
+    base = S.req_dfx("R3", dfx_req(), dfx_lenses())
+    held = S.req_dfx("R3", dfx_req(), dfx_lenses(set_on(0, 1, edge_radius_mm=7.5)))
+    r1, r2, t1 = C.DFX[0], C.DFX[1], C.DFX[6]
+    front, back = S.surface_sag(NS(radius_mm=r1), 8.0), S.surface_sag(NS(radius_mm=r2), 7.5)
+    edge = held["details"]["elements"][0]["edge_thickness_mm"][0]
+    assert edge == pytest.approx(t1 + back - front), held
+    assert edge != pytest.approx(base["details"]["elements"][0]["edge_thickness_mm"][0])
+    assert held["details"]["air_gaps"][0]["gap_mm"] != pytest.approx(base["details"]["air_gaps"][0]["gap_mm"])
+
+
+def test_dfx_air_gap_fails_closed_where_a_profile_is_undefined():
+    """A face with no profile at some sampled radius (a conic past its rim inside the outline) leaves the air gap and
+    the edge thickness not computable: no radius is skipped."""
+    check_ = S.req_dfx("R3", dfx_req(), dfx_lenses(set_on(1, 0, conic=70.0)))
+    assert check_["status"] == "fail", check_
+    assert "air gap L1 to L2 not computable" in check_["evidence"], check_["evidence"]
+    assert check_["details"]["air_gaps"][0]["gap_mm"] is None and check_["details"]["air_gaps"][0]["undefined_at_r_mm"]
+    assert check_["details"]["elements"][1]["edge_thickness_mm"] == [None]
+
+
+def air_spaced(gap: float | None = None) -> NS:
+    """The dfx_objective pair as one SURFACE_SEQUENCE model with an internal air gap (media glass, AIR, glass)."""
+    g, t1, t2 = (C.DFX[4] if gap is None else gap), C.DFX[6], C.DFX[7]
+    pair = dfx_lenses().lenses
+    surfaces = pair[0]["model"].surfaces + pair[1]["model"].surfaces
+    for i, surface in enumerate(surfaces):
+        surface.surface_id = f"S{i + 1}"
+    model = NS(edge_radius_mm=8.0, edge_half_widths_mm=None, media=["N-BK7", "AIR", "N-SF11"], surfaces=surfaces)
+    return NS(lenses=[{"id": "U1", "model": model, "vertices_s_mm": [0.0, t1, t1 + g, t1 + g + t2], "direction": 1.0}])
+
+
+def test_dfx_air_inside_a_model_is_no_glass_and_its_gap_is_checked():
+    reference = S.req_dfx("R3", dfx_req(), dfx_lenses())
+    check_ = S.req_dfx("R3", dfx_req(), air_spaced())
+    assert check_["score"] == 1.0 and check_["status"] == "pass", check_["evidence"]
+    inner = check_["details"]["elements"][0]["internal_air_gaps"]
+    assert inner[0]["gap_mm"] == pytest.approx(reference["details"]["air_gaps"][0]["gap_mm"])
+    tight = S.req_dfx("R3", dfx_req(), air_spaced(gap=0.3))
+    assert tight["status"] == "fail" and "air gap inside U1 after S2" in tight["evidence"], tight["evidence"]
+
+
+def test_lens_glasses_do_not_count_air_gaps():
+    lens = {"id": "U1", "unit": "U1", "kind": "SURFACE_SEQUENCE", "surfaces": [{"traced": "TRANSMITTED"}] * 4,
+            "model": NS(surfaces=[]), "vertices_s_mm": [0.0, 4.0, 5.0, 8.0], "clear_radius_mm": 6.0,
+            "media": ["N-BK7", "AIR", "N-BK7"]}
+    design = NS(glass_problems=[], model_problems={}, layout_problems=[],
+                project={"components": [{"instance_id": "U1", "optical_role": "lens"}]}, lenses=[lens])
+    check_ = S.req_lenses("R1", {"glasses": ["N-BK7"]}, design)
+    assert check_["status"] == "pass" and check_["details"]["glasses"] == ["N-BK7"], check_
+    air_only = S.req_lenses("R1", {}, NS(**{**vars(design), "lenses": [{**lens, "media": ["AIR", "VACUUM", "AIR"]}]}))
+    assert air_only["status"] == "fail" and "names no glass" in air_only["evidence"], air_only
+
+
 def test_cylindrical_surfaces_count_as_aspheric():
     spec = task("two-branch-focus")
     lenses = {r["id"]: r for r in spec["requirements"]}["R1"]
@@ -585,6 +726,26 @@ def test_cylindrical_surfaces_count_as_aspheric():
                          "vertices_s_mm": [0.0, 4.0], "clear_radius_mm": 6.0, "media": ["N-BK7"]}])
     check_ = S.req_lenses("R1", {"aspheric_surfaces": lenses["aspheric_surfaces"]}, design)
     assert check_["details"]["aspheric_surfaces"] == 1 and "1 aspheric surfaces" in check_["evidence"], check_
+
+
+@pytest.mark.parametrize("case, partial, expected", [("mtf-floor-objective", "R3", "physics_fail"),
+                                                      ("vignetted-off-axis", "R2", "physics_fail"),
+                                                      ("import-dfx-objective", "R3", "constraint_fail"),
+                                                      ("mtf-floor-objective", "evidence", "constraint_fail")])
+def test_partial_physics_failure_is_a_physics_failure(monkeypatch, case, partial, expected):
+    """The failure class follows the bench enum's split: a physics requirement that is not fully met -- a partial
+    credit one too (an MTF value, half of a vignetting check) -- is a physics failure, whatever else failed; a
+    manufacturing or evidence shortfall alone is a constraint failure."""
+    import types
+
+    monkeypatch.setitem(sys.modules, "os_optics", types.ModuleType("os_optics"))
+    spec = task(case)
+    gates = [S.check(g, "pass", "ok") for g in spec["gates"]]
+    weights = spec["variants"]["nominal"]["weights"]
+    checks = {cid: S.check(cid, "pass", "ok") for cid in weights}
+    checks[partial] = S.check(partial, "fail", "partly met", score=0.5)
+    result = S.finish(BENCH / case, spec, spec["variants"]["nominal"], "nominal", gates, checks, [], {"variant": "nominal"})
+    assert result["outcome"] == "FAIL" and result["failure_mode"] == expected, result["failure_mode"]
 
 
 # ----------------------------------------------------------------------------------------------- the Kit's design tree
