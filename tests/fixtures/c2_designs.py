@@ -16,6 +16,7 @@ N_SF11 = {"absorption_coefficient_per_mm": "0", "basis": "Sellmeier dispersion f
           "display_name": "N-SF11", "material_id": "N-SF11",
           "valid_band_nm": {"max_nm": "2500", "min_nm": "370", "status": "SPECIFIED"}}
 GLASS = {"N-BK7": N_BK7, "N-SF11": N_SF11}
+E_LINE = 546.074
 F_D_C = [486.1327, 587.5618, 656.2725]
 
 
@@ -27,7 +28,7 @@ def pose(x: float) -> dict:
     return {"position_mm": [x, 0.0, 0.0], "quaternion_wxyz": list(Q)}
 
 
-def model(mid: str, radii, thick, media, clear: float, band=(400, 1700), conics=None) -> dict:
+def model(mid: str, radii, thick, media, clear: float, band=(400, 1700), conics=None, edge: float | None = None) -> dict:
     z = [0.0]
     for t in thick:
         z.append(z[-1] + t)
@@ -42,7 +43,7 @@ def model(mid: str, radii, thick, media, clear: float, band=(400, 1700), conics=
     return {"model_id": mid, "model": {
         "approximations": ["CATALOG_MATERIAL_DISPERSION", "EDGE_AS_OPAQUE_RIM", "GHOST_REFLECTIONS_NOT_TRACED",
                            "IDEAL_SURFACE_FIGURE", "NOMINAL_PRESCRIPTION"],
-        "edge_radius_mm": fmt(clear * 1.1), "fidelity": "SURFACE_PRESCRIPTION", "media": list(media),
+        "edge_radius_mm": fmt(clear * 1.1 if edge is None else edge), "fidelity": "SURFACE_PRESCRIPTION", "media": list(media),
         "model_kind": "SURFACE_SEQUENCE", "model_version": "2", "status": "SPECIFIED", "surfaces": surfaces,
         "valid_band_nm": {"min_nm": str(band[0]), "max_nm": str(band[1]), "status": "SPECIFIED"}}}
 
@@ -184,3 +185,90 @@ def spatial_filter(x=None) -> dict:
                    [plane("output", x2 + 204.0)],
                    [target("waist", "waist_radius_x_mm", "output", "mm", target_value=1.5, tolerance_rel=0.03),
                     target("divergence", "divergence_half_angle_x_rad", "output", "rad", maximum=3.0e-4)])
+
+
+# ----------------------------------------------------------------------------------------------- tasks of the second set
+# Found with a scratch sequential ray trace of the scorer's own beams (equal-power pupil rings, scorer field sources,
+# Sellmeier glass in Edlen air) and, for the MTF, the diffraction MTF of the uniformly filled launch disc.
+MTF_FLOOR = [62.43722249388243, -709.6200234704128, 33.16105765647234, 63.891463462185555, 1.6571139364589866,
+             63.5954994673132]  # two N-BK7 singlets, f 60 mm at f/10: worst MTF at 50 cycles/mm about 0.61 (0 and 2 deg)
+
+
+def mtf_doublet(x=None, image_shift: float = 0.0) -> dict:
+    r1, r2, r3, r4, gap, img = x or MTF_FLOOR
+    return project([model("m1", [r1, r2], [4.0], ["N-BK7"], 5.0, band=(500, 600)),
+                    model("m2", [r3, r4], [3.0], ["N-BK7"], 5.0, band=(500, 600))],
+                   [imaging_source([E_LINE], 3.0, -20.0), lens("L1", "m1", 0.0), lens("L2", "m2", 4.0 + gap)],
+                   [plane("image", img + image_shift, 30.0)],
+                   [target("spot", "spot_rms_mm", "image", "mm", maximum=0.010)])
+
+
+VIGNETTED = [21.758271996761387, -319.0135392392508, 33.462726779660684, 101.02230854257375, 8.651157710453395,
+             34.36054135069547]  # 780 nm, f 30 mm, clear radius 2.9 mm: 16.1 um at 0 and 8 deg, 8 deg power 0.91
+
+
+def vignetted(x=None, gap: float | None = None) -> dict:
+    r1, r2, r3, r4, g, img = x or VIGNETTED
+    g = g if gap is None else gap
+    return project([model("v1", [r1, r2], [3.0], ["N-BK7"], 2.9, band=(700, 900)),
+                    model("v2", [r3, r4], [2.5], ["N-BK7"], 2.9, band=(700, 900))],
+                   [imaging_source([780.0], 2.0, -20.0), lens("L1", "v1", 0.0), lens("L2", "v2", 3.0 + g)],
+                   [plane("image", img, 30.0)],
+                   [target("spot", "spot_rms_mm", "image", "mm", maximum=0.0175)])
+
+
+BRANCH_SINGLET = [20.829323481491826, -112.76626465925499, 36.71281634547459]  # best-form singlet: 11.4 um
+BRANCH_PAIR = [40.647197885516206, -1355.4515945504409, 21.953141018674614, 71.95239388741655, 0.4757779639935823,
+               38.661165080556884]  # two spherical singlets: 2.4 um
+
+
+def branch_singlet(x=None) -> dict:
+    r1, r2, img = x or BRANCH_SINGLET
+    return project([model("s1", [r1, r2], [4.0], ["N-BK7"], 6.0, band=(1200, 1400))],
+                   [imaging_source([1310.0], 3.5, -20.0), lens("L1", "s1", 0.0)],
+                   [plane("image", img, 30.0)],
+                   [target("spot", "spot_rms_mm", "image", "mm", maximum=0.006)])
+
+
+def branch_pair(x=None) -> dict:
+    r1, r2, r3, r4, gap, img = x or BRANCH_PAIR
+    return project([model("p1", [r1, r2], [4.0], ["N-BK7"], 6.0, band=(1200, 1400)),
+                    model("p2", [r3, r4], [3.0], ["N-BK7"], 6.0, band=(1200, 1400))],
+                   [imaging_source([1310.0], 3.5, -20.0), lens("L1", "p1", 0.0), lens("L2", "p2", 4.0 + gap)],
+                   [plane("image", img, 30.0)],
+                   [target("spot", "spot_rms_mm", "image", "mm", maximum=0.006)])
+
+
+RECOVERY_L2_X = 43.39931275899661  # Galilean 2x, 532 nm: L2 vertex for a collimated 1.50 mm output waist
+
+
+def recovery_galilean(l2_x: float = RECOVERY_L2_X) -> dict:
+    return project([model("pcc", [-12.9868, None], [2.0], ["N-BK7"], 3.0, band=(450, 650)),
+                    model("pcx", [None, -25.9736], [3.5], ["N-BK7"], 6.0, band=(450, 650))],
+                   [source(532.0, 0.75), lens("L1", "pcc", 20.0), lens("L2", "pcx", l2_x)],
+                   [plane("output", l2_x + 3.5 + 200.0)],
+                   [target("waist", "waist_radius_x_mm", "output", "mm", target_value=1.5, tolerance_rel=0.05),
+                    target("divergence", "divergence_half_angle_x_rad", "output", "rad", maximum=1.6e-4)])
+
+
+DFX = [51.34400166137313, -91.25754520446162, -65.19466883341852, -128.01384370783038, 2.710890204159963,
+       104.81519688941687, 6.901390491770803, 5.251122239327235]  # 2.2 um worst spot, every manufacturing limit met
+
+
+def dfx_objective(x=None) -> dict:
+    r1, r2, r3, r4, gap, img, t1, t2 = x or DFX
+    return project([model("d1", [r1, r2], [t1], ["N-BK7"], 7.0, band=(450, 700), edge=8.0),
+                    model("d2", [r3, r4], [t2], ["N-SF11"], 7.0, band=(450, 700), edge=8.0)],
+                   [imaging_source([587.5618], 5.0, -20.0), lens("L1", "d1", 0.0), lens("L2", "d2", t1 + gap)],
+                   [plane("image", img, 30.0)],
+                   [target("spot", "spot_rms_mm", "image", "mm", maximum=0.0035)], glasses=("N-BK7", "N-SF11"))
+
+
+def dfx_thin() -> dict:
+    """The vendor prescription's thin-edged lenses (benchmarks/import-dfx-objective/inputs) as plain components."""
+    p = project([model("t1", [72.0, -88.0], [2.2], ["N-BK7"], 7.0, band=(450, 700), edge=7.1),
+                 model("t2", [-86.0, -140.0], [1.4], ["N-SF11"], 7.0, band=(450, 700), edge=7.1)],
+                [imaging_source([587.5618], 5.0, -20.0), lens("L1", "t1", 0.0), lens("L2", "t2", 2.5)],
+                [plane("image", 107.15, 30.0)],
+                [target("spot", "spot_rms_mm", "image", "mm", maximum=0.0035)], glasses=("N-BK7", "N-SF11"))
+    return p

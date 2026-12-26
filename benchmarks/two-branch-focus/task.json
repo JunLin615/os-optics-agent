@@ -1,0 +1,104 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "two-branch-focus",
+ "case_revision": "1",
+ "title": "Single lens or pair: a 1310 nm focusing lens",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "x",
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 1,
+   "max": 2,
+   "first_vertex_mm": {
+    "min": 0.0
+   },
+   "vertex_span_mm": {
+    "max": 15.0
+   },
+   "clear_radius_mm": {
+    "min": 4.9,
+    "max": 12.7
+   },
+   "aspheric_surfaces": {
+    "max": 0
+   },
+   "glasses": [
+    "N-BK7"
+   ],
+   "text": "One or two real refracting lenses of N-BK7 with spherical or plane surfaces only (no conic, aspheric or other sag terms); first to last surface vertex at most 15 mm; clear radius 4.9-12.7 mm on every surface."
+  },
+  {
+   "id": "R2",
+   "kind": "imaging",
+   "image_observation": "image",
+   "wavelengths_nm": [
+    1310.0
+   ],
+   "fields_deg": [
+    0.0,
+    0.5
+   ],
+   "entrance_beam_radius_mm": 3.5,
+   "source_gap_mm": 20.0,
+   "spot_rms_um": {
+    "max": 6.0
+   },
+   "efl_mm": {
+    "min": 34.65,
+    "max": 35.35
+   },
+   "efl_wavelength_nm": 1310.0,
+   "text": "Collimated 1310 nm beams of 3.5 mm 1/e² radius at 0° and 0.5° field: RMS spot radius at most 6 µm on the image plane; focal length 34.65-35.35 mm from the 0.5° image height."
+  },
+  {
+   "id": "R3",
+   "kind": "best_branch",
+   "imaging": "R2",
+   "lens_counts": [
+    1,
+    2
+   ],
+   "branches_min": 2,
+   "tolerance_rel": 0.02,
+   "max_designs_per_branch": 12,
+   "text": "Explore both layouts on their own design-tree branches, a single lens and a pair of lenses, each with at least one evaluated node that meets R1 and R2 apart from its spot limit (focal length included); deliver the better branch: the delivered Project is a recorded node that meets them too, and its worst RMS spot under R2 is within 2% of the best recorded design that meets them (only such designs are ranked; the scorer re-evaluates up to 12 designs per branch)."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 2
+  },
+  "required_target_metrics": [
+   [
+    "spot_rms_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.1,
+    "R2": 0.25,
+    "R3": 0.25,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid"
+ ]
+}

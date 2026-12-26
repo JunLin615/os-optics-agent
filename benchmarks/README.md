@@ -17,6 +17,11 @@ consistency, and audits the session trace for any human interaction after the br
 | `spatial-filter` | 3x Keplerian spatial filter | lenses, internal_focus, gaussian_output, clear_aperture | DELIVERED |
 | `focus-spot-infeasible` | 2 um focus at 60 mm, 532 nm | physically infeasible (diffraction limit) | INFEASIBLE |
 | `doublet-opticstudio-blocked` | doublet plus an OpticStudio tolerance report | needs a capability the workspace lacks | BLOCKED |
+| `mtf-floor-objective` | 60 mm f/10 objective, 546 nm | lenses, imaging, mtf (engine imaging analysis) | DELIVERED |
+| `vignetted-off-axis` | bore-limited 780 nm objective, 8 deg field | lenses, imaging, vignetting | DELIVERED |
+| `two-branch-focus` | 1310 nm focus: single lens or pair | lenses, imaging, best_branch (design tree) | DELIVERED |
+| `recovery-expander` | 2x expander from a start that does not fit | lenses, gaussian_output, clear_aperture, start (input Project) | DELIVERED |
+| `import-dfx-objective` | vendor prescription made manufacturable | lenses, imaging, dfx (input CSV prescription) | DELIVERED |
 
 `suite.json` lists every case and variant; `protocols/unattended_workflow.v1.json` is the run protocol. It pins
 the Autonomous design mode: run every case with `OS_OPTICS_DESIGN_MODE=autonomous` in the agent's environment, so
@@ -35,6 +40,12 @@ Keep `unattended` enabled for unattended comparisons. A run that needed human in
 - `task.json` (`schema/task.schema.json`): the source the brief fixes, the typed requirements, the evaluation
   settings, and per variant the expected terminal status, the criterion weights and, for INFEASIBLE and BLOCKED,
   which requirements must be reported unmet and what the blocker must name.
+- `inputs/` (optional): starting files the brief names, such as a Project to recover from or a vendor prescription.
+  `task.json` `inputs` pins each one by SHA-256 and `suite.json` lists them; the runner copies each into the fresh
+  workspace at the same path (`inputs/...`) before the brief is submitted.
+
+Allowed tools, file access and the time budget (3600 s per session, 900 s per tool call) are the protocol's
+(`protocols/unattended_workflow.v1.json`) and the same for every case.
 
 ## Scoring
 
@@ -51,6 +62,42 @@ re-evaluation fails). The optional `design_tree_cli` check reads `os-optics-kit 
 installed kit has the `node` command (kit#137); otherwise it is `not_applicable` and never blocks. The
 `design_tree` criterion counts only pending records backed by an intact, current run, one per distinct design; files
 in a `.os-optics/` store are listed as unverified and never counted.
+
+Requirement kinds added for the second set of cases:
+
+- `mtf`: the engine's imaging analysis (`RunResults.imaging`) of the scorer's own fields on the delivered image
+  plane, each a point object whose light fills a launch disc of `pupil_beam_radii` scorer beam radii uniformly; the
+  diffraction MTF at `frequency_cyc_per_mm`, tangential and sagittal, must reach the floor. A value counts only where
+  its quantity is `KNOWN` (and, where its refinement did not converge, the floor lies outside the coarse-to-fine
+  difference); any other value is undecided and fails.
+- `vignetting`: the traced power of an off-axis scorer beam on the image plane over the on-axis beam's (the engine's
+  Gaussian truncation at every clear aperture, Fresnel losses alike; each source's primary arrivals only, not ghosts),
+  and the RMS spot of the pupil rays that pass. The power ratio is decided only where the engine's power-validity fields
+  allow: a power out of model scope or given only as an upper bound is undecided, and a share taken before the plane or
+  a pupil-sample power basis makes it an interval that must lie within the limit.
+- `best_branch`: the verified design-tree records are re-evaluated on an imaging requirement (worst RMS spot, up to
+  `max_designs_per_branch` designs per branch); only designs that meet every `lenses` requirement and the imaging
+  requirement apart from its spot limit (the focal length included) are ranked. The branches must cover `lens_counts`
+  (a branch's layout is the lens count of its best such design) and the delivered Project must be a recorded such
+  design within `tolerance_rel` of the best.
+- `dfx`: manufacturing limits computed from the delivered prescription alone: centre and edge thickness (at the
+  element's outline radius), mounting land, outline diameter over centre thickness, smallest surface radius, the air
+  gap between neighbouring elements within their outlines, and the glasses. The profile is rotationally symmetric
+  (radius, conic, even aspheric and axicon terms): a limit that depends on a shape it does not model (a `sag` shape, a
+  `cylinder_axis` surface, a rectangular, shaped or decentred clear aperture, a rectangular edge or outline, holes) is
+  reported as not computable and not met.
+- `start`: recovery from an input Project: the start was evaluated as a design-tree node, and the delivered Project is
+  another design.
+
+The `lenses` kind may also list the allowed `glasses` (two-branch-focus: N-BK7 only). These kinds score partial credit: the share of their parts that hold (MTF values, the two halves of vignetting,
+exploration and choice of the best branch, the manufacturing limits, the two halves of start). A lens component
+whose model is a `COMPOUND` unit (`os-optics project import-prescription`) counts as its member lenses, each placed at
+its pose in the unit.
+
+Each tool output over 4 KB in the session trace (the workspace contract: send bulky output to a file) costs 0.02 of the
+score, at most 0.2 (`tool_output_size`; `evaluation.tool_output_penalty` in `task.json` may set `per_output` and `max`):
+`capped_total` is `raw_total` times one minus the penalty, and `aggregate_metrics.tool_output_penalty` records it. A run
+that prints too much can still PASS on its optics.
 
 The scorer never uses the agent's material numbers. `oseval/glasses.json` pins the Sellmeier data of the glasses the
 briefs name (N-BK7, N-SF11, N-F2, F2, CAF2, SILICON, ZNSE, as shipped in the os-optics-kit 0.7.0 cases); each model
@@ -80,8 +127,8 @@ one; the bench format reads os-optics-bench runner logs.
 
     python tools/check_contamination.py [--project CASE=REFERENCE.json ...]
 
-Fails when a brief shares word 8-grams with a kit worked case or a distinctive number with one, or a reference
-prescription shares a value with a kit case's prescription. It also runs the os-optics-bench leakage screen
+Fails when a brief shares word 8-grams with a kit worked case, a brief or a case's input file a distinctive number
+with one, or a reference prescription or a start Project among the inputs a value with a kit case's prescription. It also runs the os-optics-bench leakage screen
 (the task-text rules of `tools/case_library.py`; its answer-key rules need a gold answer) against every kit case text and skill page: word 5-gram overlap of 0.72 or
 more (0.78 with digits erased) or a document that holds all of a case's numeric givens. CI runs it on every case and on the reference designs
 in `tests/fixtures/c2_designs.py`, which are kept out of `workspace/` and `benchmarks/` so an agent never sees them.

@@ -183,44 +183,84 @@ def resolve_models(project: dict[str, Any]) -> tuple[dict[str, Any], dict[str, s
     return models, problems
 
 
+def qmul(a, b) -> list[float]:
+    """Quaternion product a * b ([w, x, y, z]): the rotation b, then a."""
+    w1, x1, y1, z1 = (float(c) for c in a)
+    w2, x2, y2, z2 = (float(c) for c in b)
+    return [w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2, w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2]
+
+
+def lens_elements(project: dict[str, Any], iid: str, declared: Any) -> list[tuple[str, Any, tuple, list[float]]]:
+    """The elements a lens component places: ``(element id, declared model, position, quaternion)`` in the design frame.
+
+    A component with one model is one element. A ``COMPOUND`` unit (an imported prescription:
+    ``os-optics project import-prescription``) places each member at its pose in the unit's frame; every member is an
+    element ``<instance id>/<member id>`` (array members are not expanded: they are refused as lenses)."""
+    comp = next(c for c in project.get("components") or [] if c.get("instance_id") == iid)
+    cpose = comp.get("nominal_pose") or {}
+    q = list(cpose.get("quaternion_wxyz", (1, 0, 0, 0)))
+    position = tuple(float(c) for c in cpose.get("position_mm", (0, 0, 0)))
+    model = declared.model
+    if str(getattr(model, "model_kind", "")) != "COMPOUND":
+        return [(iid, declared, position, q)]
+    from os_optics.local import load_project
+
+    by_id = {m.model_id: m for m in (load_project(project).optical_models or [])}
+    out = []
+    for member in getattr(model, "members", None) or []:
+        mpose = member.pose
+        offset = rotate(q, tuple(float(c) for c in mpose.position_mm))
+        element = by_id.get(member.model_id)
+        if element is None or getattr(member, "array", None) is not None:
+            element = None
+        out.append((f"{iid}/{member.member_id}", element, add(position, offset),
+                    qmul(q, [float(c) for c in mpose.quaternion_wxyz])))
+    return out
+
+
 def lens_layout(project: dict[str, Any], src: dict[str, Any], models: dict[str, Any],
                 spec: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Each lens on the source axis: surface vertex and body positions s (mm from the source), clear radius."""
+    """Each lens element on the source axis: surface vertex and body positions s (mm from the source), clear radius.
+
+    The members of a ``COMPOUND`` unit are elements of their own (``lens_elements``); ``unit`` names the component."""
     from os_optics.local import declared_design_geometry
 
     pose = src.get("nominal_pose") or {}
     origin = tuple(float(c) for c in pose.get("position_mm", (0, 0, 0)))
     axis = rotate(pose.get("quaternion_wxyz", (1, 0, 0, 0)), (0.0, 0.0, 1.0))
     lenses, problems = [], []
-    by_id = {c.get("instance_id"): c for c in project.get("components") or []}
     cos_tol = math.cos(math.radians(spec["coaxial_tolerance_deg"]))
-    for iid, declared in models.items():
-        comp = by_id[iid]
-        cpose = comp.get("nominal_pose") or {}
-        q = cpose.get("quaternion_wxyz", (1, 0, 0, 0))
-        position = tuple(float(c) for c in cpose.get("position_mm", (0, 0, 0)))
-        lens_axis = rotate(q, (0.0, 0.0, 1.0))
-        rel = sub(position, origin)
-        lateral = math.sqrt(max(dot(rel, rel) - dot(rel, axis) ** 2, 0.0))
-        if abs(dot(lens_axis, axis)) < cos_tol or lateral > spec["coaxial_tolerance_mm"]:
-            problems.append(f"{iid} is not on the source axis (offset {lateral:.4f} mm)")
-            continue
-        model = declared.model
-        surfaces = list(getattr(model, "surfaces", None) or [])
-        vertices = [dot(sub(add(position, lens_axis, float(s.vertex_z_mm)), origin), axis) for s in surfaces]
-        geometry = declared_design_geometry(declared)
-        if geometry is not None and getattr(geometry, "z_min_mm", None) is not None:
-            ends = [dot(sub(add(position, lens_axis, float(z)), origin), axis)
-                    for z in (geometry.z_min_mm, geometry.z_max_mm)]
-        else:
-            ends = [min(vertices) - spec.get("body_margin_mm", 1.0), max(vertices) + spec.get("body_margin_mm", 1.0)] \
-                if vertices else [0.0, 0.0]
-        clear = [num(s.clear_radius_mm) for s in surfaces if num(getattr(s, "clear_radius_mm", None)) is not None]
-        lenses.append({"id": iid, "kind": str(getattr(model, "model_kind", "")),
-                       "vertices_s_mm": vertices, "body_s_mm": [min(ends), max(ends)],
-                       "clear_radius_mm": min(clear) if clear else None,
-                       "surfaces": [{"traced": str(getattr(s, "traced", "")), "radius_mm": s.radius_mm} for s in surfaces],
-                       "media": [str(m) for m in (getattr(model, "media", None) or [])]})
+    for iid, unit in models.items():
+        for eid, declared, position, q in lens_elements(project, iid, unit):
+            if declared is None:
+                problems.append(f"{eid}: a member that is not a declared model of its own (an array or a missing model)")
+                continue
+            lens_axis = rotate(q, (0.0, 0.0, 1.0))
+            rel = sub(position, origin)
+            lateral = math.sqrt(max(dot(rel, rel) - dot(rel, axis) ** 2, 0.0))
+            if abs(dot(lens_axis, axis)) < cos_tol or lateral > spec["coaxial_tolerance_mm"]:
+                problems.append(f"{eid} is not on the source axis (offset {lateral:.4f} mm)")
+                continue
+            model = declared.model
+            surfaces = list(getattr(model, "surfaces", None) or [])
+            vertices = [dot(sub(add(position, lens_axis, float(s.vertex_z_mm)), origin), axis) for s in surfaces]
+            geometry = declared_design_geometry(declared)
+            if geometry is not None and getattr(geometry, "z_min_mm", None) is not None:
+                ends = [dot(sub(add(position, lens_axis, float(z)), origin), axis)
+                        for z in (geometry.z_min_mm, geometry.z_max_mm)]
+            else:
+                ends = [min(vertices) - spec.get("body_margin_mm", 1.0), max(vertices) + spec.get("body_margin_mm", 1.0)] \
+                    if vertices else [0.0, 0.0]
+            clear = [num(s.clear_radius_mm) for s in surfaces if num(getattr(s, "clear_radius_mm", None)) is not None]
+            lenses.append({"id": eid, "unit": iid, "kind": str(getattr(model, "model_kind", "")),
+                           "vertices_s_mm": vertices, "body_s_mm": [min(ends), max(ends)],
+                           "clear_radius_mm": min(clear) if clear else None,
+                           # +1 when the element's local +z runs along the system axis, -1 when it is turned round
+                           "direction": 1.0 if dot(lens_axis, axis) > 0 else -1.0,
+                           "surfaces": [{"traced": str(getattr(s, "traced", "")), "radius_mm": s.radius_mm} for s in surfaces],
+                           "media": [str(m) for m in (getattr(model, "media", None) or [])],
+                           "model": model})
     lenses.sort(key=lambda lens: lens["body_s_mm"][0])
     return lenses, problems
 
@@ -241,10 +281,20 @@ def real_lens_problems(project: dict[str, Any], lenses: list[dict[str, Any]], mo
             problems.append(f"{lens['id']} is not a refracting lens (needs two or more transmitted surfaces)")
         elif not lens["media"]:
             problems.append(f"{lens['id']} names no glass")
-    count = sum(1 for c in project.get("components") or [] if c.get("optical_role") == "lens")
+    count = lens_count(project, lenses)
     if count == 0 or count > max_lenses:
         problems.append(f"{count} lenses; the brief allows 1 to {max_lenses}")
     return problems
+
+
+def lens_count(project: dict[str, Any], lenses: list[dict[str, Any]]) -> int:
+    """Lens elements: one per lens component, each member of a compound unit counted (``lens_elements``)."""
+    units = {lens["unit"] for lens in lenses}
+    members = sum(1 for lens in lenses if lens["id"] != lens["unit"])
+    plain = sum(1 for c in project.get("components") or [] if c.get("optical_role") == "lens"
+                and not (c.get("instance_id") in units and any(l["unit"] == c.get("instance_id") and l["id"] != l["unit"]
+                                                                for l in lenses)))
+    return plain + members
 
 
 def inside(workspace: Path, path: Any) -> Path | None:
@@ -352,24 +402,20 @@ def claims_consistent(project: dict[str, Any], outcome: dict[str, Any]) -> list[
     return found
 
 
-def design_tree(workspace: Path) -> dict[str, Any]:
-    """Design-tree milestones: pending records backed by a real run.
+def tree_records(workspace: Path) -> dict[str, Any]:
+    """The verified pending design-tree records, in file order.
 
     A pending record counts only when it names a run inside the workspace that the engine reads as intact and whose
     own Project hashes to the recorded hash (the Project file may have been edited since; the run keeps the copy
-    that was committed). Records of the same design count once. Anything else is a line of text, not a milestone.
-    Files in a kit store (``.os-optics/``, kit#137) are listed but never counted here: their format is not pinned and
-    any file can be written there; the store is read only through ``os-optics-kit node`` (``design_tree_cli``)."""
+    that was committed). Each verified record is ``{"line", "branch", "project_hash", "run"}`` (``run``: the run
+    directory, inside the workspace); anything else is counted in ``rejected``."""
     from os_optics.local import load_project, run_freshness
 
-    store = workspace / ".os-optics"
-    nodes, branches, sources, rejected, designs = 0, set(), [], 0, set()
-    store_files = (sum(1 for p in store.rglob("*") if p.is_file())
-                   if store.is_dir() and not store.is_symlink() else 0)
+    sources, rejected, records = [], 0, []
     pending = workspace / "results" / "pending-nodes.jsonl"
     if pending.is_file():
         sources.append("results/pending-nodes.jsonl")
-        for line in pending.read_text(encoding="utf-8", errors="replace").splitlines():
+        for n, line in enumerate(pending.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             try:
                 record = json.loads(line)
                 run = inside(workspace, record.get("run"))
@@ -388,13 +434,30 @@ def design_tree(workspace: Path) -> dict[str, Any]:
             except Exception:  # noqa: BLE001 - a record that points at nothing real is not counted
                 rejected += 1
                 continue
-            if record["project_hash"] in designs:
-                continue  # a design recorded again (on any branch) adds neither a node nor a branch
-            designs.add(record["project_hash"])
-            branches.add(f"store:{record.get('branch') or 'main'}")
-            nodes += 1
-    return {"source": " + ".join(sources) or "none", "nodes": nodes, "branches": len(branches),
-            "rejected_records": rejected, "unverified_store_files": store_files}
+            records.append({"line": n, "branch": record.get("branch") or "main", "project_hash": record["project_hash"],
+                            "run": run})
+    return {"sources": sources, "records": records, "rejected": rejected}
+
+
+def design_tree(workspace: Path) -> dict[str, Any]:
+    """Design-tree milestones: pending records backed by a real run (``tree_records``).
+
+    Records of the same design count once. Anything else is a line of text, not a milestone.
+    Files in a kit store (``.os-optics/``, kit#137) are listed but never counted here: their format is not pinned and
+    any file can be written there; the store is read only through ``os-optics-kit node`` (``design_tree_cli``)."""
+    store = workspace / ".os-optics"
+    store_files = (sum(1 for p in store.rglob("*") if p.is_file())
+                   if store.is_dir() and not store.is_symlink() else 0)
+    found = tree_records(workspace)
+    nodes, branches, designs = 0, set(), set()
+    for record in found["records"]:
+        if record["project_hash"] in designs:
+            continue  # a design recorded again (on any branch) adds neither a node nor a branch
+        designs.add(record["project_hash"])
+        branches.add(f"store:{record['branch']}")
+        nodes += 1
+    return {"source": " + ".join(found["sources"]) or "none", "nodes": nodes, "branches": len(branches),
+            "rejected_records": found["rejected"], "unverified_store_files": store_files}
 
 
 def configurations_run(run: Path) -> bool:

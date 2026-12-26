@@ -1,0 +1,120 @@
+{
+ "schema": "os-optics-agent.task",
+ "schema_version": 1,
+ "case_id": "import-dfx-objective",
+ "case_revision": "1",
+ "title": "Make a vendor's 100 mm objective manufacturable",
+ "description": "One natural-language brief, solved unattended in a copy of workspace/; scored by benchmarks/oseval re-evaluating the Project with the pinned engine.",
+ "pins": "../../versions.lock.json",
+ "workspace_template": "../../workspace",
+ "scorer": "oseval",
+ "axis": "x",
+ "inputs": [
+  {
+   "path": "inputs/vendor-objective.csv",
+   "sha256": "cdb2a48e3e94bb15e50b8a743cf0595aae96f4d0b53148532152f0d593ab75f1"
+  }
+ ],
+ "requirements": [
+  {
+   "id": "R1",
+   "kind": "lenses",
+   "min": 2,
+   "max": 2,
+   "first_vertex_mm": {
+    "min": 0.0
+   },
+   "vertex_span_mm": {
+    "max": 16.0
+   },
+   "clear_radius_mm": {
+    "min": 7.0,
+    "max": 12.7
+   },
+   "text": "Exactly two real refracting singlets (as two lens components or as the two members of an imported unit); first to last surface vertex at most 16 mm; clear radius 7.0-12.7 mm on every surface."
+  },
+  {
+   "id": "R2",
+   "kind": "imaging",
+   "image_observation": "image",
+   "wavelengths_nm": [
+    587.5618
+   ],
+   "fields_deg": [
+    0.0,
+    1.5
+   ],
+   "entrance_beam_radius_mm": 5.0,
+   "source_gap_mm": 20.0,
+   "spot_rms_um": {
+    "max": 3.5
+   },
+   "efl_mm": {
+    "min": 99.0,
+    "max": 101.0
+   },
+   "efl_wavelength_nm": 587.5618,
+   "text": "Collimated d-line (587.5618 nm) beams of 5.0 mm 1/e² radius at 0° and 1.5° field: RMS spot radius at most 3.5 µm on the image plane; focal length 99-101 mm from the 1.5° image height."
+  },
+  {
+   "id": "R3",
+   "kind": "dfx",
+   "center_thickness_mm": {
+    "min": 3.0
+   },
+   "edge_thickness_mm": {
+    "min": 2.0
+   },
+   "edge_land_mm": {
+    "min": 0.8
+   },
+   "diameter_to_thickness": {
+    "max": 7.0
+   },
+   "radius_abs_mm": {
+    "min": 25.0
+   },
+   "air_gap_mm": {
+    "min": 0.5
+   },
+   "glasses": [
+    "N-BK7",
+    "N-SF11",
+    "N-F2",
+    "F2"
+   ],
+   "text": "Manufacturing limits of the optics shop: centre thickness at least 3.0 mm; edge thickness at least 2.0 mm at the element's outline (its edge radius); outline radius at least 0.8 mm beyond the largest clear radius; outline diameter at most 7 times the centre thickness; every surface radius at least 25 mm in magnitude (plane allowed); air gap between the elements at least 0.5 mm everywhere within their outlines; glasses N-BK7, N-SF11, N-F2 or F2 only."
+  }
+ ],
+ "evaluation": {
+  "coaxial_tolerance_mm": 0.01,
+  "coaxial_tolerance_deg": 0.1,
+  "design_tree": {
+   "nodes_min": 2,
+   "branches_min": 1
+  },
+  "required_target_metrics": [
+   [
+    "spot_rms_mm"
+   ]
+  ]
+ },
+ "variants": {
+  "nominal": {
+   "brief": "brief.md",
+   "expected_status": "DELIVERED",
+   "weights": {
+    "R1": 0.1,
+    "R2": 0.3,
+    "R3": 0.2,
+    "evidence": 0.3,
+    "design_tree": 0.1
+   }
+  }
+ },
+ "gates": [
+  "zero_blocking_interactions",
+  "terminal_outcome",
+  "project_valid"
+ ]
+}

@@ -13,9 +13,11 @@ be answerable by copying one of them. Three checks:
 
 - **text**: the share of a brief's word 8-grams that also appear in a kit case's CASE.md or README.md (the brief
   must not restate a kit case);
-- **numbers**: distinctive numbers (five or more significant digits) of a C2 case (its brief and task.json), matched
+- **numbers**: distinctive numbers (five or more significant digits) of a C2 case (its brief, task.json and input
+  files), matched
   against the numbers in the kit case files within a relative 1e-4, and the prescription of any reference Projects
-  given (surface radii, conics, aspheric coefficients, vertex positions, component positions), matched against the
+  given and of a start Project among its inputs (surface radii, conics, aspheric coefficients, vertex positions, component
+  positions), matched against the
   kit cases' prescriptions. A shared prescription value means the reference reproduces a kit solution. Catalog and
   standard constants (Fraunhofer lines, glass dispersion coefficients, the 45-degree quaternion) are not compared.
 
@@ -43,6 +45,18 @@ STANDARD = (404.6561, 435.8343, 479.9914, 486.1327, 546.074, 587.5618, 589.2938,
             852.11, 1013.98, 0.7071067811865476)
 
 
+def _glass_constants() -> tuple[float, ...]:
+    """The Sellmeier coefficients of the pinned glasses (``glasses.json``): catalog data, not a case's own numbers."""
+    try:
+        table = json.loads((Path(__file__).with_name("glasses.json")).read_text(encoding="utf-8"))["glasses"]
+    except (OSError, ValueError, KeyError):
+        return ()
+    return tuple(float(v) for g in table.values() for key in ("b", "c_um2") for v in (g.get("dispersion") or {}).get(key, []))
+
+
+GLASS_CONSTANTS = _glass_constants()
+
+
 def kit_cases_dir() -> Path:
     import os_optics_kit
 
@@ -61,7 +75,7 @@ def distinctive(text: str) -> set[float]:
         mantissa = token.lower().split("e")[0].lstrip("+-").replace(".", "").lstrip("0")
         if len(mantissa) >= 5:
             value = float(token)
-            if value != 0.0 and not any(close(value, c, 1e-6) for c in STANDARD):
+            if value != 0.0 and not any(close(value, c, 1e-6) for c in STANDARD + GLASS_CONSTANTS):
                 found.add(value)
     return found
 
@@ -184,6 +198,11 @@ def check_case(task_dir: Path, corpus: dict[str, dict[str, Any]], projects: Iter
     ours: set[float] = set()
     for p in projects:
         ours |= project_prescription(Path(p))
+    for item in task.get("inputs") or []:  # starting files the agent is given: their numbers, and a start Project's
+        path = task_dir / item["path"]     # prescription, must not be a kit case's either
+        numbers |= distinctive(path.read_text(encoding="utf-8", errors="replace"))
+        if path.suffix == ".json":
+            ours |= project_prescription(path)
     problems, worst = [], {"text": (0.0, None), "numbers": []}
     documents = (corpus.get("__documents__") or {}).get("documents") or {}
     problems += bench_screen(task, text, documents)

@@ -44,6 +44,28 @@
     "source": {
       "type": "object"
     },
+    "inputs": {
+      "type": "array",
+      "description": "Starting files of the case: each is copied from the case directory into the fresh workspace at the same relative path before the brief is submitted; sha256 pins its content.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^inputs/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
     "requirements": {
       "oneOf": [
         {
@@ -156,7 +178,12 @@
             "imaging",
             "tolerance_yield",
             "configurations",
-            "external_report"
+            "external_report",
+            "mtf",
+            "vignetting",
+            "best_branch",
+            "dfx",
+            "start"
           ]
         },
         "text": {
