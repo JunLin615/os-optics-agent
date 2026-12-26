@@ -439,6 +439,10 @@ def main(argv: list[str] | None = None) -> int:
             proxy.close()
         record.meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         record.write()
+    for step in record.steps:  # the evidence in the job log too (redacted, no sign-in link, no paths of requests)
+        observed = {k: v for k, v in step["observed"].items() if k not in ("traceback", "diagnosis")}
+        print(f"[proxy] {step['status']:4} {step['id']}: "
+              f"{gui.redact(json.dumps(observed, ensure_ascii=False))[:3000]}", flush=True)
     failed = [s["id"] for s in record.steps if s["status"] == "FAIL"]
     print(f"[proxy] {'FAILED: ' + ', '.join(failed) if failed else 'no step failed'}; record in {args.out}",
           flush=True)
