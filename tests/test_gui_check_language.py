@@ -100,7 +100,7 @@ def test_a_reversion_that_comes_back_by_itself_is_a_warning_with_its_timings(mon
     step = record.steps[0]
     assert step["status"] == "PASS" and "problems" not in step["observed"]
     (warning,) = step["observed"]["warnings"]
-    assert "had left 中文 by itself" in warning and "came back to it" in warning and "#30" in warning
+    assert "had left 中文 by itself" in warning and "came back to it" in warning and "os-optics-harness#166" in warning
 
 
 def test_a_reversion_that_does_not_come_back_fails_with_its_evidence(monkeypatch, tmp_path):

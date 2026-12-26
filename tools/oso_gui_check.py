@@ -800,11 +800,11 @@ def switch_warnings(entry: dict) -> list[str]:
     if back:
         out.append(f"{name}: before it, the page had left {LANGUAGE_OPTION.get(entry['from'])} by itself "
                    f"({'; '.join(language_problems(back['seen'], entry['from']))}) and came back to it "
-                   f"{back['back_after_s']} s later, by itself (the runtime's transient reversion, #30)")
+                   f"{back['back_after_s']} s later, by itself (the transient reversion tracked in JunLin615/os-optics-harness#166)")
     for flip in entry.get("flipped_back") or []:
         out.append(f"{name}: the page showed {LANGUAGE_OPTION.get(entry['to'])}, then something else from "
                    f"{flip['left_at_s']} s to {flip['back_at_s']} s after the choice ({flip['showed']}), then settled "
-                   f"in {LANGUAGE_OPTION.get(entry['to'])} (the runtime's transient reversion, #30)")
+                   f"in {LANGUAGE_OPTION.get(entry['to'])} (the transient reversion tracked in JunLin615/os-optics-harness#166)")
     store = entry.get("store_not_seen")
     if store:
         out.append(f"{name}: the profile's settings did not hold {LANGUAGE_OPTION.get(entry['to'])} within "
@@ -2617,7 +2617,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                LANGUAGE_RETURN_S)
                     s.warn(f"at the end of the step the page had left {LANGUAGE_OPTION[wb.lang]} by itself ({seen}) "
                            f"and came back to it {time.monotonic() - noticed:.1f} s later (the runtime's transient "
-                           f"reversion, #30)")
+                           f"reversion, JunLin615/os-optics-harness#166)")
                 except CheckFailed:
                     failed = not s.check(False, f"the page was set to {LANGUAGE_OPTION[wb.lang]} and no longer shows "
                                          f"it at the end of the step, nor {LANGUAGE_RETURN_S * TIME_SCALE:.0f} s "
