@@ -29,6 +29,12 @@
 # and runs the check on them. To rerun only the check, after a change to the check itself, dispatch with
 # gui_bundles_from_run set to an earlier run of this workflow whose bundles are still kept: the lock check, the builds
 # and the smoke tests are then skipped.
+#
+# The coexistence check (tools/oso_coexist.py; #1 VM 6, #15 release acceptance 1) runs each selected bundle with a
+# coexist host beside a separate, running DSH of the same user (the lock's @deepseek-ai/dsh, installed with npm into its
+# own prefix and home). To rerun only that check, dispatch with coexistence_bundles_from_run (like gui_bundles_from_run).
+# A dev dispatch may build part of the selection (input targets, e.g. linux-x64): every matrix keeps only those
+# platforms; a tag and a release-grade run always build all of it.
 name: distribution
 
 on:
@@ -42,6 +48,14 @@ on:
         default: false
       gui_bundles_from_run:
         description: "Only the packaged-GUI check, on the bundles of this earlier distribution run (its run id)"
+        type: string
+        default: ""
+      coexistence_bundles_from_run:
+        description: "Only the coexistence check, on the bundles of this earlier distribution run (its run id)"
+        type: string
+        default: ""
+      targets:
+        description: "Dev run only: these platforms of release.portable, comma-separated (default: all of them)"
         type: string
         default: ""
       gui_log_thumbnails:
@@ -65,8 +79,8 @@ permissions:
   contents: read
 
 concurrency:
-  # a GUI-only rerun does not wait behind a full build of the same ref
-  group: distribution-${{ github.ref }}-${{ inputs.gui_bundles_from_run || 'build' }}
+  # a GUI-only or coexistence-only rerun does not wait behind a full build of the same ref
+  group: distribution-${{ github.ref }}-${{ inputs.gui_bundles_from_run && format('gui-{0}', inputs.gui_bundles_from_run) || inputs.coexistence_bundles_from_run && format('coexist-{0}', inputs.coexistence_bundles_from_run) || 'build' }}
   cancel-in-progress: false
 
 env:
@@ -84,7 +98,9 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       smoke: ${{ steps.plan.outputs.smoke }}
       gui: ${{ steps.plan.outputs.gui }}
+      coexist: ${{ steps.plan.outputs.coexist }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      node: ${{ steps.plan.outputs.node }}
       version: ${{ steps.plan.outputs.version }}
       tool_python: ${{ steps.plan.outputs.tool_python }}
       playwright: ${{ steps.plan.outputs.playwright }}
@@ -101,21 +117,29 @@ jobs:
         env:
           DESKTOP_CANDIDATES: ${{ inputs.desktop_candidates || 'none' }}
           GUI_ONLY: ${{ inputs.gui_bundles_from_run }}
+          COEXIST_ONLY: ${{ inputs.coexistence_bundles_from_run }}
+          TARGETS: ${{ inputs.targets }}
         # the runner's own Python 3 runs the standard-library tool; the plan names the Python of every other job
         # (plan refuses desktop candidates in a release-grade run: without $OSO_DEV_FLAG they would get release names)
         run: |
-          if [ "$DESKTOP_CANDIDATES" != none ] && [ -n "$GUI_ONLY" ]; then
-            echo "desktop_candidates needs the builds of this run; gui_bundles_from_run skips them" >&2
+          if [ "$DESKTOP_CANDIDATES" != none ] && [ -n "$GUI_ONLY$COEXIST_ONLY" ]; then
+            echo "desktop_candidates needs the builds of this run; gui_bundles_from_run and coexistence_bundles_from_run skip them" >&2
             exit 1
           fi
+          if [ -n "$GUI_ONLY" ] && [ -n "$COEXIST_ONLY" ]; then
+            echo "gui_bundles_from_run and coexistence_bundles_from_run: one check of an earlier run's bundles at a time" >&2
+            exit 1
+          fi
+          # (plan refuses targets without $OSO_DEV_FLAG: a tag and a release-grade run build the whole selection)
           python3 tools/oso_bundle.py plan $OSO_DEV_FLAG --desktop-candidates "$DESKTOP_CANDIDATES" \
-            --github-output "$GITHUB_OUTPUT" > plan.json
+            --targets "$TARGETS" --github-output "$GITHUB_OUTPUT" > plan.json
           { echo '### Release plan'; echo '```json'; cat plan.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   lock:
     name: Lock check
-    # skipped (and with it every build, smoke test and draft) when only the GUI check of an earlier run's bundles runs
-    if: ${{ !inputs.gui_bundles_from_run }}
+    # skipped (and with it every build, smoke test and draft) when only the GUI check or the coexistence check of an
+    # earlier run's bundles runs
+    if: ${{ !inputs.gui_bundles_from_run && !inputs.coexistence_bundles_from_run }}
     needs: plan
     runs-on: ubuntu-latest
     steps:
@@ -384,6 +408,98 @@ jobs:
         with:
           name: gui-${{ matrix.target }}
           path: gui-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  coexistence:
+    # The coexistence check (tools/oso_coexist.py; #1 VM 6, #15 release acceptance 1): beside a separate DSH of the
+    # user's own (the lock's @deepseek-ai/dsh from the npm registry, installed into its own prefix with a Node.js of the
+    # lock's version that is not the bundle's, its own home ~/.dsh and ~/.agents with models settings, a fake key,
+    # private skills and global instructions, kept running on its own port), the bundle is installed, started,
+    # restarted, given a headless task, upgraded into a second folder (--import-data) and removed. Every file of the
+    # standalone DSH must be unchanged, each runtime must send its own stub model its own key and skills only, and no OS
+    # Optics log or report may hold the standalone's key. Online (npm), so not in the smoke's offline namespace. Its
+    # record is the artifact coexist-<target>; it does not gate the draft release.
+    name: Coexistence ${{ matrix.target }}
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.coexist != '[]' && (inputs.coexistence_bundles_from_run || needs.build.result == 'success' || needs.build.result == 'failure') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read   # the bundles of an earlier run (coexistence_bundles_from_run)
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.coexist) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
+        with:
+          python-version: ${{ needs.plan.outputs.tool_python }}
+      - name: The user's own Node.js (for the standalone DSH)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0 (tag v4)
+        with:
+          node-version: ${{ needs.plan.outputs.node }}
+      - name: Bundle of this run
+        if: ${{ !inputs.coexistence_bundles_from_run }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          name: oso-${{ matrix.target }}
+          path: dist
+      - name: Bundle of run ${{ inputs.coexistence_bundles_from_run }}
+        if: ${{ inputs.coexistence_bundles_from_run }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0 (tag v4)
+        with:
+          name: oso-${{ matrix.target }}
+          path: dist
+          run-id: ${{ inputs.coexistence_bundles_from_run }}
+          github-token: ${{ github.token }}
+      - name: Archive checksum
+        run: |
+          cd dist
+          for f in *.sha256; do
+            if command -v sha256sum >/dev/null; then sha256sum -c "$f"; else shasum -a 256 -c "$f"; fi
+          done
+      - name: Coexistence check
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # a folder whose parents pass the Viewer's private-endpoint rule (see the smoke job)
+            work=$(mktemp -d /tmp/oso-coexist-work.XXXXXX)
+            export TMPDIR="$work"
+          else
+            work="${RUNNER_TEMP}/c"; mkdir -p "$work"
+          fi
+          archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
+          test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
+          node --version
+          python tools/oso_coexist.py --archive "$archive" --work "$work" --out coexist-evidence \
+            --report "coexist-evidence/coexist-${{ matrix.target }}.json"
+      - name: Coexistence report
+        if: always()
+        run: |
+          python - "coexist-evidence/coexist-${{ matrix.target }}.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, sys
+          if not os.path.exists(sys.argv[1]):
+              print(f"### Coexistence: no report ({sys.argv[1]} was not written; see the check's log)")
+              sys.exit(0)
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"### Coexistence {doc['bundle']} beside {doc['dsh']['npm']} {doc['dsh']['version']}\n")
+          print("| Check | Status |\n| --- | --- |")
+          for r in doc["results"]:
+              print(f"| {r['check']} | {r['status']} |")
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        if: always()
+        with:
+          name: coexist-${{ matrix.target }}
+          path: coexist-evidence
           if-no-files-found: warn
           retention-days: 14
 

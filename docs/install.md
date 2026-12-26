@@ -234,6 +234,17 @@ Viewer must show without a restart (the check sets no Live channel of its own). 
 on bundles an earlier run built (a change to the check only), dispatch the workflow with
 `gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
 
+The `coexistence` job runs `tools/oso_coexist.py` on the Linux x86_64 and Windows x64 bundles (the platforms with a
+`coexist` host in `.github/distribution-hosts.json`). It installs the lock's `@deepseek-ai/dsh` with npm into a
+separate folder, gives it its own `~/.dsh` and `~/.agents` (models settings, a fake key, private skills, global
+instructions) and keeps it running on its own port. Beside it, as the same user, OS Optics is installed, started,
+restarted, given a headless task, imported into a second folder with `--import-data` and removed. The check fails when
+any file of the separate installation changed (its own changes while idle are listed apart), when either runtime sends
+its model the other's key or skills, or when an OS Optics log, output or report holds the other installation's key. Its
+record is the artifact `coexist-<target>`. To rerun only that check, dispatch with
+`coexistence_bundles_from_run=<run id>`. A dev dispatch can build part of the selection with `targets` (for example
+`linux-x64,win-x64`); a tag and a release-grade run always build all of it.
+
 ```sh
 python tools/oso_bundle.py check-lock [--strict]
 python tools/oso_bundle.py sources --out sources --engine-repo <os-optics clone> --kit-repo <os-optics-kit clone>
