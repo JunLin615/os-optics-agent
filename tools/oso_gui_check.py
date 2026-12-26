@@ -1368,13 +1368,42 @@ def http_status(url: str, timeout: float = 5) -> str:
 SETTINGS_FILES = ("dsh/cordis.patch.yml", "dsh/profiles/web/cordis.patch.yml")
 
 
+def read_shared(path: Path) -> str:
+    """A file's text, read without getting in the way of another process replacing it. On Windows Python's open()
+    denies delete sharing, so while the check holds the file open the runtime's atomic write (a rename over it) fails
+    with EPERM, and after a few retries the runtime gives the write up (dsh-atomic-write); a check that polls the
+    settings file would then cause the very reversion it looks for. This opens it with read, write and delete
+    sharing, as Node does."""
+    if os.name != "nt":
+        return path.read_text(encoding="utf-8")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    generic_read, share_all, open_existing, normal = 0x80000000, 0x7, 3, 0x80
+    handle = kernel32.CreateFileW(str(path), generic_read, share_all, None, open_existing, normal, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        kernel32.CloseHandle(handle)
+        raise
+    with open(fd, "rb") as f:  # closes the handle too
+        return f.read().decode("utf-8")
+
+
 def stored_settings(app: App) -> dict:
     """The theme and locale entries of the profile's settings files (``- id: ui-theme`` / ``- id: locale`` blocks of
     cordis.patch.yml), as lines; nothing else of the file."""
     out: dict = {}
     for rel in SETTINGS_FILES:
         path = app.data / rel
-        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        text = read_shared(path) if path.is_file() else ""
         blocks: dict = {}
         current = None
         for line in text.splitlines():

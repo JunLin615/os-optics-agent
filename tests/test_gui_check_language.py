@@ -159,6 +159,18 @@ def test_the_stored_languages_are_read_from_the_locale_entries():
     assert gui.stored_languages({}) == [] and gui.stored_languages({"a": {"locale": ["- id: locale"]}}) == []
 
 
+def test_the_settings_files_are_read_in_place(tmp_path):
+    class App:
+        data = tmp_path
+    patch = tmp_path / "dsh" / "profiles" / "web" / "cordis.patch.yml"
+    patch.parent.mkdir(parents=True)
+    patch.write_text("- id: ui-theme\n  config:\n    preference: dark\n- id: locale\n  config:\n    locale: zh-CN\n",
+                     encoding="utf-8")
+    assert gui.read_shared(patch).startswith("- id: ui-theme")
+    stored = gui.stored_settings(App)
+    assert gui.stored_languages(stored) == ["zh"] and gui.persisted_prefs(App, "zh", "dark")
+
+
 def test_warnings_are_kept_in_the_record_and_its_summary(tmp_path):
     record = gui.Record(tmp_path, log_screenshots=False)
     record.run("brand", "t", "e", lambda s: (s.warn("came back after 5.0 s"), s.warn("came back after 5.0 s")))
