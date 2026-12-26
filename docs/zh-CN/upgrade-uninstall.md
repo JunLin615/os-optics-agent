@@ -11,11 +11,12 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 
 ## 你的数据与产品文件
 
-数据文件夹中有两类文件。
+数据文件夹中有两类文件。包括项目文件夹在内的每个位置、其归属以及升级时的处理方式，见[你的文件保存在哪里](workspace.md#你的文件保存在哪里)
+（`launch.sh --print-paths` 会输出这些信息）。
 
 - **属于你的。** 你创建或修改的一切：API 密钥（`dsh/.credentials.yaml`）、`dsh/.env`、“模型”设置
   （`dsh/profiles/web/cordis.patch.yml`）、会话（`dsh/sessions/`、`dsh/storages/`、`dsh/attachments/`）、全局指令
-  （`dsh/AGENTS.md`、`agents/AGENTS.md`）、你的技能（`dsh/skills/`、`agents/skills/`）、`dsh/` 和 `agents/` 下的其他文件、
+  （`dsh/AGENTS.md`、`agents/AGENTS.md`）、你的技能（`dsh/skills/`、`agents/skills/`）、`dsh/` 和 `agents/` 下的其他文件、你的镜头资产（`oso/lens/`）、
   `oso/lan-model-hosts.txt`、你的设计模式（`oso/settings.json`）、工作区（`workspace/`，其设计树在 `workspace/.os-optics/`）以及日志。除下文所述未修改的起始工作区文件外，OS Optics 从不覆盖它们。
 - **属于产品的。** `web` 配置的工作台运行时：`dsh/profiles/web/package.json`、锁定文件 `pnpm-lock.yaml` 和
   `dsh/profiles/web/node_modules/`。它们属于某一个版本，由下一个版本替换。你自己添加到 `web` 配置的插件也保存在这些文件中，
@@ -128,6 +129,7 @@ OS Optics 放入时完全相同的文件，并把旧文件保存到 `oso/backup/
 | `dsh/sessions/`、`dsh/storages/`、`dsh/attachments/` | 你的工作台会话 |
 | `dsh/AGENTS.md`、`agents/AGENTS.md` | 你的全局指令（如果写过） |
 | `dsh/skills/`、`agents/skills/` | 你自己的技能（除非修改过，否则不要复制 `agents/skills/optical-design`） |
+| `oso/lens/` | 你自己的镜头记录和索引（如果有） |
 | `oso/lan-model-hosts.txt` | 需要绕过代理的局域网模型主机 |
 | `oso/settings.json` | 你的设计模式（自主设计或用户主导），如果你修改过 |
 | `workspace/` | 你的设计、计算结果、交付物和设计树 |
