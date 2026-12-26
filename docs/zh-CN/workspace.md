@@ -64,7 +64,8 @@
 OS Optics 的各程序看到的是你自己的主文件夹（`~`、`%USERPROFILE%`）：工作台的“选择工作区”从那里开始，`~/designs/collimator`
 这样的路径指的是你的文件夹，智能体的终端使用你自己的 git 设置和字体。所有属于 OS Optics 自身的状态都逐项指定在数据文件夹中：工作台的
 设置、密钥和对话（`data/dsh`、`data/agents`）、缓存和临时文件、npm 的设置、设计工具的设置和技能；不读取你自己的 pip 设置。独立安装的
-DeepSeek Harness（`~/.dsh`、`~/.agents`）从不被读取，其他智能体工具的设置也不读取：工作台的“导入 MCP 服务器”（连接器）在数据文件夹
+DeepSeek Harness（`~/.dsh`、`~/.agents`）从不被当作 OS Optics 自己的设置读取（例外见[主文件夹本身是 git 仓库时](#主文件夹本身是-git-仓库时)），
+其他智能体工具的设置也不读取：工作台的“导入 MCP 服务器”（连接器）在数据文件夹
 中的空文件夹（`data/oso/foreign`）里查找 Claude Code 和 Codex 的设置，而不是 `~/.claude.json` 或 `~/.codex`；因此在智能体终端里运行的
 `claude` 或 `codex` 命令同样不带你的设置启动。有两项与 OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及
 macOS 上办公文档预览的字体缓存（`~/Library/Caches/libreoffice-kit`）。1.0 及更早版本则以 `data/home` 作为主文件夹。
@@ -81,7 +82,8 @@ Python 的编译代码随 OS Optics 一起提供，因此命令从第一次运�
 文件夹），要么在项目文件夹中。下表给出的是相对于这些文件夹的路径。**归属**说明由谁维护该文件：你、智能体代你维护（它同样属于你），或
 OS Optics 本身。**升级时**说明新版本如何处理它；“导入”指 `--import-data` 会从旧的数据文件夹复制它（见[升级与卸载](upgrade-uninstall.md)）。
 `launch.sh --print-paths`（`launch.cmd`、`launch.command`）以 JSON 输出同一张表，并给出每个完整路径；加上 `--workspace DIR` 时还会列出
-该项目的文件夹，以及每个技能名称在该项目中实际使用的技能和被它遮蔽的同名技能。该命令不做任何修改。
+该项目的文件夹，以及每个技能名称在该项目中实际使用的技能和被它遮蔽的同名技能（只列出 `SKILL.md` 前置元数据含 `name` 和
+`description` 的技能，与运行时的加载规则一致）。该命令不做任何修改。
 
 <!-- user-space -->
 数据文件夹中，由你用这套 OS Optics 打开的所有项目共用：
@@ -94,12 +96,13 @@ OS Optics 本身。**升级时**说明新版本如何处理它；“导入”指
 | 技能 | `dsh/skills/`、`agents/skills/`；`os-optics-kit team skill new --scope user` 写入 `dsh/skills/` | 你 | 保留，导入 | 工作台 |
 | 工具 | `dsh/skills/<name>/`：放在技能文件夹中的脚本或程序，由其 `SKILL.md` 说明何时以及如何运行 | 你 | 保留，导入 | 工作台 |
 | 工作流 | `dsh/skills/<name>/SKILL.md`：你反复使用的流程，以技能的形式编写 | 你 | 保留，导入 | 工作台 |
-| 镜头资产 | `oso/lens/`：你自己的镜头记录，以及用 `os-optics-lens` 由它们构建的索引；用 `--index`（或 `OS_OPTICS_LENS_INDEX`）指定使用哪个。第一次需要时自行创建该文件夹 | 你 | 保留，导入 | `os-optics-lens` |
+| 镜头资产 | `oso/lens/`：你自己的镜头记录，以及用 `os-optics-lens` 由它们构建的索引；用 `--index`（或在该命令中设置的 `OS_OPTICS_LENS_INDEX`；启动 OS Optics 的 shell 中的值不会传下去）指定使用哪个。第一次需要时自行创建该文件夹 | 你 | 保留，导入 | `os-optics-lens` |
 | 会话 | `dsh/sessions/`、`dsh/storages/`、`dsh/attachments/` | 你 | 保留，导入 | 工作台 |
 | 项目 | `workspace/`（数据文件夹自带的工作区）、`dsh/storages/workspace.json`（工作台打开过的所有项目文件夹；其他项目文件夹仍在你存放的位置） | 你 | 保留，导入 | 工作台 |
 | 设计绑定 | `oso/designs/bindings.json`：哪个对话在处理哪个设计 | OS Optics | 保留；导入后重新生成 | 工作台 |
 | 日志 | `oso/logs/` | OS Optics | 保留，不导入 | — |
 | 备份 | `oso/backup/`、`oso/i/`：刷新、退役技能或导入时移到一旁的内容 | OS Optics | 保留，不导入；新版本正常工作后可删除 | — |
+| OS Optics 的记录 | `oso/managed.json`、`oso/state.json`、`oso/tree-stores.json`、`oso/workspace-locations.json`、`oso/python-caches.json`：数据文件夹收到的内容、工作台上次使用的端口、启动器创建的设计树、数据文件夹工作区到过的位置、已填充的 Python 缓存 | OS Optics | 保留，不导入；OS Optics 按需重写 | — |
 | 工作台运行时 | `dsh/profiles/web/package.json`、`dsh/profiles/web/pnpm-lock.yaml`、`dsh/profiles/web/node_modules/` | OS Optics | 替换；旧副本移到 `oso/backup/<n>/` | 工作台 |
 | 缓存与运行状态 | `tmp/`、`mpl/`、`pyc/`、`xdg/`、`appdata/`、`localappdata/`、`oso/run/`、`oso/foreign/`、`opensci/catalog/` | OS Optics | 按需重建；不导入，备份时不需要 | — |
 
@@ -110,14 +113,15 @@ OS Optics 文件夹中，每个新版本整体替换：
 | 官方技能 | `app/skills/`（`optical-design`） | OS Optics | 替换 | 工作台 |
 | 官方镜头索引 | `runtime/`（随包 `os-optics-lens` 中的索引） | OS Optics | 替换 | `os-optics-lens` |
 
-每个项目文件夹中（即工作区；含有 `.git` 的那一级文件夹，否则就是该文件夹本身）：
+每个项目文件夹中（即工作区；含有 `.git` 的那一级文件夹，否则就是该文件夹本身；所有智能体工具都读取的那几行使用含有 `.git` 的文件夹，
+即使它是你的主文件夹，见下文）：
 
 | 内容 | 位置（项目文件夹下） | 归属 | 升级时 | 读取方 |
 | --- | --- | --- | --- | --- |
 | 指令 | `AGENTS.md`、`CLAUDE.md` | OS Optics（你的修改会保留） | 仅在数据文件夹的工作区中、且未修改时更新 | 所有智能体工具 |
 | 共享技能 | `.dsh/skills/`、`.agents/skills/` | 你 | 保留 | 所有智能体工具，包括普通的 DeepSeek Harness |
 | 私有技能 | `.os-optics/skills/` | 智能体或你 | 保留 | 仅 OS Optics |
-| 任务技能 | `.os-optics/team/skills/` | 智能体 | 保留 | `os-optics-kit team` |
+| 任务技能 | `.os-optics/team/skills/`、`.os-optics/designs/<name>/team/skills/`（某个设计自己的） | 智能体 | 保留 | `os-optics-kit team` |
 | 记忆 | `.os-optics/team/`、`.os-optics/designs/<name>/team/`：设计团队的记录（你的原始请求、准则、决定、路线、评审、经验） | 智能体 | 保留 | `os-optics-kit team` |
 | 工具 | `.os-optics/skills/<name>/`：放在私有技能文件夹中的脚本 | 智能体或你 | 保留 | 仅 OS Optics |
 | 工作流 | `.os-optics/skills/<name>/SKILL.md`：本项目的流程，以私有技能的形式编写 | 智能体或你 | 保留 | 仅 OS Optics |
@@ -142,7 +146,15 @@ OS Optics 文件夹中，每个新版本整体替换：
   DeepSeek Harness 中使用你的某个技能，请自行把它复制到 `~/.dsh/skills/`：OS Optics 从不写入那里。
 - **普通的 DeepSeek Harness** 打开同一项目时，读取项目的 `AGENTS.md`、`.dsh/skills/` 和 `.agents/skills/` 以及它自己的
   `~/.dsh` 和 `~/.agents`，从不读取 `.os-optics/` 或 OS Optics 的数据文件夹。OS Optics 同样读取项目的 `AGENTS.md` 和共享技能，
-  但从不读取 `~/.dsh` 或 `~/.agents`。
+  但从不把 `~/.dsh` 或 `~/.agents` 当作自己的设置或用户技能读取。
+
+### 主文件夹本身是 git 仓库时
+
+共享的项目文件夹是向上最近的含有 `.git` 的文件夹。如果你的主文件夹本身是 git 仓库（有些人用这种方式管理配置文件），而其中某个项目文件夹
+没有自己的仓库，那么该项目的共享项目文件夹就是你的主文件夹：包括 OS Optics 在内的每个智能体工具都会把 `~/AGENTS.md`、`~/.dsh/skills/`
+和 `~/.agents/skills/` 当作该项目的指令和共享技能读取，因此独立安装的 DeepSeek Harness 的技能和指令会进入 OS Optics 在该项目中的会话。
+OS Optics 的私有文件夹（`.os-optics/`）仍留在项目本身。工作区属于这种情况时，启动会给出提示；`--print-paths` 会在 `warnings` 中列出，
+并在 `shared_project` 中给出共享行所用的文件夹。要把两者分开，请在项目文件夹中运行 `git init`，或把项目放在主文件夹仓库之外。
 
 ## 技能
 

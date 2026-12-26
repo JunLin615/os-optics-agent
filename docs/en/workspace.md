@@ -72,8 +72,10 @@ OS Optics' programs see your own home folder (`~`, `%USERPROFILE%`), so the work
 there, a path such as `~/designs/collimator` means your folder, and the agent's terminal uses your own git settings
 and fonts. Everything that is OS Optics' own state stays in the data folder, named one by one: the workbench's
 settings, keys and conversations (`data/dsh`, `data/agents`), the caches and temporary files, npm's settings, the
-design tool's settings and skills. Your own pip settings are not read. A separate DeepSeek Harness installation (`~/.dsh`, `~/.agents`) is
-never read, and neither are other agents' settings: the workbench's "import MCP servers" (Connectors) looks for Claude
+design tool's settings and skills. Your own pip settings are not read. A separate DeepSeek Harness installation
+(`~/.dsh`, `~/.agents`) is never read as OS Optics' own settings (but see
+[a home folder that is a git repository](#a-home-folder-that-is-a-git-repository)), and neither are other agents'
+settings: the workbench's "import MCP servers" (Connectors) looks for Claude
 Code's and Codex's settings in empty folders of the data folder (`data/oso/foreign`), not in `~/.claude.json` or
 `~/.codex`. A `claude` or `codex` command run in the agent's terminal therefore also starts without your settings. Two things are shared with programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`), and
 on macOS the font cache of the office document preview (`~/Library/Caches/libreoffice-kit`). Versions up to 1.0 used
@@ -95,7 +97,8 @@ those folders. **Owner** says who keeps the file: you, the agent on your behalf 
 OS Optics itself. **On upgrade** says what a new version does with it; "imported" means that `--import-data` copies it
 from an older data folder ([Upgrade and uninstall](upgrade-uninstall.md)). `launch.sh --print-paths` (`launch.cmd`,
 `launch.command`) prints the same table as JSON with every path in full; with `--workspace DIR` it also lists that
-project's folders and, for each skill name, the skill that is used there and the ones it hides. It changes nothing.
+project's folders and, for each skill name, the skill that is used there and the ones it hides (only skills whose
+`SKILL.md` frontmatter has a `name` and a `description`, as the runtime loads them). It changes nothing.
 
 <!-- user-space -->
 In the data folder, shared by every project you open with this OS Optics:
@@ -108,12 +111,13 @@ In the data folder, shared by every project you open with this OS Optics:
 | Skills | `dsh/skills/`, `agents/skills/`; `os-optics-kit team skill new --scope user` writes to `dsh/skills/` | you | kept, imported | the workbench |
 | Tools | `dsh/skills/<name>/`: a script or program kept in a skill's folder, whose `SKILL.md` says when and how to run it | you | kept, imported | the workbench |
 | Workflows | `dsh/skills/<name>/SKILL.md`: a procedure you reuse, written as a skill | you | kept, imported | the workbench |
-| Lens assets | `oso/lens/`: your own lens records and the indexes you build from them with `os-optics-lens`; pass one with `--index` (or `OS_OPTICS_LENS_INDEX`). Create the folder when you first need it | you | kept, imported | `os-optics-lens` |
+| Lens assets | `oso/lens/`: your own lens records and the indexes you build from them with `os-optics-lens`; pass one with `--index` (or `OS_OPTICS_LENS_INDEX` set in that command: a value from the shell that starts OS Optics is not passed on). Create the folder when you first need it | you | kept, imported | `os-optics-lens` |
 | Sessions | `dsh/sessions/`, `dsh/storages/`, `dsh/attachments/` | you | kept, imported | the workbench |
 | Projects | `workspace/` (the data folder's own workspace), `dsh/storages/workspace.json` (every project folder the workbench has opened; other project folders stay where you keep them) | you | kept, imported | the workbench |
 | Design bindings | `oso/designs/bindings.json`: which conversation works on which design | OS Optics | kept; made again after an import | the workbench |
 | Logs | `oso/logs/` | OS Optics | kept, not imported | — |
 | Backups | `oso/backup/`, `oso/i/`: what a refresh, a retired skill or an import set aside | OS Optics | kept, not imported; delete them once the new version works | — |
+| OS Optics' records | `oso/managed.json`, `oso/state.json`, `oso/tree-stores.json`, `oso/workspace-locations.json`, `oso/python-caches.json`: what the data folder received, the workbench's last port, the design trees the launcher created, where the data folder's workspace has been, which Python caches were filled | OS Optics | kept, not imported; OS Optics rewrites them as needed | — |
 | Workbench runtime | `dsh/profiles/web/package.json`, `dsh/profiles/web/pnpm-lock.yaml`, `dsh/profiles/web/node_modules/` | OS Optics | replaced; the old copies go to `oso/backup/<n>/` | the workbench |
 | Caches and working state | `tmp/`, `mpl/`, `pyc/`, `xdg/`, `appdata/`, `localappdata/`, `oso/run/`, `oso/foreign/`, `opensci/catalog/` | OS Optics | made again; not imported, not needed in a backup | — |
 
@@ -124,14 +128,15 @@ In the OS Optics folder, replaced as a whole by every version:
 | Official skills | `app/skills/` (`optical-design`) | OS Optics | replaced | the workbench |
 | Official lens index | `runtime/` (the index inside the bundled `os-optics-lens`) | OS Optics | replaced | `os-optics-lens` |
 
-In each project folder (a workspace; the folder that holds `.git`, else the folder itself):
+In each project folder (a workspace; the folder that holds `.git`, else the folder itself; the rows read by every
+agent tool use the folder that holds `.git` even when that is your home folder, see below):
 
 | What | Where, under the project folder | Owner | On upgrade | Read by |
 | --- | --- | --- | --- | --- |
 | Instructions | `AGENTS.md`, `CLAUDE.md` | OS Optics (your edits stay) | updated only where unchanged, in the data folder's workspace | every agent tool |
 | Shared skills | `.dsh/skills/`, `.agents/skills/` | you | kept | every agent tool, a plain DeepSeek Harness included |
 | Private skills | `.os-optics/skills/` | the agent, or you | kept | OS Optics only |
-| Task skills | `.os-optics/team/skills/` | the agent | kept | `os-optics-kit team` |
+| Task skills | `.os-optics/team/skills/`, `.os-optics/designs/<name>/team/skills/` (a design's own) | the agent | kept | `os-optics-kit team` |
 | Memory | `.os-optics/team/`, `.os-optics/designs/<name>/team/`: the design team's record (your request word for word, criteria, decisions, routes, reviews, lessons) | the agent | kept | `os-optics-kit team` |
 | Tools | `.os-optics/skills/<name>/`: a script kept in a private skill's folder | the agent, or you | kept | OS Optics only |
 | Workflows | `.os-optics/skills/<name>/SKILL.md`: a procedure for this project, written as a private skill | the agent, or you | kept | OS Optics only |
@@ -161,7 +166,18 @@ Linux: `~/.local/share/os-optics/dsh/skills/`).
   `~/.dsh/skills/` yourself: OS Optics never writes there.
 - **A plain DeepSeek Harness** that opens the same project reads its `AGENTS.md`, `.dsh/skills/` and `.agents/skills/`
   and its own `~/.dsh` and `~/.agents`, never `.os-optics/` or the OS Optics data folder. OS Optics reads the
-  project's `AGENTS.md` and shared skills too, and never `~/.dsh` or `~/.agents`.
+  project's `AGENTS.md` and shared skills too, and never `~/.dsh` or `~/.agents` as its own settings or user skills.
+
+### A home folder that is a git repository
+
+The shared project folder is the nearest folder upwards that holds `.git`. When your home folder is itself a git
+repository (some people keep their dotfiles this way) and a project folder in it has no repository of its own, that
+shared project folder is your home folder: every agent tool, OS Optics included, then reads `~/AGENTS.md`,
+`~/.dsh/skills/` and `~/.agents/skills/` as that project's instructions and shared skills, so a separate DeepSeek
+Harness's skills and instructions reach OS Optics' sessions in that project. OS Optics' private folders
+(`.os-optics/`) stay with the project itself. A start says so when its workspace is such a folder, and
+`--print-paths` lists it under `warnings` and shows the shared rows under `shared_project`. To keep them apart, run
+`git init` in the project folder, or keep your projects outside the home repository.
 
 ## Skills
 

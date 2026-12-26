@@ -24,7 +24,8 @@ then the new version imports it (``--import-data``) and starts:
 Checks, each PASS or FAIL with its evidence (the smoke report's format), per scenario ``<s>``:
 
   old-release        the older archive's SHA-256 is the one its release's SHA256SUMS lists (and this lock's
-                     product.published, where it names the same file)
+                     product.published, where it names the same file; with ``--old-release published`` the lock must
+                     name it)
   <s>-old            the older version started, took the user's data, ran the headless task with its own key, skills
                      and instructions, and its Kit recorded a design-tree node
   <s>-interrupted    (data-dir) the import stopped halfway left the user's files where they were; the next import
@@ -680,9 +681,18 @@ class Scenario:
         return [self.new_data / "oso" / "logs", self.new_data / "oso" / "i", self.old_data / "oso" / "logs"]
 
 
+#: The runner's credentials that no OS Optics process of this check gets: the GitHub token the release download uses
+#: (and the Actions runtime's own), so that neither version could read, log or send it.
+RUNNER_SECRETS = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+                            "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"})
+
+
 class Upgrade:
-    def __init__(self, archive: Path, old_archive: Path, old_sums: Path | None, work: Path, out: Path) -> None:
+    def __init__(self, archive: Path, old_archive: Path, old_sums: Path | None, work: Path, out: Path,
+                 require_lock: bool = False) -> None:
         self.archive, self.old_archive, self.old_sums, self.work, self.out = archive, old_archive, old_sums, work, out
+        #: the older archive is the lock's product.published one (``--old-release published``): the lock must list it
+        self.require_lock = require_lock
         self.outputs = out / "upgrade-outputs"
         self.outputs.mkdir(parents=True, exist_ok=True)
         self.home = work / "home"
@@ -700,9 +710,11 @@ class Upgrade:
             print(evidence["trace"], flush=True)
 
     def user_env(self, extra: dict | None = None) -> dict:
-        """One user, with a home of this check's own (no DSH_*, OSO_* or npm settings of the runner)."""
+        """One user, with a home of this check's own (no DSH_*, OSO_* or npm settings of the runner, and none of its
+        credentials: RUNNER_SECRETS)."""
         env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith(("DSH_", "OSO_", "NPM_CONFIG_", "PNPM_", "PYTHONHOME", "PYTHONPATH"))}
+               if not k.upper().startswith(("DSH_", "OSO_", "NPM_CONFIG_", "PNPM_", "PYTHONHOME", "PYTHONPATH"))
+               and k.upper() not in RUNNER_SECRETS}
         env["HOME"] = str(self.home)
         if WINDOWS:
             env["USERPROFILE"] = str(self.home)
@@ -739,7 +751,9 @@ class Upgrade:
             problems.append(f"SHA256SUMS lists no {self.old_archive.name}")
         elif listed != actual:
             problems.append(f"{self.old_archive.name}: SHA-256 {actual}, SHA256SUMS lists {listed}")
-        if self.old_archive.name in published and published[self.old_archive.name] != actual:
+        if self.require_lock and self.old_archive.name not in published:
+            problems.append(f"this lock's product.published lists no {self.old_archive.name}")
+        elif self.old_archive.name in published and published[self.old_archive.name] != actual:
             problems.append(f"{self.old_archive.name}: this lock's product.published lists "
                             f"{published[self.old_archive.name]}")
         self.record("old-release", "FAIL" if problems else "PASS", detail=problems or {
@@ -891,7 +905,8 @@ def main(argv: list[str] | None = None) -> int:
             downloads = work / "dl"
             downloads.mkdir()
             old_archive, old_sums = fetch_release(args.repo, tag, target, downloads)
-        check = Upgrade(archive, Path(old_archive).resolve(), Path(old_sums).resolve() if old_sums else None, work, out)
+        check = Upgrade(archive, Path(old_archive).resolve(), Path(old_sums).resolve() if old_sums else None, work, out,
+                        require_lock=args.old_release == "published")
         check.main()
     except Exception as exc:  # noqa: BLE001 - the report must still be written
         import traceback  # noqa: PLC0415

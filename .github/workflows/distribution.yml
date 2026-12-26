@@ -447,9 +447,11 @@ jobs:
     # user's own (the lock's @deepseek-ai/dsh from the npm registry, installed into its own prefix with a Node.js of the
     # lock's version that is not the bundle's, its own home ~/.dsh and ~/.agents with models settings, a fake key,
     # private skills and global instructions, kept running on its own port), the bundle is installed, started,
-    # restarted, given a headless task, upgraded into a second folder (--import-data) and removed. Every file of the
-    # standalone DSH must be unchanged, each runtime must send its own stub model its own key and skills only, and no OS
-    # Optics log or report may hold the standalone's key. Online (npm), so not in the smoke's offline namespace. Then
+    # restarted, given a headless task, imported into a second folder of the same version (--import-data; the upgrade
+    # from an older release is the check below) and removed. Every file of the standalone DSH must be unchanged (what
+    # the idle standalone changes by itself is reported, not failed), each runtime must send its own stub model its
+    # own key and skills only, and no OS Optics log or report may hold the standalone's key. Online (npm), so not in
+    # the smoke's offline namespace. Then
     # the upgrade check (tools/oso_upgrade.py; #15 release acceptance 3): the last published release's portable archive
     # of the same platform (versions.lock.json product.published, checked against its release's SHA256SUMS) gets the
     # user's data and is imported (--import-data) into this bundle, with the default data folder and with OSO_DATA_DIR

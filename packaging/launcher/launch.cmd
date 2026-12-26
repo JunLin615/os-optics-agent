@@ -4,6 +4,7 @@ rem workbench. Every setting below applies to OS Optics' own child processes onl
 rem system proxy settings are left as they are.
 rem
 rem   launch.cmd [--workspace DIR] [--no-browser] [--lan-only] [--check] [--print-env] [--exit-after-ready]
+rem   launch.cmd --print-paths [--workspace DIR]   (where your settings, skills and sessions are kept, as JSON)
 rem
 rem LAN model hosts that must bypass an HTTP(S) proxy: one per line in data\oso\lan-model-hosts.txt, or
 rem OSO_LAN_MODEL_HOSTS=host1,host2 (names and addresses only: wildcards such as * or ? are not supported).

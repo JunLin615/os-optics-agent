@@ -30,8 +30,11 @@ to this version: a separate data folder (OSO_DATA_DIR) gets them refreshed from 
 the replaced copies moved to ``oso/backup/<n>/``. Everything else is the user's and is never overwritten. The
 official skills live in ``app/skills`` (``DSH_BUNDLED_SKILL_DIR``), outside the data folder; ``--import-data`` copies
 the user's files of an older OS Optics into this one. A separate DeepSeek Harness installation (``~/.dsh``,
-``~/.agents``) is never read or changed. ``USER_SPACE`` lists where each kind of the user's assets lives (data folder,
-project folder, program folder), who owns it and what an upgrade does with it; ``--print-paths`` prints it resolved.
+``~/.agents``) is never read or changed, unless the home folder is itself a git repository: a project folder in it
+without a repository of its own then has the home folder as its shared project root, whose ``AGENTS.md``,
+``.dsh/skills`` and ``.agents/skills`` every agent tool reads as the project's (warn_home_repository). ``USER_SPACE``
+lists where each kind of the user's assets lives (data folder, project folder, program folder), who owns it and what an
+upgrade does with it; ``--print-paths`` prints it resolved.
 """
 from __future__ import annotations
 
@@ -137,6 +140,10 @@ USER_FONTS = "xdg/data/fonts"
 KIT_USER_SETTINGS = "oso/settings.json"
 #: Caller variables that would point the Kit elsewhere or override the user's saved design mode in every child.
 KIT_SCRUBBED = ("OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS", "OS_OPTICS_DESIGN_MODE")
+#: Caller variables that would point every child's os-optics-lens at an index of the caller's shell (another
+#: installation's, say) instead of the one it ships with: a lens index of the user's own is named in the command that
+#: uses it (``--index``, or OS_OPTICS_LENS_INDEX set there), not inherited from the shell that started OS Optics.
+LENS_SCRUBBED = ("OS_OPTICS_LENS_INDEX",)
 #: Where builds before os-optics-agent#15 installed the official skill, among the user's skills.
 LEGACY_SKILL_DIR = "agents/skills"
 #: The user's own lens assets in the data folder (os-optics-agent#15): lens records and indexes the user builds with
@@ -182,6 +189,9 @@ USER_SPACE = (
      "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": None},
     {"asset": "backups", "scope": "user", "paths": ("oso/backup/", "oso/i/"),
      "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": None},
+    {"asset": "bookkeeping", "scope": "user", "paths": ("oso/managed.json", "oso/state.json", "oso/tree-stores.json",
+                                                        "oso/workspace-locations.json", "oso/python-caches.json"),
+     "owner": "product", "upgrade": "kept", "imported": False, "loaded_by": None},
     {"asset": "runtime", "scope": "user", "paths": ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.yaml",
                                                     "dsh/profiles/web/node_modules/"),
      "owner": "product", "upgrade": "replaced", "imported": False, "loaded_by": "runtime"},
@@ -198,7 +208,8 @@ USER_SPACE = (
      "owner": "user", "upgrade": "kept", "imported": None, "loaded_by": "every host"},
     {"asset": "skills", "scope": "project", "paths": (".os-optics/skills/",),
      "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "os-optics"},
-    {"asset": "task-skills", "scope": "project", "paths": (".os-optics/team/skills/",),
+    {"asset": "task-skills", "scope": "project", "paths": (".os-optics/team/skills/",
+                                                           ".os-optics/designs/<name>/team/skills/"),
      "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "kit"},
     {"asset": "memory", "scope": "project", "paths": (".os-optics/team/", ".os-optics/designs/<name>/team/"),
      "owner": "agent", "upgrade": "kept", "imported": None, "loaded_by": "kit"},
@@ -596,6 +607,14 @@ MESSAGES: dict[str, dict[str, str]] = {
                                "for this version ({error}); this is tried again at the next start.",
         "data.starter_deferred": "{product}: another start uses this data folder, so the workspace's scripts and "
                                  "instructions are updated at the next start.",
+        "paths.home_repository": "the home folder {home} is a git repository and {project} has none of its own, so "
+                                 "every agent tool, OS Optics included, reads {home}'s AGENTS.md, .dsh/skills and "
+                                 ".agents/skills as this project's shared files",
+        "paths.home_repository_start": "{product}: your home folder {home} is a git repository and the workspace "
+                                       "{project} has none of its own, so this project's sessions also read "
+                                       "{home}'s AGENTS.md, .dsh/skills and .agents/skills as its shared files "
+                                       "(as every agent tool does). Run 'git init' in the workspace to keep them "
+                                       "apart.",
         "data.skill_user_copy": "{product}: your own copy of the skill {names} ({paths}) is used instead of the "
                                 "official one, and upgrades do not update it. Rename or remove it to use the official "
                                 "skill.",
@@ -868,6 +887,11 @@ MESSAGES: dict[str, dict[str, str]] = {
                              "本版本自带的文件在 {folder}。",
         "data.starter_failed": "{product}：工作区的脚本和说明未能全部更新到本版本（{error}）；下次启动时会再试。",
         "data.starter_deferred": "{product}：另一个实例正在使用此数据文件夹，工作区的脚本和说明将在下次启动时更新。",
+        "paths.home_repository": "主文件夹 {home} 本身是 git 仓库，而 {project} 没有自己的仓库，因此包括 OS Optics 在内的"
+                                 "每个智能体工具都会把 {home} 的 AGENTS.md、.dsh/skills 和 .agents/skills 当作本项目的共享文件读取",
+        "paths.home_repository_start": "{product}：你的主文件夹 {home} 本身是 git 仓库，而工作区 {project} 没有自己的仓库，"
+                                       "因此本项目的会话也会把 {home} 的 AGENTS.md、.dsh/skills 和 .agents/skills "
+                                       "当作共享文件读取（每个智能体工具都是如此）。在工作区中运行 'git init' 可将两者分开。",
         "data.skill_user_copy": "{product}：正在使用你自己的技能副本 {names}（{paths}），而不是官方技能，升级不会更新它。"
                                 "如需使用官方技能，请将其重命名或删除。",
         "data.shared": "{product}：这台电脑上的其他账户可以读取 {product} 保存在 {folder} 中的 API 密钥和登录信息"
@@ -1142,7 +1166,9 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     installation is pointed into the data folder by name instead: the runtime's homes (DSH_HOME, DSH_AGENTS_HOME,
     which @deepseek-ai/dsh-home-paths reads before any ~/.dsh or ~/.agents), the plugin manager's npm/pnpm
     configuration, store, cache and state (npm_config_userconfig, XDG_*_HOME, and on Windows APPDATA and LOCALAPPDATA),
-    temporary files, pip's and matplotlib's configuration, the catalog and the Kit's settings and skills.
+    temporary files, pip's and matplotlib's configuration, the catalog and the Kit's settings and skills. A caller's
+    KIT_SCRUBBED and LENS_SCRUBBED variables (the Kit's settings, skills and design mode, os-optics-lens's index) are
+    dropped, so the shell that started OS Optics cannot point every child elsewhere.
 
     Other agents' settings that the runtime can read on request are pointed into the data folder too (FOREIGN_HOMES:
     the Connectors page's "import MCP servers" of dsh 0.3 reads Claude Code's and Codex's user configuration from
@@ -1165,8 +1191,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     env = dict(inherited)
     for name in list(env):
         upper = name.upper()
-        if upper in SCRUBBED or name in contract.get("unset", ()) or upper in ("NO_PROXY", *KIT_SCRUBBED) or \
-                upper.startswith(SCRUBBED_PREFIXES):
+        if upper in SCRUBBED or name in contract.get("unset", ()) or \
+                upper in ("NO_PROXY", *KIT_SCRUBBED, *LENS_SCRUBBED) or upper.startswith(SCRUBBED_PREFIXES):
             del env[name]
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
@@ -1760,45 +1786,118 @@ def lost_copy(source: Path, copy: Path) -> bool:
     return False
 
 
-def frontmatter_name(skill_file: Path) -> str | None:
-    """The ``name`` of a skill file's YAML frontmatter (the name DSH loads it by), read without a YAML parser: the
-    first ``name:`` line between the opening and closing ``---``. None when there is none."""
+#: The skill names the runtime accepts (@deepseek-ai/dsh-skill SKILL_NAME): kebab-case, lower case.
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+#: Plain YAML scalars that are not strings (null, booleans, numbers): a ``name`` or ``description`` of one of these is
+#: no string, and the runtime skips the skill.
+_YAML_NOT_STRING = re.compile(r"(~|null|Null|NULL|true|True|TRUE|false|False|FALSE"
+                              r"|[-+]?(\d[\d_]*)?\.?\d+([eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+"
+                              r"|[-+]?\.(inf|Inf|INF)|\.(nan|NaN|NAN))")
+
+
+def frontmatter_fields(skill_file: Path) -> dict[str, str | None] | None:
+    """The top-level string fields of a skill file's YAML frontmatter, read without a YAML parser: {key: text, or None
+    for a value that is no string (empty, null, a number, a boolean, a list or a mapping)}. A quoted value is
+    unquoted; a block scalar (``|``, ``>``) or a plain value continued on indented lines is their text. None when the
+    file has no frontmatter (no opening and closing ``---``) or cannot be read."""
     try:
-        with open(skill_file, encoding="utf-8", errors="replace") as handle:
-            if handle.readline().strip() != "---":
+        with open(skill_file, encoding="utf-8-sig", errors="replace") as handle:
+            if handle.readline().rstrip("\r\n").rstrip() != "---":
                 return None
-            for _ in range(200):
+            lines = []
+            for _ in range(400):
                 line = handle.readline()
-                if not line or line.strip() == "---":
+                if not line:
                     return None
-                match = re.match(r"name\s*:\s*(.+?)\s*$", line)
-                if match:
-                    value = match.group(1)
-                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                        value = value[1:-1]
-                    return value.strip() or None
+                if line.rstrip("\r\n").rstrip() == "---":
+                    break
+                lines.append(line.rstrip("\r\n"))
+            else:
+                return None
     except OSError:
         return None
-    return None
+    fields: dict[str, str | None] = {}
+    index = 0
+    while index < len(lines):
+        match = re.match(r"([A-Za-z_][\w-]*)\s*:(?:\s+(.*?))?\s*$", lines[index])
+        index += 1
+        if not match:
+            continue
+        key, value = match.group(1), (match.group(2) or "")
+        if value and value[0] == "#":
+            value = ""
+        more = []
+        while index < len(lines) and (not lines[index].strip() or lines[index][:1] in " \t"):
+            more.append(lines[index].strip())
+            index += 1
+        more = [m for m in more if m and not m.startswith("#")]
+        if value and value[0] in "|>":
+            text = " ".join(more) if more else None
+        elif not value:
+            # an indented continuation: a list (``- x``) or a mapping (``k: v``) is no string, other lines are text
+            text = None if not more or re.match(r"(-\s|-$|[\w-]+\s*:(\s|$))", more[0]) else " ".join(more)
+        elif len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            text = value[1:-1]
+        elif value[0] in "[{" or _YAML_NOT_STRING.fullmatch(value):
+            text = None
+        else:
+            text = " ".join([re.sub(r"\s+#.*$", "", value), *more]).strip()
+        fields.setdefault(key, text if text else None)
+    return fields
+
+
+def frontmatter_name(skill_file: Path) -> str | None:
+    """The ``name`` of a skill file's YAML frontmatter (the name DSH loads it by; frontmatter_fields). None when there
+    is none."""
+    name = (frontmatter_fields(skill_file) or {}).get("name")
+    return name.strip() or None if name else None
+
+
+def skill_file_of(path: Path) -> Path:
+    """The file that defines a skill folder (its SKILL.md) or a flat skill file (itself)."""
+    return path / "SKILL.md" if path.is_dir() else path
+
+
+def loadable_skill(path: Path) -> str | None:
+    """The name the runtime loads a skill folder or flat skill file by, or None when it skips it: as
+    @deepseek-ai/dsh-skill-filesystem (and the workbench plugin's project skills) read it, the frontmatter must give
+    a ``name`` the runtime accepts (SKILL_NAME) and a non-empty ``description``, both strings."""
+    fields = frontmatter_fields(skill_file_of(path)) or {}
+    name, description = fields.get("name"), fields.get("description")
+    if not name or not description or not SKILL_NAME.fullmatch(name):
+        return None
+    return name
 
 
 def skill_name(path: Path) -> str:
-    """The name DSH loads a skill folder or a flat skill file by (see skill_folders)."""
+    """The name DSH loads a skill folder or a flat skill file by (see skill_folders), else the folder name or the file
+    stem (for messages about a skill the runtime skips)."""
     if path.is_dir():
         return frontmatter_name(path / "SKILL.md") or path.name
     return frontmatter_name(path) or (path.name[:-3] if path.name.endswith(".md") else path.name)
 
 
-def skill_folders(folder: Path) -> dict[str, Path]:
+#: A folder of the runtime's own system skills, skipped in the user's ``dsh/skills`` and a home folder's ``.dsh/skills``
+#: (@deepseek-ai/dsh-skill-filesystem ``skipSystem``).
+SYSTEM_SKILLS = ".system"
+
+
+def skill_folders(folder: Path, skip_system: bool = False, strict: bool = False) -> dict[str, Path]:
     """The skills in a skills folder as DSH finds them: {name: path} of its sub-folders holding a SKILL.md and its
     flat ``<name>.md`` files, links to either included. The name is the frontmatter's ``name`` (what DSH uses), else
-    the folder name or the file stem; the first entry in name order wins, as in DSH."""
+    the folder name or the file stem; the first entry in name order wins, as in DSH. ``strict``: only the skills the
+    runtime loads (loadable_skill: a frontmatter ``name`` it accepts and a ``description``; it skips any other), as
+    ``--print-paths`` lists them. ``skip_system``: the ``.system`` folder is not read (SYSTEM_SKILLS)."""
     if not folder.is_dir():
         return {}
     skills: dict[str, Path] = {}
     for child in sorted(folder.iterdir(), key=lambda p: p.name):
+        if skip_system and child.name == SYSTEM_SKILLS:
+            continue
         if child.is_dir() and (child / "SKILL.md").is_file() or child.is_file() and child.name.endswith(".md"):
-            skills.setdefault(skill_name(child), child)
+            name = loadable_skill(child) if strict else skill_name(child)
+            if name is not None:
+                skills.setdefault(name, child)
     return skills
 
 
@@ -1826,12 +1925,19 @@ def skill_lookup(project: Path, *, data: Path, root: Path, home: Path, plain: bo
     return folders
 
 
+#: The lookup places (source, folder) whose ``.system`` folder the runtime skips: its user roots ``dsh/skills``
+#: (DSH_HOME) and a plain DeepSeek Harness's ``~/.dsh/skills``, never ``.agents/skills`` or a project's folders.
+SYSTEM_SKIPPING = {("user", "dsh/skills"), ("dsh-user", ".dsh/skills")}
+
+
 def resolve_skills(folders: list[tuple[str, Path]]) -> dict[str, dict]:
     """{name: {"source", "path", "shadowed": [{"source", "path"}]}}: the skill each name loads from ``folders``
-    (skill_lookup, first match wins) and the same-named ones it hides."""
+    (skill_lookup, first match wins) and the same-named ones it hides. A skill the runtime skips (skill_folders: no
+    frontmatter ``name`` or ``description``; a ``.system`` folder of SYSTEM_SKIPPING) is not listed."""
     found: dict[str, dict] = {}
     for source, folder in folders:
-        for name, path in skill_folders(folder).items():
+        system = (source, f"{folder.parent.name}/{folder.name}") in SYSTEM_SKIPPING
+        for name, path in skill_folders(folder, skip_system=system, strict=True).items():
             if name in found:
                 found[name]["shadowed"].append({"source": source, "path": str(path)})
             else:
@@ -1842,24 +1948,60 @@ def resolve_skills(folders: list[tuple[str, Path]]) -> dict[str, dict]:
 def print_paths(bundle: "Bundle", workspace: str | None = None) -> dict:
     """What ``--print-paths`` prints: the user space (USER_SPACE, resolved) of this data folder and of ``workspace``
     (else the data folder's own workspace), and the skill each name loads in that project (SKILL_LOOKUP; the agent
-    preset's and the runtime's built-in skills are not listed). Reads only: nothing is created or changed."""
+    preset's and the runtime's built-in skills are not listed). ``project`` is OS Optics' private project folder,
+    ``shared_project`` the one every agent tool reads (the git root, the home folder's too): the rows of the files
+    every host reads (instructions, shared skills) and the skill list's shared places use it. ``warnings`` says when
+    they differ because the home folder is a git repository (home_repository_shared). Reads only: nothing is created
+    or changed."""
     project = Path(workspace).expanduser().resolve() if workspace else bundle.data / "workspace"
     home = Path.home()
+    shared = home_repository_shared(project, home)
     return {"schema": "os-optics-agent.user-space", "schema_version": 1, "data": str(bundle.data),
             "program": str(bundle.root), "project": str(project_root(project, home)),
+            "shared_project": str(project_root(project)),
+            "warnings": [message("paths.home_repository", "en", home=home, project=project_root(project, home))]
+            if shared else [],
             "entries": user_space(data=bundle.data, root=bundle.root, project=project, home=home),
             "skills": resolve_skills(skill_lookup(project, data=bundle.data, root=bundle.root, home=home))}
 
 
+def home_repository_shared(project: Path, home: Path) -> bool:
+    """True when ``project``'s shared project root (the one every agent tool reads: AGENTS.md, .dsh/skills,
+    .agents/skills) is the home folder, because the home folder is a git repository and the project has none of its
+    own: OS Optics then reads ``~/AGENTS.md``, ``~/.dsh/skills`` and ``~/.agents/skills`` as the project's shared
+    files (the runtime's project rule), though its private folders stay with the project."""
+    return os.path.normcase(str(project_root(project))) == os.path.normcase(os.path.abspath(home)) and \
+        os.path.normcase(str(project_root(project, home))) != os.path.normcase(os.path.abspath(home))
+
+
+def warn_home_repository(workspace: Path, home: Path | None = None, file=None) -> bool:
+    """The warning of a start whose workspace shares its project root with a home-folder git repository
+    (home_repository_shared), on ``file`` (stderr). Never stops the start, also when no home folder is known (an
+    environment without HOME or USERPROFILE). True when it warned."""
+    try:
+        home = Path.home() if home is None else home
+        shared = home_repository_shared(Path(workspace), home)
+    except (OSError, RuntimeError, KeyError):
+        return False
+    if shared:
+        say("paths.home_repository_start", file=sys.stderr if file is None else file, product=PRODUCT, home=home,
+            project=project_root(Path(workspace), home))
+    return shared
+
+
 def user_space(*, data: Path, root: Path, project: Path | None = None, home: Path | None = None) -> list[dict]:
     """USER_SPACE with every path made absolute: the data folder's (``user``), the OS Optics folder's (``program``)
-    and, with ``project``, that project folder's (OS Optics' private-folder rule, project_root)."""
+    and, with ``project``, that project folder's: OS Optics' private project folder (project_root with ``home``) for
+    its own rows, the shared project root that every host reads (project_root, the git root) for the rows that
+    ``every host`` reads, as skill_lookup does."""
     bases = {"user": data, "program": root}
     if project is not None:
         bases["project"] = project_root(project, home)
+        bases["shared"] = project_root(project)
     rows = []
     for row in USER_SPACE:
-        base = bases.get(row["scope"])
+        scope = "shared" if row["scope"] == "project" and row["loaded_by"] == "every host" else row["scope"]
+        base = bases.get(scope)
         if base is None:
             continue
         paths = [str(base.joinpath(*p.rstrip("/").split("/"))) + (os.sep if p.endswith("/") else "")
@@ -4748,6 +4890,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         imported = deferred_import(bundle.data, users)
     env = bundle.environment(shell="portable")
     workspace = named_workspace(bundle, args.workspace)
+    warn_home_repository(workspace)
     lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None

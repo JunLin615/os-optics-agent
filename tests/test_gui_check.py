@@ -554,11 +554,28 @@ def test_a_known_failure_is_labelled_and_not_counted(tmp_path, monkeypatch, caps
     markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
     assert "## Known failures" in markdown and "- agent-presets: harness#8: en shows DSH" in markdown
     out = capsys.readouterr().out
-    assert "::warning title=Packaged-GUI check agent-presets (known failure, not counted)::harness#8" in out
+    # the title's comma is escaped, else GitHub ends the title there (os-optics-agent#118)
+    assert "::warning title=Packaged-GUI check agent-presets (known failure%2C not counted)::harness#8" in out
     step = oso_gui_check._Step(record, {"observed": {}, "screenshots": []})
     step.known_failure("a", "issue-1")
     with pytest.raises(ValueError):
         step.known_failure("b", "issue-2")
+
+
+def test_an_annotation_escapes_its_title_and_message():
+    line = oso_gui_check.annotation("warning", "a, b: c 100%", "x\ny, 5%: z")
+    assert line == "::warning title=a%2C b%3A c 100%25::x%0Ay, 5%25: z"
+
+
+def test_stale_preset_copy_markers_are_warned_about():
+    """os-optics-agent#118: a plugin without the markers whose page already shows the fixed wording means the markers
+    are stale; a plugin with them, or a page that still shows the runtime's naming, gets no such warning."""
+    old = {"plugin": "dsh-plugin-os-optics-0.5.0.tgz", "preset_copy": False, "markers": []}
+    warning = oso_gui_check.stale_marker_warning(old, 0)
+    assert warning and "dsh-plugin-os-optics-0.5.0.tgz" in warning and "PRESET_COPY_MARKERS" in warning
+    assert "JunLin615/os-optics-harness#8" in warning
+    assert oso_gui_check.stale_marker_warning(old, 2) is None
+    assert oso_gui_check.stale_marker_warning(old | {"preset_copy": True, "markers": ["installPresetCopy"]}, 0) is None
 
 
 def test_agent_presets_labels_are_the_runtimes_nav_label():

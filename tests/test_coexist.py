@@ -59,6 +59,29 @@ def test_added_removed_changed_and_touched_files_are_told_apart(tmp_path):
     assert ignored["touched"] == []
 
 
+def test_what_the_idle_standalone_changes_is_reported_not_dropped(tmp_path):
+    """os-optics-agent#118: a path of the standalone's own churn that changes again while OS Optics runs is reported
+    (``churn``), not failed and not left out; any other change in its trees fails, the rest of the home is listed."""
+    log = write(tmp_path / "home" / ".dsh" / "logs" / "web.log", "a\n")
+    env = write(tmp_path / "home" / ".dsh" / ".env", "KEY=value\n")
+    other = write(tmp_path / "home" / ".cache" / "x", "1\n")
+    baseline = oso_coexist.tree_snapshot(tmp_path)
+    log.write_text("a\nb\n", encoding="utf-8")
+    env.write_text("KEY=other\n", encoding="utf-8")
+    other.write_text("22\n", encoding="utf-8")
+    parts = oso_coexist.standalone_changes(baseline, oso_coexist.tree_snapshot(tmp_path),
+                                           churn={"home/.dsh/logs/web.log"}, trees=("home/.dsh", "install"))
+    assert oso_coexist.changed_paths(parts["strict"]) == ["home/.dsh/.env"]
+    assert oso_coexist.changed_paths(parts["churn"]) == ["home/.dsh/logs/web.log"]
+    assert oso_coexist.changed_paths(parts["others"]) == ["home/.cache/x"]
+
+
+def test_the_workflow_says_the_coexistence_import_is_of_the_same_version():
+    job = WORKFLOW.read_text(encoding="utf-8").split("\n  coexistence:\n", 1)[1].split("\n    name:", 1)[0]
+    assert "upgraded into a second folder" not in job
+    assert "same version" in job and "tools/oso_upgrade.py" in job
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and symbolic links")
 def test_a_mode_change_is_a_change_and_links_are_never_followed(tmp_path):
     secret = write(tmp_path / "home" / ".dsh" / ".credentials.yaml", "version: 1\n")

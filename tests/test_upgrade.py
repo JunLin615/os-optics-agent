@@ -142,3 +142,40 @@ def test_the_kit_of_an_older_windows_folder_is_its_cmd_wrapper(tmp_path, monkeyp
     assert oso_upgrade.kit_command(tmp_path / "new") == [str(tmp_path / "new" / "bin" / "os-optics-kit.exe")]
     monkeypatch.setattr(oso_upgrade, "WINDOWS", False)
     assert oso_upgrade.kit_command(tmp_path / "new") == [str(tmp_path / "new" / "bin" / "os-optics-kit")]
+
+
+def test_no_runner_token_reaches_an_os_optics_process(tmp_path, monkeypatch):
+    """os-optics-agent#118: the GitHub token the release download uses (and the Actions runtime's) never reaches the
+    old or the new bundle's processes."""
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+        monkeypatch.setenv(name, "ghs_secret")
+    monkeypatch.setenv("gh_token", "ghs_secret_lower")
+    check = oso_upgrade.Upgrade(tmp_path / "a.tar.gz", tmp_path / "b.tar.gz", None, tmp_path / "w", tmp_path / "o")
+    env = check.user_env({"OSO_LANG": "en"})
+    assert not [k for k in env if k.upper() in oso_upgrade.RUNNER_SECRETS]
+    assert "ghs_secret" not in env.values() and env["OSO_LANG"] == "en"
+
+
+def _release(tmp_path, name: str, body: bytes = b"archive") -> tuple[Path, Path]:
+    archive = tmp_path / name
+    archive.write_bytes(body)
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{oso_upgrade.oso_coexist.file_sha256(archive)}  {name}\n", encoding="utf-8")
+    return archive, sums
+
+
+def test_the_published_release_must_be_the_locks(tmp_path):
+    """os-optics-agent#118: with --old-release published the archive must be one the lock's product.published names
+    (and its SHA-256 the lock's); a tag named on the command line need not be in the lock."""
+    archive, sums = _release(tmp_path, "OSO-0.0.1-linux-x64.tar.gz")
+    loose = oso_upgrade.Upgrade(tmp_path / "new.tar.gz", archive, sums, tmp_path / "w", tmp_path / "o")
+    assert loose.check_old_release()
+    strict = oso_upgrade.Upgrade(tmp_path / "new.tar.gz", archive, sums, tmp_path / "w", tmp_path / "o",
+                                 require_lock=True)
+    assert not strict.check_old_release()
+    assert "lists no OSO-0.0.1-linux-x64.tar.gz" in str(strict.results[-1]["detail"])
+    listed = next(a for a in LOCK["product"]["published"]["artifacts"] if a["kind"] == "portable")
+    archive, sums = _release(tmp_path, listed["file"])  # named by the lock, but not its bytes
+    strict = oso_upgrade.Upgrade(tmp_path / "new.tar.gz", archive, sums, tmp_path / "w", tmp_path / "o",
+                                 require_lock=True)
+    assert not strict.check_old_release() and "product.published lists" in str(strict.results[-1]["detail"])
