@@ -176,7 +176,7 @@ def test_warnings_are_kept_in_the_record_and_its_summary(tmp_path):
     record.run("brand", "t", "e", lambda s: (s.warn("came back after 5.0 s"), s.warn("came back after 5.0 s")))
     record.write()
     doc = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))
-    assert doc["steps"][0]["status"] == "PASS" and doc["summary"] == {"PASS": 1, "FAIL": 0, "SKIP": 0}
+    assert doc["steps"][0]["status"] == "PASS" and doc["summary"] == {"PASS": 1, "FAIL": 0, "SKIP": 0, "KNOWN": 0}
     assert doc["warnings"] == {"brand": ["came back after 5.0 s"]}
     assert "## Warnings (seen, not failed)" in (tmp_path / "gui-check.md").read_text(encoding="utf-8")
 

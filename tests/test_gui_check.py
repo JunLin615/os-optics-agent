@@ -187,7 +187,7 @@ def test_record_files(tmp_path):
     record.write()
     doc = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))
     assert [s["status"] for s in doc["steps"]] == ["PASS", "FAIL", "SKIP"]
-    assert doc["summary"] == {"PASS": 1, "FAIL": 1, "SKIP": 1}
+    assert doc["summary"] == {"PASS": 1, "FAIL": 1, "SKIP": 1, "KNOWN": 0}
     markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
     assert "secret" not in markdown and "secret" not in json.dumps(doc)
     assert "| two: Second | FAIL |" in markdown and "a note" in markdown
@@ -468,6 +468,102 @@ def test_brand_findings_name_strings_badges_and_the_logo():
     assert "viewBox" in found[2] and "path" in found[3]
     assert oso_gui_check.settings_findings("Data\nShare  logs\n", strings) == ["s t 'Share logs' in Settings -> General"]
     assert oso_gui_check.settings_findings("Data\nShare\n", strings) == []
+
+
+# ------------------------------------------------------------------------------------------- Settings -> Agent presets
+
+#: The runtime's own copy (@deepseek-ai/dsh-client-ui-agent-preset 0.3.0-rc.2 src/client/locales.ts) and the OS Optics
+#: copy of os-optics-harness#154 (preset-copy.ts), in English and Chinese.
+UPSTREAM_CHAT = {"en": "A conversation close to DeepSeek Chat on the web. It searches the web and reads links as "
+                       "needed, and does not read or change files or run commands.",
+                 "zh": "接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。"}
+UPSTREAM_CREATOR = {"en": "Customize DSH through conversation. Let the agent write plugins that add features or UI.",
+                    "zh": "用对话定制 DSH：让 Agent 编写插件，添加新功能或界面。"}
+OS_OPTICS_CHAT = {"en": "A conversation that searches the web and reads links as needed. It does not read or change "
+                        "files or run commands.",
+                  "zh": "日常对话：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。"}
+OS_OPTICS_CREATOR = {"en": "Customize OS Optics through conversation. Let the agent write plugins that add features.",
+                     "zh": "用对话定制 OS Optics：让 Agent 编写插件，添加新功能或界面。"}
+
+
+def test_preset_findings_name_the_runtime_and_its_vendors_web_chat_in_both_languages():
+    runtime = {"dsh-client-ui-agent-preset presetChatDescription": list(UPSTREAM_CHAT.values())}
+    for lang in ("en", "zh"):
+        section = f"Agent presets\nChat\n{UPSTREAM_CHAT[lang]}\nCreator\n{UPSTREAM_CREATOR[lang]}"
+        found = oso_gui_check.preset_findings(section, runtime, lang)
+        assert any("the runtime's name DSH" in f for f in found), found
+        assert any("DeepSeek Chat on the web" in f for f in found), found
+        assert any("presetChatDescription" in f for f in found), found
+        assert oso_gui_check.preset_wording_problems(section, UPSTREAM_CREATOR[lang], lang) == [
+            f"{lang} does not name OS Optics", f"{lang}: Creator mode's card does not name OS Optics"]
+        fixed = f"Agent presets\nChat\n{OS_OPTICS_CHAT[lang]}\nCreator\n{OS_OPTICS_CREATOR[lang]}"
+        assert oso_gui_check.preset_findings(fixed, runtime, lang) == []
+        assert oso_gui_check.preset_wording_problems(fixed, OS_OPTICS_CREATOR[lang], lang) == []
+    # the skill dsh-doc is no product name; DeepSeek Harness is, however it is spaced; a roster without Creator mode
+    # needs the name in the section only
+    assert oso_gui_check.preset_findings("the dsh-doc skill of OS Optics", runtime, "x") == []
+    assert oso_gui_check.preset_findings("Built on DeepSeek  Harness", runtime, "x") == [
+        "x shows the runtime's name DeepSeek Harness ('DeepSeek Harness')"]
+    assert oso_gui_check.preset_findings("Ein DSH-Plugin", runtime, "x")[0].startswith("x shows the runtime's name DSH")
+    assert oso_gui_check.preset_wording_problems("OS Optics presets", None, "x") == []
+
+
+def fake_plugin(root: Path, client: str | None) -> Path:
+    import io
+    import tarfile
+    (root / "plugins").mkdir(parents=True, exist_ok=True)
+    tarball = root / "plugins" / "dsh-plugin-os-optics-0.4.0.tgz"
+    with tarfile.open(tarball, "w:gz") as archive:
+        files = {"package/package.json": "{}"} | ({} if client is None else {"package/lib/client.js": client})
+        for name, text in files.items():
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return tarball
+
+
+def test_plugin_preset_copy_reads_the_bundled_plugin(tmp_path):
+    fake_plugin(tmp_path / "old", "function registerBrand() {}")
+    assert oso_gui_check.plugin_preset_copy(tmp_path / "old") == {
+        "plugin": "dsh-plugin-os-optics-0.4.0.tgz", "preset_copy": False, "markers": []}
+    fake_plugin(tmp_path / "new", "function installPresetCopy(slots) { effect(() => {}, `os-optics: agent-preset "
+                                  "copy (${slot.name})`) }")
+    assert oso_gui_check.plugin_preset_copy(tmp_path / "new")["preset_copy"] is True
+    fake_plugin(tmp_path / "broken", None)
+    with pytest.raises(oso_gui_check.CheckFailed, match="lib/client.js"):
+        oso_gui_check.plugin_preset_copy(tmp_path / "broken")
+    with pytest.raises(oso_gui_check.CheckFailed, match="not one"):
+        oso_gui_check.plugin_preset_copy(tmp_path / "none")
+
+
+def test_a_known_failure_is_labelled_and_not_counted(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    record = oso_gui_check.Record(tmp_path, log_screenshots=False)
+    record.meta = {"bundle": "OSO-x", "build": {"version": "0.1.0"}}
+    record.run("agent-presets", "Presets", "OS Optics wording",
+               lambda s: (s.known_failure("en shows DSH", "harness#8"), s.known_failure("en shows DSH", "harness#8")))
+    record.run("later", "Later", "it works", lambda s: None, requires=("agent-presets",))
+    record.run("both", "Both", "a real failure wins",
+               lambda s: (s.known_failure("zh shows DSH", "harness#8"), s.check(False, "it broke")))
+    record.write()
+    doc = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))
+    assert [s["status"] for s in doc["steps"]] == ["KNOWN", "SKIP", "FAIL"]
+    assert doc["summary"] == {"PASS": 0, "FAIL": 1, "SKIP": 1, "KNOWN": 1}
+    assert doc["steps"][0]["observed"]["known_failure"] == {"issue": "harness#8", "findings": ["en shows DSH"]}
+    markdown = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+    assert "## Known failures" in markdown and "- agent-presets: harness#8: en shows DSH" in markdown
+    out = capsys.readouterr().out
+    assert "::warning title=Packaged-GUI check agent-presets (known failure, not counted)::harness#8" in out
+    step = oso_gui_check._Step(record, {"observed": {}, "screenshots": []})
+    step.known_failure("a", "issue-1")
+    with pytest.raises(ValueError):
+        step.known_failure("b", "issue-2")
+
+
+def test_agent_presets_labels_are_the_runtimes_nav_label():
+    assert oso_gui_check.LABELS["en"]["agent_presets"] == "Agent presets"
+    assert oso_gui_check.LABELS["zh"]["agent_presets"] == "Agent 预设"
 
 
 # ------------------------------------------------------------------------------------------- looks and the stage

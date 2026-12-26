@@ -32,6 +32,13 @@ What it does, each step PASS, FAIL or SKIP with what was expected and what was o
                 and none of its DeepSeek data-sharing or chat-import rows in Settings -> General, all read from the
                 bundled runtime's dictionaries in every language they hold; no fish logo (its path or viewBox, read
                 from the bundled runtime) anywhere in the page
+  agent-presets Settings -> Agent presets, in English/light and Chinese/dark, names OS Optics and never the runtime
+                (os-optics-harness#8): no visible text of the section, nor of Creator mode's guide, shows DSH,
+                DeepSeek Harness or the runtime's comparison with "DeepSeek Chat on the web" (its own Chat mode text,
+                read from the bundled runtime in every language), and the section and Creator mode's card name OS
+                Optics. When the bundle's workbench plugin predates the copy that fixes it (os-optics-harness#154, read
+                from the bundled plugin), what it finds is recorded as a KNOWN failure of that issue: labelled, with its
+                evidence, and not counted in the exit status, since only a re-pin of the harness fixes it
   workbench     the Live page in the Viewer frame, the one composer; one brief through the composer reaches the mock's
                 final answer
   policy        one OS Optics policy: the new Autonomous Session's first model request already offers the Agent Teams
@@ -101,9 +108,10 @@ so; every state on the way is recorded (language_switches). After each step, wha
 and after a failed one the look it started from is set again, so one slow switch fails one step.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names, each
-step's browser console errors, passed or not) and the screenshots. No secret is written: the launcher's sign-in link is
-never logged or stored, the mock's key is a fixed placeholder and the request log keeps only the length of the
-Authorization header. Exit status 0 when no step failed.
+step's browser console errors, passed or not; a step reads PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
+is written: the launcher's sign-in link is never logged or stored, the mock's key is a fixed placeholder and the
+request log keeps only the length of the Authorization header. Exit status 0 when no step failed (a KNOWN step is
+reported, not counted).
 """
 from __future__ import annotations
 
@@ -119,6 +127,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -153,13 +162,16 @@ TIME_SCALE = max(1.0, float(os.environ.get("OSO_GUI_TIME_SCALE") or 1))
 LABELS = {
     "en": {"settings": "Settings", "general": "General", "light": "Light", "dark": "Dark", "language": "Language",
            "continue": "Continue generating", "turn_error": "This turn failed", "stop": "Stop generating",
-           "new_session": "New session in {name}", "plugins": "Plugins", "team_on": "On"},
+           "new_session": "New session in {name}", "plugins": "Plugins", "team_on": "On",
+           "agent_presets": "Agent presets"},
     "zh": {"settings": "设置", "general": "通用设置", "light": "浅色", "dark": "深色", "language": "语言",
            "continue": "继续生成", "turn_error": "本轮运行失败", "stop": "停止生成",
-           "new_session": "在“{name}”中新建会话", "plugins": "插件", "team_on": "开启"},
+           "new_session": "在“{name}”中新建会话", "plugins": "插件", "team_on": "开启",
+           "agent_presets": "Agent 预设"},
 }
 #: The ``plugins`` row (dsh-client-ui-plugin-manager ``panel``) and the model menu's Agent teamwork state
-#: (dsh-client-ui-agent-team ``mode.on``) were read from @deepseek-ai/dsh 0.3.0-rc.2's dictionaries too.
+#: (dsh-client-ui-agent-team ``mode.on``) were read from @deepseek-ai/dsh 0.3.0-rc.2's dictionaries too, and so was
+#: ``agent_presets``, the Settings section's nav label and heading (dsh-client-ui-agent-preset ``nav``).
 LANGUAGE_OPTION = {"en": "English", "zh": "中文"}
 VIEWER_LOCALE = {"en": "en", "zh": "zh-CN"}
 LOOKS = (("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark"))
@@ -199,6 +211,31 @@ BRAND_KEYS = (
 #: names of its viewBox and path constants (observed on @deepseek-ai/dsh 0.3.0-rc.2), read from the bundled runtime.
 FISH_SOURCE = ("dsh-client-ui-primitives", "FISH_LOGO_VIEWBOX", "FISH_LOGO_PATH")
 RUNTIME_SCOPE = ("app", "node_modules", "@deepseek-ai")
+
+#: Settings -> Agent presets (the agent-presets step, JunLin615/os-optics-harness#8): the runtime's section speaks for
+#: the runtime ("Customize DSH through conversation", Chat mode "close to DeepSeek Chat on the web"); the workbench
+#: plugin shows OS Optics copy over it since os-optics-harness#154. What its visible text must never show, as (what,
+#: pattern), matched against whitespace-normalised text: "dsh-doc", a skill's name, is not the product. Besides these,
+#: the runtime's own text of PRESET_RUNTIME_KEYS (read from the bundled runtime in every language it holds) must not be
+#: shown either.
+PRESET_FORBIDDEN = (
+    ("the runtime's name DSH", re.compile(r"(?<![A-Za-z0-9])DSH(?![A-Za-z0-9])")),
+    ("the runtime's name DeepSeek Harness", re.compile(r"DeepSeek\s*Harness", re.IGNORECASE)),
+    ("the comparison with DeepSeek Chat on the web", re.compile(r"DeepSeek\s*Chat\s+on\s+the\s+web|DeepSeek\s*网页端",
+                                                                 re.IGNORECASE)),
+)
+#: The runtime package of the section and its dictionary keys whose text compares Chat mode with the vendor's web chat
+#: (observed on @deepseek-ai/dsh 0.3.0-rc.2).
+PRESET_PACKAGE = "dsh-client-ui-agent-preset"
+PRESET_RUNTIME_KEYS = ("presetChatDescription",)
+#: The product's name, which the section and Creator mode's card must show.
+PRODUCT_WORDING = "OS Optics"
+#: The workbench plugin carries the preset copy (os-optics-harness#154) when its built client (lib/client.js of the
+#: bundled plugin tarball) holds one of these: the function that installs it, the label of its slot registrations.
+PRESET_COPY_MARKERS = ("installPresetCopy", "agent-preset copy")
+PRESET_COPY_ISSUE = ("JunLin615/os-optics-harness#8: fixed in the workbench plugin by os-optics-harness#154, which the "
+                     "bundle's pinned harness (versions.lock.json harness.commit) does not contain; a re-pin of the "
+                     "harness at a joint release fixes it")
 
 #: The agent-driven Live run (agent-live): the shell tools the scripted model asks for, first offered first (the
 #: runtime offers ``bash`` on POSIX and ``pwsh`` on Windows), the second Project it runs (a catalog-free Kit case,
@@ -387,7 +424,7 @@ class Record:
                 restore = self.guard()
         try:
             body(handle)
-            entry["status"] = "FAIL" if handle.problems else "PASS"
+            entry["status"] = "FAIL" if handle.problems else "KNOWN" if handle.known else "PASS"
         except Exception as exc:  # noqa: BLE001 - one failed step is recorded, the rest still run
             entry["status"] = "FAIL"
             entry["observed"]["error"] = redact(f"{type(exc).__name__}: {exc}")
@@ -418,6 +455,12 @@ class Record:
                 entry["status"] = "FAIL"
         if handle.problems:
             entry["observed"]["problems"] = handle.problems
+        if handle.known:
+            entry["observed"]["known_failure"] = {"issue": handle.known_issue, "findings": handle.known}
+            print(f"[gui]   KNOWN FAILURE {sid} ({handle.known_issue}): {'; '.join(handle.known)[:1500]}", flush=True)
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print(f"::warning title=Packaged-GUI check {sid} (known failure, not counted)::{handle.known_issue}: "
+                      f"{'; '.join(handle.known)[:700]}", flush=True)
         if handle.warnings:
             entry["observed"]["warnings"] = [redact(w) for w in handle.warnings]
             for w in entry["observed"]["warnings"]:
@@ -433,7 +476,7 @@ class Record:
 
     def write(self) -> None:
         doc = {"schema": "os-optics-agent.gui-check", "schema_version": 1, **self.meta, "steps": self.steps,
-               "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP")},
+               "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP", "KNOWN")},
                "warnings": {s["id"]: s["observed"]["warnings"] for s in self.steps if s["observed"].get("warnings")}}
         text = redact(json.dumps(doc, indent=1, ensure_ascii=False))
         (self.out / "gui-check.json").write_text(text + "\n", encoding="utf-8")
@@ -455,6 +498,11 @@ class Record:
                 observed += f"; browser console errors: {sum(s['console_errors'].values())}"
             lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
+        known = [s for s in self.steps if s["status"] == "KNOWN"]
+        if known:
+            lines += ["", "## Known failures (seen, labelled, not counted as failed)", ""] + [
+                f"- {s['id']}: {_cell(s['observed']['known_failure']['issue'])}: "
+                f"{_cell('; '.join(s['observed']['known_failure']['findings']))}" for s in known]
         if doc["warnings"]:
             lines += ["", "## Warnings (seen, not failed)", ""] + [
                 f"- {sid}: {_cell(w)}" for sid, found in doc["warnings"].items() for w in found]
@@ -484,6 +532,10 @@ class _Step:
         self.record, self.entry = record, entry
         self.problems: list[str] = []
         self.warnings: list[str] = []  # what the step saw that a user may notice but that did not fail it
+        #: what the step found that a known, tracked defect explains and only a step outside this repository fixes
+        #: (known_failure): the step reads KNOWN, not PASS, and the check's exit status does not count it
+        self.known: list[str] = []
+        self.known_issue: str | None = None
         self.page = None
 
     def observe(self, key: str, value) -> None:
@@ -493,6 +545,15 @@ class _Step:
         if not ok:
             self.problems.append(problem)
         return ok
+
+    def known_failure(self, problem: str, issue: str) -> bool:
+        """Record ``problem`` as a known failure tracked by ``issue`` (a step records one issue): False, like check."""
+        if self.known_issue not in (None, issue):
+            raise ValueError(f"one step, one known issue: {self.known_issue!r}, then {issue!r}")
+        self.known_issue = issue
+        if problem not in self.known:
+            self.known.append(problem)
+        return False
 
     def warn(self, warning: str) -> None:
         if warning not in self.warnings:
@@ -1062,6 +1123,21 @@ class Workbench:
             general.first.click()
         return dialog.first
 
+    def open_agent_presets(self):
+        """Settings -> Agent presets, as a user opens it: (the Settings dialog, the section), once its cards show."""
+        dialog = self.open_settings()
+        label = self.L("agent_presets")
+        nav = dialog.get_by_role("button", name=label, exact=True)
+        if not nav.count():
+            nav = dialog.get_by_text(label, exact=True)
+        wait_until(lambda: nav.count() >= 1, f"the Settings row {label}", 15)
+        nav.first.click()
+        section = dialog.locator("section").filter(
+            has=self.page.get_by_role("heading", level=2, name=label, exact=True)).first
+        section.wait_for(state="visible", timeout=15_000 * TIME_SCALE)
+        wait_until(lambda: section.locator("[data-agent-preset-id]").count() > 0, "the Agent presets roster", 20)
+        return dialog, section
+
     def close_settings(self) -> None:
         dialog = self.page.locator('[role="dialog"][data-shortcut-modal="settings"]')
 
@@ -1539,6 +1615,48 @@ def settings_findings(dialog_text: str, strings: dict) -> list[str]:
     text = _norm(dialog_text)
     return [f"{name} {v!r} in Settings -> General" for name, values in strings.get("settings", {}).items()
             for v in values if _norm(v) and _norm(v) in text]
+
+
+def plugin_preset_copy(root: Path) -> dict:
+    """Whether the bundle's workbench plugin carries the OS Optics copy of Settings -> Agent presets
+    (os-optics-harness#154), read from its built client in the bundled plugin tarball (plugins/): {"plugin": file name,
+    "preset_copy": bool, "markers": [the PRESET_COPY_MARKERS found]}. CheckFailed when the bundle has no one plugin
+    tarball with a lib/client.js."""
+    tarballs = sorted((root / "plugins").glob("dsh-plugin-os-optics-*.tgz"))
+    if len(tarballs) != 1:
+        raise CheckFailed(f"the bundle has {len(tarballs)} workbench plugin tarballs in plugins/, not one")
+    try:
+        with tarfile.open(tarballs[0], "r:gz") as archive:
+            member = archive.extractfile("package/lib/client.js")
+            text = member.read().decode("utf-8", errors="replace") if member is not None else ""
+    except (KeyError, tarfile.TarError, OSError) as exc:
+        raise CheckFailed(f"the bundled {tarballs[0].name} has no readable lib/client.js: {exc}") from exc
+    if not text:
+        raise CheckFailed(f"the bundled {tarballs[0].name} has an empty lib/client.js")
+    markers = [m for m in PRESET_COPY_MARKERS if m in text]
+    return {"plugin": tarballs[0].name, "preset_copy": bool(markers), "markers": markers}
+
+
+def preset_findings(text: str, runtime: dict, where: str) -> list[str]:
+    """What of the runtime's own naming the visible ``text`` of an Agent presets surface shows: PRESET_FORBIDDEN, and
+    any of ``runtime`` ({"<package> <key>": [the runtime's texts]}, PRESET_RUNTIME_KEYS read by runtime_strings)."""
+    shown = _norm(text)
+    found = [f"{where} shows {what} ({m.group(0)!r})" for what, pattern in PRESET_FORBIDDEN
+             if (m := pattern.search(shown))]
+    for name, values in runtime.items():
+        found += [f"{where} shows the runtime's own {name} {v[:90]!r}" for v in values if _norm(v) and _norm(v) in shown]
+    return found
+
+
+def preset_wording_problems(section_text: str, creator_text: str | None, where: str) -> list[str]:
+    """The OS Optics wording an Agent presets section must show: the product's name in the section and, where the
+    roster has Creator mode (``creator_text`` its card's text, None when the roster has no such card), in its card."""
+    problems = []
+    if PRODUCT_WORDING not in _norm(section_text):
+        problems.append(f"{where} does not name {PRODUCT_WORDING}")
+    if creator_text is not None and PRODUCT_WORDING not in _norm(creator_text):
+        problems.append(f"{where}: Creator mode's card does not name {PRODUCT_WORDING}")
+    return problems
 
 
 def luminance(css_color: str) -> float | None:
@@ -2116,6 +2234,9 @@ def main(argv: list[str] | None = None) -> int:
         verdict.append("FAILED: " + ", ".join(failed))
     if out_of_time:
         verdict.append("NOT CHECKED (time budget ran out): " + ", ".join(out_of_time))
+    known = [s["id"] for s in record.steps if s["status"] == "KNOWN"]
+    if known:
+        verdict += ([] if verdict else ["no step failed"]) + ["KNOWN FAILURE (labelled, not counted): " + ", ".join(known)]
     warned = [s["id"] for s in record.steps if s["observed"].get("warnings")]
     if warned:
         verdict += ([] if verdict else ["no step failed"]) + ["warnings in: " + ", ".join(warned)]
@@ -2748,6 +2869,66 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                "every language) in the page and no fish logo (path or viewBox, read from the bundled runtime); "
                "Settings -> General has none of the runtime's DeepSeek session-log upload or chat-import rows",
                requires=("first-open",), body=_step_brand)
+
+    # ---------------------------------------------------------------------------------------- agent presets
+    def _step_agent_presets(s):
+        s.page = page
+        gate = plugin_preset_copy(app.root)
+        s.observe("workbench_plugin", gate)
+        runtime = {f"{PRESET_PACKAGE} {key}": runtime_strings(app.root, PRESET_PACKAGE, key)
+                   for key in PRESET_RUNTIME_KEYS}
+        s.observe("runtime_strings", {name: values[:2] + ([f"... {len(values)} in all"] if len(values) > 2 else [])
+                                      for name, values in runtime.items()})
+
+        def found(problem: str) -> None:
+            # the copy that fixes it is in the bundled plugin: a real failure; else the known one of harness#8
+            if gate["preset_copy"]:
+                s.check(False, problem)
+            else:
+                s.known_failure(problem, PRESET_COPY_ISSUE)
+        dialogs = page.locator('[role="dialog"]')
+        for lang, theme in (("en", "light"), ("zh", "dark")):
+            wb.set_prefs(lang, theme)
+            _dialog, section = wb.open_agent_presets()
+            where = f"{lang}/{theme} Settings -> Agent presets"
+            text = section.inner_text()
+            ids = [section.locator("[data-agent-preset-id]").nth(i).get_attribute("data-agent-preset-id")
+                   for i in range(section.locator("[data-agent-preset-id]").count())]
+            creator = section.locator('[data-agent-preset-id="cordis"]')
+            creator_text = creator.first.inner_text() if creator.count() else None
+            problems = preset_findings(text, runtime, where) + preset_wording_problems(text, creator_text, where)
+            observed = {"presets": ids, "names_product": PRODUCT_WORDING in _norm(text),
+                        "deepseek_mentions": len(re.findall(r"DeepSeek|深度求索", text)), "findings": list(problems)}
+            s.shot(f"agent-presets-{lang}-{theme}")
+            if creator.count():
+                # Creator mode's guide (its card's first help button, after the card's own button) reads the same copy
+                before = dialogs.count()
+                creator.first.get_by_role("button").nth(1).click()
+                wait_until(lambda: dialogs.count() > before and dialogs.last.is_visible(), "Creator mode's guide", 15)
+                guide = dialogs.last.inner_text()
+                guide_where = f"{lang}/{theme} Creator mode's guide"
+                guide_problems = preset_findings(guide, runtime, guide_where)
+                if PRODUCT_WORDING not in _norm(guide):
+                    guide_problems.append(f"{guide_where} does not name {PRODUCT_WORDING}")
+                observed["guide"] = {"names_product": PRODUCT_WORDING in _norm(guide), "findings": guide_problems}
+                problems += guide_problems
+                s.shot(f"agent-presets-guide-{lang}-{theme}")
+                page.keyboard.press("Escape")
+                wait_until(lambda: dialogs.count() <= before, "Creator mode's guide to close", 10)
+            else:
+                observed["guide"] = "no Creator mode in the roster"
+            s.observe(f"agent_presets_{lang}_{theme}", observed)
+            for problem in problems:
+                found(problem)
+            wb.close_settings()
+        wb.set_prefs("en", "light")  # the look the next steps start from
+    record.run("agent-presets", "Settings -> Agent presets names OS Optics, not the runtime",
+               "in English/light and Chinese/dark, Settings -> Agent presets and Creator mode's guide show no DSH, "
+               "DeepSeek Harness or the runtime's comparison with DeepSeek Chat on the web (its Chat mode text, read "
+               "from the bundled runtime in every language), and the section and Creator mode's card name OS Optics "
+               "(os-optics-harness#8); with a workbench plugin older than its fix (os-optics-harness#154) a finding "
+               "is a labelled KNOWN failure of that issue, not counted", requires=("first-open",),
+               body=_step_agent_presets)
 
     def _step_3(s):
         s.page = page

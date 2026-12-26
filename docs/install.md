@@ -235,7 +235,7 @@ packaged app on a fresh workspace with a scripted mock model, drives the workben
 Chromium, and uploads screenshots and a test record (`gui-check.json`, `gui-check.md`). Among its steps: the first
 run with no model (the Start view opens by itself and follows Light/Dark in English and Chinese); no DeepSeek Harness
 brand in the workbench chrome, and no DeepSeek session-log upload or chat import in Settings -> General (the forbidden strings and the fish logo are read from the
-bundled runtime, so a re-pin re-reads them); and a Live run started by the agent's own shell tool, which the open
+bundled runtime, so a re-pin re-reads them); Settings -> Agent presets names OS Optics, never DSH or "DeepSeek Chat on the web" (os-optics-harness#8; with a workbench plugin older than its fix the step reads `KNOWN`, a labelled known failure that does not fail the check); and a Live run started by the agent's own shell tool, which the open
 Viewer must show without a restart (the check sets no Live channel of its own). To rerun only that check
 on bundles an earlier run built (a change to the check only), dispatch the workflow with
 `gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
