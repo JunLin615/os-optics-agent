@@ -1976,11 +1976,12 @@ def home_repository_shared(project: Path, home: Path) -> bool:
 
 def warn_home_repository(workspace: Path, home: Path | None = None, file=None) -> bool:
     """The warning of a start whose workspace shares its project root with a home-folder git repository
-    (home_repository_shared), on ``file`` (stderr). Never stops the start. True when it warned."""
-    home = Path.home() if home is None else home
+    (home_repository_shared), on ``file`` (stderr). Never stops the start, also when no home folder is known (an
+    environment without HOME or USERPROFILE). True when it warned."""
     try:
+        home = Path.home() if home is None else home
         shared = home_repository_shared(Path(workspace), home)
-    except OSError:
+    except (OSError, RuntimeError, KeyError):
         return False
     if shared:
         say("paths.home_repository_start", file=sys.stderr if file is None else file, product=PRODUCT, home=home,

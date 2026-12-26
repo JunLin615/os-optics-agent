@@ -321,6 +321,12 @@ def test_with_a_home_repository_the_shared_rows_follow_the_skill_lists_root(spac
     assert not launcher.warn_home_repository(loose, home, file=out)
     doc = _print_paths(space, monkeypatch, capsys, space["a"])
     assert doc["warnings"] == [] and doc["shared_project"] == doc["project"]
+    # a start without a known home folder (no HOME or USERPROFILE) is not stopped by the check
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr(launcher.Path, "home", staticmethod(no_home))
+    assert launcher.warn_home_repository(loose, file=out) is False
 
 
 def test_the_table_names_every_file_the_launcher_keeps_in_oso():
