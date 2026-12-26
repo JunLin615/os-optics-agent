@@ -25,7 +25,9 @@
 #
 # After the builds, the packaged-GUI check (tools/oso_gui_check.py) starts each selected bundle that has a GUI host with
 # its real workbench and pinned Viewer, drives them with Playwright's Chromium against a scripted loopback model and uploads
-# its screenshots and test record (gui-<target>). After a repin, an ordinary dispatch (a dev build) rebuilds the bundles
+# its screenshots and test record (gui-<target>). The same job then runs the proxy check (tools/oso_proxy_check.py; #1
+# VM 9) on a second unpacked copy: the launcher's caller and Chromium behind recording proxies (record proxy-<target>).
+# After a repin, an ordinary dispatch (a dev build) rebuilds the bundles
 # and runs the check on them. To rerun only the check, after a change to the check itself, dispatch with
 # gui_bundles_from_run set to an earlier run of this workflow whose bundles are still kept: the lock check, the builds
 # and the smoke tests are then skipped.
@@ -398,6 +400,23 @@ jobs:
           python tools/oso_gui_check.py --archive "$archive" --work "$work" --out gui-evidence \
             --budget-minutes "${{ matrix.budget }}" \
             ${{ (github.event_name != 'workflow_dispatch' || inputs.gui_log_thumbnails) && '--log-thumbnails' || '' }}
+      - name: Proxy check (issue #1 item 9)
+        # tools/oso_proxy_check.py on its own unpacked copy: the launcher's caller and the browser both behind
+        # recording proxies; the workbench, the Viewer and the Host's model call must never go through them
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        env:
+          OSO_GUI_TIME_SCALE: ${{ matrix.time_scale }}
+          OSO_GUI_ANGLE: ${{ matrix.angle }}
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            work=$(mktemp -d /tmp/oso-proxy-work.XXXXXX)
+          else
+            work="${RUNNER_TEMP}/p"; mkdir -p "$work"
+          fi
+          archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
+          test -n "$archive" || { echo "no archive in dist/" >&2; exit 1; }
+          python tools/oso_proxy_check.py --archive "$archive" --work "$work" --out proxy-evidence
       - name: GUI check record
         if: always()
         run: |
@@ -408,6 +427,18 @@ jobs:
         with:
           name: gui-${{ matrix.target }}
           path: gui-evidence
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Proxy check record
+        if: always()
+        run: |
+          if [ -f proxy-evidence/proxy-check.md ]; then cat proxy-evidence/proxy-check.md >> "$GITHUB_STEP_SUMMARY"
+          else echo "### Proxy check: no record (see the check's log)" >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        if: always()
+        with:
+          name: proxy-${{ matrix.target }}
+          path: proxy-evidence
           if-no-files-found: warn
           retention-days: 14
 
