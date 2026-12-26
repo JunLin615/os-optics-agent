@@ -175,11 +175,24 @@ def test_a_command_line_names_a_folder(tmp_path):
 
 # ------------------------------------------------------------------------------------------------- the workflow
 
-def test_the_plan_has_a_coexist_matrix_on_linux_and_windows():
+def test_the_plan_has_a_coexist_matrix_on_linux_windows_and_apple_silicon():
     planned = oso_bundle.plan(LOCK, HOSTS)
-    assert {e["target"] for e in planned["coexist"]} == {"linux-x64", "win-x64"}
+    assert {e["target"] for e in planned["coexist"]} == {"linux-x64", "win-x64", "darwin-arm64"}
+    # macOS coexistence runs where the macOS smoke test runs
+    assert HOSTS["platforms"]["darwin-arm64"]["coexist"]["runner"] in {
+        h["runner"] for h in HOSTS["platforms"]["darwin-arm64"]["smoke"]}
     assert all(e["runner"] and "note" not in e for e in planned["coexist"])
     assert planned["node"] == LOCK["node"]["version"]
+
+
+def test_the_standalone_workspaces_are_searched_and_its_model_is_watched_between_its_tasks(tmp_path):
+    text = (REPO / "tools" / "oso_coexist.py").read_text(encoding="utf-8")
+    assert "*self.oso_workspaces()" in text and "self.stub_standalone.since(between)" in text
+    check = oso_coexist.Coexist.__new__(oso_coexist.Coexist)
+    check.work = tmp_path
+    for name in ("oso-start workspace", "oso task workspace", "home", "a"):
+        (tmp_path / name).mkdir()
+    assert [p.name for p in check.oso_workspaces()] == ["oso task workspace", "oso-start workspace"]
 
 
 def test_targets_keep_only_those_platforms_in_a_dev_run():
