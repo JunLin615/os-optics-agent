@@ -283,7 +283,7 @@
     "constraints": "packaging/constraints.txt",
     "constraints_sha256": "6e7b4818a0486b2e7745a6c26fde90ceb8a6cf918d48d4d99491fa759c8c40f6",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "5f1b477bc0fe6821a599eada08ed5c5968d2e819ac4eb4438ac0d71a696af926"
+    "hashes_sha256": "c5e947a212ec6ac9aa064166bca3be92d82b8c6f735f122aa788bf76d0ffe10f"
   },
   "engine_range": "os-optics>=0.19,<0.20",
   "builds": {
@@ -296,7 +296,7 @@
       "version": "0.19.0+git.29b47e6",
       "version_file": "src/os_optics/_version.py",
       "wheel": "os_optics-0.19.0+git.29b47e6-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "7575b4d78cef98b185069fa75ec7a37879b9289b35bf2873aae6c6a7e9ac77d3",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
@@ -308,7 +308,7 @@
       "version": "0.10.0+git.3be1ce2",
       "version_file": "tools/os_optics_kit/_version.py",
       "wheel": "os_optics_kit-0.10.0+git.3be1ce2-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "799ab80315a64344b29959de445dfabc39cb4f53004c525be4f4c20ea576ae7d",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
@@ -320,7 +320,7 @@
       "version": "0.4.0+git.e6f5850",
       "version_file": "src/os_optics_lens/__init__.py",
       "wheel": "os_optics_lens-0.4.0+git.e6f5850-py3-none-any.whl",
-      "sha256": null,
+      "sha256": "894a7f589fa5dafc95f93b4c534f980b14f673b09d665335791452d1ec5a1550",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -378,9 +378,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.4.0.tgz"
     },
-    "plugin_sha256": null,
+    "plugin_sha256": "8d052023c89f61b4e2ac71c9de9e9afa51eeae316098bf542d30a03be3477903",
     "templates": "dsh/composition",
-    "templates_sha256": null,
+    "templates_sha256": "f7dd8bd856596bd9b4e26da6a6c70b899f4d38e4408432c8f6889e16fa76a9f9",
     "runtime_overlay": {
       "linux-arm64": null
     }
