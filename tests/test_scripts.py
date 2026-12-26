@@ -771,9 +771,11 @@ class _Team:
         return self.api
 
     def file(self, text):
+        """A judgement file of its own: the Kit refuses a review whose judgement is another review's very text
+        (REVIEW_JUDGEMENT_DUPLICATE), as two independent reviewers never write the same words."""
         self.n += 1
         path = self.ws.parent / f"{self.ws.name}-judgement-{self.n}.md"
-        path.write_text(text, encoding="utf-8")
+        path.write_text(f"{text} (judgement {self.n})", encoding="utf-8")
         return path
 
     def review(self, kind, reviewer, starter=KIT_LEAD):
