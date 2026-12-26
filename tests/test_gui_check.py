@@ -944,3 +944,15 @@ def test_screenshots_at_a_browser_scale_get_time_for_their_pixels():
     step = src[src.index("def _step_9("):src.index('record.run("scale"')]
     assert "ACTION_TIMEOUT_S * 1000 * TIME_SCALE * dsf * dsf" in step
     assert "p.screenshot(timeout=shot_ms)" in step and "timeout_ms=shot_ms" in step
+
+
+def test_the_timing_of_a_failed_step_tells_a_slow_runner_from_a_hang():
+    base = {"cpu_ms": 10}
+    timed_out = [{"what": "the roster", "s": 50.0, "limit": 50, "ok": False}]
+    slow = {"seconds": 80, "pace": {"start": {"cpu_ms": 100}, "end": {"cpu_ms": 118}}, "waits": timed_out}
+    hang = {"seconds": 52, "pace": {"start": {"cpu_ms": 11}, "end": {"cpu_ms": 12}}, "waits": timed_out}
+    unclear = {"seconds": 52, "pace": {"start": {"cpu_ms": 22}, "end": {"cpu_ms": 25}}, "waits": timed_out}
+    assert oso_gui_check.timing_verdict(slow, base) == "a slow runner (pace up to x11.8)"
+    assert "the roster ran to its limit on a runner at its usual speed" in oso_gui_check.timing_verdict(hang, base)
+    assert oso_gui_check.timing_verdict(unclear, base) is None
+    assert oso_gui_check.timing_summary(slow, base).endswith("; looks like a slow runner (pace up to x11.8)")

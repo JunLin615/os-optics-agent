@@ -661,6 +661,25 @@ def _pace_text(sample: dict | None, baseline: dict | None) -> str:
     return ", ".join(parts)
 
 
+#: A step's pace (runner_pace against the check's first sample) from which the runner counts as slow, and up to which it
+#: counts as running at its usual speed (in between: no verdict).
+SLOW_PACE = 3.0
+USUAL_PACE = 1.8
+
+
+def timing_verdict(entry: dict, baseline: dict | None) -> str | None:
+    """What the timing of a failed step suggests: a slow runner (its pace at the start or end of the step at least
+    SLOW_PACE), or a hang (a wait ran to its limit while the runner kept its usual speed); None when it is unclear."""
+    pace = entry.get("pace") or {}
+    ratios = [r for r in (pace_ratio(pace.get("start"), baseline), pace_ratio(pace.get("end"), baseline)) if r]
+    timed_out = [w for w in entry.get("waits") or [] if not w["ok"]]
+    if ratios and max(ratios) >= SLOW_PACE:
+        return f"a slow runner (pace up to x{max(ratios)})"
+    if ratios and timed_out and max(ratios) <= USUAL_PACE:
+        return f"a hang or a lost event: {timed_out[0]['what']} ran to its limit on a runner at its usual speed"
+    return None
+
+
 def timing_summary(entry: dict, baseline: dict | None, waits: int = 4) -> str:
     """One line on where a step spent its time: its seconds, the runner's pace at its start and end against the
     check's first sample (pace x1 is as fast as at the start; the page's frame and task times show a starved browser),
@@ -675,7 +694,8 @@ def timing_summary(entry: dict, baseline: dict | None, waits: int = 4) -> str:
     key = entry.get("viewer_frame_key")
     if key:
         text += f"; the Viewer iframe was recreated during the step (frameKey {key['start']} -> {key['end']})"
-    return text
+    verdict = timing_verdict(entry, baseline)
+    return text + (f"; looks like {verdict}" if verdict else "")
 
 
 #: The JS stack depth the check's pages keep (V8's default is 10, which cut the React #185 stack off at the store's
