@@ -169,6 +169,16 @@ LOOKS = (("en", "light"), ("en", "dark"), ("zh", "light"), ("zh", "dark"))
 #: LANGUAGE_SWITCH_S (times TIME_SCALE). It ends as soon as its condition holds.
 LANGUAGE_STABLE_S = 1.0
 LANGUAGE_SWITCH_S = 60.0
+#: The runtime shows a language choice at once and writes it to the profile afterwards; a settings reload before the
+#: write lands (the runtime reloads them after any other settings change, the theme too) shows the stored, older
+#: language until it does, and the page then changes back (#30). So a page that leaves the language it was set to is
+#: given LANGUAGE_RETURN_S (times TIME_SCALE) to come back by itself: a reversion that settles back is kept, with its
+#: timings, as a warning of the step; one that does not come back fails it.
+LANGUAGE_RETURN_S = 30.0
+#: After a switch the check also waits (bounded, advisory) until the profile's settings hold the new language, so that
+#: its next settings change reloads the new one, and records how long the write took (the window in which a user's
+#: next change would show the older language).
+LANGUAGE_STORE_S = 20.0
 
 #: What the OS Optics chrome must never show of the runtime's own brand and DeepSeek services, as (where, runtime
 #: package, dictionary key); the strings themselves are read from the bundled runtime's dictionaries, in every language
@@ -218,6 +228,9 @@ NAV_SETTLE_S = 2.5
 #: The runtime's call that tells a page its Sessions and their folders (chat-only holds its answer).
 SESSION_LIST_ROUTE = "**/api/session/list"
 NAV_WITHIN_S = 5.0
+#: New session creates (or reuses) a Session before the workbench can show it: a starved hosted runner has needed 19 s
+#: for that (#30). A New session landing may take this long (times TIME_SCALE); one past NAV_WITHIN_S is a warning.
+NEW_SESSION_WITHIN_S = 20.0
 
 #: The product defaults the workbench plugin's own bundle patch (os-optics-harness packages/dsh-plugin-os-optics
 #: cordis.patch.yml, generated from src/policy.ts TUNING: deployment tuning, not constitution) gives the runtime's
@@ -405,6 +418,12 @@ class Record:
                 entry["status"] = "FAIL"
         if handle.problems:
             entry["observed"]["problems"] = handle.problems
+        if handle.warnings:
+            entry["observed"]["warnings"] = [redact(w) for w in handle.warnings]
+            for w in entry["observed"]["warnings"]:
+                print(f"[gui]   WARNING {sid}: {w[:1500]}", flush=True)
+                if os.environ.get("GITHUB_ACTIONS") == "true":  # an annotation on the run, beside the verdict
+                    print(f"::warning title=Packaged-GUI check {sid}::{w[:900]}", flush=True)
         entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
         print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
@@ -414,7 +433,8 @@ class Record:
 
     def write(self) -> None:
         doc = {"schema": "os-optics-agent.gui-check", "schema_version": 1, **self.meta, "steps": self.steps,
-               "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP")}}
+               "summary": {k: sum(1 for s in self.steps if s["status"] == k) for k in ("PASS", "FAIL", "SKIP")},
+               "warnings": {s["id"]: s["observed"]["warnings"] for s in self.steps if s["observed"].get("warnings")}}
         text = redact(json.dumps(doc, indent=1, ensure_ascii=False))
         (self.out / "gui-check.json").write_text(text + "\n", encoding="utf-8")
         if self.log_screenshots:  # the log-only reader gets the record too (already redacted)
@@ -435,6 +455,9 @@ class Record:
                 observed += f"; browser console errors: {sum(s['console_errors'].values())}"
             lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
+        if doc["warnings"]:
+            lines += ["", "## Warnings (seen, not failed)", ""] + [
+                f"- {sid}: {_cell(w)}" for sid, found in doc["warnings"].items() for w in found]
         notes = self.meta.get("notes") or []
         if notes:
             lines += ["", "## Notes", ""] + [f"- {n}" for n in notes]
@@ -460,6 +483,7 @@ class _Step:
     def __init__(self, record: Record, entry: dict) -> None:
         self.record, self.entry = record, entry
         self.problems: list[str] = []
+        self.warnings: list[str] = []  # what the step saw that a user may notice but that did not fail it
         self.page = None
 
     def observe(self, key: str, value) -> None:
@@ -469,6 +493,10 @@ class _Step:
         if not ok:
             self.problems.append(problem)
         return ok
+
+    def warn(self, warning: str) -> None:
+        if warning not in self.warnings:
+            self.warnings.append(warning)
 
     def shot(self, name: str, page=None, full_page: bool = False) -> str:
         page = page or self.page
@@ -732,14 +760,69 @@ def language_problems(state: dict, lang: str) -> list[str]:
     return problems
 
 
+def note_state(trail: list, state: dict, origin: float) -> None:
+    """Add ``state`` to ``trail`` when it differs from the last one, with its time since ``origin``; the trail keeps
+    its first state and the last 19."""
+    if not trail or {k: v for k, v in trail[-1].items() if k != "at_s"} != state:
+        trail.append({"at_s": round(time.monotonic() - origin, 1), **state})
+        del trail[1:-19]
+
+
+def shown_at(trail: list, lang: str) -> float | None:
+    """When a trail first shows ``lang`` in every part (language_problems), or None."""
+    return next((t["at_s"] for t in trail if not language_problems(t, lang)), None)
+
+
+def flip_backs(trail: list, lang: str) -> list[dict]:
+    """The times a page that already showed ``lang`` showed something else again, and when it came back: the
+    transient reversion of #30 (``back_at_s`` None: it had not come back when the trail ended)."""
+    found: list[dict] = []
+    shown, away = False, None
+    for t in trail:
+        ok = not language_problems(t, lang)
+        if ok and away is not None:
+            found[-1]["back_at_s"] = t["at_s"]
+            away = None
+        elif not ok and shown and away is None:
+            away = t
+            found.append({"left_at_s": t["at_s"], "back_at_s": None,
+                          "showed": {k: t.get(k) for k in ("html_lang", "host_locale", "heading", "selector")}})
+        shown = shown or ok
+    return found
+
+
+def switch_warnings(entry: dict) -> list[str]:
+    """What a language switch saw that did not fail it: a reversion that settled back, a flip back on the way, a write
+    to the profile that was not seen."""
+    out = []
+    name = f"switch {LANGUAGE_OPTION.get(entry['from'])} -> {LANGUAGE_OPTION.get(entry['to'])}"
+    back = entry.get("transient_reversion")
+    if back:
+        out.append(f"{name}: before it, the page had left {LANGUAGE_OPTION.get(entry['from'])} by itself "
+                   f"({'; '.join(language_problems(back['seen'], entry['from']))}) and came back to it "
+                   f"{back['back_after_s']} s later, by itself (the runtime's transient reversion, #30)")
+    for flip in entry.get("flipped_back") or []:
+        out.append(f"{name}: the page showed {LANGUAGE_OPTION.get(entry['to'])}, then something else from "
+                   f"{flip['left_at_s']} s to {flip['back_at_s']} s after the choice ({flip['showed']}), then settled "
+                   f"in {LANGUAGE_OPTION.get(entry['to'])} (the runtime's transient reversion, #30)")
+    store = entry.get("store_not_seen")
+    if store:
+        out.append(f"{name}: the profile's settings did not hold {LANGUAGE_OPTION.get(entry['to'])} within "
+                   f"{store['after_s']} s (stored: {store['stored']}); its next settings change may show the older one")
+    return out
+
+
 def note_switches(step: _Step, w: Workbench, since: int = 0) -> None:
-    """Record the language switches a step made, and fail it for a language the page had left by itself."""
+    """Record the language switches a step made; fail the step for a language the page had left by itself and did not
+    come back to, and warn of a reversion that settled back."""
     made = w.switches[since:]
     if made:
         step.observe("language_switches", made)
     for entry in made:
         if entry.get("reverted"):
             step.check(False, entry["reverted"])
+        for warning in switch_warnings(entry):
+            step.warn(warning)
 
 
 class Workbench:
@@ -750,6 +833,8 @@ class Workbench:
         self.origin = origin
         self.lang = lang  # the runtime language the page shows now ("en" | "zh"): the last one seen settled
         self.switches: list[dict] = []  # every language switch: the states before, on the way and after
+        #: () -> the profile's stored settings (stored_settings); None: not read
+        self.stored = None
 
     # ---- reading
 
@@ -810,12 +895,13 @@ class Workbench:
         return self.page.evaluate(LANGUAGE_STATE_JS, {
             "headings": {lang: labels["language"] for lang, labels in LABELS.items()}, "options": LANGUAGE_OPTION})
 
-    def settle_language(self, lang: str, trail: list | None = None, timeout: float | None = None) -> dict:
+    def settle_language(self, lang: str, trail: list | None = None, timeout: float | None = None,
+                        origin: float | None = None) -> dict:
         """Wait (bounded) until the open Settings dialog, its Language selector, <html lang> and the host locale all
-        show ``lang`` and stay so for LANGUAGE_STABLE_S. ``trail`` collects each different state on the way, so a
-        language that came and went leaves its evidence."""
+        show ``lang`` and stay so for LANGUAGE_STABLE_S. ``trail`` collects each different state on the way (timed
+        from ``origin``, by default now), so a language that came and went leaves its evidence."""
         trail = [] if trail is None else trail
-        started = time.monotonic()
+        origin = time.monotonic() if origin is None else origin
         since: list[float] = []
         last: dict = {}
 
@@ -823,9 +909,7 @@ class Workbench:
             now = time.monotonic()
             last.clear()
             last.update(self.language_state())
-            if not trail or {k: v for k, v in trail[-1].items() if k != "at_s"} != last:
-                trail.append({"at_s": round(now - started, 1), **last})
-                del trail[1:-19]
+            note_state(trail, last, origin)
             if language_problems(last, lang):
                 since.clear()
                 return False
@@ -1005,16 +1089,59 @@ class Workbench:
                             "the Language selector in Settings", 30)
         entry["before"] = before
         if not pending and language_problems(before, self.lang):
-            entry["reverted"] = (f"the page was left in {LANGUAGE_OPTION[self.lang]} and now shows something else: "
-                                 f"{'; '.join(language_problems(before, self.lang))}")
-        if before["selector"] != lang:
+            before = self._await_return(entry, before)
+        clicked = before["selector"] != lang
+        kept = self._safe(self.stored) if clicked and self.stored is not None else None
+        if clicked:
             dialog.locator('button[aria-haspopup="menu"]').filter(
                 has_text=LANGUAGE_OPTION[before["selector"]]).first.click()
             self._menu_option(LANGUAGE_OPTION[lang]).click()
         started = time.monotonic()
-        entry["after"] = self.settle_language(lang, entry["trail"])
+        if clicked and self.stored is not None:
+            self._await_store(entry, lang, started, kept)
+        entry["after"] = self.settle_language(lang, entry["trail"], origin=started)
+        flips = flip_backs(entry["trail"], lang)
+        if flips:
+            entry["flipped_back"] = flips
         entry.update(settled=True, seconds=round(time.monotonic() - started, 1))
         self.lang = lang
+
+    def _await_return(self, entry: dict, seen: dict) -> dict:
+        """The page shows something other than the language it was set to (``seen``), with no switch of the check's
+        on its way: wait (bounded, LANGUAGE_RETURN_S) for it to come back by itself. Back: kept as
+        ``transient_reversion`` with its timings (a warning). Not back: ``reverted`` with the states seen (a failure).
+        Returns the page's state afterwards."""
+        noticed = time.monotonic()
+        trail = [{"at_s": 0.0, **seen}]
+        try:
+            back = self.settle_language(self.lang, trail, LANGUAGE_RETURN_S, origin=noticed)
+        except CheckFailed:
+            entry["reversion_trail"] = trail
+            entry["reverted"] = (
+                f"the page was left in {LANGUAGE_OPTION[self.lang]} and now shows something else: "
+                f"{'; '.join(language_problems(seen, self.lang))}; it did not come back to "
+                f"{LANGUAGE_OPTION[self.lang]} within {LANGUAGE_RETURN_S * TIME_SCALE:.0f} s; states seen: "
+                f"{json.dumps(trail[-6:], ensure_ascii=False)}")
+            return wait_until(lambda: (st := self.language_state()).get("selector") and st,
+                              "the Language selector in Settings", 30)
+        entry["transient_reversion"] = {"seen": seen, "back_after_s": shown_at(trail, self.lang), "trail": trail}
+        return back
+
+    def _await_store(self, entry: dict, lang: str, started: float, kept) -> None:
+        """Wait (bounded, LANGUAGE_STORE_S, advisory) until the profile's settings differ from ``kept`` (read before the
+        choice) and hold ``lang``, adding what the page shows meanwhile to the switch's trail; records
+        ``stored_after_s``, or ``store_not_seen``."""
+        def stored() -> bool:
+            note_state(entry["trail"], self.language_state(), started)
+            now = self.stored()
+            return now != kept and lang in stored_languages(now)
+        try:
+            wait_until(stored, f"{LANGUAGE_OPTION[lang]} in the profile's settings", LANGUAGE_STORE_S, interval=0.2)
+            entry["stored_after_s"] = round(time.monotonic() - started, 1)
+        except CheckFailed:
+            now = self._safe(self.stored)
+            entry["store_not_seen"] = {"after_s": round(time.monotonic() - started, 1),
+                                       "stored": stored_languages(now) if isinstance(now, dict) else now}
 
     def _menu_option(self, label: str):
         page = self.page
@@ -1270,6 +1397,17 @@ def persisted_prefs(app: App, lang: str, theme: str) -> bool:
                 and re.search(rf":\s*['\"]?{lang}(?:-\w+)?['\"]?\s*$", locale_text, re.M)):
             return True
     return False
+
+
+def stored_languages(stored: dict) -> list[str]:
+    """The languages (keys of LABELS) the locale entries of stored_settings name, in file order."""
+    found = []
+    for blocks in stored.values():
+        for line in blocks.get("locale", []):
+            m = re.search(r":\s*['\"]?([a-z]{2})(?:-\w+)?['\"]?\s*$", line)
+            if m and m.group(1) in LABELS and m.group(1) not in found:
+                found.append(m.group(1))
+    return found
 
 
 # ------------------------------------------------------------------------------------------------------- the runtime's own strings
@@ -1949,6 +2087,9 @@ def main(argv: list[str] | None = None) -> int:
         verdict.append("FAILED: " + ", ".join(failed))
     if out_of_time:
         verdict.append("NOT CHECKED (time budget ran out): " + ", ".join(out_of_time))
+    warned = [s["id"] for s in record.steps if s["observed"].get("warnings")]
+    if warned:
+        verdict += ([] if verdict else ["no step failed"]) + ["warnings in: " + ", ".join(warned)]
     print(f"[gui] {'; '.join(verdict) or 'no step failed'}; record in {args.out}", flush=True)
     return 1 if failed or out_of_time else 0
 
@@ -2247,6 +2388,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             s.page = p
             p.goto(ready["url"])
             w = Workbench(p, ready["origin"])
+            w.stored = lambda: stored_settings(app)
             p.locator("[data-os-optics-workbench]").first.wait_for(state="visible", timeout=90_000 * TIME_SCALE)
             start = p.locator("[data-os-optics-start]").first
             wait_until(lambda: start.is_visible(), "the Start view, shown by itself on a first run with no model", 60)
@@ -2346,6 +2488,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     set_pump(page)
     origin = (state.get("ready") or {}).get("origin", "")
     wb = Workbench(page, origin)
+    wb.stored = lambda: stored_settings(app)
     console: list[str] = []
 
     def on_console(msg) -> None:
@@ -2437,12 +2580,19 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             note_switches(s, wb, since)
             if page.is_closed() or not page.locator("[data-os-optics-workbench], [data-shortcut-modal]").count():
                 return
-            if not wb.switch_pending():
+            if not wb.switch_pending() and wb.displayed_language() != wb.lang:
+                # left by the page itself: given LANGUAGE_RETURN_S to come back (#30), kept as evidence either way
+                seen, noticed = wb.language_state(), time.monotonic()
                 try:
-                    wait_until(lambda: wb.displayed_language() == wb.lang, "the page in the language it was set to", 10)
+                    wait_until(lambda: wb.displayed_language() == wb.lang, "the page in the language it was set to",
+                               LANGUAGE_RETURN_S)
+                    s.warn(f"at the end of the step the page had left {LANGUAGE_OPTION[wb.lang]} by itself ({seen}) "
+                           f"and came back to it {time.monotonic() - noticed:.1f} s later (the runtime's transient "
+                           f"reversion, #30)")
                 except CheckFailed:
                     failed = not s.check(False, f"the page was set to {LANGUAGE_OPTION[wb.lang]} and no longer shows "
-                                         f"it at the end of the step: {wb.language_state()}")
+                                         f"it at the end of the step, nor {LANGUAGE_RETURN_S * TIME_SCALE:.0f} s "
+                                         f"later: first {seen}, then {wb.language_state()}")
             if not failed:
                 wb.close_settings()
             elif theme is not None:
@@ -3257,18 +3407,26 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         landings: dict = {}
         s.observe("landings", landings)
 
-        def nav(name: str, act, *, session: str | None = None, view: str | None = None, same_frame: bool = False,
-                frames: int | None = None, within: float = NAV_WITHIN_S) -> dict:
+        def nav(name: str, act, *, session: str | None = None, leave: str | None = None, workspace: str | None = None,
+                view: str | None = None, same_frame: bool = False, frames: int | None = None,
+                within: float = NAV_WITHIN_S) -> dict:
             """``act()``, then (after NAV_SETTLE_S) the workbench must show within ``within`` with no click on any
-            OS Optics entry: bound to ``session`` (any Session when None), in ``view``, with exactly one composer,
-            the very same Viewer frame and document when ``same_frame``, ``frames`` Viewer frames when given."""
+            OS Optics entry: bound to ``session`` (any Session when None) and never to ``leave`` (the Session the
+            navigation leaves: the page before it does not count as its landing), in the folder named ``workspace``
+            when given, in ``view``, with exactly one composer, the very same Viewer frame and document when
+            ``same_frame``, ``frames`` Viewer frames when given. A landing slower than NAV_WITHIN_S is a warning."""
+            def landed() -> bool:
+                sid = wb.session_id()
+                return (wb.workbench_shown() and sid.startswith("session-") and (session is None or sid == session)
+                        and (leave is None or sid != leave)
+                        and (workspace is None or Path(wb.diagnostics().get("Workspace") or "").name == workspace))
             started = time.monotonic()
             act()
             _pause(NAV_SETTLE_S)
             try:
-                wait_until(lambda: wb.workbench_shown() and wb.session_id().startswith("session-")
-                           and (session is None or wb.session_id() == session), f"the workbench after {name}", within,
-                           interval=0.2)
+                what = (f"the workbench after {name}" + (f" on a Session other than {leave}" if leave else "")
+                        + (f" in {workspace!r}" if workspace else ""))
+                wait_until(landed, what, within, interval=0.2)
             except CheckFailed as exc:
                 s.check(False, f"{name}: landed on the runtime's own conversation page, not the OS Optics workbench"
                         if not wb.workbench_shown() else f"{name}: {exc}")
@@ -3289,6 +3447,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                     kept = wb._safe(lambda: wb.viewer_frame().evaluate("() => window.__osGuiNavMark ?? null"))
                     got["same_viewer_document"] = kept == "kept" and (wb.probe() or {}).get("frameKey") == frame_key
                     s.check(got["same_viewer_document"], f"{name}: the Viewer frame was recreated or reloaded")
+            if got["seconds"] > NAV_SETTLE_S + NAV_WITHIN_S * TIME_SCALE:
+                s.warn(f"{name}: the workbench took {got['seconds']} s to land, more than "
+                       f"{NAV_SETTLE_S + NAV_WITHIN_S * TIME_SCALE:.1f} s")
             landings[name] = got
             return got
 
@@ -3297,8 +3458,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             nav("active-session-row", lambda: wb.session_row(a, ws_a["id"]).click(), session=a, view=view_a,
                 same_frame=True)
             # New session, then New session again while that Session is still blank (the runtime reuses it)
-            blank = nav("new-session", lambda: wb.click_new_session(ws_a), view=view_a, same_frame=True)["session"]
-            got = nav("new-session-reused-blank", lambda: wb.click_new_session(ws_a), view=view_a, same_frame=True)
+            # (the Session on screen has messages: New session must leave it, and a landing on it is no landing)
+            blank = nav("new-session", lambda: wb.click_new_session(ws_a), leave=a, view=view_a, same_frame=True,
+                        within=NEW_SESSION_WITHIN_S)["session"]
+            got = nav("new-session-reused-blank", lambda: wb.click_new_session(ws_a), leave=a, view=view_a,
+                      same_frame=True, within=NEW_SESSION_WITHIN_S)
             got["reused_blank"] = got["session"] == blank
             if not got["reused_blank"]:
                 notes.append("navigation: New session on a blank Session started another one (the runtime did not "
@@ -3312,7 +3476,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             s.observe("chat_only_workspace", {"workspace": ws_n, "session": session_n})
             nav("session-row-back", lambda: wb.session_row(a, ws_a["id"]).click(), session=a, view=view_a)
             wb.wait_ready()  # the Viewer again (Chat Only had freed its frame)
-            got = nav("new-session-chat-only-workspace", lambda: wb.click_new_session(ws_n), view="chat", frames=0)
+            got = nav("new-session-chat-only-workspace", lambda: wb.click_new_session(ws_n), leave=a,
+                      workspace=other.name, view="chat", frames=0, within=NEW_SESSION_WITHIN_S)
             s.check(got["session"] != a and got["workspace"] == other.name,
                     f"New session in {ws_n['title']!r} shows {got['session']} in {got['workspace']!r}")
             s.shot("navigation-chat-only")
