@@ -51,6 +51,136 @@ def test_a_language_that_flickers_is_not_settled_and_its_states_are_kept(monkeyp
         w.settle_language("zh", timeout=0.5)
 
 
+def test_a_flip_back_on_the_way_is_found_with_its_timings():
+    trail = [dict(shows("en"), at_s=0.0), dict(shows("zh"), at_s=0.2), dict(shows("en"), at_s=0.6),
+             dict(shows("zh"), at_s=6.3)]
+    assert gui.shown_at(trail, "zh") == 0.2 and gui.shown_at(trail[:1], "zh") is None
+    (flip,) = gui.flip_backs(trail, "zh")
+    assert flip["left_at_s"] == 0.6 and flip["back_at_s"] == 6.3 and flip["showed"]["selector"] == "en"
+    # the old language before the new one first showed is the switch itself, not a flip back
+    assert gui.flip_backs(trail[:2], "zh") == []
+    assert gui.flip_backs(trail[:3], "zh")[0]["back_at_s"] is None
+
+
+class FakeTime:
+    """time.monotonic for the waits, advanced by their pauses: a page's timeline without real sleeping."""
+    def __init__(self, monkeypatch):
+        self.now = 1000.0
+        monkeypatch.setattr(gui.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(gui, "_pause", self.pause)
+
+    def pause(self, seconds):
+        self.now += seconds
+
+
+def timeline(clock, *parts):
+    """A language_state that shows each (state, until) part until ``until`` seconds after it was made."""
+    start = clock.now
+
+    def state():
+        for st, until in parts:
+            if clock.now - start < until:
+                return st
+        return parts[-1][0]
+    return state
+
+
+def test_a_reversion_that_comes_back_by_itself_is_a_warning_with_its_timings(monkeypatch, tmp_path):
+    clock = FakeTime(monkeypatch)
+    w = gui.Workbench(None, "http://127.0.0.1:1", "zh")
+    w.language_state = timeline(clock, (shows("en"), 5.0), (shows("zh"), 1e9))
+    entry = {"from": "zh", "to": "zh", "settled": False, "trail": []}
+    back = w._await_return(entry, shows("en"))
+    assert back == shows("zh") and "reverted" not in entry
+    rev = entry["transient_reversion"]
+    assert rev["seen"] == shows("en") and 4.9 <= rev["back_after_s"] <= 5.3
+    w.switches.append(dict(entry, settled=True))
+    record = gui.Record(tmp_path, log_screenshots=False)
+    record.run("first-run", "t", "e", lambda s: gui.note_switches(s, w))
+    step = record.steps[0]
+    assert step["status"] == "PASS" and "problems" not in step["observed"]
+    (warning,) = step["observed"]["warnings"]
+    assert "had left 中文 by itself" in warning and "came back to it" in warning and "os-optics-harness#166" in warning
+
+
+def test_a_reversion_that_does_not_come_back_fails_with_its_evidence(monkeypatch, tmp_path):
+    clock = FakeTime(monkeypatch)
+    monkeypatch.setattr(gui, "LANGUAGE_RETURN_S", 3.0)
+    w = gui.Workbench(None, "http://127.0.0.1:1", "zh")
+    w.language_state = timeline(clock, (shows("en"), 1e9))
+    entry = {"from": "zh", "to": "zh", "settled": False, "trail": []}
+    assert w._await_return(entry, shows("en")) == shows("en")
+    assert "transient_reversion" not in entry and entry["reversion_trail"][0]["selector"] == "en"
+    assert "did not come back to 中文 within 3 s" in entry["reverted"]
+    w.switches.append(entry)
+    record = gui.Record(tmp_path, log_screenshots=False)
+    record.run("first-run", "t", "e", lambda s: gui.note_switches(s, w))
+    (problem,) = record.steps[0]["observed"]["problems"]
+    assert record.steps[0]["status"] == "FAIL" and "was left in 中文 and now shows something else" in problem
+
+
+def test_a_settled_language_on_the_wrong_side_still_fails(monkeypatch):
+    clock = FakeTime(monkeypatch)
+    w = gui.Workbench(None, "http://127.0.0.1:1")
+    # shows the choice, flips back, and stays in the old language: never settled in the new one
+    w.language_state = timeline(clock, (shows("zh"), 0.5), (shows("en"), 1e9))
+    trail: list = []
+    with pytest.raises(gui.CheckFailed, match="did not settle in 中文"):
+        w.settle_language("zh", trail, 10)
+    assert [t["selector"] for t in trail] == ["zh", "en"]
+
+
+def test_the_write_to_the_profile_is_awaited_and_timed(monkeypatch):
+    clock = FakeTime(monkeypatch)
+    w = gui.Workbench(None, "http://127.0.0.1:1")
+    kept = {"dsh/cordis.patch.yml": {"locale": ["- id: locale", "locale: en"]}}
+    written = {"dsh/cordis.patch.yml": {"locale": ["- id: locale", "locale: zh-CN"]}}
+    w.language_state = timeline(clock, (shows("zh"), 0.4), (shows("en"), 2.0), (shows("zh"), 1e9))
+    w.stored = timeline(clock, (kept, 2.0), (written, 1e9))
+    entry = {"from": "en", "to": "zh", "trail": []}
+    w._await_store(entry, "zh", clock.now, kept)
+    assert 1.9 <= entry["stored_after_s"] <= 2.3 and "store_not_seen" not in entry
+    assert [t["selector"] for t in entry["trail"]] == ["zh", "en", "zh"]  # what the page showed meanwhile
+    assert gui.flip_backs(entry["trail"], "zh")[0]["left_at_s"] >= 0.4
+
+    monkeypatch.setattr(gui, "LANGUAGE_STORE_S", 1.0)
+    w.stored = lambda: kept
+    entry = {"from": "en", "to": "zh", "trail": []}
+    w._await_store(entry, "zh", clock.now, kept)
+    assert entry["store_not_seen"]["stored"] == ["en"] and "stored_after_s" not in entry
+    (warning,) = gui.switch_warnings(entry)
+    assert "did not hold 中文" in warning
+
+
+def test_the_stored_languages_are_read_from_the_locale_entries():
+    assert gui.stored_languages({"a": {"locale": ["- id: locale", "config:", "locale: 'zh-CN'"]},
+                                 "b": {"locale": ["- id: locale", "locale: en"], "ui-theme": ["preference: dark"]}}) \
+        == ["zh", "en"]
+    assert gui.stored_languages({}) == [] and gui.stored_languages({"a": {"locale": ["- id: locale"]}}) == []
+
+
+def test_the_settings_files_are_read_in_place(tmp_path):
+    class App:
+        data = tmp_path
+    patch = tmp_path / "dsh" / "profiles" / "web" / "cordis.patch.yml"
+    patch.parent.mkdir(parents=True)
+    patch.write_text("- id: ui-theme\n  config:\n    preference: dark\n- id: locale\n  config:\n    locale: zh-CN\n",
+                     encoding="utf-8")
+    assert gui.read_shared(patch).startswith("- id: ui-theme")
+    stored = gui.stored_settings(App)
+    assert gui.stored_languages(stored) == ["zh"] and gui.persisted_prefs(App, "zh", "dark")
+
+
+def test_warnings_are_kept_in_the_record_and_its_summary(tmp_path):
+    record = gui.Record(tmp_path, log_screenshots=False)
+    record.run("brand", "t", "e", lambda s: (s.warn("came back after 5.0 s"), s.warn("came back after 5.0 s")))
+    record.write()
+    doc = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))
+    assert doc["steps"][0]["status"] == "PASS" and doc["summary"] == {"PASS": 1, "FAIL": 0, "SKIP": 0}
+    assert doc["warnings"] == {"brand": ["came back after 5.0 s"]}
+    assert "## Warnings (seen, not failed)" in (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+
+
 def test_every_first_run_appearance_is_judged_by_its_own_title():
     en = {"heading": "Welcome to OS Optics", "text": "Welcome to OS Optics Design"}
     zh = {"heading": "欢迎使用 OS Optics", "text": "欢迎使用 OS Optics 与 AI 助手"}
@@ -164,6 +294,7 @@ def chromium():
 @pytest.fixture
 def bench(chromium, monkeypatch):
     monkeypatch.setattr(gui, "LANGUAGE_STABLE_S", 0.3)
+    monkeypatch.setattr(gui, "LANGUAGE_RETURN_S", 1.0)
     page = chromium.new_page()
     page.set_default_timeout(2000)
     page.set_content(PAGE)
@@ -205,6 +336,19 @@ def test_a_language_the_page_left_by_itself_fails_the_step(bench, tmp_path):
     record.run("prefs", "t", "e", lambda s: gui.note_switches(s, bench))
     (problem,) = record.steps[0]["observed"]["problems"]
     assert "was left in 中文 and now shows something else" in problem and "'en'" in problem
+
+
+def test_a_language_the_page_leaves_and_comes_back_to_is_a_warning(bench, tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "LANGUAGE_RETURN_S", 5.0)
+    bench.set_prefs("zh", "light")
+    bench.page.evaluate("() => { setLang('en'); setTimeout(() => setLang('zh'), 1500) }")
+    bench.set_prefs("zh", "dark")
+    record = gui.Record(tmp_path, log_screenshots=False)
+    record.run("prefs", "t", "e", lambda s: gui.note_switches(s, bench))
+    step = record.steps[0]
+    assert step["status"] == "PASS" and bench.lang == "zh"
+    (warning,) = step["observed"]["warnings"]
+    assert "had left 中文 by itself" in warning
 
 
 def test_escape_closes_an_open_menu_and_then_settings(bench):
