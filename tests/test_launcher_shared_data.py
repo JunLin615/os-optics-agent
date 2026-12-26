@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -124,13 +125,58 @@ def test_a_null_dacl_lets_everyone_read():
     assert readers == [EVERYONE]
 
 
+def _icacls(folder: Path, *args: str) -> None:
+    done = subprocess.run(["icacls", str(folder), *args], capture_output=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows security calls through ctypes")
+def test_the_real_windows_calls_read_the_folders_acl(tmp_path):
+    """The ctypes code itself, without the stand-ins above: the user's SID, a folder's ACEs and the readers that an
+    ACL set with icacls gives. Account names are localized (BUILTIN\\Users is VORDEFINIERT\\Benutzer in German), so
+    BUILTIN\\Users is matched by its SID and by the name Windows gives that SID."""
+    own = oso_launcher._windows_own_sid()
+    assert own.startswith("S-1-5-")
+    data = tmp_path / "data"
+    data.mkdir()
+    _icacls(data, "/inheritance:r", "/grant:r", f"*{own}:(OI)(CI)F")
+    aces = oso_launcher._windows_aces(data)
+    assert any(kind == ALLOW and sid == own and flags & OI for kind, flags, mask, sid in aces), aces
+    assert oso_launcher.windows_reader_sids(data) == []
+    assert oso_launcher.windows_data_readers(data) == []
+    assert oso_launcher.shared_data_problem(data) is None
+    _icacls(data, "/grant", f"*{USERS}:(OI)(R)")
+    assert oso_launcher.windows_reader_sids(data) == [USERS]
+    readers = oso_launcher.windows_data_readers(data)
+    assert len(readers) == 1 and readers == oso_launcher.windows_account_names([USERS])
+    assert readers[0] != USERS and "\\" in readers[0]  # DOMAIN\\name, in the computer's language
+    problem = oso_launcher.shared_data_problem(data)
+    assert problem == {"folder": str(data), "sids": [USERS], "readers": readers}
+
+
 # ------------------------------------------------------------------------------------------------- the problem
 
 def test_windows_problem_names_the_folder_and_readers(tmp_path):
     data = data_folder(tmp_path)
-    problem = oso_launcher.shared_data_problem(data, "win32", readers=lambda folder: ["BUILTIN\\Users"])
-    assert problem == {"folder": str(data), "readers": ["BUILTIN\\Users"]}
+    problem = oso_launcher.shared_data_problem(data, "win32", readers=lambda folder: [USERS], account_name=NAMES.get)
+    assert problem == {"folder": str(data), "sids": [USERS], "readers": ["BUILTIN\\Users"]}
     assert oso_launcher.shared_data_problem(data, "win32", readers=lambda folder: []) is None
+    # SIDs that name no account here (a drive from another computer) give no warning
+    assert oso_launcher.shared_data_problem(data, "win32", readers=lambda folder: ["S-1-5-21-9-9-9-1001"],
+                                            account_name=lambda sid: None) is None
+
+
+def test_without_names_the_problem_holds_only_the_sids(tmp_path):
+    data = data_folder(tmp_path)
+
+    def no_lookups(sid):
+        raise AssertionError("looked up")
+    problem = oso_launcher.shared_data_problem(data, "win32", readers=lambda folder: [USERS], account_name=no_lookups,
+                                               named=False)
+    assert problem == {"folder": str(data), "sids": [USERS]}
+    assert oso_launcher.name_shared_data(problem, NAMES.get)["readers"] == ["BUILTIN\\Users"]
+    posix = {"folder": "/srv/oso", "file": "/srv/oso/dsh/.credentials.yaml", "mode": "0644"}
+    assert oso_launcher.name_shared_data(posix) is posix
 
 
 @pytest.mark.parametrize("error", [OSError(5, "Access is denied"), AttributeError("windll"), ValueError("x")])
@@ -138,6 +184,44 @@ def test_a_detection_that_fails_gives_no_warning(tmp_path, error):
     def fails(folder):
         raise error
     assert oso_launcher.shared_data_problem(data_folder(tmp_path), "win32", readers=fails) is None
+
+
+@pytest.mark.parametrize("error", [RuntimeError("ctypes"), OverflowError("int too big"), ZeroDivisionError()])
+def test_an_unexpected_detection_error_is_raised_but_never_stops_a_start_or_check(tmp_path, capsys, monkeypatch, error):
+    """shared_data_problem raises what it does not expect (a programming error stays visible here); the starts and
+    --check go on without a warning, and keep the trace in launcher.log."""
+    root = tmp_path / "OSO"
+    (root / "data" / "oso" / "logs").mkdir(parents=True)
+    (root / "SHA256SUMS").write_text("", encoding="utf-8")
+
+    def fails(folder):
+        raise error
+    with pytest.raises(type(error)):
+        oso_launcher.shared_data_problem(root / "data", "win32", readers=fails)
+    real = oso_launcher.shared_data_problem
+    monkeypatch.setattr(oso_launcher, "shared_data_problem",
+                        lambda data, **kwargs: real(data, "win32", readers=fails, **kwargs))
+    bundle = oso_launcher.Bundle(root)
+    assert oso_launcher.warn_shared_data(bundle) is None
+    assert oso_launcher.check(bundle) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["shared_data"] is None and out.err == ""
+    assert type(error).__name__ in (root / "data" / "oso" / "logs" / "launcher.log").read_text(encoding="utf-8")
+
+
+def test_a_failing_name_lookup_never_stops_a_start(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "OSO"
+    (root / "data").mkdir(parents=True)
+    monkeypatch.setattr(oso_launcher, "shared_data_problem",
+                        lambda data, named=True: {"folder": str(data), "sids": [USERS]})
+
+    def fails(sids, account_name=None):
+        raise RuntimeError("LookupAccountSidW")
+    monkeypatch.setattr(oso_launcher, "windows_account_names", fails)
+    bundle = oso_launcher.Bundle(root)
+    assert oso_launcher.warn_shared_data(bundle) is None
+    assert capsys.readouterr().out == ""
+    assert not (bundle.data / oso_launcher.SHARED_DATA_RECORD).exists()  # the next start looks again
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
@@ -169,6 +253,64 @@ def test_posix_readability_follows_the_folders_above(tmp_path, file_mode, folder
     try:
         assert oso_launcher.posix_others_can_read(secret, group_members=lambda gid: members,
                                                   folders=[data / "dsh", data]) is readable
+    finally:
+        for folder in (data / "dsh", data):
+            os.chmod(folder, 0o700)
+
+
+class _Group:
+    def __init__(self, members):
+        self.gr_mem = members
+
+
+class _Account:
+    def __init__(self, name, gid):
+        self.pw_name, self.pw_gid = name, gid
+
+
+def test_posix_group_accounts_count_those_whose_primary_group_it_is():
+    accounts = [_Account("me", 100), _Account("sam", 100), _Account("ann", 200)]
+    assert list(oso_launcher.posix_group_accounts(100, group_entry=lambda gid: _Group([]),
+                                                  accounts=lambda: accounts)) == ["me", "sam"]
+    assert list(oso_launcher.posix_group_accounts(200, group_entry=lambda gid: _Group(["bob"]),
+                                                  accounts=lambda: accounts)) == ["bob", "ann"]
+
+
+def test_posix_group_accounts_survive_missing_databases_and_stay_lazy():
+    def no_group(gid):
+        raise KeyError(gid)
+
+    def no_accounts():
+        raise OSError("no account database")
+    assert list(oso_launcher.posix_group_accounts(100, group_entry=no_group, accounts=no_accounts)) == []
+    # the account database is not read when the group entry already names another account
+    names = oso_launcher.posix_group_accounts(100, group_entry=lambda gid: _Group(["sam"]),
+                                              accounts=lambda: pytest.fail("read the account database"))
+    assert next(names) == "sam"
+
+
+def test_posix_group_accounts_read_a_bounded_number_of_entries(monkeypatch):
+    monkeypatch.setattr(oso_launcher, "_MAX_POSIX_ACCOUNTS", 3)
+    accounts = [_Account(f"u{i}", 1) for i in range(3)] + [_Account("late", 100)]
+    assert list(oso_launcher.posix_group_accounts(100, group_entry=lambda gid: _Group([]),
+                                                  accounts=lambda: iter(accounts))) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_posix_a_shared_primary_group_warns(tmp_path, monkeypatch):
+    """A 0640 file whose group is another account's primary group: the group entry lists nobody, pwd does."""
+    import pwd
+    data = data_folder(tmp_path)
+    secret = data / "dsh" / ".credentials.yaml"
+    os.chmod(secret, 0o640)
+    gid = secret.stat().st_gid
+    me = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setattr(oso_launcher, "posix_group_accounts",
+                        lambda g: iter([me, "sam"] if g == gid else []))
+    for folder in (data / "dsh", data):
+        os.chmod(folder, 0o750)
+    try:
+        assert oso_launcher.posix_others_can_read(secret, folders=[data / "dsh", data]) is True
     finally:
         for folder in (data / "dsh", data):
             os.chmod(folder, 0o700)
@@ -206,14 +348,14 @@ def test_check_reports_the_shared_folder_without_changing_its_status(tmp_path, c
     (root / "data").mkdir(parents=True)
     (root / "SHA256SUMS").write_text("", encoding="utf-8")
     problem = {"folder": str(root / "data"), "readers": ["BUILTIN\\Users"]}
-    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data: problem)
+    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data, **kwargs: problem)
     monkeypatch.setattr(oso_launcher, "_LANGUAGE", "en")
     assert oso_launcher.check(oso_launcher.Bundle(root)) == 0
     out = capsys.readouterr()
     doc = json.loads(out.out)
     assert doc["status"] == "OK" and doc["shared_data"] == problem
     assert str(root / "data") in out.err and "BUILTIN\\Users" in out.err
-    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data: None)
+    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data, **kwargs: None)
     assert oso_launcher.check(oso_launcher.Bundle(root)) == 0
     out = capsys.readouterr()
     assert json.loads(out.out)["shared_data"] is None and out.err == ""
@@ -224,7 +366,7 @@ def test_a_start_warns_once_for_a_folder_and_again_when_it_changes(tmp_path, cap
     (root / "data").mkdir(parents=True)
     bundle = oso_launcher.Bundle(root)
     found = {"value": {"folder": str(bundle.data), "readers": ["BUILTIN\\Users"]}}
-    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data: found["value"])
+    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data, **kwargs: found["value"])
     monkeypatch.setattr(oso_launcher, "_LANGUAGE", "en")
     assert oso_launcher.warn_shared_data(bundle) == found["value"]
     assert "BUILTIN\\Users" in capsys.readouterr().out
@@ -241,10 +383,44 @@ def test_a_start_warns_once_for_a_folder_and_again_when_it_changes(tmp_path, cap
     assert "BUILTIN\\Users" in capsys.readouterr().out
 
 
+def test_a_start_looks_account_names_up_only_for_a_warning_it_prints(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "OSO"
+    (root / "data").mkdir(parents=True)
+    bundle = oso_launcher.Bundle(root)
+    sids = {"value": [USERS, OTHER]}
+    real = oso_launcher.shared_data_problem
+    monkeypatch.setattr(oso_launcher, "shared_data_problem",
+                        lambda data, **kwargs: real(data, "win32", readers=lambda folder: sids["value"], **kwargs))
+    looked_up = []
+
+    def lookup(sid):
+        looked_up.append(sid)
+        return NAMES.get(sid)
+    monkeypatch.setattr(oso_launcher, "_windows_account_name", lookup)
+    monkeypatch.setattr(oso_launcher, "_LANGUAGE", "en")
+    oso_launcher.warn_shared_data(bundle)
+    assert "BUILTIN\\Users, PC\\sam" in capsys.readouterr().out and looked_up == [USERS, OTHER]
+    record = json.loads((bundle.data / oso_launcher.SHARED_DATA_RECORD).read_text(encoding="utf-8"))
+    assert record["problem"] == {"folder": str(bundle.data), "sids": [USERS, OTHER]}
+    looked_up.clear()
+    oso_launcher.warn_shared_data(bundle)  # the same SIDs: quiet, and no lookups
+    assert capsys.readouterr().out == "" and looked_up == []
+    sids["value"] = [USERS]
+    oso_launcher.warn_shared_data(bundle)  # the set changed: warn, with names
+    assert "BUILTIN\\Users" in capsys.readouterr().out and looked_up == [USERS]
+    # SIDs of another computer: no warning, but recorded, so that the next start looks nothing up
+    sids["value"] = ["S-1-5-21-9-9-9-1001"]
+    looked_up.clear()
+    oso_launcher.warn_shared_data(bundle)
+    oso_launcher.warn_shared_data(bundle)
+    assert capsys.readouterr().out == "" and looked_up == ["S-1-5-21-9-9-9-1001"]
+
+
 def test_a_start_goes_on_when_the_record_cannot_be_written(tmp_path, capsys, monkeypatch):
     root = tmp_path / "OSO"
     (root / "data").mkdir(parents=True)
-    monkeypatch.setattr(oso_launcher, "shared_data_problem", lambda data: {"folder": str(data), "readers": ["X"]})
+    monkeypatch.setattr(oso_launcher, "shared_data_problem",
+                        lambda data, **kwargs: {"folder": str(data), "readers": ["X"]})
 
     def refuses(path, payload):
         raise PermissionError(13, "denied")

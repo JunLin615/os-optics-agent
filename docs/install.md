@@ -124,13 +124,15 @@ program folder's copy as long as this version has not started with the `OSO_DATA
 The saved API keys and provider sign-ins live in `data/dsh/.credentials.yaml`. On Windows a portable folder or an
 `OSO_DATA_DIR` folder takes the permissions of the folder it is in, so on a shared drive or in a new folder such as
 `C:\OSO` other accounts of the computer can read them; the desktop app's default `%LOCALAPPDATA%\OS Optics` is private.
-When other accounts can read the keys (on Linux and macOS: when that file is readable by its group or by everyone), the
-first start of the data folder prints a warning that names the folder and the accounts, and `--check` prints it every
-time on stderr and records it as `"shared_data"` in its JSON (`null` when the keys are private); the status stays
-`OK`. The warning comes again when the folder or its readers change. OS Optics never changes the permissions itself, so
-that a folder two accounts share on purpose, or a drive used on a second computer, keeps working. To keep the keys
-private, keep the data folder inside your own user profile, or remove the other accounts' read access in the Security
-tab of the folder's Properties (Linux and macOS: `chmod 600 data/dsh/.credentials.yaml`).
+When other accounts can read the keys, the first start of the data folder prints a warning that names the folder and
+the accounts, and `--check` prints it every time on stderr and records it as `"shared_data"` in its JSON (`null` when
+the keys are private); the status stays `OK`. On Linux and macOS that is when everyone may read that file and pass
+through every folder above it, or when its group may read it, another account is in that group (listed in it, or with
+it as primary group) and every folder above it lets that group (or everyone) through; a home folder that only you may
+enter keeps the file private. The warning comes again when the folder or its readers change. OS Optics never changes
+the permissions itself, so that a folder two accounts share on purpose, or a drive used on a second computer, keeps
+working. To keep the keys private, keep the data folder inside your own user profile, or remove the other accounts'
+read access in the Security tab of the folder's Properties (Linux and macOS: `chmod 600 data/dsh/.credentials.yaml`).
 
 Every OS Optics process keeps your own home folder (`HOME`, on Windows `USERPROFILE`), so **Choose workspace**, `~`
 and the agent's terminal reach your files. OS Optics' own state is named folder by folder in `data/`:
