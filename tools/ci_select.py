@@ -41,7 +41,8 @@ def _rule(pattern: str) -> re.Pattern:
 
 # Prose nothing ships or is generated from. The tests that read some of it run in the docs scope (DOCS_TESTS).
 DOCS = _rule(r"docs/.*\.md|README\.md")
-DOCS_TESTS = ["tests/test_bundle_release.py", "tests/test_launcher_children.py", "tests/test_bundle_lock.py"]
+DOCS_TESTS = ["tests/test_bundle_release.py", "tests/test_launcher_children.py", "tests/test_bundle_lock.py",
+              "tests/test_launcher_user_space.py"]
 
 # What the distribution ships or builds from, and what every test shares: Linux and Windows run everything.
 FULL = _rule(

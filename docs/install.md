@@ -178,8 +178,8 @@ state out of the user's own home folder.
 ## Upgrading
 
 Extract the new version beside the old one, then run `launch.sh --import-data <old OS Optics folder>` (or
-`launch.cmd`/`launch.command`) once: it copies your keys, settings, sessions, skills, global instructions, LAN host
-list and workspace into the new data folder, never the product's own runtime files, keeps any file that differs (the
+`launch.cmd`/`launch.command`) once: it copies your keys, settings, sessions, skills, global instructions, lens assets
+(`oso/lens/`), LAN host list and workspace into the new data folder, never the product's own runtime files, keeps any file that differs (the
 old copy goes to `data/oso/i/<n>/c/`; the design tree is imported as one unit) and can be run again safely. A shared
 `OSO_DATA_DIR` needs no import: a start of the new version replaces the product-managed files there
 (`dsh/profiles/web/package.json`, `pnpm-lock.yaml`, `node_modules`) and moves the old ones to `oso/backup/<n>/`.
@@ -191,6 +191,7 @@ uninstall](en/upgrade-uninstall.md).
 ```
 launch.sh [--workspace DIR] [--no-browser] [--lan-only]
 launch.sh --check | --print-env | --exit-after-ready
+launch.sh --print-paths [--workspace DIR]
 launch.sh [--data-dir DIR] [--workspace DIR] [--lan-only] --headless [--json] [--session-id ID] TASK
 launch.sh --import-data OLD_FOLDER [--import-conversations-from FOLDER]
 ```
@@ -199,6 +200,11 @@ Run `./launch.sh --headless "Task"` or `.\launch.cmd --headless "Task"` in the p
 Autonomous mode defaults to full [FAREMA with optional ablations](en/farema.md). Pass `-` to read stdin.
 OS Optics uses its bundled runtime and separate [CLI model settings](en/models.md).
 
+`--print-paths` prints, as JSON, where each kind of your files is kept (settings, keys, memory, skills, tools,
+workflows, lens assets, sessions, projects, logs), who owns it and what an upgrade does with it, and with `--workspace`
+that project's folders and the skill each name loads there; it changes nothing ([Where your files are
+kept](en/workspace.md#where-your-files-are-kept)).
+
 `--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
@@ -206,7 +212,7 @@ The launcher's messages follow the system language, English or Simplified Chines
 chooses (portable bundle). In the desktop app they follow the app's language instead: the app starts the launcher
 without any inherited `OSO_*` variable and passes the language chosen in its Settings as `OSO_LANG`, so the start-up
 errors and the results of an import and its undo are in that language from the next start after a change, and an
-`OSO_LANG` set in the login environment does not change them. Machine-readable output (`--check`, `--print-env`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
+`OSO_LANG` set in the login environment does not change them. Machine-readable output (`--check`, `--print-env`, `--print-paths`, `OSO_READY`, `data/oso/run/launcher.json`) and the exit
 codes are the same in both. After an error, a plain double-click start of `launch.cmd` (no arguments) waits for a key so
 the window stays readable; a start with any argument (`--headless`, `--check`, `--exit-after-ready`, ...) never waits,
 so scripts are not blocked, and `OSO_NO_PAUSE=1` turns the wait off as well. What each error code means: [Troubleshooting](en/troubleshooting.md).
