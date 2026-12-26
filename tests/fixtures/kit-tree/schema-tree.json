@@ -1,0 +1,20 @@
+{
+ "$id": "https://github.com/JunLin615/os-optics-kit/schemas/tree/tree-v1.json",
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "description": "The .os-optics/VERSION document of a design-tree store (compact JSON and LF). A reader refuses another schema_version.",
+ "properties": {
+  "schema": {
+   "const": "os-optics-kit.tree"
+  },
+  "schema_version": {
+   "const": 1
+  }
+ },
+ "required": [
+  "schema",
+  "schema_version"
+ ],
+ "title": "os-optics-kit design tree VERSION",
+ "type": "object"
+}

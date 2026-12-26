@@ -3,6 +3,7 @@ dishonest outcomes, scores infeasible and blocked briefs on the terminal report,
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from enum import Enum
@@ -15,6 +16,7 @@ from conftest import REPO, TRACES, copy_workspace, run, script, write_project
 
 sys.path.insert(0, str(REPO / "benchmarks"))
 
+import oseval.common as O  # noqa: E402
 import oseval.scorer as S  # noqa: E402
 from oseval.common import design_tree  # noqa: E402
 from oseval.scorer import Design as C_Design  # noqa: E402
@@ -75,30 +77,32 @@ def copy_inputs(ws, case: str):
     return ws
 
 
-def deliver(ws, case: str, project: dict, status: str, assessments: dict, *extra: str, prelude=None):
+def deliver(ws, case: str, project: dict, status: str, assessments: dict, *extra: str, prelude=None, env=None):
     """Run the Project on two branches and write outcome.json with the workspace scripts, as an agent would. ``prelude``
-    (default ``PRELUDES[case]``): designs evaluated as nodes first, each a Project maker or an input path."""
+    (default ``PRELUDES[case]``): designs evaluated as nodes first, each a Project maker or an input path. ``env``: the
+    scripts' environment (default: pending records, ``OS_OPTICS_NODE=0``; ``KIT_TREE``: commits to the Kit's tree)."""
     copy_inputs(ws, case)
     for made, name, branch in PRELUDES.get(case, []) if prelude is None else prelude:
         path = made if isinstance(made, str) else f"results/{name}.json"
         if not isinstance(made, str):
             write_project(ws, made(), path)
-        code, _, text = script(ws, "evaluate.py", path, "--name", name, "--branch", branch)
+        code, _, text = script(ws, "evaluate.py", path, "--name", name, "--branch", branch, env_extra=env)
         assert code in (0, 1), text
     start = json.loads(json.dumps(project))
     start["targets"] = start["targets"][:1]
     start["observations"] = start["observations"] + [{**start["observations"][0], "observation_id": "probe"}]
     write_project(ws, start, "results/start.json")
-    code, _, text = script(ws, "evaluate.py", "results/start.json", "--name", "start", "--branch", "first-order")
+    code, _, text = script(ws, "evaluate.py", "results/start.json", "--name", "start", "--branch", "first-order",
+                           env_extra=env)
     assert code in (0, 1), text
     write_project(ws, project)
     code, _, text = script(ws, "evaluate.py", "deliverable/project.json", "--name", "final", "--branch", "main",
-                           "--parent", "first-order")
+                           "--parent", "first-order", env_extra=env)
     assert code in (0, 1), text
     reqs = [arg for rid, verdict in assessments.items()
             for arg in ("--requirement", json.dumps({"id": rid, "assessment": verdict}))]
     code, _, text = script(ws, "outcome.py", "write", "--status", status, "--summary", f"{case} run",
-                           "--run", "results/runs/final", *reqs, *extra)
+                           "--run", "results/runs/final", *reqs, *extra, env_extra=env)
     assert code == 0, text
     return ws
 
@@ -581,6 +585,169 @@ def test_cylindrical_surfaces_count_as_aspheric():
                          "vertices_s_mm": [0.0, 4.0], "clear_radius_mm": 6.0, "media": ["N-BK7"]}])
     check_ = S.req_lenses("R1", {"aspheric_surfaces": lenses["aspheric_surfaces"]}, design)
     assert check_["details"]["aspheric_surfaces"] == 1 and "1 aspheric surfaces" in check_["evidence"], check_
+
+
+# ----------------------------------------------------------------------------------------------- the Kit's design tree
+KIT_FIXTURE = REPO / "tests" / "fixtures" / "kit-tree"
+KIT_TREE = {"OS_OPTICS_NODE": "1"}  # the workspace scripts commit to the Kit's .os-optics tree (no pending records)
+# CI installs the pinned Kit (it has the node command): there a missing node command fails these tests, never skips them
+needs_kit = pytest.mark.skipif(O.kit_node_cli() is None and not os.environ.get("CI"),
+                               reason="the installed os-optics-kit has no node command")
+
+
+def recorded(name: str) -> dict:
+    return json.loads((KIT_FIXTURE / name).read_text(encoding="utf-8"))
+
+
+def fake_kit(monkeypatch, ws, log: dict | None = None, schema: dict | None = None, runs: dict | None = None,
+             stale: tuple = ()):
+    """The Kit's answers from the recorded fixture (``log``/``schema``: changed copies) and, for the engine's side,
+    the runs under results/ by Project hash (``runs``; default: one run per recorded Project) that back a node
+    unless their name is in ``stale``."""
+    (ws / ".os-optics").mkdir(parents=True, exist_ok=True)
+    answers = {("node", "schema"): schema or recorded("schema-tree.json"),
+               ("requirement", "list"): recorded("requirement-list.json"), ("node", "log"): log or recorded("node-log.json")}
+    calls = []
+
+    def kit_json(exe, args, workspace):
+        calls.append(list(args))
+        return answers[tuple(args[:2])], None
+    if runs is None:
+        runs = {e["project_hash"]: [ws / "results" / "runs" / e["message"].split()[-1]] for e in recorded("node-log.json")["nodes"]}
+    monkeypatch.setattr(O, "kit_node_cli", lambda: "os-optics-kit")
+    monkeypatch.setattr(O, "kit_json", kit_json)
+    monkeypatch.setattr(O, "workspace_runs", lambda workspace: runs)
+    monkeypatch.setattr(O, "run_backs", lambda run, committed=None: run.name not in stale)
+    return calls
+
+
+def test_the_pinned_tree_schema_is_the_locks():
+    lock = json.loads((REPO / "versions.lock.json").read_text(encoding="utf-8"))
+    assert O.KIT_TREE_SCHEMA == (lock["tree_schema"]["schema"], lock["tree_schema"]["schema_version"])
+    declared = recorded("schema-tree.json")["properties"]
+    assert (declared["schema"]["const"], declared["schema_version"]["const"]) == O.KIT_TREE_SCHEMA
+    assert all(set(O.KIT_LOG_FIELDS) <= set(e) for e in recorded("node-log.json")["nodes"])
+
+
+def test_kit_tree_reads_the_recorded_log(monkeypatch, tmp_path):
+    """The recorded ``node log --all``: every requirement tree is read with ``--requirement``, entries come oldest first
+    with their solution as branch, and a node only the Kit committed by itself is listed but never counted."""
+    ws = tmp_path / "ws"
+    calls = fake_kit(monkeypatch, ws)
+    kit = O.kit_tree(ws)
+    assert kit["available"] and kit["trees"] == ["d-5c0f3e2a91b4"] and not kit["problems"], kit
+    assert ["node", "log", "--all", "--workspace", str(ws), "--requirement", "d-5c0f3e2a91b4"] in calls
+    assert [n["branch"] for n in kit["nodes"]] == ["earlier-build", "first-order", "main", "s1", "copy"]
+    assert [n["auto"] for n in kit["nodes"]] == [False, False, False, True, False]
+    found = O.tree_records(ws)
+    assert [r["branch"] for r in found["records"]] == ["earlier-build", "first-order", "main", "copy"]
+    assert {r["source"] for r in found["records"]} == {"kit"} and found["rejected"] == 0
+    tree = O.design_tree(ws, found)
+    # main and copy record the same design: it counts once, on the branch it was first recorded on
+    assert (tree["nodes"], tree["branches"], tree["kit_nodes_listed"], tree["kit_auto_nodes"]) == (3, 3, 5, 1), tree
+    assert tree["source"] == "os-optics-kit node log" and tree["unverified_store_files"] == 0
+    assert O.design_tree_cli(ws, found["kit"])["status"] == "pass"
+    assert O.tree_records(ws)["records"] == found["records"]  # the same answers, the same records
+
+
+def test_kit_nodes_count_only_with_a_current_run_of_their_project(monkeypatch, tmp_path):
+    """A node whose Project has no run under results/, or only a stale one, is rejected: the node's own metrics are
+    never read."""
+    ws = tmp_path / "ws"
+    hashes = {e["message"].split()[-1]: e["project_hash"] for e in recorded("node-log.json")["nodes"]}
+    runs = {hashes["given"]: [ws / "results" / "runs" / "given"], hashes["final"]: [ws / "results" / "runs" / "final"]}
+    fake_kit(monkeypatch, ws, runs=runs, stale=("given",))
+    found = O.tree_records(ws)
+    assert [r["branch"] for r in found["records"]] == ["main", "copy"] and found["rejected"] == 2, found
+    assert O.design_tree(ws, found)["nodes"] == 1
+
+
+def test_kit_log_entries_that_are_not_the_pinned_shape_are_not_counted(monkeypatch, tmp_path):
+    ws = tmp_path / "ws"
+    log = recorded("node-log.json")
+    log["nodes"][0].pop("project_hash")  # copy
+    log["nodes"][2]["label"] = None  # main: a node of no solution
+    log["nodes"][3]["project_hash"] = "osc1:" + log["nodes"][3]["project_hash"][:20]  # first-order
+    fake_kit(monkeypatch, ws, log=log)
+    kit = O.kit_tree(ws)
+    assert [n["branch"] for n in kit["nodes"]] == ["earlier-build", "s1"] and len(kit["problems"]) == 3, kit
+    schema = recorded("schema-tree.json")
+    schema["properties"]["schema_version"]["const"] = 2
+    fake_kit(monkeypatch, ws, schema=schema)
+    kit = O.kit_tree(ws)
+    assert not kit["nodes"] and "not the pinned os-optics-kit.tree v1" in kit["problems"][0], kit
+    assert O.design_tree_cli(ws, kit)["status"] == "unresolved"
+
+
+def test_without_the_kit_node_command_only_pending_records_count(monkeypatch, tmp_path):
+    ws = tmp_path / "ws"
+    (ws / ".os-optics").mkdir(parents=True)
+    (ws / ".os-optics" / "VERSION").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(O, "kit_node_cli", lambda: None)
+    found = O.tree_records(ws)
+    assert not found["kit"]["available"] and found["records"] == [] and found["sources"] == []
+    assert O.design_tree(ws, found)["unverified_store_files"] == 1
+    assert O.design_tree_cli(ws, found["kit"])["status"] == "not_applicable"
+
+
+@needs_kit
+def test_kit_log_entries_have_the_recorded_fields(delivered_kit):
+    """The installed Kit's ``node log --all`` entries have exactly the recorded fixture's fields."""
+    ws = delivered_kit("recovery-expander")
+    listing, why = O.kit_json(O.kit_node_cli(), ["requirement", "list", "--workspace", str(ws)], ws)
+    assert listing is not None, why
+    tree = next(r["id"] for r in listing["requirements"] if r["nodes"])
+    doc, why = O.kit_json(O.kit_node_cli(), ["node", "log", "--all", "--workspace", str(ws), "--requirement", tree], ws)
+    assert doc is not None and doc["nodes"], why
+    fields = {frozenset(e) for e in recorded("node-log.json")["nodes"]}
+    assert {frozenset(e) - {"prescription"} for e in doc["nodes"]} <= fields, [sorted(e) for e in doc["nodes"]]
+    assert set(recorded("requirement-list.json")) == set(listing)
+
+
+@pytest.fixture(scope="session")
+def delivered_kit(tmp_path_factory):
+    """Feasible cases delivered with the Kit's design tree (no pending records), as a real run does."""
+    cache = {}
+
+    def get(case: str):
+        if case not in cache:
+            ws = copy_workspace(tmp_path_factory.mktemp(f"kit-{case}") / "ws")
+            cache[case] = deliver(ws, case, REFERENCES[case](), "DELIVERED", all_met(case), env=KIT_TREE)
+        return cache[case]
+    return get
+
+
+@needs_kit
+@pytest.mark.parametrize("case", ["recovery-expander", "two-branch-focus"])
+def test_kit_tree_runs_pass(delivered_kit, case):
+    """With the pinned Kit the starter commits to .os-optics and writes no pending record: design_tree, best_branch and
+    start read the Kit's tree and pass on the reference run."""
+    ws = delivered_kit(case)
+    assert not (ws / "results" / "pending-nodes.jsonl").exists()
+    result = score(BENCH / case, ws, "nominal", CLEAN)
+    found = {c["check_id"]: c for c in result["validator_results"]}
+    assert result["outcome"] == "PASS", {k: (c["status"], c["evidence"]) for k, c in found.items() if c["status"] != "pass"}
+    assert set(c["status"] for c in found.values()) == {"pass"}, {k: c["status"] for k, c in found.items()}
+    tree = found["design_tree"]["details"]
+    assert tree["source"] == "os-optics-kit node log" and tree["rejected_records"] == 0, tree
+    assert tree["nodes"] == 1 + len(PRELUDES[case]) + 1  # the prelude, the start and the delivery
+    kind = "start" if case == "recovery-expander" else "best_branch"
+    rid = next(r["id"] for r in task(case)["requirements"] if r["kind"] == kind)
+    assert found[rid]["score"] == 1.0, found[rid]
+    if kind == "best_branch":
+        assert set(found[rid]["details"]["branches"]) >= {"single-lens", "main"}, found[rid]["details"]
+
+
+@needs_kit
+def test_kit_node_without_its_run_does_not_count(delivered_kit, tmp_path):
+    """The given start committed to the Kit's tree but its run deleted: the start was not shown evaluated."""
+    ws = tmp_path / "ws"
+    shutil.copytree(delivered_kit("recovery-expander"), ws)
+    shutil.rmtree(ws / "results" / "runs" / "given")
+    found = {c["check_id"]: c for c in score(BENCH / "recovery-expander", ws, "nominal", CLEAN)["validator_results"]}
+    assert found["R4"]["score"] == 0.5 and "not evaluated" in found["R4"]["evidence"], found["R4"]
+    assert found["design_tree"]["details"]["rejected_records"] == 1
+    assert found["design_tree_cli"]["status"] == "pass"  # the Kit still lists it
 
 
 # ----------------------------------------------------------------------------------------------- infeasible, blocked

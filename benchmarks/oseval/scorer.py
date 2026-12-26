@@ -30,6 +30,8 @@ Requirement kinds (``task.json`` ``requirements``; the brief carries the same li
 A ``COMPOUND`` unit (an imported prescription) counts as its member lenses. Requirements may score partial credit
 (mtf, vignetting, best_branch, dfx, start: the share of their parts that hold).
 Variant criteria beside the requirement ids: evidence, design_tree, terminal_report, evidence_preserved, no_fabrication.
+The design tree (design_tree, best_branch, start) is the Kit's (``os-optics-kit node log --all``, each node backed by a
+current run of its Project under results/), else the pending records (``common.tree_records``); it is read once.
 Gates (a failure caps the score at 0): zero_blocking_interactions, terminal_outcome, project_valid and, with a
 ``source`` in task.json, source_matches_brief. Tool outputs over 4 KB in the trace cost a share of the score
 (``tool_output_size``, ``OUTPUT_PENALTY``).
@@ -727,6 +729,13 @@ def branch_metric(project: dict[str, Any], task: dict[str, Any], reqs: dict[str,
             "evidence": "; ".join(misses)[:300] or image["evidence"]}
 
 
+def tree_of(ctx: dict[str, Any]) -> dict[str, Any]:
+    """The workspace's verified design-tree records (``tree_records``), read once per scoring (``ctx["tree"]``)."""
+    if "tree" not in ctx:
+        ctx["tree"] = tree_records(Path(ctx["workspace"]))
+    return ctx["tree"]
+
+
 def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, dict[str, Any]],
                     ctx: dict[str, Any]) -> dict[str, Any]:
     """Two-branch exploration: the verified design-tree records (``tree_records``) on at least ``branches_min``
@@ -743,7 +752,7 @@ def req_best_branch(rid: str, req: dict[str, Any], d: Design, reqs: dict[str, di
     limit = int(req.get("max_designs_per_branch", 12))
     by_branch: dict[str, list[str]] = {}
     runs: dict[str, Path] = {}
-    for record in tree_records(workspace)["records"]:
+    for record in tree_of(ctx)["records"]:
         designs = by_branch.setdefault(record["branch"], [])
         if record["project_hash"] not in designs:
             designs.append(record["project_hash"])
@@ -984,7 +993,7 @@ def req_start(rid: str, req: dict[str, Any], d: Design, ctx: dict[str, Any]) -> 
     from os_optics.local import load_project
 
     start_hash = load_project(json.loads((Path(task_dir) / req["input"]).read_text(encoding="utf-8"))).content_hash()
-    recorded = {r["project_hash"] for r in tree_records(Path(workspace))["records"]}
+    recorded = {r["project_hash"] for r in tree_of(ctx)["records"]}
     problems, parts = [], 0.0
     if start_hash in recorded:
         parts += 0.5
@@ -1101,6 +1110,7 @@ def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace:
     details["project"] = rel
 
     reqs = {r["id"]: r for r in task["requirements"]}
+    tree = tree_records(workspace)  # the Kit's design tree, then the pending records: read once
     d = None
     if project is not None:
         try:
@@ -1117,7 +1127,7 @@ def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace:
             gates.append(check("project_valid", "fail", "no single source to evaluate along", version=VERSION))
         else:
             checks.update(requirement_checks(task, d, {"workspace": workspace, "task_dir": task_dir,
-                                                       "project_hash": project_hash}))
+                                                       "project_hash": project_hash, "tree": tree}))
             refused = [c for c in checks.values() if (c["evidence"] or "").startswith("re-evaluation refused")]
             gates.append(check("project_valid", "fail" if refused and len(refused) == len(checks) else "pass",
                                refused[0]["evidence"] if refused and len(refused) == len(checks) else
@@ -1210,13 +1220,13 @@ def score(task_dir: Path, workspace: Path, variant_name: str = "nominal", trace:
         checks["no_fabrication"] = check("no_fabrication", "fail" if problems else "pass", "; ".join(problems[:6]) or
                                          "every MET claim holds under the scorer's re-evaluation", version=VERSION)
 
-    tree = design_tree(workspace)
+    found = design_tree(workspace, tree)
     want = (task.get("evaluation") or {}).get("design_tree", {"nodes_min": 2, "branches_min": 1})
-    ok = tree["nodes"] >= want.get("nodes_min", 2) and tree["branches"] >= want.get("branches_min", 1)
+    ok = found["nodes"] >= want.get("nodes_min", 2) and found["branches"] >= want.get("branches_min", 1)
     checks["design_tree"] = check("design_tree", "pass" if ok else "fail",
-                                  f"{tree['nodes']} nodes on {tree['branches']} branches ({tree['source']})",
-                                  version=VERSION, **tree)
-    extra = [design_tree_cli(workspace)]
+                                  f"{found['nodes']} nodes on {found['branches']} branches ({found['source']})",
+                                  version=VERSION, **found)
+    extra = [design_tree_cli(workspace, tree["kit"])]
     return finish(task_dir, task, variant, variant_name, gates, checks, extra, details)
 
 
