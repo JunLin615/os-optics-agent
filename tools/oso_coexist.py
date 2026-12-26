@@ -35,10 +35,11 @@ Checks, each PASS or FAIL with its evidence (the smoke report's format):
                         was before OS Optics was installed (content, type, mode and modification time), except the
                         files the standalone itself changed while idle in a control window of the same length of
                         probes (listed as its own churn); other new or changed files in the shared home are listed
-  standalone-usable     the standalone web server answered throughout and still answers; a second standalone task
-                        still runs with its own key
-  no-credential-leak    the standalone's key appears in no OS Optics log, command output, data folder or import report
-                        and not in this report; OS Optics' own stub key appears in no OS Optics log
+  standalone-usable     the standalone web server answered throughout and still answers; its stub model got no
+                        request between its two tasks; a second standalone task still runs with its own key
+  no-credential-leak    the standalone's key appears in no OS Optics log, command output, data folder, import report
+                        or workspace OS Optics worked in, and not in this report; OS Optics' own stub key appears in
+                        no OS Optics log
 
 Standard library only (with tools/oso_smoke.py beside it). Exit status 0 when nothing failed.
 """
@@ -726,6 +727,10 @@ class Coexist:
         return problems, {"exit": done.returncode, "reports": [str(r.relative_to(new)) for r in reports],
                           "start": started}
 
+    def oso_workspaces(self) -> list[Path]:
+        """The workspaces OS Optics worked in (oso_start, oso_task): ``<work>/<name> workspace``."""
+        return sorted(p for p in self.work.iterdir() if p.is_dir() and p.name.endswith(" workspace"))
+
     def keep_oso_logs(self, root: Path, label: str) -> None:
         """Copy the OS Optics folder's logs and import reports into the evidence before the folder is removed."""
         dest = self.oso_outputs / f"{label}-data"
@@ -754,6 +759,8 @@ class Coexist:
             return
         problems, evidence = self.standalone_task("standalone-task-1")
         self.record("standalone-own", "FAIL" if problems else "PASS", detail=problems or evidence)
+        # from here until its second task nothing may call the standalone's model (OS Optics least of all)
+        between = self.stub_standalone.mark()
         # a control window: what the running standalone changes by itself while it is probed now and then
         time.sleep(3)
         before = self.snapshot()
@@ -778,8 +785,9 @@ class Coexist:
         problems, evidence = self.oso_import(a, b)
         self.record("oso-import", "FAIL" if problems else "PASS", detail=problems or evidence)
 
-        # what OS Optics wrote, before it goes: the standalone's key must be in none of it
-        leak_scope = [a / "data", b / "data", self.oso_outputs]
+        # what OS Optics wrote, before it goes: the standalone's key must be in none of it (its data folders, its
+        # outputs and the workspaces it worked in)
+        leak_scope = [a / "data", b / "data", self.oso_outputs, *self.oso_workspaces()]
         self.keep_oso_logs(a, "a")
         self.keep_oso_logs(b, "b")
         data_hits = find_secret(leak_scope, self.standalone_key)
@@ -813,7 +821,11 @@ class Coexist:
 
         problems = [f"the standalone did not answer {p['when']} (status {p['status']}, alive {p['alive']})"
                     for p in self.answered if not (0 < p["status"] < 500 and p["alive"])]
+        stray = len(self.stub_standalone.since(between))
+        if stray:
+            problems.append(f"the standalone's model got {stray} requests between its two tasks, while OS Optics ran")
         task, evidence = self.standalone_task("standalone-task-2")
+        evidence["requests_between_tasks"] = stray
         problems += [f"after OS Optics: {p}" for p in task]
         self.record("standalone-usable", "FAIL" if problems else "PASS",
                     detail=problems or {"probes": len(self.answered), "task": evidence})

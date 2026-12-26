@@ -37,6 +37,8 @@
       "smoke": [{"runner": "macos-15"}],
       "gui": {"runner": "macos-15", "time_scale": "2", "budget": "60", "angle": "swiftshader",
               "note": "macOS is a priority platform: one Apple silicon run covers launch.command, the macOS launcher paths and the Viewer in Chromium; software WebGL"},
+      "coexist": {"runner": "macos-15",
+                  "note": "tools/oso_coexist.py and tools/oso_upgrade.py on Apple silicon (launch.command; the Intel macOS bundle shares its launcher and data paths)"},
       "desktop": {"runner": "macos-15"}
     },
     "darwin-x64": {

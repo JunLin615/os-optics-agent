@@ -337,7 +337,8 @@ def test_a_portable_folder_loads_skills_in_the_documented_order(tmp_path):
     standalone_listing = sorted((home / ".dsh").rglob("*"))
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DSH_", "OSO_"))}
     env |= {"HOME": str(home), "USERPROFILE": str(home), "OSO_DATA_DIR": str(data), "OSO_LANG": "en"}
-    script = root / ("launch.cmd" if sys.platform == "win32" else "launch.sh")
+    names = ("launch.cmd",) if sys.platform == "win32" else ("launch.sh", "launch.command")  # macOS: .command
+    script = next((root / name for name in names if (root / name).is_file()), root / names[0])
     record = data / "oso" / "run" / "launcher.json"
 
     def recorded(_line):
@@ -365,8 +366,9 @@ def test_a_portable_folder_loads_skills_in_the_documented_order(tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    plain, plain_url = _start([str(bundle.node), str(bundle.dsh), "--no-open", "--host", "127.0.0.1", "--port", str(port)],
-                              plain_env, a, lambda line: (m := pattern.search(line)) and m.group(1))
+    # the runtime's own web profile (dsh 0.3 requires --profile), as a user of a plain DeepSeek Harness starts it
+    plain, plain_url = _start([str(bundle.node), str(bundle.dsh), "--profile", "web", "--no-open", "--host", "127.0.0.1",
+                               "--port", str(port)], plain_env, a, lambda line: (m := pattern.search(line)) and m.group(1))
     try:
         origin, cookie = _sign_in(plain_url)
         in_plain = _skills_of(origin, cookie, a)

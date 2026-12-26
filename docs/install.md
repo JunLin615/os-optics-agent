@@ -240,14 +240,22 @@ Viewer must show without a restart (the check sets no Live channel of its own). 
 on bundles an earlier run built (a change to the check only), dispatch the workflow with
 `gui_bundles_from_run=<run id>`; after a repin, an ordinary dispatch rebuilds the bundles and runs the check on them.
 
-The `coexistence` job runs `tools/oso_coexist.py` on the Linux x86_64 and Windows x64 bundles (the platforms with a
-`coexist` host in `.github/distribution-hosts.json`). It installs the lock's `@deepseek-ai/dsh` with npm into a
+The `coexistence` job runs `tools/oso_coexist.py` on the Linux x86_64, Windows x64 and macOS Apple silicon bundles (the
+platforms with a `coexist` host in `.github/distribution-hosts.json`). It installs the lock's `@deepseek-ai/dsh` with npm into a
 separate folder, gives it its own `~/.dsh` and `~/.agents` (models settings, a fake key, private skills, global
 instructions) and keeps it running on its own port. Beside it, as the same user, OS Optics is installed, started,
 restarted, given a headless task, imported into a second folder with `--import-data` and removed. The check fails when
 any file of the separate installation changed (its own changes while idle are listed apart), when either runtime sends
-its model the other's key or skills, or when an OS Optics log, output or report holds the other installation's key. Its
-record is the artifact `coexist-<target>`. To rerun only that check, dispatch with
+its model the other's key or skills, or when an OS Optics log, output or report holds the other installation's key.
+The same job then runs `tools/oso_upgrade.py`: it downloads the last published release's portable archive of the same
+platform (`product.published` in `versions.lock.json`), checks it against that release's `SHA256SUMS`, gives it the
+user's data (a skill with a script, global instructions, Models settings, a fake key, a conversation and a design tree
+made with the bundled Kit) and imports it with `--import-data`, once from the default data folder and once from an
+`OSO_DATA_DIR` into a new one whose name holds spaces and Chinese characters (there with a conflict and an import that
+is stopped halfway and run again). After a restart the new runtime must load and call the user's skill and the new
+official skill, continue the conversation, and its Kit must list the design tree; a repeated import must change
+nothing. Last, the job runs the skill-scope test that needs a real portable folder
+(`tests/test_launcher_user_space.py`, `OSO_TEST_BUNDLE`). Their record is the artifact `coexist-<target>`. To rerun only that check, dispatch with
 `coexistence_bundles_from_run=<run id>`. A dev dispatch can build part of the selection with `targets` (for example
 `linux-x64,win-x64`); a tag and a release-grade run always build all of it.
 

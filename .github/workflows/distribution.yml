@@ -418,13 +418,19 @@ jobs:
     # private skills and global instructions, kept running on its own port), the bundle is installed, started,
     # restarted, given a headless task, upgraded into a second folder (--import-data) and removed. Every file of the
     # standalone DSH must be unchanged, each runtime must send its own stub model its own key and skills only, and no OS
-    # Optics log or report may hold the standalone's key. Online (npm), so not in the smoke's offline namespace. Its
-    # record is the artifact coexist-<target>; it does not gate the draft release.
+    # Optics log or report may hold the standalone's key. Online (npm), so not in the smoke's offline namespace. Then
+    # the upgrade check (tools/oso_upgrade.py; #15 release acceptance 3): the last published release's portable archive
+    # of the same platform (versions.lock.json product.published, checked against its release's SHA256SUMS) gets the
+    # user's data and is imported (--import-data) into this bundle, with the default data folder and with OSO_DATA_DIR
+    # (an import stopped halfway, a conflict, a repeated import), and the new version's runtime must load and call the
+    # user's skill, continue the conversation and list the design tree. Last, the skill-scope test of
+    # tests/test_launcher_user_space.py that needs a real portable folder (OSO_TEST_BUNDLE; #15 release acceptance 2).
+    # Their records are the artifact coexist-<target>; they do not gate the draft release.
     name: Coexistence ${{ matrix.target }}
     needs: [plan, build]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.coexist != '[]' && (inputs.coexistence_bundles_from_run || needs.build.result == 'success' || needs.build.result == 'failure') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: read   # the bundles of an earlier run (coexistence_bundles_from_run)
@@ -438,8 +444,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 (tag v4)
         with:
-          persist-credentials: false
-          sparse-checkout: tools
+          persist-credentials: false   # tools/, and tests/ with packaging/launcher for the skill-scope test
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0 (tag v5)
         with:
           python-version: ${{ needs.plan.outputs.tool_python }}
@@ -495,6 +500,52 @@ jobs:
           for r in doc["results"]:
               print(f"| {r['check']} | {r['status']} |")
           EOF
+      - name: Upgrade from the published release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only: the published release's assets
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            work=$(mktemp -d /tmp/oso-upgrade-work.XXXXXX)   # parents that pass the Viewer's private-endpoint rule
+            export TMPDIR="$work"
+          else
+            work="${RUNNER_TEMP}/u"; mkdir -p "$work"
+          fi
+          archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
+          python tools/oso_upgrade.py --archive "$archive" --old-release published --work "$work" \
+            --out coexist-evidence --report "coexist-evidence/upgrade-${{ matrix.target }}.json"
+      - name: Upgrade report
+        if: ${{ !cancelled() }}
+        run: |
+          python - "coexist-evidence/upgrade-${{ matrix.target }}.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, sys
+          if not os.path.exists(sys.argv[1]):
+              print(f"### Upgrade: no report ({sys.argv[1]} was not written; see the check's log)")
+              sys.exit(0)
+          doc = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(f"### Upgrade {doc['old']} -> {doc['new']} ({doc['bundle']})\n")
+          print("| Check | Status |\n| --- | --- |")
+          for r in doc["results"]:
+              print(f"| {r['check']} | {r['status']} |")
+          EOF
+      - name: Skill lookup in a portable folder (tests/test_launcher_user_space.py, OSO_TEST_BUNDLE)
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            work=$(mktemp -d /tmp/oso-scope-work.XXXXXX)
+            export TMPDIR="$work"
+          else
+            work="${RUNNER_TEMP}/t"; mkdir -p "$work"
+          fi
+          archive=$(find dist -maxdepth 1 \( -name '*.zip' -o -name '*.tar.gz' \) | head -1)
+          export OSO_TEST_BUNDLE=$(python -c 'import sys; sys.path.insert(0, "tools"); import oso_smoke, pathlib;
+          print(oso_smoke.unpack(pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2])))' "$archive" "$work/b")
+          python -m pip install --disable-pip-version-check -q pytest
+          # the test skips itself without a portable folder: here it must run and pass
+          python -m pytest -p no:cacheprovider -rA --basetemp "$work/p" --junitxml="coexist-evidence/skill-scope-${{ matrix.target }}.xml" \
+            "tests/test_launcher_user_space.py::test_a_portable_folder_loads_skills_in_the_documented_order" \
+            | tee coexist-evidence/skill-scope-${{ matrix.target }}.log
+          grep -Eq "(^| )1 passed" coexist-evidence/skill-scope-${{ matrix.target }}.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
         if: always()
         with:
