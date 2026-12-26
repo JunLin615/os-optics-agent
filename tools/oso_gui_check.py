@@ -2898,7 +2898,7 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             creator_text = creator.first.inner_text() if creator.count() else None
             problems = preset_findings(text, runtime, where) + preset_wording_problems(text, creator_text, where)
             observed = {"presets": ids, "names_product": PRODUCT_WORDING in _norm(text),
-                        "deepseek_mentions": len(re.findall(r"DeepSeek|深度求索", text)), "findings": problems}
+                        "deepseek_mentions": len(re.findall(r"DeepSeek|深度求索", text)), "findings": list(problems)}
             s.shot(f"agent-presets-{lang}-{theme}")
             if creator.count():
                 # Creator mode's guide (its card's first help button, after the card's own button) reads the same copy
