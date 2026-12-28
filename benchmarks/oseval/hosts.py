@@ -83,7 +83,9 @@ class _Trace:
         kind = row["type"]
         if kind == "session" and not self.session and row["sessionId"]:
             self.session = row["sessionId"]
-        elif not self.session:
+        elif not self.session or row.get("sessionId", self.session) != self.session:
+            raise ValueError
+        elif self.turn_ended and kind != "final":
             raise ValueError
         elif kind == "status":
             phase = row["phase"]
@@ -101,6 +103,8 @@ class _Trace:
                 self.turn_ended = True
             else:
                 raise ValueError
+        elif kind in ("tool_call", "tool_result") and not self.turn_started:
+            raise ValueError
         elif kind == "tool_call":
             self.call(row["tool"], row["callId"])
         elif kind == "tool_result":
@@ -215,5 +219,6 @@ def parse(host: str, stdout: str, stderr: str, brief: str) -> tuple[list[Row], R
         values = [s.get(key) for s in trace.samples]
         tokens[key] = sum(values) if values and not trace.in_step and all(map(_count, values)) else None
     return trace.events, {"tools_used": sorted(set(trace.tools)), "tool_call_count": len(trace.tools),
+                          "tool_calls": [{"index": i, "tool_name": name} for i, name in enumerate(trace.tools, 1)],
                           "model_turn_count": trace.turns, "raw_answer": trace.answer,
                           "tokens": tokens, "trace_errors": trace.errors}

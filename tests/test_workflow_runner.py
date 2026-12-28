@@ -101,3 +101,25 @@ Path("results/pending-nodes.jsonl").unlink()
     assert not line["unattended_completion"]
     assert load(out / "run.json")["protocol_compliance_verified"]
     assert line["scores"]["aggregate_metrics"]["committed_project"] == 0
+
+
+def test_used_starter_cannot_supply_answers(tmp_path, monkeypatch):
+    from conftest import copy_workspace
+
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from run_workflow import copy_starter
+
+    starter = copy_workspace(tmp_path / "used")
+    for name in ("deliverable/project.json", "results/pending-nodes.jsonl", ".os-optics/refs/main",
+                 ".venv/bin/python", "scripts/old_answer.py", ".claude/settings.local.json"):
+        target = starter / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_text("old run")
+    fresh = tmp_path / "fresh"
+    copy_starter(starter, fresh)
+    assert not list((fresh / "results").iterdir())
+    assert not list((fresh / "deliverable").iterdir())
+    assert not any((fresh / path).exists() for path in (".os-optics", ".venv", "scripts/old_answer.py",
+                                                       ".claude/settings.local.json"))
+    assert (fresh / "scripts/evaluate.py").is_file()
+    assert (fresh / ".claude/hooks/ask_gate.py").is_file()

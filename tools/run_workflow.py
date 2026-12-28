@@ -30,6 +30,30 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2, default=str, allow_nan=False) + "\n", encoding="utf-8")
 
 
+# A developer may already have run the starter. Never seed a benchmark with
+# their answers, private settings, design tree, extra scripts or local environment.
+STARTER_FILES = (
+    ".claude/hooks/ask_gate.py", ".claude/settings.json", ".gitignore",
+    "AGENTS.md", "CLAUDE.md", "README.md", "requirements.txt",
+    "schemas/outcome.v1.schema.json", "schemas/outcome.v2.schema.json",
+    "scripts/_common.py", "scripts/evaluate.py", "scripts/merit.py",
+    "scripts/outcome.py", "scripts/post.py", "scripts/sweep.py",
+)
+
+
+def copy_starter(starter, workspace):
+    workspace.mkdir()
+    for folder in ("results", "deliverable"):
+        (workspace / folder).mkdir()
+    for relative in STARTER_FILES:
+        source = starter / relative
+        if source.resolve() != source or not source.is_file():
+            raise ValueError(f"missing or linked starter file {relative}")
+        target = workspace / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
 def prepare(case, variant, out):
     cases = [c for c in read(BENCH / "suite.json")["cases"]
              if c["case_id"] == case and (variant is None or variant == c["variant"])]
@@ -45,7 +69,7 @@ def prepare(case, variant, out):
     shutil.copyfile(ROOT / "versions.lock.json", out / "versions.lock.json")
     shutil.copyfile(brief, out / "brief.md")
     workspace = out / "workspace"
-    shutil.copytree(starter, workspace, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    copy_starter(starter, workspace)
     for entry in read(task / "task.json").get("inputs", []):
         payload = (task / entry["path"]).read_bytes()
         if hashlib.sha256(payload).hexdigest() != entry["sha256"]:

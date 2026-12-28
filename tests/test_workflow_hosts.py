@@ -75,6 +75,9 @@ def test_dsh(tmp_path):
     assert facts["model_turn_count"] == 2
     assert facts["tokens"]["input"] == 7 and facts["tokens"]["output"] == 5
     assert stats["tool_outputs_over_4kb"] == 1
+    assert facts["tool_calls"] == [{"index": 1, "tool_name": "bash"}]
+    check(tmp_path, "dsh", rows[:3] + [dict(rows[3], sessionId="other")] + rows[4:], expected=False)
+    check(tmp_path, "dsh", rows[:-1] + rows[3:5] + rows[-1:], expected=False)
     del rows[5]["usage"]
     assert check(tmp_path, "dsh", rows)[1]["tokens"]["input"] is None
     check(tmp_path, "dsh", rows[:-1], expected=False)
