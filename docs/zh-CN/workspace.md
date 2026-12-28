@@ -213,7 +213,7 @@ OS Optics 的私有文件夹（`.os-optics/`）仍留在项目本身。工作区
 关闭后仍可明确要求查询一次 Lens，或提供自己的 Project 或处方，原设置保持不变。
 此偏好不影响设计模式、交互、团队协作、命令行工具和沙箱权限。
 
-要在各工作区共用原生玻璃库，将材料文件放到设置文件旁的 `data/oso/materials.json` 即可。
+要在各工作区共用原生玻璃库，将原生材料记录以 JSON 数组形式保存到设置文件旁的 `data/oso/materials.json` 即可。
 运行 `os-optics-kit skills show materials` 查看文件格式，用 `os-optics-kit materials` 检查是否识别。
 无论是否开启 Lens 引导，即使没有 Lens 索引和产品目录，也可以离线使用。
 

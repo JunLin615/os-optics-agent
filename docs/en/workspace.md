@@ -251,8 +251,8 @@ For a single launch, set `OS_OPTICS_LENS_GUIDANCE=off` or `on` in the launching 
 You can still request a specific Lens lookup or supply a Project or prescription without changing the setting.
 The preference leaves design mode, interaction, teamwork, CLI access and sandbox permissions unchanged.
 
-To share native glasses across workspaces, put your collection once in `data/oso/materials.json` beside the
-settings file. See `os-optics-kit skills show materials` for the format and check discovery with
+To share glasses across workspaces, save a JSON array of native material records in `data/oso/materials.json`
+beside the settings file. See `os-optics-kit skills show materials` for the format and check discovery with
 `os-optics-kit materials`. This works offline with either guidance setting, even without a Lens index or product catalog.
 
 ## Long designs: the design team
