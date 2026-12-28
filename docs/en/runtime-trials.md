@@ -207,11 +207,56 @@ its first judgement.
 
 What the records do not show stays open:
 
-- The CPU time of a job includes its children. Nobody measures the parts inside a job, so a program that mixes two kinds of
-  work keeps its whole time under `unattributed_us`. That includes the nominal check that a tolerance study makes by itself.
+- Each execution has its own dispatch, instance, user and system counters. Its total includes its children. A receipt's
+  `exclusive_us` can partition that total. Missing, ambiguous or invalid parts remain under `unattributed_us`.
+  A tolerance run only shows a separate nominal cost with an explicit measurement.
 - `launched` says which command started, not why. Whether work was optional is for you to decide.
-- The Kit's ledger does not know the assignment and allows more than it. The runtime enforces the assignment before a tool starts.
-  Its rules read commands and are no sandbox.
+- The runtime checks assignments before a tool starts. Check the installed ledger's support separately.
+  A command filter alone cannot establish process isolation.
+
+## Start at a completed tool result
+
+From the repository root, prepare a synthetic fixture, then optionally exercise a portable build with the managed history
+loader and observer. Use a new output directory each time.
+
+```sh
+cd tools
+python -B -m runtime_trials.histories --out trial-f
+python -B -m runtime_trials.histories --out trial-g --bundle ../OSO-<version>-linux-x64
+```
+
+The first command prepares two siblings for each length (3 and 73 messages) and runs two read-only review conditions per
+sibling. It reports `observed: null`. Each sibling has a fresh profile, workspace, home, cache and manifest. Public files and
+the synthetic prior readings are copied independently. A private cut records their digests and remaining allowance.
+Only explicitly approved public files and visible history belong in `histories.prepare`. Keep the run folder private.
+
+The second command also launches a new process and session per sibling against the loopback script. It passes a private
+`os-optics.run-history.v1` file via `OS_OPTICS_RUN_HISTORY`. The original brief has to match the single user message.
+Assistant calls need matching tool results in order. No historical job is dispatched. The fixture asks for no live computation.
+These controls apply only to this driver. Ordinary headless runs and the assignment plays start as before.
+
+`report.json` separates the seed, the runtime's message IDs and digests, and what the endpoint saw, including marker
+digests and estimated input tokens (UTF-8 bytes divided by four). An unambiguous ordered request can be matched to
+`endpoint_call`. Check `compaction`, `summary_observed` and `model_retries` separately. Pruning can change content while
+keeping the same ID. A missing compression channel leaves `no_compaction` unknown. Trigger thresholds, enforcement of
+the remaining allowance, model quality and isolation against arbitrary programs require separate evidence.
+
+### Read-only review
+
+`reviewer.compare` calls a trusted, stateless local adapter with serialized bytes and no tools. The staged first packet
+contains the approved brief and typed numeric readings only. The other condition also receives the history. The driver
+writes a sealed first judgment before sending the same evidence and history plus each reader's own judgment in round
+two. `reviewer.verify` checks order and digests. Only receipts enter the report. The example uses a script, and sends
+nothing back to either team. The adapter must supply fresh contexts and keep access to project data disabled.
+
+### Observe Claude Code requests
+
+For a controlled unattended run only, set `OS_OPTICS_ASK_RECORDS` to an existing, private absolute directory outside
+the workspace. The starter's question hook records each transmission and refuses with `User unavailable.`. The Stop
+hook records the final text separately when supplied. Group retransmissions by session and tool call if both IDs exist.
+No single request or final offer establishes that the team stopped. Missing records mean unknown coverage. Check
+permissions and hooks first. Raw records contain user-facing text and must stay private. Unset the variable to restore
+ordinary guidance. Explicit interactive settings continue to allow questions.
 
 ## Calibrate a real deployment
 

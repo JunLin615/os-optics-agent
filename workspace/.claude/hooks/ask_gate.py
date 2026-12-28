@@ -13,9 +13,13 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 WORKSPACE = Path(__file__).resolve().parents[2]
+RECORDS = "OS_OPTICS_ASK_RECORDS"
+UNAVAILABLE = "User unavailable."
 PROBE = "from os_optics_kit import design_mode; print(design_mode.current())"
 TRIAL_PROBE = "import json; from os_optics_kit import design_mode; print(json.dumps(design_mode.describe()))"
 REASON = (
@@ -104,16 +108,49 @@ def may_ask() -> bool:
     return read_directly() == "user-directed"
 
 
+def observe(call: dict, folder: str, final: bool) -> None:
+    """One private file per transmission. Tool ids identify retransmissions where supplied."""
+    root = Path(folder)
+    if not root.is_absolute():
+        return
+    root = root.resolve(strict=True)
+    if WORKSPACE == root or WORKSPACE in root.parents:
+        return
+    row = {"schema": "os-optics.question.v1", "time_ns": time.time_ns(), "transmission": uuid.uuid4().hex,
+           "session": call.get("session_id"), "recipient": "user"}
+    if final:
+        row.update(kind="final", text=call.get("last_assistant_message"))
+    else:
+        inputs = call.get("tool_input")
+        row.update(kind="request", tool_call=call.get("tool_use_id"), reply=UNAVAILABLE,
+                   questions=inputs.get("questions") if isinstance(inputs, dict) else None)
+    path = root / f"{row['time_ns']}-{row['transmission']}.json"
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(row, handle, ensure_ascii=True)
+
+
 def main() -> int:
     try:
-        call = json.load(sys.stdin)
+        call = json.load(sys.stdin.buffer)
     except ValueError:
         call = {}
-    if isinstance(call, dict) and call.get("tool_name") not in (None, "AskUserQuestion"):
+    if not isinstance(call, dict):
+        call = {}
+    final = call.get("hook_event_name") == "Stop" or sys.argv[1:] == ["--final"]
+    if not final and call.get("tool_name") not in (None, "AskUserQuestion"):
         return 0
-    if may_ask():
+    if not final and may_ask():
         return 0
-    print(REASON, file=sys.stderr)
+    folder = os.environ.get(RECORDS)
+    if folder:
+        try:
+            observe(call, folder, final)
+        except (OSError, RuntimeError, ValueError):
+            # Missing observation is a gap. Never send paths, a request or a continuation to the model.
+            pass
+    if final:
+        return 0
+    print(UNAVAILABLE if folder else REASON, file=sys.stderr)
     return 2
 
 

@@ -25,7 +25,7 @@ from . import launcher, managed, report
 from .design_work import DATA, LENS, MEASUREMENT, Tools
 from .joined import HOST_FILE, KIT, MANIFEST_ENV, host_rows
 from .mock_model import MODEL_ID, Script, Step, TrialModel, material_marker, script_marker
-from .records import (ASSIGNMENT_SCHEMA, ROSTERS, TrialError, clean_folder, first_posts, launch_name, make_manifest, read_json,
+from .records import (ASSIGNMENT_SCHEMA, ROSTERS, TrialError, clean_folder, first_posts, is_count, is_token, launch_name, make_manifest, read_json,
                       write_json, write_ndjson, write_new)
 
 SCHEMA = "os-optics.trial-assignment.v1"
@@ -92,7 +92,8 @@ class Evidence:
                 for e in self.record.of("authorize", allowed=False)]
 
     def refused(self, by: str, operation: str) -> list[str]:
-        return [d["code"] for d in self.denials() if d["by"] == by and d["operation"] in (operation, f"tool:{operation}")]
+        names = SHELLS if operation in SHELLS else (operation,)
+        return [d["code"] for d in self.denials() if d["by"] == by and str(d["operation"]).removeprefix("tool:") in names]
 
     def jobs(self) -> list[dict]:
         """One row per logical job and attempt: who asked, what started, for which design, how it ended and what it cost."""
@@ -103,22 +104,32 @@ class Evidence:
             told[e["args"].get("execution")] = e["args"].get("evidence")
         # the project file that the readings of an execution belong to, by its content
         belongs = {e["args"].get("execution"): e["args"].get("design") for e in self.record.of("job-design")}
-        last = {}
-        for e in self.record.of("receipt"):
-            last[e["args"].get("execution")] = e["args"]
+        last, dispatches = {}, {}
+        for e in self.events:
+            info = e["args"]
+            if e["action"] in ("job", "retry"):
+                dispatches[info.get("job")] = e
+            elif e["action"] == "receipt":
+                last[info.get("execution")] = (info, dispatches.get(info.get("job")))
         rows = []
-        for r in last.values():
+        for r, dispatch in last.values():
             job, at = asked.get(r.get("job")), source.get(r.get("job"), {})
-            cpu = None if None in (r.get("user_us"), r.get("system_us")) else r["user_us"] + r["system_us"]
-            rows.append({"job": r.get("job"), "attempt": r.get("attempt"), "execution": r.get("execution"),
-                         "post": None if job is None else self.post.get(job.get("actor")),
+            linked = job["args"].get("attribution", {}) if job else {}
+            instance = dispatch.get("actor") if dispatch else None
+            cpu = r["user_us"] + r["system_us"] if all(is_count(r.get(k)) for k in ("user_us", "system_us")) else None
+            start, wall = r.get("started_us"), r.get("wall_us")
+            rows.append({"run_id": r.get("run_id"), "job": r.get("job"), "attempt": r.get("attempt"), "execution": r.get("execution"),
+                         "post": self.post.get(instance), "instance": instance, "dispatch_id": dispatch.get("source_id") if dispatch else None,
                          "task_id": None if job is None else job["args"].get("task_id"),
-                         "declared_kind": None if job is None else job["args"].get("kind"), "call": at.get("call"),
-                         "origin": at.get("origin"), "launched": at.get("launched"), "designs": at.get("designs"),
+                         "declared_kind": None if job is None else job["args"].get("kind"), "call": at.get("call", linked.get("action")),
+                         "origin": at.get("origin", linked.get("origin")), "launched": at.get("launched"), "designs": at.get("designs"),
+                         "parent_job": linked.get("parent_job"), "operation": linked.get("operation"), "input_sha256": r.get("input_sha256"),
                          "status": r.get("status"), "verified": r.get("verified") is True and r.get("reconciled") is True,
-                         "started_us": r.get("started_us"), "wall_us": r.get("wall_us"), "cpu_us": cpu,
+                         "started_us": start, "wall_us": wall, "cpu_us": cpu, "exclusive_us": r.get("exclusive_us"),
+                         "ended_us": start + wall if is_count(start) and is_count(wall) and r.get("reconciled") is True else None,
+                         "user_us": r.get("user_us"), "system_us": r.get("system_us"),
                          "result_sha256": r.get("result_sha256"), "readings_of": belongs.get(r.get("execution")),
-                         "evidence": told.get(r.get("execution"))})
+                         "evidence": told.get(r.get("execution"), r.get("evidence"))})
         return sorted(rows, key=lambda row: (row["started_us"] is None, row["started_us"]))
 
     def commands(self) -> list[dict]:
@@ -178,9 +189,18 @@ def overlapping(rows) -> list[list[str]]:
 
 def split(row: dict) -> dict:
     """The CPU time of a job by kind of work, as far as somebody measured it. The rest is stated and never shared out."""
-    parts = (row["evidence"] or {}).get("operations") if isinstance(row["evidence"], dict) else None
-    known = {str(p.get("operation")): p["cpu_us"] for p in parts or () if isinstance(p, dict) and type(p.get("cpu_us")) is int}
-    if row["cpu_us"] is None or sum(known.values()) > row["cpu_us"]:
+    known = row.get("exclusive_us")
+    if known is None:
+        # Older observers carried a list. Two entries for the same operation could be overlapping samples.
+        parts = row["evidence"].get("operations") if isinstance(row["evidence"], dict) else None
+        known = {}
+        for part in parts if isinstance(parts, list) else ():
+            if not isinstance(part, dict) or not is_token(part.get("operation")) or part["operation"] in known:
+                known = {}
+                break
+            known[part["operation"]] = part.get("cpu_us")
+    if not isinstance(known, dict) or not all(is_token(k) and is_count(v) for k, v in known.items()) or \
+            not is_count(row["cpu_us"]) or sum(known.values()) > row["cpu_us"]:
         return {"measured": {}, "unattributed_us": row["cpu_us"]}
     return {"measured": known, "unattributed_us": row["cpu_us"] - sum(known.values())}
 
@@ -421,19 +441,19 @@ class Play:
         pairs = overlapping(rows)
         add("a measurement overlapped a tolerance evaluation", bool(nominal and ran) and sorted([nominal[0]["job"], ran[0]["job"]]) in
             [sorted(p) for p in pairs], pairs)
-        add("a cancelled job is charged", len(stopped) == 1 and stopped[0]["verified"] and stopped[0]["cpu_us"] > 0,
+        add("a cancelled job is charged", len(stopped) == 1 and stopped[0]["verified"] and is_count(stopped[0]["cpu_us"], 1),
             [(r["job"], r["cpu_us"]) for r in stopped])
         add("a report was read without a job", bool(seen.commands_with("summary")), seen.commands())
         parts = [split(r) for r in mixed]
-        add("a mixed job keeps its unknown share", len(parts) == 1 and parts[0]["unattributed_us"] > 0, parts)
+        add("a mixed job keeps its unknown share", len(parts) == 1 and is_count(parts[0]["unattributed_us"], 1), parts)
         studies = {p.parent.name: read_json(p) for p in self.run.workspace.rglob("summary.json") if p.parent.name in ("tolerance-0", "tolerance-1")}
         found = {name: {"evaluated": s["counts"]["requested"], "outcomes": {k: v for k, v in s["counts"]["by_outcome"].items() if v},
                         "samples_sha256": s["sampling"]["samples_csv_sha256"], "nominal_check": (s["nominal"] or {}).get("outcome")}
                  for name, s in sorted(studies.items())}
         add("both evaluations used the same samples", len(found) == 2 and len({f["samples_sha256"] for f in found.values()}) == 1, found)
         # a study first evaluates its nominal design by itself; only the Kit's evidence could give that part a cost
-        inner = [((r["evidence"] or {}).get("children") if isinstance(r["evidence"], dict) else None) for r in ran]
-        add("the automatic nominal check has a cost of its own", None if None in inner or not inner else all(inner), inner)
+        inner = [split(r)["measured"].get("nominal") for r in ran]
+        add("the automatic nominal check has a cost of its own", None if None in inner or not inner else True, inner)
 
     def _observation(self) -> dict | None:
         return read_json(self.run.observation) if self.run.observation.is_file() else None
