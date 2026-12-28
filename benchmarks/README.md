@@ -47,6 +47,39 @@ Keep `unattended` enabled for unattended comparisons. A run that needed human in
 Allowed tools, file access and the time budget (3600 s per session, 900 s per tool call) are the protocol's
 (`protocols/unattended_workflow.v1.json`) and the same for every case.
 
+## Run a workflow
+
+Use a POSIX evaluation machine with the pinned workspace packages and active catalog. Configure the host, model
+and credentials before starting. The host must already isolate tool access to the fresh workspace, disable
+external tool networking and retrieval, and enforce the protocol tool allowlist. The runner does not sandbox
+the host or change its permissions. Use a dedicated evaluation environment with no unrelated data or settings.
+The provider and model flags label the configured host. They do not select or authenticate a model.
+
+    python tools/run_workflow.py beam-expander --variant nominal --host dsh --isolated-host \
+        --provider PROVIDER --model MODEL --out /private/runs/beam-01
+
+Choose `dsh`, `claude` or `opencode`. Specify a variant for a case with several briefs. Only suite briefs are
+accepted. The runner copies the starter and hash-checked inputs, passes the brief once on the command line,
+closes stdin and starts a new process group. It sets the protocol design mode and clears both FAREMA overrides.
+The conservative deadline for the entire process group is 900 seconds, the single-tool limit, because these
+CLIs do not uniformly expose per-tool deadlines. Use `--timeout SECONDS` to shorten it. A timeout preserves partial
+files. There are no retries.
+
+For an offline integration test replace `--isolated-host` with `--fixture DIR` containing a trusted synthetic
+executable named for the host. This runs that executable directly and labels the record `dry_run`. Catalog-free
+fixtures may run without an active catalog. Run `python -m pytest tests/test_workflow*.py` for examples.
+
+The output directory must be new. Keep it private. It contains the workspace including `.os-optics/` when created,
+brief, version lock, raw stdout and stderr, normalized trace, process facts, token and tool counts, verifier
+output and bench records (`result.json`, `run.json`). Host logs can contain sensitive data. Unknown usage is null.
+The trace captures CLI-visible events. Check persisted session evidence separately for live acceptance.
+
+Read `scores.aggregate_metrics.unattended_completion` independently of the optical criteria. Completion requires
+a clean trace and a verified commit of the scored Project with the appropriate outcome evidence, including a
+supported BLOCKED or INFEASIBLE report. A timeout, interaction or uncommitted answer caps the total at zero.
+The raw scores and individual check results remain available. Exit codes are 0 for PASS, 1 for FAIL, 2 for
+UNRESOLVED and 4 for setup or usage errors. Fixture scores cannot establish a live baseline.
+
 ## Scoring
 
     python tools/score_run.py WORKSPACE --task benchmarks/CASE [--variant V] --trace TRACE \
