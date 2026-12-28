@@ -2468,7 +2468,10 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
             index = engine.evaluate(ENGINE_SCENE_CANVAS_JS)
             if index < 0:
                 return None
-            canvas = engine.locator("canvas").nth(index)
+            canvases = engine.query_selector_all("canvas")
+            if index >= len(canvases):
+                return None
+            canvas = canvases[index]
             box = canvas.bounding_box()
             if not box or box["width"] < 8 or box["height"] < 8:
                 return None
@@ -2526,9 +2529,11 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         classic, _ = w.classic_document(10)
         press_in(w, classic, "Escape", click="#app-title")  # the classic page's title: plain text
         if how == "inspect-overlay":
-            wait_until(lambda: not any(urlsplit(c.url).path == "/audit" for c in w.viewer_frame().child_frames),
+            wait_until(lambda: (frame := w.viewer_frame_now()) is not None
+                       and not any(urlsplit(c.url).path == "/audit" for c in frame.child_frames),
                        "the Inspect overlay closed", 15)
-        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        wait_until(lambda: (frame := w.viewer_frame_now()) is not None and frame.evaluate("() => !!window.__live"),
+                   "the Live page in the Viewer frame", 60)
         wait_until(lambda: w.viewer_state().get("state") == "connected"
                    and w.viewer_state().get("authenticated") == "true", "the Viewer connected and authenticated", 60)
 
@@ -3989,7 +3994,8 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         w.expect_viewer_prefs("zh", "dark", s, label="_after_restart")
         s.shot("restart-zh-dark", page=p)
         # reconnected to the restarted Viewer: the Live stage and the engine's classic page are dark in pixels too
-        wait_until(lambda: w.viewer_frame().evaluate("() => !!window.__live"), "the Live page in the Viewer frame", 60)
+        wait_until(lambda: (frame := w.viewer_frame_now()) is not None and frame.evaluate("() => !!window.__live"),
+                   "the Live page in the Viewer frame", 60)
         s.observe("live_stage_look_after_restart", stage_look(s, w, "dark", "restart-live-stage-dark"))
         if record.status("project") == "PASS":
             how = open_classic(w)
