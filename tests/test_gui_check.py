@@ -830,3 +830,54 @@ def test_in_language_tells_chinese_from_english_ui_text():
     assert not oso_gui_check.in_language("智能体团队协作\n开启", "en")
     assert oso_gui_check.in_language("Agent teamwork\nOn", "en")
     assert not oso_gui_check.in_language("Welcome to OS Optics", "zh")
+
+
+def test_check_time_excludes_failure_diagnostics_and_restoration(tmp_path, monkeypatch, capsys):
+    record = oso_gui_check.Record(tmp_path, log_screenshots=False)
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(oso_gui_check, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def fail(step):
+        clock.now = 20
+        for i in range(20):
+            record.console_error(f"other error {i}")
+        record.console_error("Error: Minified React error #185")
+        record.console_error("Error: Maximum update depth exceeded")
+        raise oso_gui_check.CheckFailed("missing frame")
+
+    record.diagnose = lambda: setattr(clock, "now", 27)
+    record.guard = lambda: lambda step, failed: setattr(clock, "now", 30)
+    record.run("classic", "Classic", "visible", fail)
+    record.run("later", "Later", "visible", fail, requires=("classic",))
+    record.write()
+    failed, skipped = json.loads((tmp_path / "gui-check.json").read_text(encoding="utf-8"))["steps"]
+    assert failed["check_seconds"] == 20 and failed["seconds"] == 30
+    assert failed["react_185"] == 2 and len(failed["console_errors"]) == 20
+    assert "seconds" not in skipped and "check_seconds" not in skipped
+    report = (tmp_path / "gui-check.md").read_text(encoding="utf-8")
+    assert "| FAIL | 20 | 30 |" in report and "| SKIP |  |  |" in report
+    assert "React #185: 2" in report
+    assert "20 s check, 30 s total" in capsys.readouterr().out
+
+
+def test_classic_document_uses_one_deadline_when_the_viewer_is_missing(monkeypatch):
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(oso_gui_check, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(oso_gui_check, "_pause", lambda seconds: setattr(clock, "now", clock.now + seconds))
+    monkeypatch.setattr(oso_gui_check, "TIME_SCALE", 2)
+    page = SimpleNamespace(query_selector=lambda selector: None)
+    wb = oso_gui_check.Workbench(page, "http://localhost")
+    with pytest.raises(oso_gui_check.CheckFailed, match="classic page.*elapsed 2.0 s"):
+        wb.classic_document(1)
+    assert clock.now == 2
+
+    viewer = SimpleNamespace(url="http://localhost/live", child_frames=[])
+    boundary = SimpleNamespace(child_frames=[viewer])
+    page.query_selector = lambda selector: SimpleNamespace(content_frame=lambda: boundary)
+    assert wb.classic_document_now() is None
+    audit = SimpleNamespace(url="http://localhost/audit?test=1", child_frames=[])
+    viewer.child_frames = [audit]
+    assert wb.classic_document(1) == (audit, "inspect-overlay")
+    boundary.child_frames = [audit]
+    assert wb.classic_document(1) == (audit, "viewer-frame")
+    assert clock.now == 2

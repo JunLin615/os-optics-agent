@@ -108,8 +108,9 @@ so; every state on the way is recorded (language_switches). After each step, wha
 and after a failed one the look it started from is set again, so one slow switch fails one step.
 
 Writes <out>/gui-check.json and <out>/gui-check.md (build, platform, steps, expected, observed, screenshot names, each
-step's browser console errors, passed or not; a step reads PASS, FAIL, SKIP or KNOWN) and the screenshots. No secret
-is written: the launcher's sign-in link is never logged or stored, the mock's key is a fixed placeholder and the
+step's browser console errors, check and total seconds, and PASS, FAIL, SKIP or KNOWN) and the screenshots.
+Check time excludes failure screenshots, diagnosis and page recovery. No secret is written:
+the launcher's sign-in link is never logged or stored, the mock's key is a fixed placeholder and the
 request log keeps only the length of the Authorization header. Exit status 0 when no step failed (a KNOWN step is
 reported, not counted).
 """
@@ -318,8 +319,10 @@ def wait_until(fn, what: str, timeout: float = DEFAULT_TIMEOUT_S, interval: floa
                 return last
         except Exception as exc:  # noqa: BLE001 - a page that is still changing
             error = f"{type(exc).__name__}: {exc}"
-        if time.monotonic() >= deadline:
-            raise CheckFailed(f"timed out after {timeout:.0f} s waiting for {what}; last value {last!r}"
+        now = time.monotonic()
+        if now >= deadline:
+            raise CheckFailed(f"timed out after {timeout:g} s waiting for {what}; elapsed {now - started:.1f} s; "
+                              f"last value {last!r}"
                               + (f"; last error {error}" if error else ""))
         _pause(interval)
 
@@ -396,6 +399,9 @@ class Record:
         """Keep one browser console error with the step it came in, passed or not (each text once, with its count)."""
         if self._running is None:
             return
+        # Count this symptom even if the cap on distinct console messages was reached (#121).
+        if "Minified React error #185" in line or "Maximum update depth exceeded" in line:
+            self._running["react_185"] = self._running.get("react_185", 0) + 1
         kept = self._running.setdefault("console_errors", {})
         if line in kept or len(kept) < 20:
             kept[line] = kept.get(line, 0) + 1
@@ -431,7 +437,11 @@ class Record:
             with contextlib.suppress(Exception):
                 restore = self.guard()
         try:
-            body(handle)
+            try:
+                body(handle)
+            finally:
+                # Keep failure screenshots, diagnosis and page recovery out of the check time.
+                entry["check_seconds"] = round(time.monotonic() - started, 1)
             entry["status"] = "FAIL" if handle.problems else "KNOWN" if handle.known else "PASS"
         except Exception as exc:  # noqa: BLE001 - one failed step is recorded, the rest still run
             entry["status"] = "FAIL"
@@ -477,7 +487,8 @@ class Record:
                     print(annotation("warning", f"Packaged-GUI check {sid}", w[:900]), flush=True)
         entry["seconds"] = round(time.monotonic() - started, 1)
         detail = entry["observed"].get("error") or entry["observed"].get("problems") or ""
-        print(f"[gui] {entry['status']:4} {sid} {str(detail)[:1500]}", flush=True)
+        print(f"[gui] {entry['status']:4} {sid} ({entry['check_seconds']} s check, {entry['seconds']} s total) "
+              f"{str(detail)[:1500]}", flush=True)
 
     def status(self, sid: str) -> str | None:
         return next((s["status"] for s in self.steps if s["id"] == sid), None)
@@ -499,12 +510,16 @@ class Record:
                   f"- Browser: {self.meta.get('browser')}",
                   f"- Optical project: {self.meta.get('case')}",
                   f"- Result: {doc['summary']}", ""]
-        lines += ["| Step | Status | Expected | Observed | Screenshots |", "| --- | --- | --- | --- | --- |"]
+        lines += ["| Step | Status | Check (s) | Total (s) | Expected | Observed | Screenshots |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
         for s in self.steps:
             observed = "; ".join(f"{k}: {_short(v)}" for k, v in s["observed"].items() if k != "traceback")
             if s.get("console_errors"):
                 observed += f"; browser console errors: {sum(s['console_errors'].values())}"
-            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {_cell(s['expected'])} | {_cell(observed)} | "
+            if s.get("react_185"):
+                observed += f"; React #185: {s['react_185']}"
+            lines.append(f"| {s['id']}: {s['title']} | {s['status']} | {s.get('check_seconds', '')} | "
+                         f"{s.get('seconds', '')} | {_cell(s['expected'])} | {_cell(observed)} | "
                          f"{', '.join(s['screenshots'])} |")
         known = [s for s in self.steps if s["status"] == "KNOWN"]
         if known:
@@ -1003,28 +1018,30 @@ class Workbench:
             authenticated: v?.authenticated, page: v?.page, url: v?.endpoint?.url,
             statuses: a.runStatusHistory().map(s => [s.sessionId, s.status])} }""")
 
+    def viewer_frame_now(self):
+        """One sample for callers with their own deadline. A locator wait here stacks with the outer poll."""
+        handle = self.page.query_selector("[data-os-optics-viewer-frame]")
+        boundary = handle.content_frame() if handle else None
+        frames = boundary.child_frames if boundary else []
+        return frames[0] if frames and frames[0].url.startswith("http") else None
+
     def viewer_frame(self):
-        """The Viewer document inside the visible boundary iframe (the Viewer is its only child frame)."""
-        def find():
-            handle = self.page.locator("[data-os-optics-viewer-frame]").first.element_handle(timeout=2000 * TIME_SCALE)
-            boundary = handle.content_frame() if handle else None
-            frames = boundary.child_frames if boundary else []
-            return frames[0] if frames and frames[0].url.startswith("http") else None
-        return wait_until(find, "the Viewer document inside the workbench iframe")
+        return wait_until(self.viewer_frame_now, "the Viewer document inside the workbench iframe")
+
+    def classic_document_now(self):
+        """The Inspect overlay, or the Viewer itself when the Kit's key A navigated away from Live."""
+        viewer = self.viewer_frame_now()
+        if viewer is None:
+            return None
+        for child in viewer.child_frames:
+            if urlsplit(child.url).path == "/audit":
+                return child, "inspect-overlay"
+        if urlsplit(viewer.url).path == "/audit":
+            return viewer, "viewer-frame"
+        return None
 
     def classic_document(self, timeout: float = 30):
-        """The engine's classic (audit) page the Live page opened: its Inspect overlay frame (a same-origin child of
-        the Live page), or the Viewer document itself when the Kit's key A left the Live page for it (a Kit without
-        the overlay). Returns (frame, how)."""
-        def find():
-            viewer = self.viewer_frame()
-            for child in viewer.child_frames:
-                if urlsplit(child.url).path == "/audit":
-                    return child, "inspect-overlay"
-            if urlsplit(viewer.url).path == "/audit":
-                return viewer, "viewer-frame"
-            return None
-        return wait_until(find, "the engine's classic page inside the workbench Viewer", timeout)
+        return wait_until(self.classic_document_now, "the engine's classic page inside the workbench Viewer", timeout)
 
     def viewer_prefs(self) -> dict:
         return self.viewer_frame().evaluate("""() => ({theme: document.documentElement.getAttribute('data-os-optics-theme'),
@@ -2421,7 +2438,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
     def stage_look(s, w, theme: str, name: str) -> dict:
         """The Live page's 3D stage (its renderer's canvas) in the window's pixels."""
         def locate():
-            frame = w.viewer_frame()
+            frame = w.viewer_frame_now()
+            if frame is None:
+                return None
             handle = frame.evaluate_handle(LIVE_STAGE_JS).as_element()
             box = handle.bounding_box() if handle else None
             if not box or box["width"] < 8 or box["height"] < 8:
@@ -2436,10 +2455,13 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         holder: dict = {}
 
         def locate():
-            classic, how = w.classic_document(10)
+            found = w.classic_document_now()
+            if found is None:
+                return None
+            classic, how = found
             st = classic.evaluate(CLASSIC_STATE_JS)
             holder.update(state=st, opened=how)
-            handle = classic.locator(".engine-frame.active").first.element_handle() if st.get("frame") else None
+            handle = classic.query_selector(".engine-frame.active") if st.get("frame") else None
             engine = handle.content_frame() if handle else None
             if not st.get("loaded") or engine is None:
                 return None
