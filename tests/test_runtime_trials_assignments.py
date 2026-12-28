@@ -158,6 +158,30 @@ def test_what_nobody_measured_of_a_job_is_stated_and_not_shared_out(told, measur
     assert assignments.split({"cpu_us": 900, "evidence": told}) == {"measured": measured, "unattributed_us": rest}
 
 
+@pytest.mark.parametrize("evidence", [
+    [{"operation": "nominal", "cpu_us": -4}], [{"operation": "nominal", "cpu_us": True}],
+    [{"operation": "nominal", "cpu_us": 100}] * 2, [{"cpu_us": 700}]])
+def test_ambiguous_or_invalid_splits_preserve_the_total(evidence):
+    row = {"cpu_us": 900, "evidence": {"operations": evidence}}
+    assert assignments.split(row) == {"measured": {}, "unattributed_us": 900}
+
+
+def test_replacement_and_exclusive_costs_stay_with_the_right_attempt():
+    retry = receipt(14, "job-1", "x-3", "succeeded", 60, 3000, 200)
+    retry["args"].update(attempt=2, system_us=40, exclusive_us={"nominal": 30, "tolerance-evaluation": 50})
+    rows = [*EVENTS, event(12, "assign", "host-1", post="executor", instance="s-3"),
+            event(13, "retry", "s-3", job="job-1"), retry,
+            event(15, "authorize", operation="tool:pwsh", allowed=False, code="EXECUTION_RESERVED")]
+    seen = evidence(rows)
+    original, cancelled, repeated = seen.jobs()
+    assert original["instance"] == "s-2" and original["dispatch_id"] == "e3"
+    assert repeated["instance"] == "s-3" and repeated["dispatch_id"] == "e13"
+    assert repeated["run_id"] == "demo-01" and repeated["ended_us"] == 3200
+    assert assignments.split(repeated) == {"measured": {"nominal": 30, "tolerance-evaluation": 50}, "unattributed_us": 20}
+    assert sum(r["cpu_us"] for r in (original, cancelled, repeated)) == 1700
+    assert seen.refused("lead", "bash") == ["EXECUTION_RESERVED"]
+
+
 def test_the_changed_design_keeps_its_file_name_and_gets_another_digest():
     before, after = assignments.design(), assignments.design(26.55)
     assert assignments.digest(before) != assignments.digest(after)

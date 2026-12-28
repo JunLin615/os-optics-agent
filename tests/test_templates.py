@@ -116,6 +116,45 @@ def test_question_gate_follows_explicit_farema_interaction(tmp_path, monkeypatch
     assert _ask_gate(tmp_path, "autonomous").returncode == 0
 
 
+def test_opt_in_question_observation_preserves_requests_without_prompting(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    for name in ("DSH_OSO_FAREMA", "OS_OPTICS_FAREMA"):
+        monkeypatch.delenv(name, raising=False)
+    records = tmp_path / "private"
+    records.mkdir()
+    monkeypatch.setenv("OS_OPTICS_ASK_RECORDS", str(records))
+    monkeypatch.setenv("OS_OPTICS_DESIGN_MODE", "autonomous")
+    monkeypatch.setenv("PATH", "")
+
+    def hook(**kwargs):
+        document = {"session_id": "s1", "transcript_path": "omitted", **kwargs}
+        return subprocess.run([sys.executable, "-S", str(GATE)], env=os.environ, cwd=tmp_path,
+                              input=json.dumps(document, ensure_ascii=False).encode(), capture_output=True)
+
+    questions = [{"question": "改动哪一面？"}]
+    for key in ("q1", "q1", "q2"):
+        result = hook(tool_name="AskUserQuestion", tool_use_id=key, tool_input={"questions": questions, "extra": "omitted"})
+        assert result.returncode == 2 and result.stderr.strip() == b"User unavailable."
+    answer = "Would you like me to continue?"
+    final = hook(hook_event_name="Stop", last_assistant_message=answer)
+    assert final.returncode == 0 and not final.stdout and not final.stderr
+    assert hook(tool_name="Bash").returncode == 0
+    assert _ask_gate(tmp_path, "user-directed", python_flags=("-S",)).returncode == 0
+    rows = [json.loads(p.read_text(encoding="utf-8")) for p in records.glob("*.json")]
+    assert len(rows) == len({r["transmission"] for r in rows}) == 4
+    assert "omitted" not in str(rows)
+    assert [r["text"] for r in rows if r["kind"] == "final"] == [answer]
+    asks = [r for r in rows if r["kind"] == "request"]
+    assert sorted(r["tool_call"] for r in asks) == ["q1", "q1", "q2"]
+    assert all(r["questions"] == questions and r["reply"] == "User unavailable." for r in asks)
+    monkeypatch.setenv("OS_OPTICS_ASK_RECORDS", str(tmp_path / "missing"))
+    assert hook(tool_name="AskUserQuestion").stderr.strip() == b"User unavailable."
+    assert hook(hook_event_name="Stop").returncode == 0
+
+
 def test_farema_assignment_precedes_default_team_instructions():
     for name in OUTPUTS:
         text = _rendered(name)

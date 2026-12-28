@@ -61,6 +61,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$OS_OPTICS_ASK_RECORDS\" ] || exit 0; f=\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/ask_gate.py\"; [ -f \"$f\" ] || exit 0; for c in python3 python \"py -3\"; do if $c -c \"import sys; sys.exit(sys.version_info < (3, 7))\" >/dev/null 2>&1; then exec $c \"$f\" --final; fi; done; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
