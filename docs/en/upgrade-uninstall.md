@@ -19,7 +19,8 @@ does with it: [Where your files are kept](workspace.md#where-your-files-are-kept
 - **Yours.** Everything you create or change: API keys (`dsh/.credentials.yaml`), `dsh/.env`, the Models settings
   (`dsh/profiles/web/cordis.patch.yml`), sessions (`dsh/sessions/`, `dsh/storages/`, `dsh/attachments/`), your global
   instructions (`dsh/AGENTS.md`, `agents/AGENTS.md`), your skills (`dsh/skills/`, `agents/skills/`), other files under
-  `dsh/` and `agents/`, your lens assets (`oso/lens/`), `oso/lan-model-hosts.txt`, your design mode (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
+  `dsh/` and `agents/`, your lens assets (`oso/lens/`), native materials (`oso/materials.json`),
+  `oso/lan-model-hosts.txt`, your Kit settings (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
   `workspace/.os-optics/`) and the logs. OS Optics never overwrites them, except the untouched files of the starter
   workspace described next.
 - **The product's.** The workbench runtime of the `web` profile: `dsh/profiles/web/package.json`, its lockfile
@@ -170,9 +171,10 @@ start:
 | `dsh/sessions/`, `dsh/storages/`, `dsh/attachments/` | your workbench sessions |
 | `dsh/AGENTS.md`, `agents/AGENTS.md` | your global instructions, if you wrote any |
 | `dsh/skills/`, `agents/skills/` | your own skills (leave out `agents/skills/optical-design` unless you changed it) |
+| `oso/materials.json` | your standalone native optical materials, if supplied |
 | `oso/lens/` | your own lens records and indexes, if you keep any |
 | `oso/lan-model-hosts.txt` | LAN model hosts that bypass the proxy |
-| `oso/settings.json` | your design mode (Autonomous or User-Directed), if you changed it |
+| `oso/settings.json` | your saved Kit preferences, including design mode and Lens guidance |
 | `workspace/` | your designs, runs, deliverables and design tree |
 
 The desktop app keeps your files under its own data folder instead of `data/`: `%LOCALAPPDATA%\OS Optics` (Windows),

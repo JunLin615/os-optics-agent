@@ -194,6 +194,16 @@ def test_the_design_mode_is_the_data_folders_kit_settings():
     assert not oso_launcher.is_managed(oso_launcher.KIT_USER_SETTINGS)
 
 
+def test_lens_guidance_override_reaches_children_independently_of_the_index():
+    for os_name in ("linux", "darwin", "win32"):
+        for value in ("on", "off"):
+            env = env_for({"OS_OPTICS_LENS_GUIDANCE": value, "OS_OPTICS_LENS_INDEX": "/other/index.sqlite",
+                           "PATH": "/usr/bin"}, os_name=os_name)
+            assert env["OS_OPTICS_LENS_GUIDANCE"] == value
+            assert "OS_OPTICS_LENS_INDEX" not in env
+            assert env["OS_OPTICS_USER_SETTINGS"] == str(DATA / "oso" / "settings.json")
+
+
 def test_a_callers_lens_index_never_reaches_a_child():
     """os-optics-agent#118: like the Kit's settings (KIT_SCRUBBED), the caller's OS_OPTICS_LENS_INDEX would point every
     child's os-optics-lens at another index; it is dropped, in any letter case."""

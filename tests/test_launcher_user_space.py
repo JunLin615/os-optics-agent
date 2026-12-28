@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 
 from conftest import REPO
+from designs import N_BK7
 from test_launcher_user_data import make_bundle, oso_launcher, read, write_tree
 
 launcher = oso_launcher
@@ -93,6 +94,17 @@ def test_both_guides_list_every_place_of_the_table(doc):
         for path in row["paths"]:
             assert f"`{path}`" in section, (doc.name, row["asset"], path)
     assert "--print-paths" in text
+
+
+def test_import_data_carries_native_materials_without_a_lens_index(tmp_path):
+    new = make_bundle(tmp_path / "new", "0.1.0", plugin="new")
+    old = make_bundle(tmp_path / "old", "0.0.9", plugin="old")
+    rel = "oso/materials.json"
+    write_tree(old / "data", {rel: json.dumps([N_BK7]) + "\n"})
+    bundle = launcher.Bundle(new)
+    bundle.prepare_data()
+    report = launcher.import_user_data(bundle, launcher.import_source_data(old))
+    assert rel in report["copied"] and read(new / "data" / rel) == read(old / "data" / rel)
 
 
 def test_import_data_carries_the_users_lens_assets(tmp_path):
