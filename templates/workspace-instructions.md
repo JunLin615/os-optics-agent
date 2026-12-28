@@ -14,7 +14,7 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   to `.os-optics/skills/<name>/SKILL.md` under a name no shared, user or official skill uses; a reusable one to `$DSH_HOME/skills`.
 
 ## Design mode and the user's decisions
-- Run `os-optics-kit mode` first. In both modes an explicit user decision, in the brief or any later message (a
+- Start each request with `os-optics-kit mode`. In both modes an explicit user decision, in the brief or any later message (a
   starting point, glass, method or stage, candidate, limit, or to stop or change course), is a requirement: follow it
   and never override it. It wins over this file and every skill page and guide. The evidence rule (a target is met only
   when a current run assessed it `MET`), the engine-only rule and the permission and skill limits still hold.
@@ -29,10 +29,14 @@ You are an optical design agent in this folder, using the `os-optics` engine and
   consulted can switch to `user-directed` (`os-optics-kit mode set user-directed`): say so and go on meanwhile. In an
   `autonomous` trial with `interaction: interactive` the lead may also ask questions.
 - `user-directed`: follow the user and ask when a choice is theirs.
-- Decide the choices the user left open yourself: starting point (kit case, os-optics-lens, imported prescription or
-  first-order layout), glasses and surface forms, merit function, optimization method and stages, final candidate. Take
-  the most reasonable reading, record it as an assumption and go on; keep another reading as a branch when it matters.
-  Never rewrite an explicit requirement of the brief.
+- Follow `lens_guidance` and pass it and any explicit request to every helper. With `on` (default), you may suggest
+  or consult os-optics-lens when useful. With `off`, never suggest, search or use the Lens collection unless the
+  user explicitly asks. A one-time request leaves the preference unchanged. Always accept supplied Projects and
+  prescriptions. From a brief you can always start with `workflows/design-from-scratch.md`. Use it when guidance
+  is off or no match is useful. Check `os-optics-kit materials` independently for local glasses.
+- Decide the choices the user left open yourself: starting point, glasses and surface forms, merit function,
+  optimization method and stages, final candidate. Take the most reasonable reading, record it as an assumption and
+  go on. Keep another reading as a branch when it matters. Never rewrite an explicit requirement of the brief.
 - If a command fails or a capability is missing, try another route here. If none remains, finish as `BLOCKED` (below).
 
 ## Keep the context small

@@ -90,12 +90,13 @@ OS Optics 本身。**升级时**说明新版本如何处理它；“导入”指
 
 | 内容 | 位置（数据文件夹下） | 归属 | 升级时 | 读取方 |
 | --- | --- | --- | --- | --- |
-| 设置 | `dsh/.env`、`dsh/profiles/<profile>/cordis.patch.yml`（模型）、`oso/settings.json`（设计模式）、`oso/lan-model-hosts.txt`、`oso/lan-only` | 你 | 保留，导入 | 工作台 |
+| 设置 | `dsh/.env`、`dsh/profiles/<profile>/cordis.patch.yml`（模型）、`oso/settings.json`（设计模式和 Lens 引导）、`oso/lan-model-hosts.txt`、`oso/lan-only` | 你 | 保留，导入 | 工作台 |
 | API 密钥与登录信息 | `dsh/.credentials.yaml` | 你 | 保留，导入 | 工作台 |
 | 记忆 | `dsh/AGENTS.md`、`agents/AGENTS.md`：你的全局指令，每个项目的每个会话都会收到 | 你 | 保留，导入 | 工作台 |
 | 技能 | `dsh/skills/`、`agents/skills/`；`os-optics-kit team skill new --scope user` 写入 `dsh/skills/` | 你 | 保留，导入 | 工作台 |
 | 工具 | `dsh/skills/<name>/`：放在技能文件夹中的脚本或程序，由其 `SKILL.md` 说明何时以及如何运行 | 你 | 保留，导入 | 工作台 |
 | 工作流 | `dsh/skills/<name>/SKILL.md`：你反复使用的流程，以技能的形式编写 | 你 | 保留，导入 | 工作台 |
+| 原生光学材料 | `oso/materials.json` | 你 | 保留，导入 | `os-optics-kit` |
 | 镜头资产 | `oso/lens/`：你自己的镜头记录，以及用 `os-optics-lens` 由它们构建的索引；用 `--index`（或在该命令中设置的 `OS_OPTICS_LENS_INDEX`；启动 OS Optics 的 shell 中的值不会传下去）指定使用哪个。第一次需要时自行创建该文件夹 | 你 | 保留，导入 | `os-optics-lens` |
 | 会话 | `dsh/sessions/`、`dsh/storages/`、`dsh/attachments/` | 你 | 保留，导入 | 工作台 |
 | 项目 | `workspace/`（数据文件夹自带的工作区）、`dsh/storages/workspace.json`（工作台打开过的所有项目文件夹；其他项目文件夹仍在你存放的位置） | 你 | 保留，导入 | 工作台 |
@@ -200,6 +201,21 @@ OS Optics 的私有文件夹（`.os-optics/`）仍留在项目本身。工作区
 模式对修改之后新建的会话生效；正在运行的会话保持原来的预设和团队协作设置。你自己在设置中选择的默认预设在切换模式时保持不变。
 设计模式与 `os-optics-kit mode` 是同一个设置，因此在这个工作区中工作的其他智能体工具也会读取它；在终端中运行
 `os-optics-kit mode set user-directed` 也能修改。
+
+## Lens 引导与离线玻璃库
+
+只有设计需求时，你随时可以要求从零开始设计。默认情况下，智能体及其助手也可以主动推荐或查询 Lens 镜头库，
+已有用户同样默认开启。要关闭主动推荐、检索和使用 Lens 数据，请在终端中用本安装目录 `bin/` 下的工具运行
+`os-optics-kit mode lens off`。运行 `os-optics-kit mode lens on` 可恢复默认行为。两条命令都会将选择保存到
+`data/oso/settings.json`。如需仅在本次启动时覆盖设置，在启动程序的 shell 中设置
+`OS_OPTICS_LENS_GUIDANCE=off` 或 `on`。在同一环境中运行 `os-optics-kit mode` 查看 `lens_guidance`。
+
+关闭后仍可明确要求查询一次 Lens，或提供自己的 Project 或处方，原设置保持不变。
+此偏好不影响设计模式、交互、团队协作、命令行工具和沙箱权限。
+
+要在各工作区共用原生玻璃库，将材料文件放到设置文件旁的 `data/oso/materials.json` 即可。
+运行 `os-optics-kit skills show materials` 查看文件格式，用 `os-optics-kit materials` 检查是否识别。
+无论是否开启 Lens 引导，即使没有 Lens 索引和产品目录，也可以离线使用。
 
 ## 长任务：设计团队
 

@@ -105,12 +105,13 @@ In the data folder, shared by every project you open with this OS Optics:
 
 | What | Where, under the data folder | Owner | On upgrade | Read by |
 | --- | --- | --- | --- | --- |
-| Settings | `dsh/.env`, `dsh/profiles/<profile>/cordis.patch.yml` (Models), `oso/settings.json` (design mode), `oso/lan-model-hosts.txt`, `oso/lan-only` | you | kept, imported | the workbench |
+| Settings | `dsh/.env`, `dsh/profiles/<profile>/cordis.patch.yml` (Models), `oso/settings.json` (design mode and Lens guidance), `oso/lan-model-hosts.txt`, `oso/lan-only` | you | kept, imported | the workbench |
 | API keys and sign-ins | `dsh/.credentials.yaml` | you | kept, imported | the workbench |
 | Memory | `dsh/AGENTS.md`, `agents/AGENTS.md`: your global instructions, which every session in every project receives | you | kept, imported | the workbench |
 | Skills | `dsh/skills/`, `agents/skills/`; `os-optics-kit team skill new --scope user` writes to `dsh/skills/` | you | kept, imported | the workbench |
 | Tools | `dsh/skills/<name>/`: a script or program kept in a skill's folder, whose `SKILL.md` says when and how to run it | you | kept, imported | the workbench |
 | Workflows | `dsh/skills/<name>/SKILL.md`: a procedure you reuse, written as a skill | you | kept, imported | the workbench |
+| Native optical materials | `oso/materials.json` | you | kept, imported | `os-optics-kit` |
 | Lens assets | `oso/lens/`: your own lens records and the indexes you build from them with `os-optics-lens`; pass one with `--index` (or `OS_OPTICS_LENS_INDEX` set in that command: a value from the shell that starts OS Optics is not passed on). Create the folder when you first need it | you | kept, imported | `os-optics-lens` |
 | Sessions | `dsh/sessions/`, `dsh/storages/`, `dsh/attachments/` | you | kept, imported | the workbench |
 | Projects | `workspace/` (the data folder's own workspace), `dsh/storages/workspace.json` (every project folder the workbench has opened; other project folders stay where you keep them) | you | kept, imported | the workbench |
@@ -237,6 +238,22 @@ The mode applies to sessions started after the change; a running session keeps i
 A default preset you chose yourself in Settings stays when you switch modes. The mode is the same setting as
 `os-optics-kit mode`, so another agent tool working in this workspace reads it too, and `os-optics-kit mode set
 user-directed` changes it from a terminal.
+
+## Lens guidance and offline glasses
+
+With only a brief, you can ask for a fresh design at any time. By default, including for existing users, the agent
+and its helpers may also suggest or consult the Lens collection. To switch off unsolicited suggestions, searches
+and use of Lens data, run `os-optics-kit mode lens off` in a terminal using this installation's `bin/` tools.
+Use `os-optics-kit mode lens on` to restore the default behavior. Both save the choice in `data/oso/settings.json`.
+For a single launch, set `OS_OPTICS_LENS_GUIDANCE=off` or `on` in the launching shell. Check `lens_guidance` in
+`os-optics-kit mode` in that environment.
+
+You can still request a specific Lens lookup or supply a Project or prescription without changing the setting.
+The preference leaves design mode, interaction, teamwork, CLI access and sandbox permissions unchanged.
+
+To share native glasses across workspaces, put your collection once in `data/oso/materials.json` beside the
+settings file. See `os-optics-kit skills show materials` for the format and check discovery with
+`os-optics-kit materials`. This works offline with either guidance setting, even without a Lens index or product catalog.
 
 ## Long designs: the design team
 

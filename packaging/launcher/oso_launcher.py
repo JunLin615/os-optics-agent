@@ -138,6 +138,8 @@ USER_FONTS = "xdg/data/fonts"
 #: The Kit's user settings file (``os-optics-kit mode``: the design mode, os-optics-agent#12), which the workbench
 #: header's Design mode setting also writes: in the data folder, so every upgrade and --import-data keeps it.
 KIT_USER_SETTINGS = "oso/settings.json"
+#: The Kit looks beside its settings for the user's standalone native material collection.
+KIT_MATERIALS = "oso/materials.json"
 #: Caller variables that would point the Kit elsewhere or override the user's saved design mode in every child.
 KIT_SCRUBBED = ("OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS", "OS_OPTICS_DESIGN_MODE")
 #: Caller variables that would point every child's os-optics-lens at an index of the caller's shell (another
@@ -177,6 +179,8 @@ USER_SPACE = (
      "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
     {"asset": "workflows", "scope": "user", "paths": ("dsh/skills/<name>/SKILL.md",),
      "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
+    {"asset": "materials", "scope": "user", "paths": (KIT_MATERIALS,),
+     "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "kit"},
     {"asset": "lens", "scope": "user", "paths": (USER_LENS_DIR + "/",),
      "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "lens"},
     {"asset": "sessions", "scope": "user", "paths": ("dsh/sessions/", "dsh/storages/", "dsh/attachments/"),
@@ -257,7 +261,7 @@ STAGED_SUFFIX = ".new-oso"
 MANAGED_RECORD = "oso/managed.json"
 #: The parts of an older data folder that --import-data copies (files, or folders with everything below them)...
 IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", KIT_USER_SETTINGS,
-                USER_LENS_DIR)
+                KIT_MATERIALS, USER_LENS_DIR)
 #: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
 #: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
 #: copied; the profile's package.json and lockfile are imported), every profile's plugin-manager run state, a

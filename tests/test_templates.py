@@ -390,6 +390,17 @@ def test_unattended_rules_are_scoped_to_autonomous_mode():
         assert "one design brief" not in _flat(text), name  # the one-message run belongs to the benchmark protocol
 
 
+def test_lens_guidance_applies_to_every_helper():
+    for name in OUTPUTS:
+        bullets = _bullets(_rendered(name))
+        guidance, = [b for b in bullets if "lens_guidance" in b]
+        assert all(term in guidance for term in (
+            "every helper", "`on` (default)", "`off`", "never suggest, search or use", "explicitly asks",
+            "one-time request leaves the preference unchanged", "workflows/design-from-scratch.md",
+            "os-optics-kit materials"))
+        assert all("os-optics-lens" not in b for b in bullets if b != guidance)
+
+
 def test_explicit_user_decisions_win_in_both_modes():
     for name in OUTPUTS:
         flat = _flat(_rendered(name))
