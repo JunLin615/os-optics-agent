@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,27 @@ TRACES = Path(__file__).resolve().parent / "fixtures" / "traces"
 sys.path.insert(0, str(Path(__file__).resolve().parent / "fixtures"))
 
 import designs  # noqa: E402
+
+
+@pytest.fixture
+def tmp_path(request, tmp_path):
+    """Keep Windows launcher data under its real path budget even for long test names."""
+    if sys.platform != "win32" or not request.path.name.startswith("test_launcher_"):
+        yield tmp_path
+        return
+    # Respect a deliberately short --basetemp. Otherwise avoid pytest's session and case names.
+    parents = [tmp_path.parent, Path(tempfile.gettempdir())]
+    if os.environ.get("SystemRoot"):
+        parents.append(Path(os.environ["SystemRoot"]) / "Temp")
+    for parent in sorted(parents, key=lambda p: len(str(p))):
+        try:
+            directory = tempfile.TemporaryDirectory(dir=parent, prefix="")
+        except OSError:
+            continue
+        with directory as folder:
+            yield Path(folder)
+        return
+    raise OSError("No writable Windows temporary folder for launcher tests")
 
 
 def copy_workspace(dest: Path) -> Path:

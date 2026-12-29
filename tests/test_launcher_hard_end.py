@@ -29,12 +29,13 @@ SLEEP = [sys.executable, "-c", "import time; time.sleep(120)"]
 #: The launcher's own --desktop-supervisor. Each Viewer is a real Child that starts a process of its own; argv[4] is
 #: run first and can hold the main thread up. The supervisor also starts a workbench Child and a "browser" of its own.
 DRIVER = r"""
-import importlib.util, json, subprocess, sys, time
+import importlib.util, json, os, subprocess, sys, time
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("oso_launcher", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 root, data = Path(sys.argv[2]), Path(sys.argv[3])
+(root / "supervisor.pid").write_text(str(os.getpid()), encoding="ascii")
 sleep = [sys.executable, "-c", "import time; time.sleep(120)"]
 tree = [sys.executable, "-c", "import subprocess, sys, time\n"
         "print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']).pid, flush=True)\n"
@@ -124,7 +125,13 @@ def test_a_killed_supervisor_leaves_no_viewer_for_the_next_start(desktop):
     first, pids = desktop()
     run = desktop.data / "oso" / "run"
     assert len(list(run.glob("child-*.json"))) == 2 and all(map(running, pids.values()))
-    first.kill()  # TerminateProcess on Windows: no handler of the supervisor runs
+    # A Windows venv may interpose a redirector. Kill the driver itself in either launch mode.
+    supervisor = int((desktop.roots[0][1] / "supervisor.pid").read_text(encoding="ascii"))
+    if WINDOWS:
+        os.kill(supervisor, 9)
+    else:
+        assert first.pid == supervisor
+        first.kill()
     first.wait(10)
     if WINDOWS:  # the job object ends them with it, before any other start
         assert gone(pids["viewer"], pids["viewer_child"], pids["workbench"])
@@ -136,7 +143,8 @@ def test_a_killed_supervisor_leaves_no_viewer_for_the_next_start(desktop):
     assert list(run.glob("headless-*.json"))
     second, others = desktop()
     assert gone(pids["viewer"], pids["viewer_child"], pids["workbench"]) and running(pids["browser"])
-    assert [json.loads(p.read_text(encoding="utf-8"))["pid"] for p in run.glob("headless-*.json")] == [second.pid]
+    actual = int((desktop.roots[1][1] / "supervisor.pid").read_text(encoding="ascii"))
+    assert [json.loads(p.read_text(encoding="utf-8"))["pid"] for p in run.glob("headless-*.json")] == [actual]
     assert running(others["viewer"])
     second.stdin.close()
     assert second.wait(15) == 0

@@ -1250,9 +1250,13 @@ def test_the_v1_live_history_of_the_older_workspace_is_added_here_and_undone(old
     assert full_snapshot(older.root) == older_before
 
 
-def test_a_v1_live_channel_too_deep_for_windows_paths_stops_the_import_before_anything_is_copied(older, tmp_path):
+def test_a_v1_live_channel_too_deep_for_windows_paths_stops_the_import_before_anything_is_copied(tmp_path):
+    # Isolate the deliberately long channel from unrelated encoded session paths.
+    older = oso_launcher.Bundle(make_bundle(tmp_path / "old", "1.0.0"))
+    older.prepare_data()
+    older.default_workspace()
     ws = os.path.realpath(older.data / "workspace")
-    name = "a-long-case-name-" + "x" * 200  # longer than any other path of the import
+    name = "a-long-case-name-" + "x" * 86  # longer than any other path of the import
     put_v1_design(older.data, f"{ws}/deliverable/p.json", name)
     new = desktop_bundle(tmp_path, helper=False)
     before = snapshot(new.data, RUNTIME)
@@ -1548,7 +1552,7 @@ def test_two_older_folders_with_one_live_design_name_add_the_newest_and_keep_the
             os.utime(older.data / other / rel, ns=(1_700_000_000_000_000_000,) * 2)
         for rel, _ in oso_launcher.tree_listing(older.data / newer):
             os.utime(older.data / newer / rel, ns=(1_800_000_000_000_000_000,) * 2)
-        new = desktop_bundle(tmp_path / newer.replace("/", "_"), helper=False)
+        new = desktop_bundle(tmp_path / ("a" if newer == first else "b"), helper=False)
         report = oso_launcher.import_user_data(new, older.data, desktop=True)
         live = report["live"]
         added = new.data / "workspace" / ".os-optics" / "live" / "designs" / "dup"
