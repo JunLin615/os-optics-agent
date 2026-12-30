@@ -639,3 +639,32 @@ def test_the_app_lockfile_installs_the_launchers_npm_packages_where_the_launcher
         for broken in (nested, dev):
             problems = oso_bundle.launcher_npm_problems({**lockfile, "packages": broken}, "app lockfile")
             assert any(name in p for p in problems), broken.get(f"node_modules/{name}")
+
+
+def test_private_team_defaults_precede_user_settings_and_survive_partial_overrides(tmp_path):
+    app = tmp_path / "app"
+    runtime = app / "node_modules/@deepseek-ai"
+    schema = runtime / "dsh-subagent/lib/index.js"
+    layer = runtime / "dsh-headless/cordis.patch.yml"
+    schema.parent.mkdir(parents=True)
+    layer.parent.mkdir()
+    layer.write_text("- id: headless-runner\n", encoding="utf-8")
+    schema.write_text(
+        "maxDepth: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(1).volatile(),\n"
+        "maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile()",
+        encoding="utf-8")
+    composition = tmp_path / "composition"
+    composition.mkdir()
+    patch = composition / "os-optics-defaults.patch.yml"
+    # Use another capacity to check the build follows the pinned Harness.
+    rows = "# generated\n- id: subagent\n  config:\n    maxDepth: 3\n    maxActiveSubagents: 11\n"
+    patch.write_text(rows, encoding="utf-8")
+    oso_bundle.apply_team_defaults(app, composition)
+    assert layer.read_text(encoding="utf-8") == "- id: headless-runner\n\n" + rows
+    changed = schema.read_text(encoding="utf-8")
+    assert ".default(3).volatile()" in changed and ".default(11).volatile()" in changed
+    with pytest.raises(oso_bundle.BuildError, match="schema"):
+        oso_bundle.apply_team_defaults(app, composition)
+    patch.write_text(rows.replace("11", "0"), encoding="utf-8")
+    with pytest.raises(oso_bundle.BuildError, match="unexpected subagent defaults"):
+        oso_bundle.apply_team_defaults(app, composition)

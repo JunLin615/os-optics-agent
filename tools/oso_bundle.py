@@ -2108,6 +2108,38 @@ def overlay_edits(app: Path, edits: list[dict]) -> None:
             shutil.copy2(REPO / source, path.parent / Path(source).name)
 
 
+def apply_team_defaults(app: Path, composition: Path) -> None:
+    """Install Harness defaults below user settings, in the private runtime only.
+
+    Cordis replaces a whole config when a user changes even one field. Match
+    the schema defaults to the bundle so a partial override keeps its sibling.
+    """
+    source = composition / "os-optics-defaults.patch.yml"
+    if not source.exists():  # Earlier Harness sources carried only the depth in the CLI overlay.
+        return
+    patch = source.read_text(encoding="utf-8")
+    # This generated file has one fixed form. Refuse new keys or a changed
+    # runtime schema until the build can keep both sources of defaults in sync.
+    body = "\n".join(line for line in patch.splitlines() if not line.startswith("#"))
+    match = re.fullmatch(r"- id: subagent\n  config:\n    maxDepth: ([0-9]+)\n    maxActiveSubagents: ([1-9][0-9]*)", body)
+    if not match:
+        raise BuildError(f"unexpected subagent defaults in {source.name}")
+    runtime = app / "node_modules/@deepseek-ai"
+    schema = runtime / "dsh-subagent/lib/index.js"
+    text = schema.read_text(encoding="utf-8")
+    for field, minimum, previous, value in (("maxDepth", 0, 1, match[1]), ("maxActiveSubagents", 1, 8, match[2])):
+        prefix = f"{field}: z.number().step(1).min({minimum}).max(Number.MAX_SAFE_INTEGER).default("
+        old = f"{prefix}{previous}).volatile()"
+        if text.count(old) != 1:
+            raise BuildError(f"review the pinned subagent schema for {field}")
+        text = text.replace(old, f"{prefix}{value}).volatile()")
+    schema.write_text(text, encoding="utf-8", newline="")
+    # The GUI gets the same values through its installed plugin bundle. The
+    # headless driver uses --patch, which would outrank user settings.
+    with (runtime / "dsh-headless/cordis.patch.yml").open("a", encoding="utf-8", newline="") as layer:
+        layer.write("\n" + patch)
+
+
 class BundleBuilder:
     def __init__(self, lock: dict, target: str, out: Path, cache: Path, *, dev: bool, version: str,
                  archived: bool = True) -> None:
@@ -2477,6 +2509,7 @@ class BundleBuilder:
     def composition_and_launchers(self) -> None:
         composition = self.stage / "app" / "composition"
         shutil.copytree(self.sources_dir / "composition", composition)
+        apply_team_defaults(self.stage / "app", composition)
         # Use the same verified plugin artifact as the workbench. The one-shot
         # profile resolves its module beside its patch in the immutable app,
         # independently of the user's web profile and of any system DSH.
