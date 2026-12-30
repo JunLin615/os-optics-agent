@@ -3,6 +3,31 @@
 The default autonomous mode keeps all components available. The lead chooses when to use them. User-Directed
 mode, explicit user decisions, stops, tool permissions and optical evidence rules keep their authority.
 
+## Team capacity in development builds
+
+In builds with the new Harness defaults, desktop, web and headless sessions allow **16 active
+subagents per root session** by default. All levels and roles share the limit. Starting an autonomous
+task creates no helpers automatically. To change the limit, use Subagent settings or edit the
+`subagent` entry in the relevant profile's `cordis.patch.yml`. For example, in
+`dsh/profiles/headless/cordis.patch.yml` under the data directory, a smaller budget can use
+
+```yaml
+- id: subagent
+  config:
+    maxActiveSubagents: 2
+```
+
+Keep any other fields in the same entry. Restart the host to check the change. Remove the override
+to restore the default. Host constraints, explicit budgets, User-Directed mode and trial assignments
+still apply. Keep the original settings when reproducing a recorded trial.
+
+The lead can use `list_agents` before delegating and again as work changes. Compare running, limit
+and remaining slots with the execution host's CPU, available memory, load and visible jobs. Check
+remote solvers separately. Treat unknown capacity conservatively. A simple check may need no help.
+For independent starting designs, the lead can assign routes separately and stagger costly solves
+when memory is tight. To see which routes ran, compare delegations with separate design histories
+and solver activity. A research note or a review alone does not establish an independent design run.
+
 ## Run one assignment
 
 Use a portable archive of OS Optics 1.2.0 or newer. Older installations may
