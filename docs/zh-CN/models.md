@@ -66,8 +66,10 @@ SGLang 需 `--tool-call-parser ...`，解析器要与模型系列匹配。部分
 `data/oso/lan-only`，或设置 `OSO_LAN_ONLY=1`（仅限便携包）。在桌面应用中，请在其数据文件夹（见上文）中创建空文件
 `oso/lan-only` 并重启应用。此时：
 
-- 智能体不会获得网页搜索和网页抓取工具；
-- DeepSeek 云端线路不会注册；请在 **Custom model API** 中添加本机或局域网模型（在首次启动前或刚启动后完成，因为首次启动的
+- 智能体不会获得网页搜索和网页抓取工具。
+- 启动器和内置工具强制设置 `OPENSCI_CATALOG_CHECK_INTERVAL=0`。即使原先设置了正数间隔，引擎也只使用本地目录和缓存的展示模型，
+  跳过自动检查和下载。手动执行 `os-optics catalog sync` 或 `os-optics view plan --fetch-display` 仍可访问网络。
+- DeepSeek 云端线路不会注册。请在 **Custom model API** 中添加本机或局域网模型（在首次启动前或刚启动后完成，因为首次启动的
   DeepSeek 密钥步骤不适用）。
 
 仅局域网模式移除了网页工具，但智能体在终端中运行的命令并不受网络限制。如果不允许任何连接离开本机，请用防火墙规则或没有互联网

@@ -161,10 +161,33 @@ def test_the_other_tools_wrappers_are_their_templates():
             oso_bundle.POSIX_WRAPPER.format(name=name, module=module)
 
 
-def test_wrapper_does_not_override_catalog_check_policy():
+def test_windows_cmd_overrides_catalog_checks_only_for_lan_only():
     for name, module in oso_bundle.TOOLS.items():
-        for windows in (True, False):
-            assert "OPENSCI_CATALOG_CHECK_INTERVAL" not in oso_bundle.wrapper_text(name, module, windows=windows)
+        script = oso_bundle.wrapper_text(name, module, windows=True)
+        assert [line for line in script.splitlines() if "OPENSCI_CATALOG_CHECK_INTERVAL" in line] == [
+            'if "%OSO_LAN_ONLY%"=="1" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"',
+            'if exist "%OSO_BIN_DATA%\\oso\\lan-only" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"']
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX wrappers")
+def test_wrappers_override_catalog_checks_only_for_lan_only(tmp_path):
+    python = tmp_path / "runtime" / "python" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\nprintf %s "$OPENSCI_CATALOG_CHECK_INTERVAL"\n', encoding="utf-8")
+    python.chmod(0o755)
+    (tmp_path / "bin").mkdir()
+    env = {"PATH": os.environ["PATH"], "OPENSCI_CATALOG_CHECK_INTERVAL": "120"}
+    for name, module in oso_bundle.TOOLS.items():
+        wrapper = tmp_path / "bin" / name
+        wrapper.write_text(oso_bundle.wrapper_text(name, module, windows=False), encoding="utf-8")
+        wrapper.chmod(0o755)
+        assert subprocess.check_output([wrapper], env={"PATH": env["PATH"]}) == b""
+        assert subprocess.check_output([wrapper], env=env) == b"120"
+        assert subprocess.check_output([wrapper], env=env | {"OSO_LAN_ONLY": "1"}) == b"0"
+        data = tmp_path / "other data" / name
+        (data / "oso").mkdir(parents=True)
+        (data / "oso" / "lan-only").touch()
+        assert subprocess.check_output([wrapper], env=env | {"OS_OPTICS_DATA": str(data)}) == b"0"
 
 
 @pytest.mark.parametrize("local_file", [True, False])

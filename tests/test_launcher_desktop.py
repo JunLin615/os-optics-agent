@@ -221,6 +221,20 @@ class AppStdin(io.BytesIO):
         return b""
 
 
+def test_lan_only_desktop_keeps_the_host_and_viewer_offline(supervised, monkeypatch):
+    bundle, started = supervised
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "120")
+    (bundle.data / "oso").mkdir(parents=True, exist_ok=True)
+    (bundle.data / "oso" / "lan-only").touch()
+    out = io.StringIO()
+    args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
+    ready = ready_line(out.getvalue())
+    assert ready["lan_only"]
+    for env in (ready["env"], started[0]["env"]):
+        assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+
+
 def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_when_stdin_closes(supervised):
     bundle, started = supervised
     out = io.StringIO()

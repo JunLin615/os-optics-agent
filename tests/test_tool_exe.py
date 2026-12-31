@@ -196,6 +196,18 @@ def test_exe_leaves_auto_checks_to_the_engine(root, cwd, environ, interval):
     assert actual == interval
 
 
+@pytest.mark.parametrize("source", ["variable", "file"])
+def test_exe_disables_automatic_downloads_in_lan_only_mode(root, cwd, environ, source):
+    environ["OPENSCI_CATALOG_CHECK_INTERVAL"] = "120"
+    if source == "variable":
+        environ["OSO_LAN_ONLY"] = "1"
+    else:
+        (root / "data" / "oso").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "oso" / "lan-only").touch()
+    assert start(root, "os-optics", env=environ, cwd=cwd).returncode == 0
+    assert echo(environ)["env"]["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+
+
 def test_the_caller_s_python_folders_stay_out_and_the_bundle_s_data_is_used(root, cwd, environ, tmp_path):
     foreign = tmp_path / "other python"
     (foreign / "os_optics_kit").mkdir(parents=True)

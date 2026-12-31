@@ -1960,6 +1960,9 @@ if [ -z "$data" ]; then
   fi
 fi
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
+if [ "${{OSO_LAN_ONLY:-}}" = 1 ] || [ -e "$data/oso/lan-only" ]; then
+  export OPENSCI_CATALOG_CHECK_INTERVAL=0
+fi
 export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
 export OS_OPTICS_USER_SKILLS="${{OS_OPTICS_USER_SKILLS:-$data/dsh/skills}}"
 export OS_OPTICS_USER_SETTINGS="${{OS_OPTICS_USER_SETTINGS:-$data/oso/settings.json}}"
@@ -1985,6 +1988,8 @@ if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..
 if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
 if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
 if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
+if "%OSO_LAN_ONLY%"=="1" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+if exist "%OSO_BIN_DATA%\\oso\\lan-only" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
 if not defined MPLBACKEND set "MPLBACKEND=Agg"
 if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
 rem One BLAS thread unless the caller chose a count: each OpenBLAS thread reserves its buffer at import, and Windows

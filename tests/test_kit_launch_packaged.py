@@ -153,8 +153,8 @@ def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path)
     assert (root / "runtime" / "python" / "Scripts" / "pip.exe").is_file()
 
 
-@pytest.mark.parametrize("interval", [None, "0", "120"])
-def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(tmp_path, interval):
+@pytest.mark.parametrize("interval, lan_only", [(None, False), ("0", False), ("120", False), ("120", True)])
+def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(tmp_path, interval, lan_only):
     root = windows_bundle(tmp_path)
     cmd = wrapper(root)
     other = plant_global_kit(tmp_path)
@@ -163,7 +163,7 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     inherited = {"PATH": str(other), "PYTHONHOME": "C:\\Python313", "PYTHONPATH": "x"}
     if interval is not None:
         inherited[setting] = interval
-    launched = oso_launcher.child_environment(inherited, root=root, data=data, os_name="win32")
+    launched = oso_launcher.child_environment(inherited, root=root, data=data, os_name="win32", lan_only=lan_only)
     assert launched["OS_OPTICS_ROOT"] == str(root)
     assert "PYTHONHOME" not in launched and "PYTHONPATH" not in launched
     # The Host's environment as the launcher gives it, with the Windows PATH (the global Kit first, to be ignored).
@@ -189,7 +189,7 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     kit_env = out["kitEnv"]
     assert not [name for name in kit_env if name.upper() in ("PYTHONHOME", "PYTHONPATH")], kit_env
     assert kit_env == {"DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data), **cmd["set"], **resolved["defaultEnv"],
-                       setting: interval or "3600"}
+                       setting: "0" if lan_only else interval or "3600"}
     # Under the launcher the defaults change nothing: child_environment already sets each to the same value.
     assert {name: launched[name] for name in cmd["defaults"]} == cmd["defaults"]
     assert launched["PYTHONNOUSERSITE"] == "1"
