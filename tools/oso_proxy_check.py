@@ -18,7 +18,7 @@ with 502) stand for the user's proxy:
 
 Steps, each PASS, FAIL or SKIP with what was expected and what was observed:
 
-  launch        unpack, preseed the mock model, deliver a Kit case, start the launcher (--no-browser) with the process
+  launch        unpack, preseed the mock model, deliver a Kit case, start the LAN-only launcher (--no-browser) with the process
                 proxy; the Viewer runs and the workbench is on 127.0.0.1
   environment   (Linux: /proc) every running child process of the launcher has the merged bypass list (the inherited
                 entries first, then 127.0.0.1, localhost and the LAN model host) and still the caller's proxy for
@@ -34,7 +34,7 @@ Steps, each PASS, FAIL or SKIP with what was expected and what was observed:
                 workbench host, the Viewer probes and iframe, the Host's model call); the browser made requests to
                 the workbench and the Viewer (so there was traffic to route); outside requests: the product's (any
                 page of the workbench or the Viewer, or any OS Optics process) are allowed only where the docs name
-                them (ALLOWED_OUTSIDE: none with a model on this computer, docs/install.md "Proxies and LAN models");
+                them (ALLOWED_OUTSIDE: none in this LAN-only check, docs/install.md "Proxies and LAN models");
                 Chromium's own background requests (no page made them) are listed, not failed
 
 Writes <out>/proxy-check.json and <out>/proxy-check.md and the screenshots; no secret (the sign-in link is never
@@ -66,8 +66,7 @@ INHERITED_BYPASS = ("corp.example", ".intra.example")
 LAN_HOST = "gpu-node.lan"
 #: The check's own outside request (the browser-proxy control); never the product's.
 CONTROL_HOST = "oso-proxy-control.invalid"
-#: Outside hosts the docs allow the product to reach through the proxy in this setup (a model on 127.0.0.1, no web
-#: tool, no plugin install): none. docs/install.md "Proxies and LAN models" says what goes through a proxy.
+#: The check uses LAN-only mode with a loopback model and no plugin install or explicit remote commands.
 ALLOWED_OUTSIDE: tuple[str, ...] = ()
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")
 BRIEF_TAG = "proxied"
@@ -224,6 +223,9 @@ class ProxiedApp(gui.App):
 
     def base_env(self) -> dict:
         env = super().base_env()
+        # A local model alone still allows automatic catalog updates. Exercise the
+        # portable bundle's LAN-only policy without overriding the engine interval.
+        env["OSO_LAN_ONLY"] = "1"
         env.update({name: self.proxy_url for name in PROXY_VARIABLES})
         env["NO_PROXY"] = ",".join(INHERITED_BYPASS)
         if not gui.WINDOWS:
@@ -276,7 +278,7 @@ def run_steps(record: ProxyRecord, app: ProxiedApp, mock, pw, args, proxies: dic
         s.check(not viewer.get("disabled"), f"the launcher started without the Viewer: {viewer}")
         s.check(str(ready.get("origin", "")).startswith("http://127.0.0.1:"), f"origin {ready.get('origin')}")
         s.check(str(viewer.get("url", "")).startswith("http://127.0.0.1:"), f"Viewer url {viewer.get('url')}")
-    record.run("launch", "Start the packaged app from a caller with HTTP(S)_PROXY and ALL_PROXY set",
+    record.run("launch", "Start the packaged app in LAN-only mode with HTTP(S)_PROXY and ALL_PROXY set",
                "the launcher, started with every proxy variable pointing at the process proxy and NO_PROXY="
                f"{','.join(INHERITED_BYPASS)}, runs the Viewer and the workbench on 127.0.0.1", body=_launch)
 

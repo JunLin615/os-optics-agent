@@ -81,7 +81,7 @@ def test_an_outside_request_of_the_product_fails_unless_the_docs_name_its_host()
     assert allowed["problems"] == [] and len(allowed["product_outside"]) == 2
 
 
-def test_the_docs_allow_no_outside_request_with_a_model_on_this_computer():
+def test_the_docs_allow_no_outside_request_in_the_lan_only_proxy_check():
     assert pc.ALLOWED_OUTSIDE == ()
     text = (REPO / "docs" / "install.md").read_text(encoding="utf-8")
     assert "tools/oso_proxy_check.py" in text and "sends nothing to the internet" in text
@@ -132,6 +132,8 @@ def test_the_proxied_caller_sets_every_proxy_variable_and_an_inherited_bypass_li
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     env = pc.ProxiedApp(root, scratch, "http://127.0.0.1:3128").base_env()
+    assert env["OSO_LAN_ONLY"] == "1"
+    assert "OPENSCI_CATALOG_CHECK_INTERVAL" not in env  # exercise the actual LAN-only policy
     assert {env[name] for name in pc.PROXY_VARIABLES} == {"http://127.0.0.1:3128"}
     assert env["NO_PROXY"] == ",".join(pc.INHERITED_BYPASS)
 

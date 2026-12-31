@@ -105,6 +105,8 @@ A public name is never added automatically, since the proxy may be its only rout
 
 Selecting a local or LAN model alone leaves automatic catalog checks and display model downloads enabled.
 Use LAN-only mode to turn both off. Commands you run explicitly can still reach the network.
+The bundled proxy check (`tools/oso_proxy_check.py`) sets `OSO_LAN_ONLY=1`, uses a mock model on this
+computer and asks for no remote data. In this scenario OS Optics sends nothing to the internet.
 The browser workbench and the Viewer are both on `127.0.0.1`; browsers
 never send loopback addresses to a proxy unless told to (Chromium, Edge and Chrome add an implicit loopback bypass to
 every proxy setting; Firefox does unless `network.proxy.allow_hijacking_localhost` is on), so a system or browser
