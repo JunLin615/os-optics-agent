@@ -291,12 +291,12 @@
     "os-optics": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics.git",
-      "commit": "29b47e6c93f50a0dfbe81eda7a9761a6486a16aa",
-      "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.19.0+git.29b47e6",
+      "commit": "393ece8fb04ef561d8ef05f2a5a242890cd0de1c",
+      "note": "Development build for automatic catalog updates and on-demand display models. A joint release locks published versions as described in builds.note.",
+      "version": "0.19.0+git.393ece8",
       "version_file": "src/os_optics/_version.py",
-      "wheel": "os_optics-0.19.0+git.29b47e6-py3-none-any.whl",
-      "sha256": "7575b4d78cef98b185069fa75ec7a37879b9289b35bf2873aae6c6a7e9ac77d3",
+      "wheel": "os_optics-0.19.0+git.393ece8-py3-none-any.whl",
+      "sha256": "ad1deb51dc21603709ce39dc378c82f5c1f094763bab438c15858159f38dc6f3",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
