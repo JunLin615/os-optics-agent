@@ -6,8 +6,14 @@ New here? Start with the [Quick Start](en/quick-start.md) · [快速入门（简
 
 OS Optics ships as one folder per platform, `OSO-<version>-<target>`, with everything it needs inside: a private
 Node.js and Python, the bundled runtime, the optical engine, the design tools and Viewer, starting prescriptions,
-the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
-downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
+the optical-design skill and a pre-synced optical catalog. It coexists with other Python, Node.js and DeepSeek
+Harness installations without installing dependencies system-wide.
+
+The optical catalog in the bundle is a starting point. On first use and then once an hour by default, the engine
+checks for updates to the optical and mechanical catalogs, assembly data and model index. The Viewer downloads
+missing display models on demand. Set `OPENSCI_CATALOG_CHECK_INTERVAL` in the environment before starting the
+launcher or a bundled command to change the interval in seconds. Set it to `0` to turn off automatic catalog
+and model downloads. You can still run `os-optics catalog sync` explicitly.
 
 <!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | Archive | Platform | Minimum |

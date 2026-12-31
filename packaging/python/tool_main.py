@@ -21,7 +21,6 @@ def defaults(root, data):
     """The variables a tool gets where the caller set none (or an empty one)."""
     return {
         "OPENSCI_CATALOG_DIR": os.path.join(data, "opensci", "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "MPLBACKEND": "Agg",
         "MPLCONFIGDIR": os.path.join(data, "mpl"),
         "OPENBLAS_NUM_THREADS": "1",

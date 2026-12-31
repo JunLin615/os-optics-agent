@@ -120,13 +120,26 @@ def test_private_runtime_paths_and_settings():
     assert env["TMPDIR"] == str(DATA / "tmp")
     assert env["DSH_TELEMETRY_DISABLED"] == "1"
     assert env["OPENSCI_CATALOG_DIR"] == str(DATA / "opensci" / "catalog")
-    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "3600"
     assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_NO_INDEX"] == "1"
     assert env["PIP_FIND_LINKS"] == str(ROOT / "wheels")
     assert env["MPLBACKEND"] == "Agg" and env["MPLCONFIGDIR"] == str(DATA / "mpl")
     assert env["OS_OPTICS_PRODUCT"] == "OS Optics" and env["OS_OPTICS_VERSION"] == "0.1.0"
     path = env["PATH"].split(os.pathsep)
     assert path[0] == str(ROOT / "bin") and path[-1] == "/usr/bin"
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("interval", [None, "", "0", "120"])
+def test_catalog_check_policy_passes_through_to_the_engine(platform, interval):
+    setting = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    env = env_for({} if interval is None else {setting: interval}, os_name=platform)
+    assert env[setting] == (interval or "3600")
+
+
+def test_windows_preserves_the_callers_interval_case_insensitively():
+    env = env_for({"OpenSci_Catalog_Check_Interval": "0"}, os_name="win32")
+    assert [v for k, v in env.items() if k.upper() == "OPENSCI_CATALOG_CHECK_INTERVAL"] == ["0"]
 
 
 def test_redirecting_variables_never_reach_a_child():

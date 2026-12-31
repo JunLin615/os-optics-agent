@@ -245,7 +245,7 @@ PLAIN_DSH_SKILL_LOOKUP = (("project-shared", "project", ".dsh/skills"), ("projec
 #: bundle seeds and each version replaces. Everything else in the data folder is the user's: credentials, .env, the
 #: Models settings (dsh/profiles/web/cordis.patch.yml), sessions, storages, attachments, skills, AGENTS.md, agents/,
 #: oso/lan-model-hosts.txt, oso/settings.json, the workspace, logs. The pre-synced catalog is copied when missing and
-#: then left to the user (catalog sync).
+#: then maintained by the engine as the user checks for updates or uses the catalog.
 MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.yaml", "dsh/profiles/web/node_modules/")
 #: The order in which a refresh swaps them: the installed plugins first, so that a refresh that stops halfway never
 #: leaves a new package.json or lockfile beside an older node_modules (only the reverse, which the next start completes).
@@ -1201,6 +1201,13 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
     env.update(contract.get("set", {}))
+    # The Harness can invoke the packaged Python directly (team observer on Windows,
+    # run publication on POSIX). Without a value it supplies its own offline default.
+    # Match the engine interval there as well as in ordinary tool invocations.
+    interval = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    if windows:
+        interval = next((k for k in env if k.upper() == interval), interval)
+    env[interval] = env.get(interval) or "3600"
     env.update({
         "DSH_HOME": str(data / "dsh"),
         "DSH_AGENTS_HOME": str(data / "agents"),
@@ -1213,7 +1220,6 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "XDG_CONFIG_HOME": str(data / "xdg" / "config"),
         "XDG_STATE_HOME": str(data / "xdg" / "state"),
         "OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "PYTHONNOUSERSITE": "1",
         "PYTHONUTF8": "1",
         # pip reads no user or site configuration file (a user's pip.conf could require a virtualenv or an index)

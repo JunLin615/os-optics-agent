@@ -6,7 +6,14 @@
 
 OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的一切都在其中：私有的 Node.js 和 Python、内置的运行时、
 光学引擎、设计工具和 3D 查看器（Viewer）、初始光学设计（prescription）、optical-design 技能以及预先同步的光学元件目录。
-不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
+依赖都安装在发行版内部，可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
+
+内置光学目录提供初始数据。首次使用目录时，引擎会自动检查光学目录、机械目录、装配数据和展示索引的更新。
+默认间隔一小时，下次使用时若已到期，引擎会再次检查。Viewer 按需下载本地缺少的展示模型。
+可在启动应用或运行内置命令前设置环境变量
+`OPENSCI_CATALOG_CHECK_INTERVAL`，按秒指定检查间隔。将它设为 `0` 可关闭目录及模型的自动下载，
+仍可手动运行 `os-optics catalog sync`。
+
 压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。
 
 <!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->

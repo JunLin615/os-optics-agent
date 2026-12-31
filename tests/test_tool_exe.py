@@ -186,6 +186,16 @@ def test_every_argument_arrives_unchanged(root, cwd, environ, name, module):
     assert list(cwd.iterdir()) == []  # no "stray.txt", no "20mm"
 
 
+@pytest.mark.parametrize("interval", [None, "0", "120"])
+def test_exe_leaves_auto_checks_to_the_engine(root, cwd, environ, interval):
+    setting = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    if interval is not None:
+        environ[setting] = interval
+    assert start(root, "os-optics", env=environ, cwd=cwd).returncode == 0
+    actual = echo(environ)["env"].get(setting)
+    assert actual == interval
+
+
 def test_the_caller_s_python_folders_stay_out_and_the_bundle_s_data_is_used(root, cwd, environ, tmp_path):
     foreign = tmp_path / "other python"
     (foreign / "os_optics_kit").mkdir(parents=True)

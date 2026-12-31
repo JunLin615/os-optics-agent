@@ -1960,7 +1960,6 @@ if [ -z "$data" ]; then
   fi
 fi
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
-export OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-0}}"
 export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
 export OS_OPTICS_USER_SKILLS="${{OS_OPTICS_USER_SKILLS:-$data/dsh/skills}}"
 export OS_OPTICS_USER_SETTINGS="${{OS_OPTICS_USER_SETTINGS:-$data/oso/settings.json}}"
@@ -1986,7 +1985,6 @@ if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..
 if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
 if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
 if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
-if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
 if not defined MPLBACKEND set "MPLBACKEND=Agg"
 if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
 rem One BLAS thread unless the caller chose a count: each OpenBLAS thread reserves its buffer at import, and Windows
@@ -2384,9 +2382,11 @@ class BundleBuilder:
         (self.work / "home").mkdir(exist_ok=True)
         return env
 
-    def tool(self, name: str, args: list, capture: bool = False):
-        return run([self.runtimes.python, "-s", "-P", "-m", TOOLS[name], *args], env=self.tool_env(),
-                   capture=capture)
+    def tool(self, name: str, args: list, capture: bool = False, *, catalog_dir: Path | None = None):
+        env = self.tool_env()
+        if catalog_dir is not None:
+            env["OPENSCI_CATALOG_DIR"] = str(catalog_dir)
+        return run([self.runtimes.python, "-s", "-P", "-m", TOOLS[name], *args], env=env, capture=capture)
 
     def catalog(self, catalog_file: Path | None, no_catalog: bool) -> None:
         store = self.stage / "data" / "opensci" / "catalog"
@@ -2398,10 +2398,13 @@ class BundleBuilder:
             log("catalog SKIPPED (dev build): the bundle has no pre-synced catalog")
             self.computed["catalog_sha256"] = None
             return
-        if catalog_file is not None:
-            self.tool("os-optics", ["catalog", "import", catalog_file])
-        else:
-            self.tool("os-optics", ["catalog", "sync", "--release", release])
+        if catalog_file is None:
+            # A sync records the builder's last check and ETag. Import only the pinned bytes so the
+            # first catalog use checks the service even when the bundle was just built.
+            download = self.work / "catalog-download"
+            self.tool("os-optics", ["catalog", "sync", "--release", release], catalog_dir=download)
+            catalog_file = download / "releases" / f"{release}.json"
+        self.tool("os-optics", ["catalog", "import", catalog_file])
         released = store / "releases" / f"{release}.json"
         if not released.is_file():
             raise BuildError(f"the catalog store has no release {release}")

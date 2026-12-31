@@ -1,6 +1,7 @@
 """The distribution layout, the relocatable wrappers and the reproducible archives (issue #1)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -158,6 +159,50 @@ def test_the_other_tools_wrappers_are_their_templates():
             oso_bundle.WINDOWS_WRAPPER.format(name=name, module=module)
         assert oso_bundle.wrapper_text(name, module, windows=False) == \
             oso_bundle.POSIX_WRAPPER.format(name=name, module=module)
+
+
+def test_wrapper_does_not_override_catalog_check_policy():
+    for name, module in oso_bundle.TOOLS.items():
+        for windows in (True, False):
+            assert "OPENSCI_CATALOG_CHECK_INTERVAL" not in oso_bundle.wrapper_text(name, module, windows=windows)
+
+
+@pytest.mark.parametrize("local_file", [True, False])
+def test_the_seed_has_no_build_machines_check_time_or_etag(tmp_path, monkeypatch, local_file):
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.work = tmp_path / "bundle", tmp_path / "build"
+    builder.work.mkdir()
+    builder.runtimes = SimpleNamespace(python="python")
+    release = "2026-01-01.1"
+    data = b"optical release"
+    builder.lock = {"catalog": {"release": release, "sha256": hashlib.sha256(data).hexdigest()}}
+    builder.dev, builder.computed = False, {}
+    source = tmp_path / "local.json"
+    source.write_bytes(data)
+    commands = []
+
+    def tool(argv, *, env, capture):
+        assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+        store = Path(env["OPENSCI_CATALOG_DIR"])
+        path = store / "releases" / f"{release}.json"
+        command, *args = argv[argv.index("catalog") + 1:]
+        commands.append(command)
+        if command == "sync":
+            assert args == ["--release", release]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            (store / "state.json").write_text("checked at build time")
+        if command == "import":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(Path(args[0]).read_bytes())
+            (store / "state.json").write_text("fresh import")
+
+    monkeypatch.setattr(oso_bundle, "run", tool)
+    builder.catalog(source if local_file else None, no_catalog=False)
+    seed = builder.stage / "data" / "opensci" / "catalog"
+    assert (seed / "releases" / f"{release}.json").read_bytes() == data
+    assert (seed / "state.json").read_text() == "fresh import"
+    assert commands == ([] if local_file else ["sync"]) + ["import", "use", "verify"]
 
 
 def test_the_bin_wrappers_use_the_data_folders_kit_settings():
