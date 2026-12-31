@@ -379,7 +379,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.4.0.tgz"
     },
-    "plugin_sha256": "c89fb755a4410cb9f56bb8c4c4db1e6be3202edd0eb4d1ffee5d123d35848374",
+    "plugin_sha256": "3ffdfd490d9420a0d9e2a955c9d67dc02ac3dbb64e128871ae33cdc7d0bb9816",
     "templates": "dsh/composition",
     "templates_sha256": "fd085a125b7c67d48134eba1331f695aed69c5e48ff027f5482040ab8edc47f1",
     "runtime_overlay": {

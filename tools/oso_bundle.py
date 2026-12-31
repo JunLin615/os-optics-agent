@@ -1369,8 +1369,10 @@ def extract_single_root(archive: Path, dest: Path) -> None:
 #: git settings of every export: no line-ending conversion and no user or system attributes file, so that the files of
 #: a commit are the same bytes on every host (a Windows checkout with core.autocrlf=true, or a global gitattributes,
 #: would otherwise change the wheel's bytes and so its pinned SHA-256). The repositories' own .gitattributes still
-#: apply (os-optics, os-optics-kit: eol=lf).
-GIT_EXPORT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=")
+#: apply (os-optics, os-optics-kit: eol=lf). Pin the archive modes too: tar.umask=user would
+#: otherwise let a private umask change the permissions npm packs for tracked plugin files.
+GIT_EXPORT_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=",
+                     "-c", "tar.umask=0022")
 
 
 # what git says when the repository answers but does not have the commit (a pin that was never pushed there)
@@ -1525,6 +1527,25 @@ def identity_raster(lock: dict, repo: Path = REPO) -> tuple[str, list[str]]:
     return source.split(":", 1)[1].strip("/"), targets
 
 
+def normalize_plugin_modes(plugin_dir: Path) -> None:
+    """Give the generated plugin files in the private export the same modes as its tracked files.
+
+    npm pack removes group and other write permissions but preserves the difference between
+    0600 and 0644. Normalize only the build outputs before packing, leaving the caller's umask
+    and npm cache alone.
+    """
+    if os.name == "nt":
+        return  # Node already reports regular files as 0644 on Windows.
+    lib = plugin_dir / "lib"
+    if lib.is_symlink():
+        raise BuildError("expected a directory for the generated plugin lib")
+    for path in lib.iterdir():
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise BuildError(f"expected a regular generated plugin file: {path.name}")
+        path.chmod(0o644)
+
+
 def build_sources(lock: dict, out: Path, cache: Path, *, repos: dict[str, str | None] | None = None,
                   harness_repo: str | None, dev: bool) -> dict:
     """The platform-independent inputs: the git-built wheels (builds.<name>) and the workbench plugin built from their
@@ -1559,6 +1580,7 @@ def build_sources(lock: dict, out: Path, cache: Path, *, repos: dict[str, str | 
         plugin_dir = hsrc / harness["plugin"]["package_dir"]
         runtimes.npm(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], plugin_dir)
         runtimes.npm(["run", "build"], plugin_dir)
+        normalize_plugin_modes(plugin_dir)
         packed = runtimes.npm(["run", "--silent", "pack:plugin"], plugin_dir, capture=True)
         tarball = Path(packed.stdout.strip().splitlines()[-1])
         if tarball.name != harness["plugin"]["tarball"]:

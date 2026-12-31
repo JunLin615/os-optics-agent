@@ -435,7 +435,7 @@ def test_the_git_export_does_not_depend_on_the_hosts_git_settings(tmp_path, monk
     attributes.write_text("* text eol=crlf\n", encoding="utf-8")
     config = env_home / "gitconfig"
     config.write_text(f"[core]\n\tautocrlf = true\n\teol = crlf\n\tattributesFile = {attributes.as_posix()}\n"
-                      "[user]\n\tname = t\n\temail = t@example.invalid\n", encoding="utf-8")
+                      "[tar]\n\tumask = 0077\n[user]\n\tname = t\n\temail = t@example.invalid\n", encoding="utf-8")
     for key in ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
@@ -454,6 +454,35 @@ def test_the_git_export_does_not_depend_on_the_hosts_git_settings(tmp_path, monk
     assert b"\r\n" in plain  # the host's settings do convert a plain export
     oso_bundle.git_export(str(src), commit, tmp_path / "out", tmp_path / "cache")
     assert (tmp_path / "out" / "m.py").read_bytes() == content
+    if os.name != "nt":
+        assert (tmp_path / "out" / "m.py").stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_plugin_pack_inputs_are_independent_of_the_build_umask(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    for mode in (0o600, 0o640, 0o644, 0o664):
+        output = lib / f"{mode:o}.js"
+        output.write_bytes(b"export {}\n")
+        output.chmod(mode)
+    oso_bundle.normalize_plugin_modes(tmp_path)
+    for output in lib.iterdir():
+        assert output.stat().st_mode & 0o777 == 0o644
+        assert output.read_bytes() == b"export {}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("link", [Path.symlink_to, Path.hardlink_to])
+def test_plugin_modes_never_follow_links_out_of_the_build(tmp_path, link):
+    private = tmp_path / "private"
+    private.touch(mode=0o600)
+    lib = tmp_path / "plugin" / "lib"
+    lib.mkdir(parents=True)
+    link(lib / "index.js", private)
+    with pytest.raises(oso_bundle.BuildError, match="regular generated plugin file"):
+        oso_bundle.normalize_plugin_modes(lib.parent)
+    assert private.stat().st_mode & 0o777 == 0o600
 
 
 # ------------------------------------------------------------------------------------------------- build inputs
