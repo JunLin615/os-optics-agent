@@ -304,15 +304,19 @@ class _Proc:
         return 0
 
 
-def _fake_start(monkeypatch, tmp_path, *, viewer_info=None, busy=0):
+def _fake_start(monkeypatch, tmp_path, *, viewer_info=None, busy=0, policy=None):
     calls = []
     starts = iter([True] * busy + [False])
 
     def viewer(bundle, workspace, origin, env, target_of=None, on_spawn=None):
+        if policy is not None:
+            policy["viewer"] = env["OPENSCI_CATALOG_CHECK_INTERVAL"]
         calls.append("viewer")
         return None, viewer_info or {"url": "http://127.0.0.1:41001/"}
 
     def workbench(bundle, workspace, port, env, *, lan_only):
+        if policy is not None:
+            policy["workbench"] = (lan_only, env["OPENSCI_CATALOG_CHECK_INTERVAL"])
         calls.append("workbench")
         return types.SimpleNamespace(proc=_Proc(), stop=lambda grace=8.0: None)
 
@@ -333,6 +337,14 @@ def _fake_start(monkeypatch, tmp_path, *, viewer_info=None, busy=0):
 def _args(tmp_path, **flags):
     return types.SimpleNamespace(**({"workspace": str(tmp_path / "ws"), "no_browser": True, "lan_only": False,
                                      "exit_after_ready": False} | flags))
+
+
+def test_lan_only_reaches_the_workbench_and_viewer(monkeypatch, tmp_path):
+    seen = {}
+    bundle, _ = _fake_start(monkeypatch, tmp_path, policy=seen)
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "120")
+    assert oso_launcher.launch(bundle, _args(tmp_path, exit_after_ready=True, lan_only=True)) == 0
+    assert seen == {"workbench": (True, "0"), "viewer": "0"}
 
 
 def test_progress_lines_name_the_real_steps_in_order(monkeypatch, tmp_path, capsys):

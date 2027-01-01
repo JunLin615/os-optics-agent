@@ -245,7 +245,7 @@ PLAIN_DSH_SKILL_LOOKUP = (("project-shared", "project", ".dsh/skills"), ("projec
 #: bundle seeds and each version replaces. Everything else in the data folder is the user's: credentials, .env, the
 #: Models settings (dsh/profiles/web/cordis.patch.yml), sessions, storages, attachments, skills, AGENTS.md, agents/,
 #: oso/lan-model-hosts.txt, oso/settings.json, the workspace, logs. The pre-synced catalog is copied when missing and
-#: then left to the user (catalog sync).
+#: then maintained by the engine as the user checks for updates or uses the catalog.
 MANAGED_PATHS = ("dsh/profiles/web/package.json", "dsh/profiles/web/pnpm-lock.yaml", "dsh/profiles/web/node_modules/")
 #: The order in which a refresh swaps them: the installed plugins first, so that a refresh that stops halfway never
 #: leaves a new package.json or lockfile beside an older node_modules (only the reverse, which the next start completes).
@@ -1159,7 +1159,7 @@ LIVE_FEED_ENV = "OS_OPTICS_KIT_LIVE_AUTO"
 
 def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_name: str,
                       lan_hosts: list[str] = (), contract: dict | None = None, version: str = "",
-                      bytecode: bool = False, shell: str = "portable") -> dict[str, str]:
+                      bytecode: bool = False, shell: str = "portable", lan_only: bool = False) -> dict[str, str]:
     """The environment of every OS Optics child process (Viewer, runtime, tools), from the caller's environment.
 
     The caller's proxy settings are kept for other destinations; loopback and the configured LAN model hosts are
@@ -1201,6 +1201,21 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
     env.update(contract.get("set", {}))
+    # The Harness can invoke the packaged Python directly (team observer on Windows,
+    # run publication on POSIX). Without a value it supplies its own offline default.
+    # Match the engine interval there as well as in ordinary tool invocations.
+    interval = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    if windows:
+        for key in list(env):
+            if key.upper() in (interval, "OSO_LAN_ONLY"):
+                env[key.upper()] = env.pop(key)
+    # Decide once, after any data import. Use the same decision for the runtime
+    # overlays and every child, including automatic downloads in the Viewer.
+    if lan_only or env.get("OSO_LAN_ONLY") == "1" or (data / "oso" / "lan-only").exists():
+        env["OSO_LAN_ONLY"] = "1"
+        env[interval] = "0"
+    else:
+        env[interval] = env.get(interval) or "3600"
     env.update({
         "DSH_HOME": str(data / "dsh"),
         "DSH_AGENTS_HOME": str(data / "agents"),
@@ -1213,7 +1228,6 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "XDG_CONFIG_HOME": str(data / "xdg" / "config"),
         "XDG_STATE_HOME": str(data / "xdg" / "state"),
         "OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "PYTHONNOUSERSITE": "1",
         "PYTHONUTF8": "1",
         # pip reads no user or site configuration file (a user's pip.conf could require a virtualenv or an index)
@@ -2317,11 +2331,12 @@ class Bundle:
             if profiles.is_dir() else []
         return hosts + [h for h in configured_model_hosts(texts) if h not in hosts]
 
-    def environment(self, environ: dict[str, str] | None = None, shell: str | None = None) -> dict[str, str]:
+    def environment(self, environ: dict[str, str] | None = None, shell: str | None = None, *,
+                    lan_only: bool = False) -> dict[str, str]:
         environ = dict(os.environ if environ is None else environ)
         return child_environment(environ, root=self.root, data=self.data, os_name=sys.platform,
                                  lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version,
-                                 bytecode=self.bytecode, shell=shell or self.shell)
+                                 bytecode=self.bytecode, shell=shell or self.shell, lan_only=lan_only)
 
     @property
     def official_skills_dir(self) -> Path:
@@ -4892,10 +4907,10 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     elif import_request_key(bundle.data):
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
-    env = bundle.environment(shell="portable")
+    env = bundle.environment(shell="portable", lan_only=args.lan_only)
     workspace = named_workspace(bundle, args.workspace)
     warn_home_repository(workspace)
-    lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+    lan_only = env.get("OSO_LAN_ONLY") == "1"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None
     warned: set[str] = set()
@@ -5296,13 +5311,13 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                 if deferred:
                     say("import.deferred", file=sys.stderr, product=PRODUCT)
                     imported = deferred_import(bundle.data, users)
-            env = bundle.environment(shell="desktop")
+            env = bundle.environment(shell="desktop", lan_only=args.lan_only)
             workspace = named_workspace(bundle, args.workspace)
             write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
         finally:
             hold.release()
         _keep_touching(marker, heartbeat)
-        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = env.get("OSO_LAN_ONLY") == "1"
         projects = ProjectViewers(bundle, parent_origin, env, workspace, warned)
         viewer = WorkspaceViewer(bundle, workspace, parent_origin, env, warned, publish=lambda info: emit(
             "OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin)))
@@ -5444,9 +5459,9 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         warn_shared_data(bundle, file=sys.stderr)
-        env = bundle.environment()
+        env = bundle.environment(lan_only=args.lan_only)
         workspace = named_workspace(bundle, args.workspace)
-        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = env.get("OSO_LAN_ONLY") == "1"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
@@ -8586,7 +8601,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="launch", description=f"Start {PRODUCT}.")
     parser.add_argument("--workspace", help="the workspace folder (default: the starter workspace in the data folder)")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser; print the address")
-    parser.add_argument("--lan-only", action="store_true", help="LAN-only deployment: no web search or fetch")
+    parser.add_argument("--lan-only", action="store_true",
+                        help="disable web tools, automatic catalog checks and automatic display model downloads")
     parser.add_argument("--print-env", action="store_true", help="print the child environment as JSON and exit")
     parser.add_argument("--print-paths", action="store_true", help="print where your settings, skills, sessions and "
                         "other files are kept, who owns them and what an upgrade does with them, as JSON, and exit; "
@@ -8638,7 +8654,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.desktop_supervisor:
             return desktop_supervisor(bundle, args)
         if args.print_env:
-            print(json.dumps(bundle.environment(), indent=1, sort_keys=True))
+            print(json.dumps(bundle.environment(lan_only=args.lan_only), indent=1, sort_keys=True))
             return 0
         if args.print_paths:
             print(json.dumps(print_paths(bundle, args.workspace), indent=1, ensure_ascii=False))

@@ -72,8 +72,11 @@ For a computer that must not use the internet, start with `--lan-only` (`launch.
 only). In the desktop app, create the empty file `oso/lan-only` in its data folder (see above) and restart the app.
 Then:
 
-- the agent is offered no web search or web fetch tool;
-- the DeepSeek cloud route is not registered; add your local or LAN model under **Custom model API** (do this before
+- The agent has no web search or web fetch tool.
+- The launcher and bundled tools force `OPENSCI_CATALOG_CHECK_INTERVAL=0`. The engine uses local catalogs
+  and cached display models. It skips automatic checks and downloads even if you set a positive interval.
+  Explicit commands such as `os-optics catalog sync` or `os-optics view plan --fetch-display` can still use the network.
+- The DeepSeek cloud route is not registered. Add your local or LAN model under **Custom model API** (do this before
   the first start, or right after it, since the first-start DeepSeek key step does not apply).
 
 LAN-only removes the web tools, but commands the agent runs in its terminal are not network-confined. If no

@@ -120,13 +120,28 @@ def test_private_runtime_paths_and_settings():
     assert env["TMPDIR"] == str(DATA / "tmp")
     assert env["DSH_TELEMETRY_DISABLED"] == "1"
     assert env["OPENSCI_CATALOG_DIR"] == str(DATA / "opensci" / "catalog")
-    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "3600"
     assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_NO_INDEX"] == "1"
     assert env["PIP_FIND_LINKS"] == str(ROOT / "wheels")
     assert env["MPLBACKEND"] == "Agg" and env["MPLCONFIGDIR"] == str(DATA / "mpl")
     assert env["OS_OPTICS_PRODUCT"] == "OS Optics" and env["OS_OPTICS_VERSION"] == "0.1.0"
     path = env["PATH"].split(os.pathsep)
     assert path[0] == str(ROOT / "bin") and path[-1] == "/usr/bin"
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("interval", [None, "", "0", "120"])
+def test_catalog_check_policy_passes_through_to_the_engine(platform, interval):
+    setting = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    env = env_for({} if interval is None else {setting: interval}, os_name=platform)
+    assert env[setting] == (interval or "3600")
+
+
+def test_windows_preserves_the_callers_interval_case_insensitively():
+    env = env_for({"OpenSci_Catalog_Check_Interval": "0"}, os_name="win32")
+    assert [v for k, v in env.items() if k.upper() == "OPENSCI_CATALOG_CHECK_INTERVAL"] == ["0"]
+    lan = env_for({"Oso_Lan_Only": "1", "OpenSci_Catalog_Check_Interval": "120"}, os_name="win32")
+    assert lan["OSO_LAN_ONLY"] == "1" and lan["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
 
 
 def test_redirecting_variables_never_reach_a_child():
@@ -471,7 +486,7 @@ def test_headless_is_the_private_os_optics_driver_with_or_without_an_assignment(
 
 
 @pytest.mark.parametrize("switch", ["option", "file", "variable", None])
-def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch, switch):
+def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch, capsys, switch):
     folder = tmp_path / "app" / "composition"
     folder.mkdir(parents=True)
     for name in ("os-optics.patch.yml", oso_launcher.HEADLESS_PATCH, oso_launcher.HEADLESS_DRIVER):
@@ -483,11 +498,20 @@ def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch,
         (tmp_path / "data" / "oso" / "lan-only").touch()
     elif switch == "variable":
         monkeypatch.setenv("OSO_LAN_ONLY", "1")
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "120")
+    monkeypatch.setenv("OSO_ROOT", str(tmp_path))
+    monkeypatch.delenv("OSO_DATA_DIR", raising=False)
+    assert oso_launcher.main((["--lan-only"] if switch == "option" else []) + ["--print-env"]) == 0
+    reported = json.loads(capsys.readouterr().out)
     seen = []
-    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: seen.append(argv) or 0)
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: seen.append((argv, kwargs["env"])) or 0)
     args = types.SimpleNamespace(workspace=str(tmp_path), lan_only=switch == "option")
     assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0
-    assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)
+    argv, env = seen[0]
+    assert (str(folder / "lan-only.patch.yml") in argv) == (switch is not None)
+    for child in (reported, env):
+        assert (child.get("OSO_LAN_ONLY") == "1") == (switch is not None)
+        assert child["OPENSCI_CATALOG_CHECK_INTERVAL"] == ("0" if switch else "120")
 
 
 def test_a_headless_task_in_a_new_workspace_folder_creates_it(tmp_path, monkeypatch):

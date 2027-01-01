@@ -172,6 +172,7 @@ class Smoke:
         # waits for a key after an error (stdin is NUL here, so it would not wait); the smoke never wants that
         env["OSO_LANG"] = "en"
         env["OSO_NO_PAUSE"] = "1"
+        env["OPENSCI_CATALOG_CHECK_INTERVAL"] = "0"  # The smoke suite uses the bundled seed offline.
         env.update(extra or {})
         return env
 
@@ -476,7 +477,7 @@ class Smoke:
             else:
                 self.record("catalog", "SKIP", detail="dev build without a pre-synced catalog")
             return
-        env = self.env({"OPENSCI_CATALOG_DIR": str(self._copy_data_tree("opensci")), "OPENSCI_CATALOG_CHECK_INTERVAL": "0"})
+        env = self.env({"OPENSCI_CATALOG_DIR": str(self._copy_data_tree("opensci"))})
         out = self.run(self.bin("os-optics") + ["catalog", "verify"], env=env, offline=True)
         status = self.run(self.bin("os-optics") + ["catalog", "status"], env=env, offline=True)
         ok = out.returncode == 0 and release in status.stdout

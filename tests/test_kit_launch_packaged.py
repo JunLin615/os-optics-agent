@@ -134,7 +134,7 @@ def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path)
     assert cmd["flags"] == ["-X", "utf8", "-s", "-P", "-m", "os_optics_kit"]
     assert cmd["cleared"] == ["PYTHONHOME", "PYTHONPATH"]
     assert cmd["set"] == {"PYTHONNOUSERSITE": "1"}
-    assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "OPENSCI_CATALOG_CHECK_INTERVAL", "MPLBACKEND",
+    assert set(cmd["defaults"]) == {"OPENSCI_CATALOG_DIR", "MPLBACKEND",
                                     "MPLCONFIGDIR", "OS_OPTICS_USER_SKILLS", "OS_OPTICS_USER_SETTINGS",
                                     "OPENBLAS_NUM_THREADS"}
     # The .exe's program sets what the .cmd sets, and clears what it clears.
@@ -153,19 +153,24 @@ def test_the_windows_bundle_runs_its_kit_through_its_own_wrappers_only(tmp_path)
     assert (root / "runtime" / "python" / "Scripts" / "pip.exe").is_file()
 
 
-def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(tmp_path):
+@pytest.mark.parametrize("interval, lan_only", [(None, False), ("0", False), ("120", False), ("120", True)])
+def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(tmp_path, interval, lan_only):
     root = windows_bundle(tmp_path)
     cmd = wrapper(root)
     other = plant_global_kit(tmp_path)
     data = root / "data"
-    launched = oso_launcher.child_environment({"PATH": str(other), "PYTHONHOME": "C:\\Python313", "PYTHONPATH": "x"},
-                                              root=root, data=data, os_name="win32")
+    setting = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    inherited = {"PATH": str(other), "PYTHONHOME": "C:\\Python313", "PYTHONPATH": "x"}
+    if interval is not None:
+        inherited[setting] = interval
+    launched = oso_launcher.child_environment(inherited, root=root, data=data, os_name="win32", lan_only=lan_only)
     assert launched["OS_OPTICS_ROOT"] == str(root)
     assert "PYTHONHOME" not in launched and "PYTHONPATH" not in launched
     # The Host's environment as the launcher gives it, with the Windows PATH (the global Kit first, to be ignored).
     env = {**launched, "PATH": ";".join([str(other), *oso_launcher.path_entries(root, "win32")]),
            "PATHEXT": ".COM;.EXE;.BAT;.CMD"}
     base = {"PYTHONHOME": "C:\\Python313", "PythonPath": "x", "DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data)}
+    base[setting] = launched[setting]
     out = resolve(tmp_path, env, base)
     resolved = out["resolved"]
     assert resolved["via"] == "packaged", resolved
@@ -177,11 +182,14 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     # The packaged Python itself defaults the BLAS threads (packaging/python/sitecustomize.py): a start without the
     # wrapper has the wrapper's value, whether the plugin names it or not.
     named = {oso_launcher.BLAS_THREADS: cmd["defaults"][oso_launcher.BLAS_THREADS], **resolved["defaultEnv"]}
-    assert named == cmd["defaults"]
+    # The Host also defaults the interval when started on its own. Under our launcher its
+    # effective value must be the same as a wrapped command, including explicit offline mode.
+    assert {key: value for key, value in named.items() if key != setting} == cmd["defaults"]
     # The Kit's environment: PYTHONHOME and PYTHONPATH gone in any spelling, the wrapper's defaults in place.
     kit_env = out["kitEnv"]
     assert not [name for name in kit_env if name.upper() in ("PYTHONHOME", "PYTHONPATH")], kit_env
-    assert kit_env == {"DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data), **cmd["set"], **resolved["defaultEnv"]}
+    assert kit_env == {"DSH_SESSION_ID": "S-lead", "OS_OPTICS_DATA": str(data), **cmd["set"], **resolved["defaultEnv"],
+                       setting: "0" if lan_only else interval or "3600"}
     # Under the launcher the defaults change nothing: child_environment already sets each to the same value.
     assert {name: launched[name] for name in cmd["defaults"]} == cmd["defaults"]
     assert launched["PYTHONNOUSERSITE"] == "1"

@@ -6,8 +6,15 @@ New here? Start with the [Quick Start](en/quick-start.md) · [快速入门（简
 
 OS Optics ships as one folder per platform, `OSO-<version>-<target>`, with everything it needs inside: a private
 Node.js and Python, the bundled runtime, the optical engine, the design tools and Viewer, starting prescriptions,
-the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
-downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
+the optical-design skill and a pre-synced optical catalog. It coexists with other Python, Node.js and DeepSeek
+Harness installations without installing dependencies system-wide.
+
+The optical catalog in the bundle is a starting point. On first use and then once an hour by default, the engine
+checks for updates to the optical and mechanical catalogs, assembly data and model index. The Viewer downloads
+missing display models on demand. Set `OPENSCI_CATALOG_CHECK_INTERVAL` in the environment before starting the
+launcher or a bundled command to change the interval in seconds. Set it to `0` to turn off automatic catalog
+and model downloads. [LAN-only mode](en/models.md#lan-only-deployment) forces this value to `0` even if
+you set a longer interval. An explicit `os-optics catalog sync` can still contact the catalog service.
 
 <!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | Archive | Platform | Minimum |
@@ -96,9 +103,11 @@ settings. For its own processes it adds, after the entries you already have in `
 A public name is never added automatically, since the proxy may be its only route: list it in
 `lan-model-hosts.txt` if it must bypass the proxy. Restart OS Optics after changing the list.
 
-With the model on this computer or on the LAN, OS Optics itself sends nothing to the internet: no telemetry, update
-check, font or other asset. What reaches your proxy is what you ask for: a model endpoint on the internet, the agent's
-web tools, a plugin or package you install. The browser workbench and the Viewer are both on `127.0.0.1`; browsers
+Selecting a local or LAN model alone leaves automatic catalog checks and display model downloads enabled.
+Use LAN-only mode to turn both off. Commands you run explicitly can still reach the network.
+The bundled proxy check (`tools/oso_proxy_check.py`) sets `OSO_LAN_ONLY=1`, uses a mock model on this
+computer and asks for no remote data. In this scenario OS Optics sends nothing to the internet.
+The browser workbench and the Viewer are both on `127.0.0.1`; browsers
 never send loopback addresses to a proxy unless told to (Chromium, Edge and Chrome add an implicit loopback bypass to
 every proxy setting; Firefox does unless `network.proxy.allow_hijacking_localhost` is on), so a system or browser
 proxy setting needs no exception for OS Optics.
@@ -212,7 +221,8 @@ workflows, lens assets, sessions, projects, logs), who owns it and what an upgra
 that project's folders and the skill each name loads there; it changes nothing ([Where your files are
 kept](en/workspace.md#where-your-files-are-kept)).
 
-`--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
+`--lan-only`, `OSO_LAN_ONLY=1` or a file `data/oso/lan-only` turns off web search and fetch, automatic
+catalog checks and automatic display model downloads. `--exit-after-ready` starts the
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
 The launcher's messages follow the system language, English or Simplified Chinese; `OSO_LANG=en` or `OSO_LANG=zh-CN`

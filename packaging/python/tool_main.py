@@ -21,7 +21,6 @@ def defaults(root, data):
     """The variables a tool gets where the caller set none (or an empty one)."""
     return {
         "OPENSCI_CATALOG_DIR": os.path.join(data, "opensci", "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "MPLBACKEND": "Agg",
         "MPLCONFIGDIR": os.path.join(data, "mpl"),
         "OPENBLAS_NUM_THREADS": "1",
@@ -47,6 +46,8 @@ def prepare(environ, root):
     for name in ("PYTHONHOME", "PYTHONPATH"):
         environ.pop(name, None)
     data = environ.get("OS_OPTICS_DATA") or default_data(environ, root)
+    if environ.get("OSO_LAN_ONLY") == "1" or os.path.exists(os.path.join(data, "oso", "lan-only")):
+        environ["OPENSCI_CATALOG_CHECK_INTERVAL"] = "0"
     for name, value in defaults(root, data).items():
         if not environ.get(name):
             environ[name] = value
