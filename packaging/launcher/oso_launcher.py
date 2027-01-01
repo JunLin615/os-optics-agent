@@ -5748,23 +5748,37 @@ def _workspace_records(doc: dict) -> tuple[dict, list[str]]:
     return records, order + [i for i in records if i not in order]
 
 
-def _stored_workspace_records(result: dict, own: set) -> None:
-    """Put the records of a merged workspace list (merge_workspace_lists) back in the stored form of ``result``'s
-    version. In version 3 a record of ``result``'s own list (its id in ``own``) keeps its default environment, whose
-    folder follows the record's (a moved folder); any other record (the other list's) is stored by its folder, as
-    version 2 wrote it: the runtime gives it an environment of its own at its next start. Version 2 keeps folders."""
-    version = (result.get("unit") or {}).get("version")
+def _stored_workspace_records(result: dict, version_3: bool) -> None:
+    """Put the records of a merged workspace list (merge_workspace_lists) back in their stored form. With a version 3
+    list on either side the result is version 3: a record that came with an environment (``_env``, from a version 3
+    list, either side) keeps it, under its own id, with its main folder set to the record's (a moved folder); a record
+    without one (a version 2 list's) is stored by its folder, which the runtime accepts in a version 3 list and
+    rewrites at its next start. An environment id that another kept record already owns (a copied folder's list) is
+    given a new one. Otherwise (version 2 on both sides) every record keeps its folder."""
     tables = result["tables"]
-    environments = tables.get("environments") if isinstance(tables.get("environments"), dict) else None
-    for wid, record in tables["workspaces"].items():
-        environment = record.get("defaultEnvironmentId")
-        if version == 3 and wid in own and environments is not None and _environment_folder(result, environment):
-            resources = environments[environment]["resources"]
-            if resources[0]["path"] != record["path"]:
-                resources[0] = {**resources[0], "path": record["path"]}
-            del record["path"]
-        else:
+    environments: dict = {}
+    if version_3:
+        result["unit"] = {**result["unit"], "version": 3}
+        environments = tables.get("environments") if isinstance(tables.get("environments"), dict) else {}
+        tables["environments"] = environments
+    owned: set = set()
+    for record in tables["workspaces"].values():
+        carried = record.pop("_env", None)
+        record.pop("_from", None)
+        if not (version_3 and carried is not None):
             record.pop("defaultEnvironmentId", None)
+            continue
+        environment_id, environment = carried
+        environment["resources"][0] = {**environment["resources"][0], "path": record["path"]}
+        if environment_id in owned:
+            n = 1
+            while f"{environment_id}-{n}" in environments or f"{environment_id}-{n}" in owned:
+                n += 1
+            environment_id = f"{environment_id}-{n}"
+        environments[environment_id] = environment
+        owned.add(environment_id)
+        record["defaultEnvironmentId"] = environment_id
+        del record["path"]
 
 
 def _unique(items) -> list:
@@ -5922,8 +5936,21 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
         raise UnknownStorageFormat("no workspace list")
     incoming_moves = moves if incoming_moves is None else incoming_moves
     result = copy.deepcopy(docs[0][0])
-    # Read copies: a version 3 record gets its folder as ``path`` while it is read (_workspace_records).
-    parsed = [(_workspace_records(copy.deepcopy(doc)), from_incoming) for doc, from_incoming in docs]
+    # Read copies: a version 3 record gets its folder as ``path`` while it is read (_workspace_records), and carries
+    # its default environment (``_env``: id and record) so that its other folders and its id stay with it.
+    parsed = []
+    for doc, from_incoming in docs:
+        read = copy.deepcopy(doc)
+        source_records, source_order = _workspace_records(read)
+        environments = (read.get("tables") or {}).get("environments")
+        for record in source_records.values():
+            environment_id = record.get("defaultEnvironmentId")
+            if read["unit"]["version"] >= 3 and isinstance(environments, dict) and isinstance(environment_id, str) \
+                    and isinstance(environments.get(environment_id), dict):
+                record["_env"] = (environment_id, copy.deepcopy(environments[environment_id]))
+            record["_from"] = from_incoming
+        parsed.append(((source_records, source_order), from_incoming))
+    version_3 = any(doc["unit"]["version"] >= 3 for doc, _ in docs)
     records: dict[str, dict] = {}
     order: list[str] = []
     by_path: dict[str, str] = {}
@@ -5937,9 +5964,26 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 info["rewritten"].append({"from": record["path"], "to": moved,
                                           "sessions": len(record.get("sessionIds") or [])})
                 record["path"] = moved
+            carried = record.get("_env")
+            if carried is not None:  # the environment's other folders move with the main one
+                resources = carried[1].get("resources") or []
+                for i, resource in enumerate(resources[1:], 1):
+                    if isinstance(resource, dict) and isinstance(resource.get("path"), str):
+                        elsewhere = relocate_path(resource["path"], incoming_moves if from_incoming else moves)
+                        if elsewhere is not None:
+                            resources[i] = {**resource, "path": elsewhere}
             from_older = bool(from_incoming and older is not None and older(record["path"]))
             key = _path_key(record["path"])
+            # Since dsh 0.4 several workspaces may share a main folder: two of one list stay apart when either has an
+            # environment, and a record with other folders in its environment is never folded into another (its
+            # conversations follow that environment by id).
             if key in by_path:
+                keep = records[by_path[key]]
+                same_list = keep.get("_from") == from_incoming
+                if (same_list and (carried is not None or keep.get("_env") is not None)) or \
+                        (not same_list and carried is not None and len(carried[1].get("resources") or []) > 1):
+                    key = None
+            if key is not None and key in by_path:
                 keep = records[by_path[key]]
                 default_title = os.path.basename(os.path.normpath(keep["path"]))
                 keep["sessionIds"] = _unique([*(keep.get("sessionIds") or []), *(record.get("sessionIds") or [])])
@@ -5968,7 +6012,8 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 new_id = f"{wid}-{len(records)}"
             records[new_id] = record
             order.append(new_id)
-            by_path[key] = new_id
+            if key is not None:
+                by_path[key] = new_id
             ids[(from_incoming, wid)] = new_id
             if from_older:
                 older_ids.append(new_id)
@@ -5999,9 +6044,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     if target is not None and incoming is not None and "pendingMutation" not in (target.get("global") or {}):
         state.pop("pendingMutation", None)  # the older folder's interrupted change does not apply here
     result["tables"]["workspaces"] = {wid: records[wid] for wid in order}
-    first_is_incoming = docs[0][1]
-    _stored_workspace_records(result, {new for (from_incoming, _), new in ids.items() if from_incoming == first_is_incoming
-                                       and new in records and new in (docs[0][0].get("tables") or {}).get("workspaces", {})})
+    _stored_workspace_records(result, version_3)
     return result, info
 
 

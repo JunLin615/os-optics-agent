@@ -430,19 +430,73 @@ def test_an_upgrade_onto_a_version_3_list_keeps_its_environments_and_adds_the_ol
     assert again["workspace_list"]["status"] == "unchanged"
 
 
-def test_a_version_3_older_folder_is_imported_by_folder(old, new):
-    """Both folders on the 0.4.0 runtime: the older folder's records come in by their folder (its environments stay
-    its own), this folder's keep theirs."""
-    save(old.data, workspace_list_v3({"w-old": record(workspace_of(old), ["s1"])}, default="w-old"))
+def test_a_version_3_older_folder_is_imported_with_its_environments(old, new):
+    """Both folders on the 0.4.0 runtime: the older folder's records come in with their environments (their
+    conversations follow them by id), this folder's keep theirs."""
+    older = workspace_list_v3({"w-old": record(workspace_of(old), ["s1"])}, default="w-old")
+    save(old.data, older)
     started(new.root)
     mine = workspace_list_v3({"w-new": record(workspace_of(new), ["s9"])}, default="w-new")
     save(new.data, mine)
     run_import(new, old.root)
     doc = load(new.data)
+    assert doc["unit"]["version"] == 3
     assert doc["tables"]["workspaces"]["w-new"] == mine["tables"]["workspaces"]["w-new"]
-    assert doc["tables"]["environments"] == mine["tables"]["environments"]
-    assert doc["tables"]["workspaces"]["w-old"]["path"] == workspace_of(old)
-    assert "defaultEnvironmentId" not in doc["tables"]["workspaces"]["w-old"]
+    assert doc["tables"]["environments"]["env-w-new"] == mine["tables"]["environments"]["env-w-new"]
+    assert doc["tables"]["workspaces"]["w-old"]["defaultEnvironmentId"] == "env-w-old"
+    assert "path" not in doc["tables"]["workspaces"]["w-old"] and folder_of(doc, "w-old") == workspace_of(old)
+    assert doc["tables"]["environments"]["env-w-old"]["createdAt"] == older["tables"]["environments"]["env-w-old"]["createdAt"]
+
+
+def test_version_3_workspaces_of_one_list_that_share_a_folder_stay_apart(tmp_path):
+    """Since 0.4.0 several workspaces may have the same main folder: merging this folder's list keeps both, each
+    with its own environment and conversations (folding one into the other would orphan its environment)."""
+    x, y = str(tmp_path / "x"), str(tmp_path / "y")
+    target = workspace_list_v3({"w-1": record(x, ["s1"]), "w-2": record(x, ["s2"])})
+    target["tables"]["environments"]["env-w-2"]["resources"].append({"kind": "dir", "path": y})
+    older = workspace_list_v3({"w-9": record(str(tmp_path / "older"), ["s9"])})
+    merged, info = oso_launcher.merge_workspace_lists(target, older, [])
+    workspaces = merged["tables"]["workspaces"]
+    assert [workspaces["w-1"]["sessionIds"], workspaces["w-2"]["sessionIds"]] == [["s1"], ["s2"]]
+    assert merged["tables"]["environments"]["env-w-2"]["resources"] == [{"kind": "dir", "path": x},
+                                                                        {"kind": "dir", "path": y}]
+    assert info["merged"] == []
+
+
+def test_an_incoming_environment_with_other_folders_is_never_folded_into_another(tmp_path):
+    """Across the two lists, records of one folder are merged as before, unless the incoming one's environment has
+    other folders: it then stays a workspace of its own, environment and all (those folders move with a move)."""
+    gone, here, extra = tmp_path / "gone", tmp_path / "here", tmp_path / "gone" / "shared"
+    target = workspace_list_v3({"w-1": record(here / "ws", ["s1"])})
+    plain = workspace_list_v3({"w-2": record(gone / "ws", ["s2"])})
+    merged, info = oso_launcher.merge_workspace_lists(target, plain, [(str(gone), str(here))])
+    assert list(merged["tables"]["workspaces"]) == ["w-1"] and merged["tables"]["workspaces"]["w-1"]["sessionIds"] == ["s1", "s2"]
+    rich = workspace_list_v3({"w-2": record(gone / "ws", ["s2"])})
+    rich["tables"]["environments"]["env-w-2"]["resources"].append({"kind": "dir", "path": str(extra)})
+    merged, info = oso_launcher.merge_workspace_lists(target, rich, [(str(gone), str(here))])
+    assert list(merged["tables"]["workspaces"]) == ["w-1", "w-2"] and info["merged"] == []
+    assert merged["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] == "env-w-2"
+    assert merged["tables"]["environments"]["env-w-2"]["resources"] == [
+        {"kind": "dir", "path": str(here / "ws")}, {"kind": "dir", "path": str(here / "shared")}]
+
+
+def test_a_version_2_list_takes_a_version_3_records_environment(tmp_path):
+    """This folder's list is still version 2 and the older one's version 3: the result is version 3, this folder's
+    records by their folder (the runtime rewrites them), the older ones with their environments."""
+    target = workspace_list({"w-1": record(tmp_path / "a", ["s1"])})
+    older = workspace_list_v3({"w-2": record(tmp_path / "b", ["s2"])})
+    merged, _ = oso_launcher.merge_workspace_lists(target, older, [])
+    assert merged["unit"]["version"] == 3
+    assert merged["tables"]["workspaces"]["w-1"]["path"] == str(tmp_path / "a")
+    assert merged["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] == "env-w-2"
+    assert folder_of(merged, "w-2") == str(tmp_path / "b")
+    same = workspace_list_v3({"w-1": record(tmp_path / "a", ["s1"])})  # a copied folder: the same environment id
+    copied = workspace_list_v3({"w-3": record(tmp_path / "c", ["s3"])})
+    copied["tables"]["environments"] = {"env-w-1": copied["tables"]["environments"].pop("env-w-3")}
+    copied["tables"]["workspaces"]["w-3"]["defaultEnvironmentId"] = "env-w-1"
+    merged, _ = oso_launcher.merge_workspace_lists(same, copied, [])
+    assert folder_of(merged, "w-1") == str(tmp_path / "a") and folder_of(merged, "w-3") == str(tmp_path / "c")
+    assert merged["tables"]["workspaces"]["w-3"]["defaultEnvironmentId"] != "env-w-1"
 
 
 def test_a_version_3_list_alone_is_copied_with_its_environments(old, new):
