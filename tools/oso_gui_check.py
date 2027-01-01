@@ -2432,7 +2432,9 @@ def team_menu_problems(menu: dict) -> list[str]:
 
 
 def browser_args(angle: str) -> list[str]:
-    return ["--enable-unsafe-swiftshader", f"--use-angle={angle}", "--ignore-gpu-blocklist"]
+    # DIAGNOSTIC ONLY (not for merge): the Viewer without an origin-keyed process of its own
+    return ["--enable-unsafe-swiftshader", f"--use-angle={angle}", "--ignore-gpu-blocklist",
+            "--disable-features=OriginIsolationHeader"]
 
 
 def far_quarter(box: dict) -> dict:
