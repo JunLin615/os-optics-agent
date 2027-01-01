@@ -533,3 +533,25 @@ def test_a_version_3_list_names_its_sessions_and_its_folders(new, tmp_path):
     with pytest.raises(oso_launcher.LaunchError) as raised:
         oso_launcher.named_workspace(new, gone)
     assert raised.value.code == "WORKSPACE_MISSING"
+
+
+def test_importing_a_multi_folder_environment_again_changes_nothing(tmp_path):
+    """The same older workspace imported a second time (its environment has other folders) is folded into the copy
+    the first import brought, so a repeat leaves the list as it was."""
+    target = workspace_list_v3({"w-1": record(tmp_path / "a", ["s1"])})
+    older = workspace_list_v3({"w-2": record(tmp_path / "b", ["s2"])})
+    older["tables"]["environments"]["env-w-2"]["resources"].append({"kind": "dir", "path": str(tmp_path / "extra")})
+    first, _ = oso_launcher.merge_workspace_lists(target, older, [])
+    again, info = oso_launcher.merge_workspace_lists(first, older, [])
+    assert again == first and [m["into"] for m in info["merged"]] == ["w-2"]
+
+
+def test_a_record_with_a_folder_and_a_broken_environment_is_stored_by_its_folder(tmp_path):
+    """A version 3 record that keeps its folder and names an environment without folders: stored by its folder."""
+    target = workspace_list_v3({"w-1": record(tmp_path / "a", ["s1"])})
+    older = workspace_list_v3({"w-2": record(tmp_path / "b", ["s2"])})
+    older["tables"]["workspaces"]["w-2"]["path"] = str(tmp_path / "b")
+    older["tables"]["environments"]["env-w-2"] = {"createdAt": "x", "updatedAt": "x"}
+    merged, _ = oso_launcher.merge_workspace_lists(target, older, [])
+    assert merged["tables"]["workspaces"]["w-2"]["path"] == str(tmp_path / "b")
+    assert "defaultEnvironmentId" not in merged["tables"]["workspaces"]["w-2"]

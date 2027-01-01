@@ -5945,16 +5945,34 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
         environments = (read.get("tables") or {}).get("environments")
         for record in source_records.values():
             environment_id = record.get("defaultEnvironmentId")
-            if read["unit"]["version"] >= 3 and isinstance(environments, dict) and isinstance(environment_id, str) \
-                    and isinstance(environments.get(environment_id), dict):
+            if read["unit"]["version"] >= 3 and _environment_folder(read, environment_id) is not None:
                 record["_env"] = (environment_id, copy.deepcopy(environments[environment_id]))
             record["_from"] = from_incoming
         parsed.append(((source_records, source_order), from_incoming))
     version_3 = any(doc["unit"]["version"] >= 3 for doc, _ in docs)
     records: dict[str, dict] = {}
     order: list[str] = []
-    by_path: dict[str, str] = {}
+    by_path: dict[str, list[str]] = {}  # a folder's records, first first (dsh 0.4: several may share one)
     ids: dict[tuple[bool, str], str] = {}
+
+    def folders(record: dict) -> list[str]:
+        """A record's folders: its main folder, then the other folders of its environment (none without one)."""
+        carried = record.get("_env")
+        extra = [r["path"] for r in (carried[1].get("resources") or [])[1:] if isinstance(r, dict)] if carried else []
+        return _unique([record["path"], *extra])
+
+    def foldable(keep: dict, record: dict) -> bool:
+        """Whether ``record`` (same main folder) is folded into ``keep``. Two records of one list stay apart when
+        either has an environment. Across the lists a record is folded unless its environment has other folders
+        and is not ``keep``'s own (the same id, or the same folders): its conversations follow that environment by
+        id, so it stays a workspace of its own. The same workspace imported again is folded, as before."""
+        mine, theirs = keep.get("_env"), record.get("_env")
+        if keep.get("_from") == record.get("_from"):
+            return mine is None and theirs is None
+        if theirs is None or len(folders(record)) == 1:
+            return True
+        return mine is not None and (mine[0] == theirs[0] or [_path_key(f) for f in folders(keep)] ==
+                                     [_path_key(f) for f in folders(record)])
     older_ids: list[str] = []
     for (source_records, source_order), from_incoming in parsed:
         for wid in source_order:
@@ -5974,17 +5992,13 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                             resources[i] = {**resource, "path": elsewhere}
             from_older = bool(from_incoming and older is not None and older(record["path"]))
             key = _path_key(record["path"])
-            # Since dsh 0.4 several workspaces may share a main folder: two of one list stay apart when either has an
-            # environment, and a record with other folders in its environment is never folded into another (its
-            # conversations follow that environment by id).
-            if key in by_path:
-                keep = records[by_path[key]]
-                same_list = keep.get("_from") == from_incoming
-                if (same_list and (carried is not None or keep.get("_env") is not None)) or \
-                        (not same_list and carried is not None and len(carried[1].get("resources") or []) > 1):
-                    key = None
-            if key is not None and key in by_path:
-                keep = records[by_path[key]]
+            # Since dsh 0.4 several workspaces may share a main folder (foldable says which records are one).
+            candidates = [c for c in by_path.get(key, []) if foldable(records[c], record)]
+            same = [c for c in candidates if carried is not None and records[c].get("_env") is not None
+                    and records[c]["_env"][0] == carried[0]]
+            into = (same or candidates or [None])[0]
+            if into is not None:
+                keep = records[into]
                 default_title = os.path.basename(os.path.normpath(keep["path"]))
                 keep["sessionIds"] = _unique([*(keep.get("sessionIds") or []), *(record.get("sessionIds") or [])])
                 for field, pick in (("createdAt", min), ("updatedAt", max)):
@@ -5998,10 +6012,10 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 elif keep.get("title") == default_title and (given or from_older and mark is not None):
                     title = record["title"] if given else default_title
                     keep["title"] = mark(title) if from_older and mark is not None else title
-                ids[(from_incoming, wid)] = by_path[key]
-                info["merged"].append({"path": keep["path"], "into": by_path[key], "from": wid})
-                if from_older and by_path[key] not in older_ids:
-                    older_ids.append(by_path[key])
+                ids[(from_incoming, wid)] = into
+                info["merged"].append({"path": keep["path"], "into": into, "from": wid})
+                if from_older and into not in older_ids:
+                    older_ids.append(into)
                 continue
             if from_older and mark is not None:
                 title = record.get("title") if isinstance(record.get("title"), str) and record.get("title") else \
@@ -6012,8 +6026,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 new_id = f"{wid}-{len(records)}"
             records[new_id] = record
             order.append(new_id)
-            if key is not None:
-                by_path[key] = new_id
+            by_path.setdefault(key, []).append(new_id)
             ids[(from_incoming, wid)] = new_id
             if from_older:
                 older_ids.append(new_id)
