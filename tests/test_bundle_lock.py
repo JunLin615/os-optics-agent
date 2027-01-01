@@ -229,7 +229,8 @@ def build_info(lock: dict, digest: str = "a") -> dict:
                         "builds": {name: {"commit": entry["commit"], "version": entry["version"],
                                           "wheel": entry["wheel"], "sha256": digest * 64}
                                    for name, entry in oso_bundle.git_builds(lock).items()},
-                        "harness": {"plugin_sha256": lock["harness"]["plugin_sha256"], "templates_sha256": "b" * 64}},
+                        "harness": {"commit": lock["harness"]["commit"],
+                                    "plugin_sha256": lock["harness"]["plugin_sha256"], "templates_sha256": "b" * 64}},
             "computed": {"skill_history_sha256": "c" * 64, "catalog_sha256": None}}
 
 
@@ -285,6 +286,26 @@ def lock_refresh_main(tmp_path, monkeypatch, *args, lock: dict | None = None) ->
     monkeypatch.setattr(oso_bundle, "load_lock", lambda path=None: json.loads(lock_file.read_text(encoding="utf-8")))
     assert oso_bundle.main(["lock-refresh", *map(str, args), "--write"]) == 0
     return json.loads(lock_file.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("source", ["matching", "stale", "missing"])
+def test_lock_refresh_only_uses_harness_pins_from_the_selected_commit(tmp_path, monkeypatch, source):
+    info = build_info(LOCK)
+    harness = info["sources"]["harness"]
+    harness["plugin_sha256"] = "e" * 64
+    if source == "stale":
+        harness["commit"] = "0" * 40
+    elif source == "missing":
+        del harness["commit"]
+    path = tmp_path / "build-info.json"
+    path.write_text(json.dumps(info), encoding="utf-8")
+    changes = oso_bundle.lock_refresh(LOCK, info)
+    written = lock_refresh_main(tmp_path, monkeypatch, "--build-info", path, "--force")
+    for key in ("plugin_sha256", "templates_sha256"):
+        assert (f"harness.{key}" in changes) == (source == "matching")
+        expected = harness if source == "matching" else LOCK["harness"]
+        assert written["harness"][key] == expected[key]
+    assert written["skill"]["history_sha256"] == info["computed"]["skill_history_sha256"]
 
 
 def test_a_repin_never_marks_its_skill_released(tmp_path, monkeypatch):

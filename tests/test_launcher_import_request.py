@@ -244,7 +244,9 @@ def desktop_bundle(tmp_path: Path, helper: bool) -> oso_launcher.Bundle:
     bundle.prepare_data()
     bundle.default_workspace()
     ws = os.path.realpath(bundle.data / "workspace")
-    write_tree(bundle.data, {oso_launcher.DESKTOP_PROFILE_PATCH: OWN_PROFILE, "dsh/.credentials.yaml": OWN_CREDENTIALS,
+    # The YAML helper restores LF bytes. Seed the same bytes even on a CRLF host.
+    write_tree(bundle.data, {oso_launcher.DESKTOP_PROFILE_PATCH: OWN_PROFILE.encode("utf-8"),
+                             "dsh/.credentials.yaml": OWN_CREDENTIALS,
                              oso_launcher.WORKSPACE_STORAGE: workspace_list(
                                  {"w-new": workspace_record(ws, [OWN_ID], "workspace")}, "w-new")}
                | session_files(bundle.data, OWN_ID, ws, "new work", 2))
