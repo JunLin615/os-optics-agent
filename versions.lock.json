@@ -291,36 +291,36 @@
     "os-optics": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics.git",
-      "commit": "29b47e6c93f50a0dfbe81eda7a9761a6486a16aa",
+      "commit": "9a869a859ff0a70359d79abbd17517e9d0b74560",
       "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.19.0+git.29b47e6",
+      "version": "0.19.0+git.9a869a8",
       "version_file": "src/os_optics/_version.py",
-      "wheel": "os_optics-0.19.0+git.29b47e6-py3-none-any.whl",
-      "sha256": "7575b4d78cef98b185069fa75ec7a37879b9289b35bf2873aae6c6a7e9ac77d3",
+      "wheel": "os_optics-0.19.0+git.9a869a8-py3-none-any.whl",
+      "sha256": "22f7bad4ef898548ac0ba9aed1d332bd27689081c6a91ceb9d08ea6e64dbcc49",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
     "os-optics-kit": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "d0b52fb7dea1271ccd20f96ee957999d4244d1d6",
+      "commit": "4384d723c58ca7279304db0c37d499cbbf388f7d",
       "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.10.0+git.d0b52fb",
+      "version": "0.10.0+git.4384d72",
       "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.10.0+git.d0b52fb-py3-none-any.whl",
-      "sha256": "c69463f5006ba0ea6f0407522112dd6e269750ef7ce635bd112c47df6782d1ad",
+      "wheel": "os_optics_kit-0.10.0+git.4384d72-py3-none-any.whl",
+      "sha256": "2e32f36f31245fd985858089a28e63a31f6f13dcc6410fcf034656a8213b1476",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     },
     "os-optics-lens": {
       "source": "git",
       "repo": "https://github.com/JunLin615/os-optics-lens.git",
-      "commit": "e6f5850d4126619bc48a2899361d9eae4687dfd4",
+      "commit": "4a1f685b56d4b355dd05b2b42e8ae02fc13fcb32",
       "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.4.0+git.e6f5850",
+      "version": "0.4.0+git.4a1f685",
       "version_file": "src/os_optics_lens/__init__.py",
-      "wheel": "os_optics_lens-0.4.0+git.e6f5850-py3-none-any.whl",
-      "sha256": "894a7f589fa5dafc95f93b4c534f980b14f673b09d665335791452d1ec5a1550",
+      "wheel": "os_optics_lens-0.4.0+git.4a1f685-py3-none-any.whl",
+      "sha256": "37e8901883485cbebaee435057782b64c4f698d0b1d73b3e2402e64ec7bbcabd",
       "build_constraints": "packaging/build-constraints.txt",
       "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
     }
@@ -340,7 +340,7 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "2a71cfa3784e0206550fe0563da4d9c6e4c662d54647694cbea5a14d88920c23",
+    "history_sha256": "e63cefd3c116b841a49a3a053b662eecd1765a85a55e5c15967b7dda6beba211",
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
       "8331e6a322487520859e7881ea2945f2028a1a721b079393d8f503ad52d0ac2e",
@@ -363,7 +363,8 @@
       "d52273fe0895c63317a135acf14ea54039d82a080251c03fb56cba0341156e56",
       "f2e01692f49cb913ff9fceb08a2fe55a6a219c3b2e8e1f994f1af5fe0eb94049",
       "d6d08d4f56b6fcf990651cda1ca5fc30a57da819a98954652a3d46dcf70f82f9",
-      "f79d224e91494d34d3338f73a60e279e6749f18eab40f321769894c324e139cb"
+      "f79d224e91494d34d3338f73a60e279e6749f18eab40f321769894c324e139cb",
+      "2a71cfa3784e0206550fe0563da4d9c6e4c662d54647694cbea5a14d88920c23"
     ],
     "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
@@ -371,7 +372,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "3b377ee152614e32c46ee2b6cf1319bdba0ff164",
+    "commit": "13ec952d704831a387e68f9d791b7b22f3a8a269",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -379,7 +380,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.5.0.tgz"
     },
-    "plugin_sha256": "d5309c5b0c7479153ea2f12cd74f8dfd55d8a10e68e6b8b8037a81a7f24503c1",
+    "plugin_sha256": "e7fe0a6b61ad7368947e76e218508a26f0a1a48760ba4a97feb7a6bf6ecaf983",
     "templates": "dsh/composition",
     "templates_sha256": "6d9430647661d87e2be9e4abf0d7bf038e81ca412411cdbc95e10d28292c6564",
     "runtime_overlay": {
