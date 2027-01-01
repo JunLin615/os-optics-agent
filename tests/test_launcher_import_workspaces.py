@@ -555,3 +555,18 @@ def test_a_record_with_a_folder_and_a_broken_environment_is_stored_by_its_folder
     merged, _ = oso_launcher.merge_workspace_lists(target, older, [])
     assert merged["tables"]["workspaces"]["w-2"]["path"] == str(tmp_path / "b")
     assert "defaultEnvironmentId" not in merged["tables"]["workspaces"]["w-2"]
+
+
+def test_a_renamed_multi_folder_environment_is_folded_on_a_repeat_import(tmp_path):
+    """A copied folder's list reuses this folder's environment id: the first import renames it, and importing the
+    same list again folds into that renamed copy instead of adding another."""
+    target = workspace_list_v3({"w-1": record(tmp_path / "a", ["s1"])})
+    older = workspace_list_v3({"w-2": record(tmp_path / "b", ["s2"])})
+    env = older["tables"]["environments"].pop("env-w-2")
+    env["resources"].append({"kind": "dir", "path": str(tmp_path / "extra")})
+    older["tables"]["environments"]["env-w-1"] = env
+    older["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] = "env-w-1"
+    first, _ = oso_launcher.merge_workspace_lists(target, older, [])
+    assert first["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] == "env-w-1-1"
+    again, _ = oso_launcher.merge_workspace_lists(first, older, [])
+    assert again == first
