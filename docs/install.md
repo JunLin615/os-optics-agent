@@ -146,8 +146,9 @@ and the agent's terminal reach your files. OS Optics' own state is named folder 
 `DSH_HOME=data/dsh`, `DSH_AGENTS_HOME=data/agents`, `DSH_BUNDLED_SKILL_DIR=app/skills` (the official skills,
 searched after the project's and your own), `TMPDIR` (and `TEMP`/`TMP`) `=data/tmp`,
 `XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`, npm's user configuration
-(`data/xdg/config/npmrc`), `CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...` (empty, so the workbench's "import
-MCP servers" never reads Claude Code's or Codex's settings) and, on Windows, `APPDATA=data/appdata` and
+(`data/xdg/config/npmrc`), `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`KIMI_CODE_HOME=data/oso/foreign/...` (empty, so the workbench's
+"import MCP servers" never reads Claude Code's, Codex's or Kimi Code's settings; it can still read Antigravity's and
+ZCode's under your home folder when you ask it to) and, on Windows, `APPDATA=data/appdata` and
 `LOCALAPPDATA=data/localappdata`. The runtime's plugin manager (pnpm) therefore never writes into a separate
 DeepSeek Harness installation's folders, and `~/.dsh`/`~/.agents` are never read. Two things are shared with
 programs outside OS Optics: an OpenSci sign-in token (`~/.opensci/token`) and, on macOS, the font cache of the

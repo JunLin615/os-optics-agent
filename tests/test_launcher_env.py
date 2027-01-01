@@ -365,14 +365,16 @@ def test_the_launcher_process_itself_follows_the_same_bytecode_rule(tmp_path, la
 
 @pytest.mark.parametrize("os_name", ["linux", "darwin", "win32"])
 def test_other_agents_settings_are_never_found_through_the_home_folder(os_name):
-    """dsh 0.3's Connectors import reads Claude Code's and Codex's MCP servers from CLAUDE_CONFIG_DIR and CODEX_HOME,
-    else from the home folder, which stays the user's: both point into the data folder (whatever the caller set),
+    """The runtime's Connectors import reads Claude Code's, Codex's and (since dsh 0.4) Kimi Code's MCP servers from
+    CLAUDE_CONFIG_DIR, CODEX_HOME and KIMI_CODE_HOME, else from the home folder, which stays the user's: each points
+    into the data folder (whatever the caller set),
     to folders OS Optics never fills; --import-data never copies them."""
     home = r"C:\Users\u" if os_name == "win32" else "/home/u"
-    inherited = {"CLAUDE_CONFIG_DIR": f"{home}/.claude", "CODEX_HOME": f"{home}/.codex", "PATH": "/usr/bin",
+    inherited = {"CLAUDE_CONFIG_DIR": f"{home}/.claude", "CODEX_HOME": f"{home}/.codex",
+                 "KIMI_CODE_HOME": f"{home}/.kimi-code", "PATH": "/usr/bin",
                  ("USERPROFILE" if os_name == "win32" else "HOME"): home}
     env = env_for(inherited, os_name=os_name)
-    assert set(oso_launcher.FOREIGN_HOMES) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
+    assert set(oso_launcher.FOREIGN_HOMES) == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"}
     for name, rel in oso_launcher.FOREIGN_HOMES.items():
         assert env[name] == str(DATA.joinpath(*rel.split("/"))) and env[name].strip()  # an empty value counts as unset
     assert not any(rel.startswith(tuple(oso_launcher.IMPORT_ROOTS)) for rel in oso_launcher.FOREIGN_HOMES.values())

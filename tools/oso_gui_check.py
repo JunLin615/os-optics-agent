@@ -368,6 +368,51 @@ def top_processes(n: int = 8) -> list | str:
         return f"{type(exc).__name__}: {exc}"
 
 
+def cpu_now(seconds: float = 2.0, n: int = 6) -> list | str | None:
+    """The processes using the most CPU right now (Linux): percent of one core over ``seconds``, from /proc. ``ps``'s
+    %CPU is a lifetime average, which cannot tell whether a process that was busy earlier still is."""
+    if not sys.platform.startswith("linux"):
+        return None
+
+    def ticks() -> dict:
+        out = {}
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                text = stat.read_text()
+                comm, rest = text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
+                kind = re.search(r"--type=([\w-]+)", (stat.parent / "cmdline").read_bytes().decode("utf-8", "replace"))
+                comm += f" {kind.group(1)} ppid {rest[1]}" if kind else ""
+                out[int(stat.parent.name)] = (comm, int(rest[11]) + int(rest[12]))  # utime + stime
+        return out
+    try:
+        hz = os.sysconf("SC_CLK_TCK")
+        before, started = ticks(), time.monotonic()
+        _pause(seconds)
+        after, span = ticks(), time.monotonic() - started
+        rows = sorted(((100 * (t - before[pid][1]) / hz / span, pid, comm) for pid, (comm, t) in after.items()
+                       if pid in before), reverse=True)[:n]
+        return [f"{pid} {comm} {pct:.0f}%" for pct, pid, comm in rows]
+    except (OSError, ValueError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
+@contextlib.contextmanager
+def page_parked(page, wb, step, key: str):
+    """``page`` on about:blank for the block, then back on the address it showed, ready again: nothing of it draws or
+    runs while another browser is measured. On a runner without a GPU a page that shows the Live stage keeps
+    Chromium's software GL busy on several cores (the stage draws every frame); a second browser beside it is then
+    starved, and its Viewer misses the workbench's challenge (refusal auth-timeout)."""
+    url = page.url
+    before = cpu_now()
+    page.goto("about:blank")
+    step.observe(key, {"cpu_before": before, "cpu_parked": cpu_now()})
+    try:
+        yield
+    finally:
+        page.goto(url)
+        wb.wait_ready()
+
+
 def redact(text: str) -> str:
     text = re.sub(r"([?&#]token=)[^\s&\"']+", r"\1<redacted>", str(text))
     return re.sub(r"(dsh-auth-)[^\s;\"']+", r"\1<redacted>", text)
@@ -3926,28 +3971,43 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         # A browser that itself runs at the scale: Playwright's device_scale_factor is an emulation of the page's own
         # process, and the Viewer, which has another one, is then drawn in a part of its frame only.
         storage = context.storage_state()
-        for dsf in (1.5, 2):
-            scaled = browser.browser_type.launch(headless=not args.headed, args=[
-                *browser_args(record.meta["angle"]), f"--force-device-scale-factor={dsf}",
-                f"--window-size={VIEWPORT['width']},{VIEWPORT['height']}"])
-            try:
-                p = new_context(scaled, record, viewport=None, no_viewport=True, storage_state=storage).new_page()
-                p.goto(origin + "/")
-                w = Workbench(p, origin, wb.lang)
-                w.wait_ready()
-                w.expect_viewer_prefs(wb.lang, w.diagnostics().get("Theme") or "light", s, label=f"_dsf_{dsf}")
-                ratio = p.evaluate("() => window.devicePixelRatio")
-                s.observe(f"dsf_{dsf}", ratio)
-                s.check(ratio == dsf, f"the page runs at {ratio}, not at {dsf}")
+        # The main page is parked meanwhile: its Live stage would keep software GL busy beside the browser under test
+        # (page_parked). What is checked is the scaled browser alone.
+        with page_parked(page, wb, s, "main_page"):
+            for dsf in (1.5, 2):
+                scaled = browser.browser_type.launch(headless=not args.headed, args=[
+                    *browser_args(record.meta["angle"]), f"--force-device-scale-factor={dsf}",
+                    f"--window-size={VIEWPORT['width']},{VIEWPORT['height']}"])
+                try:
+                    p = new_context(scaled, record, viewport=None, no_viewport=True, storage_state=storage).new_page()
+                    p.goto(origin + "/")
+                    w = Workbench(p, origin, wb.lang)
+                    w.wait_ready()
+                    w.expect_viewer_prefs(wb.lang, w.diagnostics().get("Theme") or "light", s, label=f"_dsf_{dsf}")
+                    ratio = p.evaluate("() => window.devicePixelRatio")
+                    s.observe(f"dsf_{dsf}", ratio)
+                    s.check(ratio == dsf, f"the page runs at {ratio}, not at {dsf}")
 
-                def drawn(w=w, p=p):
-                    box = p.locator("[data-os-optics-viewer-frame]").first.bounding_box()
-                    got = box and pixels.measure([p.screenshot()], [far_quarter(box)], p.evaluate("innerWidth"))[0]
-                    return got and got["spread"] > 16
-                wait_until(drawn, f"the Viewer drawn over its whole frame at scale {dsf}", 30)
-                s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p)
-            finally:
-                scaled.close()
+                    def connected(w=w) -> bool:
+                        v = w.viewer_state()
+                        return v.get("state") == "connected" and v.get("authenticated") == "true"
+
+                    def drawn(w=w, p=p):
+                        # the pixels of a connected Viewer: a refusal notice in the frame is no drawing of the stage
+                        if not connected():
+                            return False
+                        box = p.locator("[data-os-optics-viewer-frame]").first.bounding_box()
+                        got = box and pixels.measure([p.screenshot()], [far_quarter(box)], p.evaluate("innerWidth"))[0]
+                        return got and got["spread"] > 16 and connected()
+                    wait_until(drawn, f"the Viewer connected and drawn over its whole frame at scale {dsf}", 30)
+                    s.shot(f"browser-scale-{str(dsf).replace('.', '_')}", page=p)
+                    d = w.diagnostics()
+                    s.observe(f"viewer_dsf_{dsf}", {**w.viewer_state(), "refusal": d.get("Refusal"),
+                                                    "refusal_detail": d.get("Refusal detail"), "cpu": cpu_now(1.0)})
+                    s.check(connected(), f"the Viewer is not connected after the scale {dsf} screenshot: "
+                                         f"{w.viewer_state()}, refusal {d.get('Refusal')!r} {d.get('Refusal detail')!r}")
+                finally:
+                    scaled.close()
         notes.append("The scale screenshots use Chromium's --force-device-scale-factor (browser scaling); OS display "
                      "scaling was not exercised.")
     record.run("scale", "Browser scale 1.5 and 2 (browser scaling only, not OS display scaling)",

@@ -20,7 +20,7 @@ apply its bytecode rule (own_bytecode), and only -B (or shipped unchecked-hash b
 beside the program files of a read-only or signed installation.
 
 Every child process gets the environment of ``child_environment``: OS Optics-owned DSH_HOME, DSH_AGENTS_HOME, TMPDIR,
-XDG_*_HOME, npm user configuration, CLAUDE_CONFIG_DIR and CODEX_HOME (FOREIGN_HOMES) and (Windows) APPDATA and
+XDG_*_HOME, npm user configuration, CLAUDE_CONFIG_DIR, CODEX_HOME and KIMI_CODE_HOME (FOREIGN_HOMES) and (Windows) APPDATA and
 LOCALAPPDATA under the data directory, the user's own HOME (USERPROFILE), no inherited DSH_*, npm_config_* or PNPM_* variable, telemetry off, the bundled catalog, no user
 site, no package index, the merged NO_PROXY list and no PYTHONHOME. The calling shell and the system settings are
 never changed.
@@ -108,11 +108,15 @@ SCRUBBED = ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTH
 #: one is dropped (case-insensitively); the launcher then sets its own DSH_* values.
 SCRUBBED_PREFIXES = ("DSH_", "NPM_CONFIG_", "PNPM_")
 #: Variables through which the pinned runtime finds another agent's user configuration when asked to import from it
-#: (observed on @deepseek-ai/dsh 0.3.0-rc.2: client-ui-connectors scanImports/importServers read Claude Code's
-#: .claude.json in CLAUDE_CONFIG_DIR, else the home folder, and Codex's config.toml in CODEX_HOME, else ~/.codex; an
-#: empty value counts as unset). Each points to a folder of the data folder that OS Optics never fills, so the home
-#: folder can stay the user's (workspace choice, ``~``) without exposing those settings. A caller's value is replaced.
-FOREIGN_HOMES = {"CLAUDE_CONFIG_DIR": "oso/foreign/claude", "CODEX_HOME": "oso/foreign/codex"}
+#: (observed on @deepseek-ai/dsh 0.3.0-rc.2 and 0.4.0-rc.2: client-ui-connectors scanImports/importServers read Claude
+#: Code's .claude.json in CLAUDE_CONFIG_DIR, else the home folder, Codex's config.toml in CODEX_HOME, else ~/.codex,
+#: and since 0.4.0 Kimi Code's mcp.json in KIMI_CODE_HOME, else ~/.kimi-code; an empty value counts as unset). Each
+#: points to a folder of the data folder that OS Optics never fills, so the home folder can stay the user's (workspace
+#: choice, ``~``) without exposing those settings. A caller's value is replaced. The 0.4.0 importers of Antigravity
+#: (~/.gemini/config/mcp_config.json) and ZCode (~/.zcode/cli/config.json) have no variable of their own: they read
+#: under HOME (USERPROFILE), which stays the user's, and only when the user asks for the import.
+FOREIGN_HOMES = {"CLAUDE_CONFIG_DIR": "oso/foreign/claude", "CODEX_HOME": "oso/foreign/codex",
+                 "KIMI_CODE_HOME": "oso/foreign/kimi-code"}
 #: The bytecode cache of a separate data folder (PYTHONPYCACHEPREFIX, see child_environment): short, for MAX_PATH.
 PYCACHE_DIR = "pyc"
 #: Which OS Optics the Python caches were filled for, and a file of each cache (start_python_caches).
@@ -316,7 +320,10 @@ WORKSPACE_LOCATIONS_KEPT = 20
 #: realpath-canonical workspace paths and the Sessions each one owns. Format version 2, observed on dsh 0.2.2-rc.5 and
 #: 0.3.0-rc.2 (packages/workspace/workspace/src/spec.ts); --import-data rewrites and merges only a version it knows.
 WORKSPACE_STORAGE = "dsh/storages/workspace.json"
-WORKSPACE_STORAGE_VERSIONS = (2,)
+#: Version 2 records name their folder (``path``); since @deepseek-ai/dsh 0.4.0 (version 3) a record names its default
+#: environment (``defaultEnvironmentId``, in the ``environments`` table), whose first resource is the folder, and the
+#: runtime still reads a version 2 record there and rewrites it at its next start.
+WORKSPACE_STORAGE_VERSIONS = (2, 3)
 #: The desktop profile of the runtime: ``$DSH_HOME/profiles/desktop`` (upstream apps/desktop src/paths.ts,
 #: resolveDesktopPaths, observed at dsh-v0.2.2-rc.5 and dsh-v0.3.0-rc.2). Its cordis.patch.yml is the profile's user
 #: layer, where the portable web profile keeps the Models settings, the design mode and the default preset.
@@ -1175,8 +1182,8 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     dropped, so the shell that started OS Optics cannot point every child elsewhere.
 
     Other agents' settings that the runtime can read on request are pointed into the data folder too (FOREIGN_HOMES:
-    the Connectors page's "import MCP servers" of dsh 0.3 reads Claude Code's and Codex's user configuration from
-    CLAUDE_CONFIG_DIR and CODEX_HOME, else from the home folder), so it finds none of the user's.
+    the Connectors page's "import MCP servers" reads Claude Code's, Codex's and Kimi Code's user configuration from
+    CLAUDE_CONFIG_DIR, CODEX_HOME and KIMI_CODE_HOME, else from the home folder), so it finds none of the user's.
 
     Python bytecode (``bytecode``: the bundle ships it precompiled, unchecked-hash .pyc, see bundled_bytecode): then
     nothing is written (PYTHONDONTWRITEBYTECODE). Without it, a data folder inside the program folder (the portable
@@ -5706,9 +5713,21 @@ class UnknownStorageFormat(ValueError):
     """A runtime storage file in a format --import-data does not know: it is imported as a plain file."""
 
 
+def _environment_folder(doc: dict, environment_id) -> str | None:
+    """The main directory of an environment of a version 3 workspace list: its first resource, a folder."""
+    environments = (doc.get("tables") or {}).get("environments")
+    environment = environments.get(environment_id) if isinstance(environments, dict) and isinstance(environment_id, str) \
+        else None
+    resources = environment.get("resources") if isinstance(environment, dict) else None
+    first = resources[0] if isinstance(resources, list) and resources else None
+    return first["path"] if isinstance(first, dict) and first.get("kind") == "dir" and isinstance(first.get("path"), str) \
+        else None
+
+
 def _workspace_records(doc: dict) -> tuple[dict, list[str]]:
     """The workspace records of a workspace list (WORKSPACE_STORAGE) and their order; UnknownStorageFormat for a
-    file that is not the known format."""
+    file that is not the known format. Every record has its folder as ``path``: a version 3 record that names its
+    default environment gets that environment's folder (in place; _stored_workspace_records takes it out again)."""
     unit = doc.get("unit") if isinstance(doc, dict) else None
     tables = doc.get("tables") if isinstance(doc, dict) else None
     records = tables.get("workspaces") if isinstance(tables, dict) else None
@@ -5718,11 +5737,48 @@ def _workspace_records(doc: dict) -> tuple[dict, list[str]]:
         version = unit.get("version") if isinstance(unit, dict) else None
         raise UnknownStorageFormat(f"not a workspace list of a known version (unit {unit!r}, version {version!r})")
     for record in records.values():
-        if not (isinstance(record, dict) and isinstance(record.get("path"), str) and
-                isinstance(record.get("sessionIds", []), list)):
-            raise UnknownStorageFormat("a workspace record without a path or a session list")
+        if not (isinstance(record, dict) and isinstance(record.get("sessionIds", []), list)):
+            raise UnknownStorageFormat("a workspace record without a session list")
+        if not isinstance(record.get("path"), str):
+            folder = _environment_folder(doc, record.get("defaultEnvironmentId")) if unit["version"] >= 3 else None
+            if folder is None:
+                raise UnknownStorageFormat("a workspace record without a folder")
+            record["path"] = folder
     order = [i for i in state.get("workspaceIds") or [] if i in records]
     return records, order + [i for i in records if i not in order]
+
+
+def _stored_workspace_records(result: dict, version_3: bool) -> None:
+    """Put the records of a merged workspace list (merge_workspace_lists) back in their stored form. With a version 3
+    list on either side the result is version 3: a record that came with an environment (``_env``, from a version 3
+    list, either side) keeps it, under its own id, with its main folder set to the record's (a moved folder); a record
+    without one (a version 2 list's) is stored by its folder, which the runtime accepts in a version 3 list and
+    rewrites at its next start. An environment id that another kept record already owns (a copied folder's list) is
+    given a new one. Otherwise (version 2 on both sides) every record keeps its folder."""
+    tables = result["tables"]
+    environments: dict = {}
+    if version_3:
+        result["unit"] = {**result["unit"], "version": 3}
+        environments = tables.get("environments") if isinstance(tables.get("environments"), dict) else {}
+        tables["environments"] = environments
+    owned: set = set()
+    for record in tables["workspaces"].values():
+        carried = record.pop("_env", None)
+        record.pop("_from", None)
+        if not (version_3 and carried is not None):
+            record.pop("defaultEnvironmentId", None)
+            continue
+        environment_id, environment = carried
+        environment["resources"][0] = {**environment["resources"][0], "path": record["path"]}
+        if environment_id in owned:
+            n = 1
+            while f"{environment_id}-{n}" in environments or f"{environment_id}-{n}" in owned:
+                n += 1
+            environment_id = f"{environment_id}-{n}"
+        environments[environment_id] = environment
+        owned.add(environment_id)
+        record["defaultEnvironmentId"] = environment_id
+        del record["path"]
 
 
 def _unique(items) -> list:
@@ -5879,12 +5935,48 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     if not docs:
         raise UnknownStorageFormat("no workspace list")
     incoming_moves = moves if incoming_moves is None else incoming_moves
-    parsed = [(_workspace_records(doc), from_incoming) for doc, from_incoming in docs]
     result = copy.deepcopy(docs[0][0])
+    # Read copies: a version 3 record gets its folder as ``path`` while it is read (_workspace_records), and carries
+    # its default environment (``_env``: id and record) so that its other folders and its id stay with it.
+    parsed = []
+    for doc, from_incoming in docs:
+        read = copy.deepcopy(doc)
+        source_records, source_order = _workspace_records(read)
+        environments = (read.get("tables") or {}).get("environments")
+        for record in source_records.values():
+            environment_id = record.get("defaultEnvironmentId")
+            if read["unit"]["version"] >= 3 and _environment_folder(read, environment_id) is not None:
+                record["_env"] = (environment_id, copy.deepcopy(environments[environment_id]))
+            record["_from"] = from_incoming
+        parsed.append(((source_records, source_order), from_incoming))
+    version_3 = any(doc["unit"]["version"] >= 3 for doc, _ in docs)
     records: dict[str, dict] = {}
     order: list[str] = []
-    by_path: dict[str, str] = {}
+    by_path: dict[str, list[str]] = {}  # a folder's records, first first (dsh 0.4: several may share one)
     ids: dict[tuple[bool, str], str] = {}
+
+    def folders(record: dict) -> list[str]:
+        """A record's folders: its main folder, then the other folders of its environment (none without one)."""
+        carried = record.get("_env")
+        extra = [r["path"] for r in (carried[1].get("resources") or [])[1:]
+                 if isinstance(r, dict) and isinstance(r.get("path"), str)] if carried else []
+        return _unique([record["path"], *extra])
+
+    def foldable(keep: dict, record: dict) -> bool:
+        """Whether ``record`` (same main folder) is folded into ``keep``. Two records of one list stay apart when
+        either has an environment. Across the lists a record is folded unless its environment has other folders
+        and is not ``keep``'s own (the same id, or the id an earlier import renamed it to, with the same folders): its
+        conversations follow that environment by id, so it stays a workspace of its own. The same workspace imported again is folded, as before."""
+        mine, theirs = keep.get("_env"), record.get("_env")
+        if keep.get("_from") == record.get("_from"):
+            return mine is None and theirs is None
+        if theirs is None or len(folders(record)) == 1:
+            return True
+        if mine is None:
+            return False
+        renamed = mine[0].startswith(f"{theirs[0]}-") and mine[0][len(theirs[0]) + 1:].isdigit() and \
+            [_path_key(f) for f in folders(keep)] == [_path_key(f) for f in folders(record)]
+        return mine[0] == theirs[0] or renamed  # renamed: the id an earlier import gave it (_stored_workspace_records)
     older_ids: list[str] = []
     for (source_records, source_order), from_incoming in parsed:
         for wid in source_order:
@@ -5894,10 +5986,23 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 info["rewritten"].append({"from": record["path"], "to": moved,
                                           "sessions": len(record.get("sessionIds") or [])})
                 record["path"] = moved
+            carried = record.get("_env")
+            if carried is not None:  # the environment's other folders move with the main one
+                resources = carried[1].get("resources") or []
+                for i, resource in enumerate(resources[1:], 1):
+                    if isinstance(resource, dict) and isinstance(resource.get("path"), str):
+                        elsewhere = relocate_path(resource["path"], incoming_moves if from_incoming else moves)
+                        if elsewhere is not None:
+                            resources[i] = {**resource, "path": elsewhere}
             from_older = bool(from_incoming and older is not None and older(record["path"]))
             key = _path_key(record["path"])
-            if key in by_path:
-                keep = records[by_path[key]]
+            # Since dsh 0.4 several workspaces may share a main folder (foldable says which records are one).
+            candidates = [c for c in by_path.get(key, []) if foldable(records[c], record)]
+            same = [c for c in candidates if carried is not None and records[c].get("_env") is not None
+                    and records[c]["_env"][0] == carried[0]]
+            into = (same or candidates or [None])[0]
+            if into is not None:
+                keep = records[into]
                 default_title = os.path.basename(os.path.normpath(keep["path"]))
                 keep["sessionIds"] = _unique([*(keep.get("sessionIds") or []), *(record.get("sessionIds") or [])])
                 for field, pick in (("createdAt", min), ("updatedAt", max)):
@@ -5911,10 +6016,10 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 elif keep.get("title") == default_title and (given or from_older and mark is not None):
                     title = record["title"] if given else default_title
                     keep["title"] = mark(title) if from_older and mark is not None else title
-                ids[(from_incoming, wid)] = by_path[key]
-                info["merged"].append({"path": keep["path"], "into": by_path[key], "from": wid})
-                if from_older and by_path[key] not in older_ids:
-                    older_ids.append(by_path[key])
+                ids[(from_incoming, wid)] = into
+                info["merged"].append({"path": keep["path"], "into": into, "from": wid})
+                if from_older and into not in older_ids:
+                    older_ids.append(into)
                 continue
             if from_older and mark is not None:
                 title = record.get("title") if isinstance(record.get("title"), str) and record.get("title") else \
@@ -5925,7 +6030,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
                 new_id = f"{wid}-{len(records)}"
             records[new_id] = record
             order.append(new_id)
-            by_path[key] = new_id
+            by_path.setdefault(key, []).append(new_id)
             ids[(from_incoming, wid)] = new_id
             if from_older:
                 older_ids.append(new_id)
@@ -5956,6 +6061,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     if target is not None and incoming is not None and "pendingMutation" not in (target.get("global") or {}):
         state.pop("pendingMutation", None)  # the older folder's interrupted change does not apply here
     result["tables"]["workspaces"] = {wid: records[wid] for wid in order}
+    _stored_workspace_records(result, version_3)
     return result, info
 
 
@@ -7236,8 +7342,9 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
             target_file = data / WORKSPACE_STORAGE
             try:
                 incoming_doc = json.loads((source / WORKSPACE_STORAGE).read_text(encoding="utf-8"))
-                target_doc = json.loads(target_file.read_text(encoding="utf-8")) \
+                target_text = target_file.read_text(encoding="utf-8") \
                     if target_file.is_file() and not is_link(target_file) else None
+                target_doc = json.loads(target_text) if target_text is not None else None
                 if not isinstance(incoming_doc, dict):
                     raise UnknownStorageFormat("not a workspace list")
                 places = workspace_list_places(source, data, incoming_doc, target_doc)
@@ -7258,7 +7365,8 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                                             "older_roots": places["older_roots"],
                                             "moves": [list(m) for m in places["incoming_moves"]],
                                             "missing_places": places["missing_places"]}
-                if target_doc is None or merged_doc != target_doc:
+                # Against the file as it is: reading a version 3 list gives its records their folder in place.
+                if target_doc is None or merged_doc != json.loads(target_text):
                     written[WORKSPACE_STORAGE] = text.encode("utf-8")
                     plan.append(("write", WORKSPACE_STORAGE))
                     report["workspace_list"]["status"] = "merged" if target_doc is not None else "copied"

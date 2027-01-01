@@ -109,6 +109,7 @@ def desktop(tmp_path):
 
     start.data, start.roots = data, started
     yield start
+    killed = []
     for proc, root in started:
         proc.kill()
         proc.wait(10)
@@ -117,8 +118,12 @@ def desktop(tmp_path):
         for record in root.glob("pids-*.json"):
             for pid in json.loads(record.read_text(encoding="utf-8")).values():
                 if running(pid):
+                    killed.append(pid)
                     with contextlib.suppress(OSError):  # Windows refuses it for a process that is just ending
                         os.kill(pid, 9)
+    # On Windows a kill only starts the end: until the process is gone its working folder (the workspace, or this
+    # test's folder) stays open and the temporary folder cannot be removed.
+    gone(*killed)
 
 
 def test_a_killed_supervisor_leaves_no_viewer_for_the_next_start(desktop):
