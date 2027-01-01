@@ -5958,21 +5958,21 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     def folders(record: dict) -> list[str]:
         """A record's folders: its main folder, then the other folders of its environment (none without one)."""
         carried = record.get("_env")
-        extra = [r["path"] for r in (carried[1].get("resources") or [])[1:] if isinstance(r, dict)] if carried else []
+        extra = [r["path"] for r in (carried[1].get("resources") or [])[1:]
+                 if isinstance(r, dict) and isinstance(r.get("path"), str)] if carried else []
         return _unique([record["path"], *extra])
 
     def foldable(keep: dict, record: dict) -> bool:
         """Whether ``record`` (same main folder) is folded into ``keep``. Two records of one list stay apart when
         either has an environment. Across the lists a record is folded unless its environment has other folders
-        and is not ``keep``'s own (the same id, or the same folders): its conversations follow that environment by
-        id, so it stays a workspace of its own. The same workspace imported again is folded, as before."""
+        and is not ``keep``'s own (the same id): its conversations follow that environment by id, so it stays a
+        workspace of its own. The same workspace imported again is folded, as before."""
         mine, theirs = keep.get("_env"), record.get("_env")
         if keep.get("_from") == record.get("_from"):
             return mine is None and theirs is None
         if theirs is None or len(folders(record)) == 1:
             return True
-        return mine is not None and (mine[0] == theirs[0] or [_path_key(f) for f in folders(keep)] ==
-                                     [_path_key(f) for f in folders(record)])
+        return mine is not None and mine[0] == theirs[0]
     older_ids: list[str] = []
     for (source_records, source_order), from_incoming in parsed:
         for wid in source_order:
