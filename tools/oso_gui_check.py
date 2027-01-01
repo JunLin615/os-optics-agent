@@ -380,6 +380,8 @@ def cpu_now(seconds: float = 2.0, n: int = 6) -> list | str | None:
             with contextlib.suppress(OSError, ValueError, IndexError):
                 text = stat.read_text()
                 comm, rest = text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
+                kind = re.search(r"--type=([\w-]+)", (stat.parent / "cmdline").read_bytes().decode("utf-8", "replace"))
+                comm += f" {kind.group(1)} ppid {rest[1]}" if kind else ""
                 out[int(stat.parent.name)] = (comm, int(rest[11]) + int(rest[12]))  # utime + stime
         return out
     try:
@@ -395,21 +397,20 @@ def cpu_now(seconds: float = 2.0, n: int = 6) -> list | str | None:
 
 
 @contextlib.contextmanager
-def page_frozen(page, step, key: str):
-    """``page`` hidden and frozen (DevTools Page.setWebLifecycleState) for the block, then active again: its frames,
-    the Viewer's included, stop drawing and running while another browser is measured. On a runner without a GPU a
-    page that shows the Live stage keeps Chromium's software GL busy on several cores (the stage draws every frame);
-    a second browser beside it is then starved, and its Viewer misses the workbench's challenge (refusal
-    auth-timeout). Nothing of the page changes: it carries on where it stood."""
-    cdp = page.context.new_cdp_session(page)
-    cdp.send("Page.setWebLifecycleState", {"state": "frozen"})
-    step.observe(key, {"frozen": True, "cpu_after_freeze": cpu_now()})
+def page_parked(page, wb, step, key: str):
+    """``page`` on about:blank for the block, then back on the address it showed, ready again: nothing of it draws or
+    runs while another browser is measured. On a runner without a GPU a page that shows the Live stage keeps
+    Chromium's software GL busy on several cores (the stage draws every frame); a second browser beside it is then
+    starved, and its Viewer misses the workbench's challenge (refusal auth-timeout)."""
+    url = page.url
+    before = cpu_now()
+    page.goto("about:blank")
+    step.observe(key, {"cpu_before": before, "cpu_parked": cpu_now()})
     try:
         yield
     finally:
-        cdp.send("Page.setWebLifecycleState", {"state": "active"})
-        with contextlib.suppress(Exception):
-            cdp.detach()
+        page.goto(url)
+        wb.wait_ready()
 
 
 def redact(text: str) -> str:
@@ -3970,9 +3971,9 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
         # A browser that itself runs at the scale: Playwright's device_scale_factor is an emulation of the page's own
         # process, and the Viewer, which has another one, is then drawn in a part of its frame only.
         storage = context.storage_state()
-        # The main page stays frozen meanwhile: its Live stage would keep software GL busy beside the browser under test
-        # (page_frozen). What is checked is the scaled browser alone.
-        with page_frozen(page, s, "main_page"):
+        # The main page is parked meanwhile: its Live stage would keep software GL busy beside the browser under test
+        # (page_parked). What is checked is the scaled browser alone.
+        with page_parked(page, wb, s, "main_page"):
             for dsf in (1.5, 2):
                 scaled = browser.browser_type.launch(headless=not args.headed, args=[
                     *browser_args(record.meta["angle"]), f"--force-device-scale-factor={dsf}",
@@ -4007,8 +4008,6 @@ def run_steps(record: Record, app: App, mock, browser, args, state: dict, notes:
                                          f"{w.viewer_state()}, refusal {d.get('Refusal')!r} {d.get('Refusal detail')!r}")
                 finally:
                     scaled.close()
-        # back on the main page, as the next step finds it: its Viewer answers again
-        wb.wait_ready()
         notes.append("The scale screenshots use Chromium's --force-device-scale-factor (browser scaling); OS display "
                      "scaling was not exercised.")
     record.run("scale", "Browser scale 1.5 and 2 (browser scaling only, not OS display scaling)",
