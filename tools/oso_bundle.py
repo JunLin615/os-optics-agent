@@ -2884,19 +2884,21 @@ def write_zip(root: Path, path: Path, epoch: int) -> None:
 # ------------------------------------------------------------------------------------------------- lock refresh
 
 def lock_refresh(lock: dict, info: dict) -> dict[str, tuple]:
-    """Lock fields a dev build computed: {dotted name: (pinned, computed)}. A git build's wheel counts only when the
-    build used the lock's commit for it."""
+    """Lock fields a dev build computed: {dotted name: (pinned, computed)}. Only take wheel and Harness digests from
+    the commits selected by the lock."""
     computed, sources = info["computed"], info["sources"]
     have = sources_builds(sources)
+    harness = sources.get("harness") or {}
     pairs = {
         **{f"builds.{name}.sha256": (entry.get("sha256"), (have.get(name) or {}).get("sha256")
                                      if (have.get(name) or {}).get("commit") == entry.get("commit") else None)
            for name, entry in git_builds(lock).items()},
-        "harness.plugin_sha256": (lock["harness"].get("plugin_sha256"), sources["harness"]["plugin_sha256"]),
-        "harness.templates_sha256": (lock["harness"].get("templates_sha256"), sources["harness"]["templates_sha256"]),
         "skill.history_sha256": (lock["skill"].get("history_sha256"), computed.get("skill_history_sha256")),
         "catalog.sha256": (lock["catalog"].get("sha256"), computed.get("catalog_sha256")),
     }
+    if harness.get("commit") and harness["commit"] == lock["harness"]["commit"]:
+        for key in ("plugin_sha256", "templates_sha256"):
+            pairs[f"harness.{key}"] = (lock["harness"].get(key), harness.get(key))
     return {k: v for k, v in pairs.items() if v[1] is not None}
 
 
