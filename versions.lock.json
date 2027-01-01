@@ -371,7 +371,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "751d19f3d8193cb274cec8726edaccb93c650f89",
+    "commit": "3b377ee152614e32c46ee2b6cf1319bdba0ff164",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -379,7 +379,7 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.5.0.tgz"
     },
-    "plugin_sha256": "6b4dd7402cd609510ae47dc78f7396ab9f07257b409a1eaab366293ecf7fd526",
+    "plugin_sha256": "d5309c5b0c7479153ea2f12cd74f8dfd55d8a10e68e6b8b8037a81a7f24503c1",
     "templates": "dsh/composition",
     "templates_sha256": "6d9430647661d87e2be9e4abf0d7bf038e81ca412411cdbc95e10d28292c6564",
     "runtime_overlay": {
