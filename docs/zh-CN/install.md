@@ -138,8 +138,8 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 访问你的文件。OS Optics 自身的状态逐项指定在 `data/` 中：`DSH_HOME=data/dsh`、`DSH_AGENTS_HOME=data/agents`、
 `DSH_BUNDLED_SKILL_DIR=app/skills`（官方技能，在项目技能和你自己的技能之后查找）、`TMPDIR`（以及 `TEMP`/`TMP`）`=data/tmp`、
 `XDG_DATA_HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME=data/xdg/...`、npm 的用户配置
-（`data/xdg/config/npmrc`）、`CLAUDE_CONFIG_DIR`/`CODEX_HOME=data/oso/foreign/...`（为空，工作台的“导入 MCP 服务器”因此
-不会读取 Claude Code 或 Codex 的设置），以及 Windows 上的 `APPDATA=data/appdata`、`LOCALAPPDATA=data/localappdata`。因此
+（`data/xdg/config/npmrc`）、`CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`KIMI_CODE_HOME=data/oso/foreign/...`（为空，工作台的“导入 MCP 服务器”因此
+不会读取 Claude Code、Codex 或 Kimi Code 的设置；你主动导入时，它仍可读取主文件夹下 Antigravity 和 ZCode 的设置），以及 Windows 上的 `APPDATA=data/appdata`、`LOCALAPPDATA=data/localappdata`。因此
 运行时的插件管理器（pnpm）从不写入独立安装的 DeepSeek Harness 的文件夹，也从不读取 `~/.dsh`/`~/.agents`。有两项与
 OS Optics 之外的程序共用：OpenSci 登录令牌（`~/.opensci/token`），以及 macOS 上办公文档预览的字体缓存。Python
 的编译代码随软件包一起提供（`__pycache__`）。1.0 及更早版本以 `data/home` 作为主文件夹。

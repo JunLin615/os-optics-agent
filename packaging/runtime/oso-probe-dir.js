@@ -15,7 +15,7 @@ import { join, win32 as windowsPath } from "node:path";
 import {
 	buildExplicitAccess, buildLowLabelAcl, findLogonSid, makeWellKnownSid, mergeAndApply, openCurrentProcessToken,
 	readCurrentSecurity,
-} from "./types-DXWX0PXB.js";
+} from "./types-DpMPFq4V.js";
 
 const GRANT_ACCESS = 1;
 const FILE_ADD_FILE = 0x0002;

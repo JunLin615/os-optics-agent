@@ -266,11 +266,11 @@
   "dsh": {
     "package": "@deepseek-ai/dsh",
     "npm": "@deepseek-ai/dsh",
-    "version": "0.3.0-rc.2",
+    "version": "0.4.0-rc.2",
     "manifest": "packaging/app/package.json",
-    "manifest_sha256": "cb94de05f6ae766f0938f47e5a2677fb3c56560544206db002fca71305f1b20f",
+    "manifest_sha256": "18fed2b6ccad435585393efc3df73461feb6b757e8c3d70c118b9612ee379cb9",
     "lockfile": "packaging/app/package-lock.json",
-    "lockfile_sha256": "30d3095a972eb3a397271568fef4ab427bba9c9747245f2ccafce47cf673171d"
+    "lockfile_sha256": "d9eb9e4ced2b9a2e218e2ff90780e582d821eba524b930ef88b091ce87851530"
   },
   "wheels": {
     "os-optics": "0.19.0",
@@ -371,24 +371,24 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "00b6c4e6163889c2ec7bbf2dda922afeca7d1acb",
+    "commit": "751d19f3d8193cb274cec8726edaccb93c650f89",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "package_dir": "packages/dsh-plugin-os-optics",
-      "tarball": "os-optics-dsh-plugin-os-optics-0.4.0.tgz"
+      "tarball": "os-optics-dsh-plugin-os-optics-0.5.0.tgz"
     },
-    "plugin_sha256": "3ffdfd490d9420a0d9e2a955c9d67dc02ac3dbb64e128871ae33cdc7d0bb9816",
+    "plugin_sha256": "6b4dd7402cd609510ae47dc78f7396ab9f07257b409a1eaab366293ecf7fd526",
     "templates": "dsh/composition",
-    "templates_sha256": "fd085a125b7c67d48134eba1331f695aed69c5e48ff027f5482040ab8edc47f1",
+    "templates_sha256": "6d9430647661d87e2be9e4abf0d7bf038e81ca412411cdbc95e10d28292c6564",
     "runtime_overlay": {
       "linux-arm64": null
     }
   },
   "identity": {
     "overlay": "packaging/identity/overlay.json",
-    "overlay_sha256": "5441fbe8ee88d6d9de71f8aed1817e325b2bf027ec38807dd4971efa1670875b",
+    "overlay_sha256": "292dc6167bf4425f48bbc124b26eb9eceb1b3212f76b8ca096d8f51d8d213085",
     "patch": "packaging/identity/os-optics-identity.patch.yml",
     "patch_sha256": "a6ecf3ab642a0ff155de56b033f1bd2af1e768a1ae1a6b38e8b0c13145c8b962"
   }
