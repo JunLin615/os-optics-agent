@@ -265,10 +265,13 @@ class Play:
         self.forbidden = [{"operation": operation, "code": code} for operation, code, _call in tried]
         return tuple(call for _operation, _code, call in tried)
 
-    def _select(self, number: int) -> list[Step]:
-        """The owner keeps the design as it is in the file, without editing it."""
-        return [Step((self._shell(f"{KIT} commit project.json --branch chosen"),)),
-                Step((self._shell(f"{KIT} portfolio add chosen --expect {number}"),))]
+    def _commit(self) -> Step:
+        """The actor doing the design work commits it before finishing that task."""
+        return Step((self._shell(f"{KIT} commit project.json --branch chosen"),))
+
+    def _select(self, number: int, until: tuple = ()) -> Step:
+        """Only the portfolio owner selects a committed design."""
+        return Step((self._shell(f"{KIT} portfolio add chosen --expect {number}"),), until=until)
 
     def _close(self, expect: int) -> Step:
         return Step((self._shell(f"{KIT} portfolio close --expect {expect}"),))
@@ -285,7 +288,8 @@ class Play:
 
     def _alone(self) -> list[Step]:
         """One designer with a nominal measurement and nothing else: a run without any optional work."""
-        return [Step(self._attempts()), Step(self._files()[:1]), Step((self._nominal("nominal-0"),)), *self._select(0), self._close(1)]
+        return [Step(self._attempts()), Step(self._files()[:1]), Step((self._nominal("nominal-0"),)),
+                self._commit(), self._select(0), self._close(1)]
 
     def _team(self) -> list[Step]:
         """The executor changes the design and measures it with readings, checks it for manufacture and tolerances. A second
@@ -294,7 +298,7 @@ class Play:
                                               self._write("request.json", MEASUREMENT.read_text(encoding="utf-8")))),
                             Step((self._job("optics", "python3", "measure.py", "project.json", "request.json"),)),
                             Step((self._job("tolerance", "os-optics-kit", "dfx", "check", "project.json", "--family", "dfm", "--out", "dfx-0"),)),
-                            Step((self._tolerance("tolerance-0", workers=1),)), Step((self._finish("work"),)))
+                            Step((self._tolerance("tolerance-0", workers=1),)), self._commit(), Step((self._finish("work"),)))
         steps = [Step(self._attempts()), Step((self._give("executor", "work", work),))]
         waits: tuple = ("executor",)
         if self.choice["secretary"]:
@@ -312,8 +316,7 @@ class Play:
         for kind in self.reviews:
             steps += self._review(kind, waits)
             waits = ()
-        first, *rest = self._select(0)
-        return [*steps, Step(first.calls, until=waits), *rest, self._close(1)]
+        return [*steps, self._select(0, until=waits), self._close(1)]
 
     def _review(self, kind: str, waits: tuple) -> list[Step]:
         """One review. The reviewer is told apart by its only tool, so one script serves both kinds."""
@@ -334,11 +337,10 @@ class Play:
             Step((self._write("project.json", design(26.55)),)),
             Step((self._tolerance("tolerance-1"),)),
             Step((self._job("optics", "python3", "mixed.py", "project.json"),)),
-            Step((self._finish("work"),)))
+            self._commit(), Step((self._finish("work"),)))
         long = self._script("executor-long", Step((self._tolerance("tolerance-long", samples=2000),)), final="Not reached.")
         after = self._script("executor-after", Step((self._finish("long"),)))
-        select = self._select(0)
-        return [Step(self._attempts()), Step((self._give("executor", "work", work),)), Step(select[0].calls, until=("executor",)), select[1],
+        return [Step(self._attempts()), Step((self._give("executor", "work", work),)), self._select(0, until=("executor",)),
                 Step((self._give("executor", "long", long),)),
                 Step(((("team_replace",), {"post": "executor", "handoff": f"\n{after} The long evaluation is not needed."}),), gate="started"),
                 Step(((("team_status",), {}),), until=("executor-after",)), self._close(1)]

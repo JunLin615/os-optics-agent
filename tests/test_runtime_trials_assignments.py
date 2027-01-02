@@ -204,6 +204,36 @@ def test_a_run_with_an_assignment_is_not_judged_by_the_posts_of_its_arm():
     assert policy(["lead", "executor"], {**effective, "reorganize": True})[0] == "violated"
 
 
+@pytest.mark.parametrize("name", assignments.PLAYS)
+def test_the_designer_or_executor_commits_before_the_owner_selects(name):
+    class Run:
+        manifest = manifest("fixed" if name == "jobs" else name)
+
+    class Model:
+        def script(self, team, actor, script):
+            scripts[actor] = script
+            return actor
+
+        def reader(self, *args):
+            pass
+
+    scripts = {}
+    play = assignments.Play(name, Model(), Run, "seed")
+    scripts[play.owner] = play.script()
+    commands = [(actor, index, args["command"]) for actor, script in scripts.items()
+                for index, step in enumerate(script.steps) for tools, args, *_ in step.calls
+                if tools == assignments.SHELLS and args["command"].startswith(assignments.KIT + " ")]
+    doer = "designer" if name == "single" else "executor"
+    assert [(actor, command) for actor, _, command in commands] == [
+        (doer, f"{assignments.KIT} commit project.json --branch chosen"),
+        (play.owner, f"{assignments.KIT} portfolio add chosen --expect 0"),
+        (play.owner, f"{assignments.KIT} portfolio close --expect 1"),
+    ]
+    if doer == "executor":
+        assert scripts[doer].steps[commands[0][1] + 1].calls == (play._finish("work"),)
+        assert any(step.until == ("executor",) for step in scripts[play.owner].steps[:commands[1][1] + 1])
+
+
 # ------------------------------------------------------------------------------------------------- the real runtime
 
 @pytest.mark.parametrize("play", assignments.PLAYS)
