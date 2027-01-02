@@ -12,14 +12,14 @@
     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
    },
    "cadquery-ocp-novtk": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_novtk-8.0.1.1.0-cp312-cp312-win_amd64.whl",
-    "sha256": "af3ecbeaf28ee4df17a07c8a3b88e3009bb820c7f4c7d7d1732745d064c96781"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_novtk-8.0.1.2.0-cp312-cp312-win_amd64.whl",
+    "sha256": "c5205c8b20160a44bb073466f657d0b77d48896c1ce6bfa028066da2e3deebc9"
    },
    "cadquery-ocp-proxy": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl",
-    "sha256": "98c71bb60cfb651afe179b134ab88580fd75384fce0cc6d633f727002cd18abd"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_proxy-8.0.1.2.0-py3-none-any.whl",
+    "sha256": "8b72d2a3c70d4da65e076dab6b526cce754a6f8a63c1c6881954ae034299be8c"
    },
    "contourpy": {
     "version": "1.4.0",
@@ -119,14 +119,14 @@
     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
    },
    "cadquery-ocp-novtk": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_novtk-8.0.1.1.0-cp312-cp312-manylinux_2_28_x86_64.whl",
-    "sha256": "9df1e3700016bee819c0a8627880f37de47540eef63e8adb368f659a0fdeff78"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_novtk-8.0.1.2.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+    "sha256": "f3165f36899ed54bb1d44860e26f3c533b01521bcc2f5ff0783714a3eaad6130"
    },
    "cadquery-ocp-proxy": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl",
-    "sha256": "98c71bb60cfb651afe179b134ab88580fd75384fce0cc6d633f727002cd18abd"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_proxy-8.0.1.2.0-py3-none-any.whl",
+    "sha256": "8b72d2a3c70d4da65e076dab6b526cce754a6f8a63c1c6881954ae034299be8c"
    },
    "contourpy": {
     "version": "1.4.0",
@@ -226,14 +226,14 @@
     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
    },
    "cadquery-ocp-novtk": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_novtk-8.0.1.1.0-cp312-cp312-macosx_11_0_arm64.whl",
-    "sha256": "b76212dcda2ea19a501b26225f5d36ae1a5eed35e594c2af948a534e7f82a908"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_novtk-8.0.1.2.0-cp312-cp312-macosx_11_0_arm64.whl",
+    "sha256": "639c98592ed9b14b5f192b733cac70a80f416309df0be03e95b67400fc4aaae5"
    },
    "cadquery-ocp-proxy": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl",
-    "sha256": "98c71bb60cfb651afe179b134ab88580fd75384fce0cc6d633f727002cd18abd"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_proxy-8.0.1.2.0-py3-none-any.whl",
+    "sha256": "8b72d2a3c70d4da65e076dab6b526cce754a6f8a63c1c6881954ae034299be8c"
    },
    "contourpy": {
     "version": "1.4.0",
@@ -333,14 +333,14 @@
     "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0"
    },
    "cadquery-ocp-novtk": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_novtk-8.0.1.1.0-cp312-cp312-macosx_11_0_x86_64.whl",
-    "sha256": "a8fe4d9d67eebec876eb213a03ff2b267060f7fe0661736555e6e71874331c56"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_novtk-8.0.1.2.0-cp312-cp312-macosx_11_0_x86_64.whl",
+    "sha256": "148ca36f9837b8d867b6a8bd306b04ea3bcb055aa547cb873fb5e6a22f3d1615"
    },
    "cadquery-ocp-proxy": {
-    "version": "8.0.1.1.0",
-    "file": "cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl",
-    "sha256": "98c71bb60cfb651afe179b134ab88580fd75384fce0cc6d633f727002cd18abd"
+    "version": "8.0.1.2.0",
+    "file": "cadquery_ocp_proxy-8.0.1.2.0-py3-none-any.whl",
+    "sha256": "8b72d2a3c70d4da65e076dab6b526cce754a6f8a63c1c6881954ae034299be8c"
    },
    "contourpy": {
     "version": "1.4.0",

@@ -35,8 +35,8 @@ hashes are in `versions.lock.json`, `packaging/constraints.txt`, `packaging/whee
 | Package | Version | License (as declared on PyPI) |
 | --- | --- | --- |
 | annotated-types | 0.8.0 | MIT |
-| cadquery-ocp-novtk | 8.0.1.1.0 | Apache Software License |
-| cadquery-ocp-proxy | 8.0.1.1.0 | Apache Software License |
+| cadquery-ocp-novtk | 8.0.1.2.0 | Apache-2.0 AND LGPL-2.1-only WITH OCCT-exception-1.0 |
+| cadquery-ocp-proxy | 8.0.1.2.0 | Apache-2.0 |
 | contourpy | 1.4.0 | BSD-3-Clause |
 | cycler | 0.12.1 | BSD License |
 | ezdxf | 1.4.5 | MIT License |
@@ -57,8 +57,15 @@ hashes are in `versions.lock.json`, `packaging/constraints.txt`, `packaging/whee
 | tzdata | 2026.6 | Apache-2.0 |
 <!-- oso-notices:python-packages end -->
 
-`cadquery-ocp-novtk` bundles Open CASCADE Technology (LGPL-2.1 with the OCCT exception); `shapely` bundles GEOS
-(LGPL-2.1); `numpy` and `scipy` bundle OpenBLAS (BSD-3-Clause) and, on some platforms, the GCC runtime libraries
+`cadquery-ocp-novtk` includes Apache-2.0 bindings and Open CASCADE Technology (OCCT) under LGPL-2.1-only with
+the OCCT exception. The bundled Python's `site-packages/cadquery_ocp_novtk/` contains `LICENSE`, `NOTICE`,
+`THIRD-PARTY-NOTICES.txt` and the native license texts under `licenses/`, including
+`OpenCASCADE-OCCT/LICENSE_LGPL_21.txt` and `OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt`. See `BUILD-MANIFEST.txt`
+and `CORRESPONDING-SOURCE.txt` there for the build inputs, source locations and instructions to obtain the
+corresponding source for this wheel.
+
+`shapely` bundles GEOS (LGPL-2.1); `numpy` and `scipy` bundle OpenBLAS (BSD-3-Clause) and, on some platforms,
+the GCC runtime libraries
 (GPL-3.0 with the GCC Runtime Library Exception). These libraries are shipped unmodified as dynamic libraries; their
 sources are available from the projects named above.
 
