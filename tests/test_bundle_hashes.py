@@ -187,6 +187,8 @@ def test_lock_refresh_reports_only_compatible_yanks(monkeypatch, capsys, tag, re
                 "yanked": True, "yanked_reason": reason}
         return io.BytesIO(json.dumps({"info": {"name": name, "version": version}, "urls": [item]}).encode())
 
+    # A published-only lock has no build backend to resolve. Exercise a git build on either kind of lock.
+    monkeypatch.setattr(oso_bundle, "load_lock", git_kit_lock)
     monkeypatch.setattr(oso_bundle.urllib.request, "urlopen", response)
     assert oso_bundle.main(["lock-refresh", "--wheels", "--only-backend"]) == 2
     assert expected in capsys.readouterr().err

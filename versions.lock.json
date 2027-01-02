@@ -4,7 +4,7 @@
   "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`. `platforms` says what the code can build (status, floors, archive, launchers, wheel tags); `release` says what one release ships per artifact kind; the per-platform pins stay in their component (python, node, wheels.hashes). Where CI runs each check is workflow data (.github/distribution-hosts.json), not part of this file.",
   "product": {
     "name": "OS Optics",
-    "version": "1.3.0-rc.1",
+    "version": "1.3.0",
     "published": {
       "note": "The last published release: the README's download table links its files (python tools/oso_bundle.py docs --write), never the candidate's (product.version, whose files exist only once it is published). Copied from that release's release-manifest.json and SHA256SUMS (kind, target, file, sha256; floor: the minimum system it was released for). After publishing a release, its release commit's follow-up sets this to it.",
       "version": "1.2.0",
@@ -273,61 +273,25 @@
     "lockfile_sha256": "d9eb9e4ced2b9a2e218e2ff90780e582d821eba524b930ef88b091ce87851530"
   },
   "wheels": {
-    "os-optics": "0.19.0",
-    "os-optics-kit": "0.10.0",
-    "os-optics-lens": "0.4.0",
+    "os-optics": "0.20.0",
+    "os-optics-kit": "0.11.0",
+    "os-optics-lens": "0.5.0",
     "kit_extras": [
       "plot",
       "image"
     ],
     "constraints": "packaging/constraints.txt",
-    "constraints_sha256": "3ce7487a18245be425392eb191762d811d74655697bb9843047aef8f53e95247",
+    "constraints_sha256": "410411f986bbb1afa1c62b9a8e7cf1b7c7e7bbe9bf6b40cce542cb699e5bc21c",
     "hashes": "packaging/wheel-hashes.json",
-    "hashes_sha256": "d791026bd79f2b609a85be65ea4fd4121662111aee1d97a495ac05d102f8fa84"
+    "hashes_sha256": "76bcb88e8ca095a6ed4bf80ba6628d20db6a2327f5a4f094f54019708c14c8bc"
   },
-  "engine_range": "os-optics>=0.19,<0.20",
+  "engine_range": "os-optics>=0.20,<0.21",
   "builds": {
-    "note": "Packages built from a pinned git commit instead of the published wheel (wheels.<name>): the wheel gets the local version <wheels.<name>>+git.<commit> and is pinned by its SHA-256. Neither os-optics nor os-optics-kit is pinned in packaging/constraints.txt. To use the published wheel instead: delete builds.<name>, run `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (the wheel of each remaining git build; the published package's PyPI rows return to wheels.hashes) `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write` (the generated limitations follow the engine the lock installs: engine_viewer_theme); check-lock then passes and the build installs wheels.<name> from PyPI by its pinned hashes. CI's test job follows the lock: it installs each git build's wheel from the ci workflow's sources job (built from builds.<name>.commit, which must be pushed to builds.<name>.repo) and, with no git build, the published wheels; either way it checks that the engine and kit under test are the bundle's.",
-    "os-optics": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics.git",
-      "commit": "9a869a859ff0a70359d79abbd17517e9d0b74560",
-      "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.19.0+git.9a869a8",
-      "version_file": "src/os_optics/_version.py",
-      "wheel": "os_optics-0.19.0+git.9a869a8-py3-none-any.whl",
-      "sha256": "22f7bad4ef898548ac0ba9aed1d332bd27689081c6a91ceb9d08ea6e64dbcc49",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
-    },
-    "os-optics-kit": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics-kit.git",
-      "commit": "4384d723c58ca7279304db0c37d499cbbf388f7d",
-      "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.10.0+git.4384d72",
-      "version_file": "tools/os_optics_kit/_version.py",
-      "wheel": "os_optics_kit-0.10.0+git.4384d72-py3-none-any.whl",
-      "sha256": "2e32f36f31245fd985858089a28e63a31f6f13dcc6410fcf034656a8213b1476",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
-    },
-    "os-optics-lens": {
-      "source": "git",
-      "repo": "https://github.com/JunLin615/os-optics-lens.git",
-      "commit": "4a1f685b56d4b355dd05b2b42e8ae02fc13fcb32",
-      "note": "Development build of the current main (owner, 2026-12-26: between releases the bundle follows the mains of os-optics, os-optics-kit and os-optics-lens; a joint release locks published versions and switches back as builds.note says).",
-      "version": "0.4.0+git.4a1f685",
-      "version_file": "src/os_optics_lens/__init__.py",
-      "wheel": "os_optics_lens-0.4.0+git.4a1f685-py3-none-any.whl",
-      "sha256": "37e8901883485cbebaee435057782b64c4f698d0b1d73b3e2402e64ec7bbcabd",
-      "build_constraints": "packaging/build-constraints.txt",
-      "build_constraints_sha256": "b0fa2c284efffc254cbc2c6e8ae70f6b886cce2d9e19da2fc8f640d279574efd"
-    }
+    "note": "Packages built from a pinned git commit instead of the published wheel (wheels.<name>): the wheel gets the local version <wheels.<name>>+git.<commit> and is pinned by its SHA-256. Neither os-optics nor os-optics-kit is pinned in packaging/constraints.txt. To use the published wheel instead: delete builds.<name>, run `python tools/oso_bundle.py lock-refresh --wheels [--engine-wheel W] [--kit-wheel W] --write` (the wheel of each remaining git build; the published package's PyPI rows return to wheels.hashes) `python tools/oso_bundle.py notices --write` and `python tools/oso_bundle.py docs --write` (the generated limitations follow the engine the lock installs: engine_viewer_theme); check-lock then passes and the build installs wheels.<name> from PyPI by its pinned hashes. CI's test job follows the lock: it installs each git build's wheel from the ci workflow's sources job (built from builds.<name>.commit, which must be pushed to builds.<name>.repo) and, with no git build, the published wheels; either way it checks that the engine and kit under test are the bundle's."
   },
   "catalog": {
-    "release": "2026-10-28.1",
-    "sha256": "7d7f5f0a6fa1db7ce32503a6a1d86c5bdcd167035782b47b73c2ac00fc1acf30",
+    "release": "2026-12-03.1",
+    "sha256": "9281f4f4e0658378690c8196d1a4857cc2e79dfd923604e329ce8ede534f1b48",
     "note": "Pre-synced into data/opensci/catalog of the distribution (SHA-256 of releases/<release>.json). The beam-expander fixtures are catalog-free and run offline."
   },
   "tree_schema_version": 1,
@@ -340,11 +304,12 @@
   "skill": {
     "name": "optical-design",
     "source": "os-optics-kit package data (os-optics-kit skills install)",
-    "history_sha256": "e63cefd3c116b841a49a3a053b662eecd1765a85a55e5c15967b7dda6beba211",
+    "history_sha256": "bcba4a299bb00f20cac31b212b08abb6eea76307d996817a2f81784c37d3b522",
     "released_history_sha256": [
       "7a12cfba553a651760ac99d3ee42c2808dfa491bc78b64058c409f98228c3073",
       "8331e6a322487520859e7881ea2945f2028a1a721b079393d8f503ad52d0ac2e",
-      "b756aa1f5f0ba8df4b5dc5b600cb146af22e59453eac1f1347e3510de5d79b94"
+      "b756aa1f5f0ba8df4b5dc5b600cb146af22e59453eac1f1347e3510de5d79b94",
+      "bcba4a299bb00f20cac31b212b08abb6eea76307d996817a2f81784c37d3b522"
     ],
     "unreleased_history_sha256": [
       "6e01a0564ece507a2672ba5ea288cb6a248bff7130fa427d6464413fa4c892c8",
@@ -364,7 +329,8 @@
       "f2e01692f49cb913ff9fceb08a2fe55a6a219c3b2e8e1f994f1af5fe0eb94049",
       "d6d08d4f56b6fcf990651cda1ca5fc30a57da819a98954652a3d46dcf70f82f9",
       "f79d224e91494d34d3338f73a60e279e6749f18eab40f321769894c324e139cb",
-      "2a71cfa3784e0206550fe0563da4d9c6e4c662d54647694cbea5a14d88920c23"
+      "2a71cfa3784e0206550fe0563da4d9c6e4c662d54647694cbea5a14d88920c23",
+      "e63cefd3c116b841a49a3a053b662eecd1765a85a55e5c15967b7dda6beba211"
     ],
     "note": "history_sha256 is the skill this lock builds (a candidate until a release ships it). released_history_sha256 lists the skills of published releases only (v1.0.0: 7a12cfba...); the release commit adds its own (python tools/oso_bundle.py lock-refresh --mark-released --write) and a tag check (check-lock --version, the draft release) requires it. unreleased_history_sha256 lists skills of earlier dev and pre-release builds, kept only so that the launcher recognises an unchanged copy of them in a legacy skill folder. lock-refresh never adds to released_history_sha256; a re-pin that replaces history_sha256 moves the candidate it replaces into unreleased_history_sha256.",
     "digest": "SHA-256 of the sorted lines '<sha256>  <relative path>' of the installed skill folder"
@@ -372,7 +338,7 @@
   "harness": {
     "source": "git",
     "repo": "https://github.com/JunLin615/os-optics-harness.git",
-    "commit": "13ec952d704831a387e68f9d791b7b22f3a8a269",
+    "commit": "fe07203b36ca5e15476d0d7bfc06b46eaff87cc1",
     "profile": "web",
     "plugin": {
       "npm": "@os-optics/dsh-plugin-os-optics",
@@ -380,9 +346,9 @@
       "package_dir": "packages/dsh-plugin-os-optics",
       "tarball": "os-optics-dsh-plugin-os-optics-0.5.0.tgz"
     },
-    "plugin_sha256": "e7fe0a6b61ad7368947e76e218508a26f0a1a48760ba4a97feb7a6bf6ecaf983",
+    "plugin_sha256": "b16d163d6b6e04877a154574984e56217d4adbe21d725f74029c1cf86b9ba7b2",
     "templates": "dsh/composition",
-    "templates_sha256": "6d9430647661d87e2be9e4abf0d7bf038e81ca412411cdbc95e10d28292c6564",
+    "templates_sha256": "b58037d5ef3582a149c4e0fbb13b5929b281eb2c9571ce7b4eb94fa40090fa27",
     "runtime_overlay": {
       "linux-arm64": null
     }
