@@ -165,3 +165,29 @@ def test_the_desktop_apps_start_keeps_the_copy_after_an_in_app_import_brought_th
     assert "workspace-v2.json" in capsys.readouterr().err
     desktop_start(new)  # a later start keeps that copy
     assert (new.data / BACKUP).read_bytes() == imported
+
+
+@pytest.mark.parametrize("entry", ["folder", "backup", "staging"])
+def test_workspace_backup_does_not_follow_links(bundle, tmp_path, entry):
+    save(bundle.data, workspace_list({"w-1": record(workspace_of(bundle), ["s1"])}))
+    backup = bundle.data / BACKUP
+    staged = backup.with_name(backup.name + oso_launcher.STAGED_SUFFIX)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / backup.name
+    target.write_bytes(b"untouched")
+    link = {"folder": backup.parent, "backup": backup, "staging": staged}[entry]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(outside if entry == "folder" else target, target_is_directory=entry == "folder")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
+    made = oso_launcher.keep_workspace_list_before_the_runtime(bundle)
+    assert target.read_bytes() == b"untouched" and list(outside.iterdir()) == [target]
+    if entry == "staging":
+        assert made == str(backup) and not backup.is_symlink() and not os.path.lexists(staged)
+        assert backup.read_bytes() == list_bytes(bundle)
+    else:
+        assert made is None and link.is_symlink()

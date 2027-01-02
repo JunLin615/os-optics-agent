@@ -328,8 +328,8 @@ WORKSPACE_STORAGE_VERSIONS = (2, 3)
 #: A copy of a version 2 workspace list, kept before the runtime's first start rewrites it to version 3: OS Optics
 #: 1.2.0 (dsh 0.3) refuses a version 3 list (version-mismatch) and then starts no workspace service, so going back on
 #: the same data folder restores this copy (docs/en/upgrade-uninstall.md "Going back"). In oso/backup/, with the
-#: other backups: kept on an upgrade, never imported, never overwritten (keep_workspace_list_backup, at each start
-#: just before the runtime: keep_workspace_list_before_the_runtime).
+#: other backups: never imported, refreshed before runtime startup whenever the version 2 list differs
+#: (keep_workspace_list_before_the_runtime).
 WORKSPACE_STORAGE_V2_BACKUP = f"{BACKUP_DIR}/workspace-v2.json"
 #: The desktop profile of the runtime: ``$DSH_HOME/profiles/desktop`` (upstream apps/desktop src/paths.ts,
 #: resolveDesktopPaths, observed at dsh-v0.2.2-rc.5 and dsh-v0.3.0-rc.2). Its cordis.patch.yml is the profile's user
@@ -1672,7 +1672,12 @@ def keep_workspace_list_backup(data: Path) -> str | None:
     it. Returns the copy's path when this call wrote it, None otherwise (no list, another version, the same copy
     already there, or a copy that could not be written: the start goes on without it)."""
     source, backup = data / WORKSPACE_STORAGE, data / WORKSPACE_STORAGE_V2_BACKUP
-    if is_link(backup) or is_link(source) or not source.is_file():
+    # Check each component from the data folder outwards before looking at either file.
+    for path in (backup, source):
+        rel = path.relative_to(data)
+        if any(is_link(data / part) for part in (*reversed(rel.parents), rel)):
+            return None
+    if not source.is_file():
         return None
     try:
         content = source.read_bytes()
@@ -1690,7 +1695,9 @@ def keep_workspace_list_backup(data: Path) -> str | None:
     staged = backup.with_name(backup.name + STAGED_SUFFIX)
     try:
         backup.parent.mkdir(parents=True, exist_ok=True)
-        with open(staged, "wb") as handle:
+        # Unlink only the staging entry. Never truncate a linked file or remove a directory tree.
+        staged.unlink(missing_ok=True)
+        with open(staged, "xb") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -7032,8 +7039,11 @@ def follow_renamed_environments(tools, source: Path, data: Path, files: list[str
     for sid, (old, new) in moves.items():
         item = by_id.get(sid)
         rel = item["log"] if item else None
-        if rel is None or rel not in files or os.path.lexists(data / rel):
-            continue  # not brought by this import: a log already here is never changed
+        if rel is None or rel not in files:
+            continue
+        if os.path.lexists(data / rel):
+            out["not_followed"].append({"session": sid, "from": old, "to": new, "reason": "log-exists"})
+            continue  # a log already here is never changed
         logs.append((sid, rel, old, new))
     if not logs:
         return out

@@ -233,8 +233,9 @@ workspaces. Before that first start, the new version keeps a copy of the list in
 copy, so it always holds the newest list 1.2.0 can read. To go back:
 
 1. Close the new version.
-2. Copy `oso/backup/workspace-v2.json` over `dsh/storages/workspace.json` in the data folder.
-3. Start the old version.
+2. Save a separate copy of the version 3 list (`dsh/storages/workspace.json`) for a later upgrade.
+3. Copy `oso/backup/workspace-v2.json` over `dsh/storages/workspace.json` in the data folder.
+4. Start the old version.
 
 The copy holds the list as it was before the upgrade. Workspaces you added with the new version are not in it, but
 their folders and conversations stay where they are. A conversation that you continued in the new version does not

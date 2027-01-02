@@ -183,8 +183,9 @@ C:\OSO\OSO-<version>-win-x64\launch.cmd --import-data C:\OSO\OSO-<old>-win-x64 -
 启动时若列表仍是旧格式，都会更新这份副本，因此它总是 1.2.0 能读取的最新列表。回退步骤：
 
 1. 关闭新版本。
-2. 在数据文件夹中，用 `oso/backup/workspace-v2.json` 覆盖 `dsh/storages/workspace.json`。
-3. 启动旧版本。
+2. 将版本 3 的列表（`dsh/storages/workspace.json`）另存一份，供以后再次升级时使用。
+3. 在数据文件夹中，用 `oso/backup/workspace-v2.json` 覆盖 `dsh/storages/workspace.json`。
+4. 启动旧版本。
 
 这份副本保存的是升级前的列表：在新版本中添加的工作区不在其中，但它们的文件夹和对话仍在原处。在新版本中继续过的对话在 1.2.0
 中打不开，因为新运行时会记录一项 1.2.0 不认识的变更；1.2.0 仍会列出这些对话，升级回新版本后即可再次打开。从未有过列表、或列表已是较新格式的
