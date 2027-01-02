@@ -265,6 +265,15 @@ def _plain_paths(*paths) -> None:
         raise TrialError(f"on Windows a path must not contain any of & | < > ^ % !: {', '.join(bad)}")
 
 
+def _windows_command(argv: list[str]) -> str:
+    """Skip cmd AutoRun before it can consume the task file. /s removes the outer quote pair only."""
+    if any(set('"%!\r\n') & set(arg) for arg in argv):
+        raise TrialError("invalid Windows launcher argument")
+    cmd = Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"
+    command = " ".join(f'"{arg}"' for arg in argv)
+    return f'"{cmd}" /d /s /c "{command}"'
+
+
 def read_events(text: str) -> tuple[list[dict], int]:
     """The driver's JSON lines, and how many lines were not JSON objects."""
     rows, bad = [], 0
@@ -323,7 +332,8 @@ class Run:
         begun, utc = time.perf_counter_ns(), time.time_ns() // 1000
         with open(self.folder / f"{label}.stdout.ndjson", "xb") as out, open(given, "rb") as source, \
                 open(self.folder / f"{label}.stderr.txt", "xb") as err:
-            process = subprocess.Popen(argv, cwd=self.folder, env=self.env, stdin=source, stdout=out, stderr=err,
+            command = _windows_command(argv) if sys.platform == "win32" else argv
+            process = subprocess.Popen(command, cwd=self.folder, env=self.env, stdin=source, stdout=out, stderr=err,
                                        start_new_session=sys.platform != "win32")
             how = _wait(process, deadline, self.stop)
         events, bad = read_events((self.folder / f"{label}.stdout.ndjson").read_text(encoding="utf-8", errors="replace"))

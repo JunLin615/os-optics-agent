@@ -107,6 +107,8 @@ On Linux or macOS, a run can also read the task from stdin.
 OS_OPTICS_FAREMA='{}' ./launch.sh --data-dir ./trial-L2 --headless --json - < task.txt
 ```
 
+On Windows, if command interpreter startup commands consume redirected input, pass the task inline or use a pipe. The trial driver starts `cmd.exe /d` to skip those commands.
+
 - Place `--data-dir`, `--workspace` and `--lan-only` before `--headless`. Output is the final answer by
   default. With `--json` it is newline-delimited JSON. Save the opening `session` event's `sessionId`
   and check the exit code and `final` event. A completed turn does not certify a review.
