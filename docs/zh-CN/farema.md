@@ -94,6 +94,8 @@ Linux 和 macOS 下也可在同一组的专用目录中从标准输入读取任�
 OS_OPTICS_FAREMA='{}' ./launch.sh --data-dir ./trial-L2 --headless --json - < task.txt
 ```
 
+在 Windows 上，如果命令解释器的启动命令读走了重定向的输入，可以直接在参数中写入任务，或使用管道。试验驱动程序使用 `cmd.exe /d` 跳过这些启动命令。
+
 - `--data-dir`、`--workspace`、`--lan-only` 写在 `--headless` 前。默认输出最终答复，`--json` 输出逐行 JSON。
   记录首个 `session` 事件的 `sessionId`，并检查退出码和 `final` 事件。任务结束不代表通过评审。
 - 在相同数据目录、工作区、角色和实验配置下，使用 `--headless --json --session-id ID "继续"` 续跑。

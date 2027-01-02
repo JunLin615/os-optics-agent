@@ -163,6 +163,27 @@ def test_each_platform_starts_the_launcher_that_it_ships(bundle, monkeypatch):
         (bundle / names[0]).unlink()
 
 
+def test_windows_launcher_skips_startup_commands_before_reading_the_task(bundle, tmp_path, monkeypatch):
+    run = single(bundle, tmp_path / "my run")
+    task = "a task with % and &"
+
+    class Started(Exception):
+        pass
+
+    def inspect(command, **kwargs):
+        cmd = tmp_path / "System32" / "cmd.exe"
+        assert command == (f'"{cmd}" /d /s /c ""{bundle / "launch.cmd"}" "--data-dir" "{run.data}" '
+                           f'"--workspace" "{run.workspace}" "--lan-only" "--headless" "--json" "--session-id" "s1" "-""')
+        assert kwargs["stdin"].read() == task.encode()
+        raise Started
+
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "Popen", inspect)
+    with pytest.raises(Started):
+        run.start("first", task, resume="s1")
+
+
 def seeded(bundle, **more):
     """data/ and SHA256SUMS as a build leaves them, plus files that appeared afterwards."""
     files = {"data/dsh/.env": "# no key\n", "data/oso/lan-model-hosts.txt": "# none\n",
