@@ -1772,3 +1772,59 @@ def test_a_portable_start_fills_the_caches_after_it_is_ready_and_stops_with_it(d
     assert oso_launcher.launch(bundle, args) == 0
     assert order == [["workbench", "viewer"]]
     assert fake.instances[-1].name == "python-caches" and fake.instances[-1].stopped == 1
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux portable launcher and SIGKILL")
+@pytest.mark.parametrize("restart", ["headless", "workbench"])
+def test_a_start_stops_only_an_orphaned_headless_task(tmp_path, restart):
+    import shutil
+
+    root = tmp_path / "OS Optics"
+    bundle = oso_launcher.Bundle(root)
+    bundle.data.mkdir(parents=True)
+    app = root / "app"
+    (app / "launcher").mkdir(parents=True)
+    (app / "composition").mkdir()
+    for name in ("os-optics.patch.yml", "os-optics-headless.patch.yml", "os-optics-headless.mjs"):
+        (app / "composition" / name).write_text("fixture")
+    launch = shutil.copy2(LAUNCHER_DIR / "launch.sh", root)
+    shutil.copy2(LAUNCHER_DIR / "oso_launcher.py", app / "launcher")
+    for path, script in (
+        (bundle.python, f'#!/bin/sh\n[ "$4" = --fill-python-caches ] && exit 0\nexec "{sys.executable}" "$@"\n'),
+        (bundle.node, '#!/bin/sh\nfor task do :; done\nif [ "$task" = sleep ]; then echo $$; exec sleep 60; fi\n'),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(script)
+        path.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    argv = [launch, "--workspace", str(tmp_path / "ws"), "--headless", "--json"]
+    first = subprocess.Popen([*argv, "sleep"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    marker = None
+    try:
+        line = first.stdout.readline()
+        assert line, first.stderr.read()
+        pid = int(line)
+        marker = oso_launcher.process_marker(pid)
+        assert marker
+        other = subprocess.run([*argv, "quick"], env=env, capture_output=True, text=True, timeout=20, check=True)
+        assert not other.stdout and oso_launcher.process_marker(pid)
+        first.kill()
+        first.wait(10)
+        assert oso_launcher.process_marker(pid)
+        if restart == "headless":
+            command = [*argv, "quick"]
+        else:
+            driver = tmp_path / "restart.py"
+            driver.write_text(SIGNAL_SCRIPT.replace("--no-browser", "--exit-after-ready"))
+            command = [sys.executable, "-B", driver, app / "launcher" / "oso_launcher.py", root]
+            env["OSO_ROOT"] = str(root)
+        again = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20, check=True)
+        assert restart != "headless" or not again.stdout
+        assert f"Stopped the headless task (process {pid})" in again.stderr
+        assert not oso_launcher.process_marker(pid)
+        assert not list((bundle.data / "oso" / "run").glob("child-*.json"))
+    finally:
+        first.kill()
+        first.wait(10)
+        if marker and oso_launcher.process_marker(pid) == marker:
+            os.kill(pid, signal.SIGKILL)

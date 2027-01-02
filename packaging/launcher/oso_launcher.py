@@ -392,7 +392,7 @@ HEADLESS_STALE_S = 600.0
 #: never both change the data folder. A lock whose process is gone, or older than DATA_LOCK_STALE_S, was left by a
 #: crash; one that names no process is stale after DATA_LOCK_UNNAMED_STALE_S.
 DATA_LOCK = "data.lock"
-#: The Viewer and the workbench runtime a launcher starts, one record each (record_child), so that the next start can
+#: The Viewer, workbench and headless runtime a launcher starts, one record each (record_runtime), so the next start can
 #: stop one whose launcher was ended without its cleanup (stop_left_children).
 CHILD_RECORD = "child-{pid}.json"
 DATA_LOCK_STALE_S = 3 * 3600.0
@@ -3034,18 +3034,26 @@ def end_with_launcher(proc: subprocess.Popen, tree: bool) -> bool:
 def record_child(bundle: "Bundle", child: "Child", info: dict | None = None) -> None:
     """Record a Child (CHILD_RECORD) with this launcher, and a verified Viewer's descriptor (``info``). Child.stop
     removes the record."""
-    marker = process_marker(child.proc.pid)
-    if marker is None:
-        return
-    path = bundle.data / "oso" / "run" / CHILD_RECORD.format(pid=child.proc.pid)
-    with contextlib.suppress(OSError):
-        write_private(path, {"name": child.name, "pid": child.proc.pid, "process": marker, "launcher": own_record()} |
-                      {key: info[key] for key in ("instance_id", "endpoint_file") if info and key in info})
+    if path := record_runtime(bundle, child.name, child.proc.pid, info):
         child.record = path
 
 
+def record_runtime(bundle: "Bundle", name: str, pid: int, info: dict | None = None) -> Path | None:
+    """Keep the runtime and launcher identities together so the next start can check both."""
+    marker = process_marker(pid)
+    if marker is None:
+        return None
+    path = bundle.data / "oso" / "run" / CHILD_RECORD.format(pid=pid)
+    try:
+        write_private(path, {"name": name, "pid": pid, "process": marker, "launcher": own_record()} |
+                      {key: info[key] for key in ("instance_id", "endpoint_file") if info and key in info})
+    except OSError:
+        return None
+    return path
+
+
 def stop_left_children(bundle: "Bundle") -> None:
-    """Stop the Viewers and workbench runtimes of this data folder whose launcher ended without its cleanup (killed, a
+    """Stop the Viewers and runtimes of this data folder whose launcher ended without its cleanup (killed, a
     crash), and retract those Viewers' descriptors: else a Viewer would be reused by this start and stopped by none.
     Those of a launcher that still runs are left alone, and so is a process that is not exactly the recorded one."""
     for path in sorted((bundle.data / "oso" / "run").glob(CHILD_RECORD.format(pid="*"))):
@@ -5508,16 +5516,19 @@ def headless_overlays(bundle: Bundle, *, lan_only: bool) -> list[Path]:
 TASK_STOP_S = 8.0
 
 
-def run_task(argv: list[str], *, stdin, **kwargs) -> int:
+def run_task(argv: list[str], *, stdin, bundle: Bundle | None = None, **kwargs) -> int:
     """Run the headless task in the foreground and return its exit code. A stop signal to this process ends the task
     too, which would otherwise work on without anybody reading it; the exit code is then 128 + the signal. Ctrl+C
     reaches the task by itself (one terminal, one process group), and a second signal would cut its cleanup short, so
     it is only waited for at first. On Windows the task also ends with a launcher that is terminated."""
     restore_signals = install_stop_handlers()
     task: subprocess.Popen | None = None
+    record = None
     try:
         task = subprocess.Popen(argv, stdin=stdin, **kwargs)
         end_with_launcher(task, tree=False)
+        if bundle is not None:
+            record = record_runtime(bundle, "headless task", task.pid)
         return task.wait()
     except SystemExit as stop:  # _exit_on_signal
         ignore_stop_signals()
@@ -5530,6 +5541,9 @@ def run_task(argv: list[str], *, stdin, **kwargs) -> int:
         return stop.code or 128 + signal.SIGINT
     finally:
         restore_signals()
+        if record is not None and task.poll() is not None:
+            with contextlib.suppress(OSError):
+                record.unlink()
 
 
 def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
@@ -5538,6 +5552,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     if not lock.acquire() and lock.held_by_import():
         raise LaunchError("IMPORTING", f"an import into the data folder {bundle.data} is running")
     with lock:  # until the record below is written (data_in_use)
+        stop_left_children(bundle)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         warn_shared_data(bundle, file=sys.stderr)
         keep_workspace_list_before_the_runtime(bundle, file=sys.stderr)
@@ -5572,7 +5587,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         # uses a separate entry point and always keeps its own control pipe.
         task_input = sys.stdin if sys.stdin is not None else subprocess.DEVNULL
         caches = start_python_caches(bundle, env)
-        return run_task(argv, env=env, cwd=str(workspace), stdin=task_input)
+        return run_task(argv, bundle=bundle, env=env, cwd=str(workspace), stdin=task_input)
     finally:
         stop.set()
         if caches is not None:
