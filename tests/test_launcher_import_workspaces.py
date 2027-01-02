@@ -756,3 +756,17 @@ def test_without_the_helper_the_renamed_copys_logs_come_as_they_are_and_the_repo
     for sid in ("s1", "s2"):
         rel = session_log_rel(old, sid)
         assert (new.data / rel).read_bytes() == (old.data / rel).read_bytes()
+
+
+def test_a_renamed_environments_existing_log_is_reported_and_preserved(old, new):
+    started(new.root)
+    copied_folder_lists(old, new, "s1-sub")
+    rel = session_log_rel(old, "s1")
+    here = new.data / rel
+    here.parent.mkdir(parents=True, exist_ok=True)
+    before = (old.data / rel).read_bytes()
+    here.write_bytes(before)
+    listing = run_import(new, old.root)["workspace_list"]
+    assert {"session": "s1", "from": "env-shared", "to": "env-shared-1",
+            "reason": "log-exists"} in listing["environments_not_followed"]
+    assert here.read_bytes() == before == (old.data / rel).read_bytes()
