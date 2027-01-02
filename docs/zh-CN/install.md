@@ -322,6 +322,10 @@ wheel：其版本为发布版本加上本地部分 `+git.<commit>`（例如 `0.1
   仍带有的早期候选摘要。重新固定版本不会把其技能标记为已发布：请在发布提交上运行
   `python tools/oso_bundle.py lock-refresh --mark-released --write`。标签构建（`check-lock --version v<version>`）、发布级的
   检查或构建（`check-lock --strict`、不带 `--dev` 的构建）和草稿发布会拒绝未标记为已发布的技能；开发构建不受此限。
+- **验证安装后的 Windows 应用**。在分支上运行 `gh workflow run distribution.yml --ref <branch> -f targets=win-x64 -f desktop_smoke=true`。
+  全平台发布演练时将 `-f targets=win-x64` 替换为 `-f release_grade=true`。Windows 运行器安装本次构建中已校验的安装包，
+  用锁定的 Harness 版本执行行为冒烟测试。结果与安装包分别上传，结果产物名为 `desktop-smoke-evidence-win-x64-<attempt>`。
+  这项可选检查需要在分支上重新构建 Windows 桌面应用，不适用于旧产物或标签。
 - **未签名的桌面候选版**（Windows 或 macOS）：以开发运行（关闭 `release_grade`）触发工作流，并设置 `desktop_candidates`
   （例如 `win-x64,darwin-arm64`；可选项为有桌面条目和桌面主机、且未被 `release.desktop` 选中的平台）。它们由相同的
   harness 打包步骤（包括其工具链预检）从开发版便携压缩包（`OSO-<version>-dev-<target>...`）构建，作为工作流产物

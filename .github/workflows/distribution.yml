@@ -64,6 +64,10 @@ on:
         description: "Packaged-GUI check: also print small JPEG review thumbnails of its screenshots in the job log"
         type: boolean
         default: true
+      desktop_smoke:
+        description: "Install and exercise this run's win-x64 app on the Windows runner (branch runs only)"
+        type: boolean
+        default: false
       desktop_candidates:
         # the options are every combination of the platforms `python tools/oso_bundle.py plan` accepts as desktop
         # candidates (desktop_candidate_targets: a selected portable archive and a desktop host, not in release.desktop);
@@ -136,6 +140,12 @@ jobs:
           python3 tools/oso_bundle.py plan $OSO_DEV_FLAG --desktop-candidates "$DESKTOP_CANDIDATES" \
             --targets "$TARGETS" --github-output "$GITHUB_OUTPUT" > plan.json
           { echo '### Release plan'; echo '```json'; cat plan.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: A requested Windows smoke needs this run's installer
+        if: inputs.desktop_smoke && (startsWith(github.ref, 'refs/tags/') || inputs.gui_bundles_from_run || inputs.coexistence_bundles_from_run || !contains(fromJSON(steps.plan.outputs.desktop).*.target, 'win-x64'))
+        run: |
+          echo "desktop_smoke requires a branch run building the win-x64 desktop app" >&2
+          exit 1
 
   lock:
     name: Lock check
@@ -685,6 +695,43 @@ jobs:
           path: desktop-dist
           if-no-files-found: error
           compression-level: 0
+          retention-days: 14
+      # Test the installer desktop-record just checked, even when the published portable archive still has the old runtime.
+      - name: Exercise the installed Windows app with this run's payload
+        if: github.event_name == 'workflow_dispatch' && inputs.desktop_smoke && matrix.target == 'win-x64'
+        shell: pwsh
+        env:
+          OSO_SETUP: desktop-dist/${{ matrix.artifact }}
+          OSO_VERSION: ${{ needs.plan.outputs.version }}
+          OPENSCI_CATALOG_CHECK_INTERVAL: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path -LiteralPath $env:OSO_SETUP).Path
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+          $entry = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Get-ItemProperty | Where-Object { $_.DisplayName -eq 'OS Optics' }
+          if (@($entry).Count -ne 1 -or $entry.DisplayVersion -ne $env:OSO_VERSION -or $entry.Publisher -ne 'OpenSci') {
+            throw "Expected one per-user OpenSci installation of OS Optics $env:OSO_VERSION"
+          }
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\OS Optics'
+          if ($entry.InstallLocation) { $folder = $entry.InstallLocation }
+          $exe = (Resolve-Path -LiteralPath (Join-Path $folder 'OS Optics.exe')).Path
+          if (-not $exe.StartsWith("$env:LOCALAPPDATA\", [StringComparison]::OrdinalIgnoreCase)) { throw "Unexpected install path $exe" }
+          if (Get-Process | Where-Object { $_.Path -eq $exe }) { throw 'Silent install started the app' }
+          npm ci --prefix harness/desktop/smoke --no-audit --no-fund --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned smoke driver' }
+          node harness/desktop/smoke/run-smoke.mjs --executable "$exe" --work "$env:RUNNER_TEMP/smoke-work" `
+            --evidence "$env:RUNNER_TEMP/smoke-evidence" --driver-modules harness/desktop/smoke
+      - name: Upload installed desktop smoke evidence
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.desktop_smoke && matrix.target == 'win-x64'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2 (tag v4)
+        with:
+          name: desktop-smoke-evidence-${{ matrix.target }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/smoke-evidence
+            ${{ runner.temp }}/desktop-out/desktop-build-info.json
+          if-no-files-found: ignore
           retention-days: 14
 
   draft-release:

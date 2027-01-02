@@ -409,6 +409,11 @@ wheel's own requirements must resolve to the pinned versions.
   `python tools/oso_bundle.py lock-refresh --mark-released --write`. A tag build (`check-lock --version v<version>`), a
   release-grade check or build (`check-lock --strict`, a build without `--dev`) and the draft release refuse a skill
   that is not marked released; dev builds do not.
+- **Exercise the installed Windows app** on a branch with `gh workflow run distribution.yml --ref <branch> -f targets=win-x64 -f desktop_smoke=true`.
+  For a full release rehearsal replace `-f targets=win-x64` with `-f release_grade=true`. The Windows runner installs
+  the verified setup file from the same build and runs the pinned Harness behaviour smoke. Look for
+  `desktop-smoke-evidence-win-x64-<attempt>` alongside the installer. This optional check requires a fresh Windows
+  desktop build, so it cannot run on earlier bundles or a tag.
 - **Unsigned desktop candidates** of Windows or macOS: dispatch the workflow (a dev run: `release_grade` off) with
   `desktop_candidates` (for example `win-x64,darwin-arm64`; the choices are the platforms with a desktop entry and a desktop host that
   `release.desktop` does not select). They are built by the same harness packaging step, with its toolchain
