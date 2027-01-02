@@ -1280,21 +1280,63 @@ def test_an_npm_package_without_a_declared_licence_is_reported(tmp_path):
     assert any("declares no licence for zz-unlicensed@1.0.0" in p for p in problems), problems
 
 
-def test_the_python_packages_keep_their_licences_and_a_new_one_must_be_filled_in(tmp_path):
-    """The PyPI licences are hand data: a moved version keeps its licence; a new package fails check-lock until a
-    person fills in its licence."""
+def test_ocp_notices_follow_wheel_metadata_and_preserve_native_licences(tmp_path):
+    repo = copy_repo(tmp_path)
+    site = tmp_path / "installed"
+    site.mkdir()
+    table = {name: entry for name, entry in oso_bundle.wheel_hash_table(LOCK, "runtime", "win-x64").items()
+             if name in ("cadquery-ocp-novtk", "cadquery-ocp-proxy")}
+    assert len(table) == 2
+    for name, entry in table.items():
+        with zipfile.ZipFile(tmp_path / entry["file"], "w") as wheel:
+            if name == "cadquery-ocp-novtk":
+                metadata = "License: old\nLicense-Expression: Apache-2.0 AND LGPL-2.1-only WITH OCCT-exception-1.0\n"
+                for path in ("LICENSE", "NOTICE", "BUILD-MANIFEST.txt", "THIRD-PARTY-NOTICES.txt",
+                             "CORRESPONDING-SOURCE.txt", "licenses/OpenCASCADE-OCCT/LICENSE_LGPL_21.txt",
+                             "licenses/OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt", "licenses/another/COPYING"):
+                    wheel.writestr("cadquery_ocp_novtk/" + path, "original")
+            else:
+                metadata = "License: Apache-2.0\n"
+            wheel.writestr(f"{name}.dist-info/METADATA", metadata)
+            wheel.extractall(site)
+
+    oso_bundle.verify_ocp_notices(tmp_path, table, site, repo)
+    for path in ("LICENSE", "NOTICE", "CORRESPONDING-SOURCE.txt", "licenses/OpenCASCADE-OCCT/OCCT_LGPL_EXCEPTION.txt",
+                 "licenses/another/COPYING"):
+        installed = site / "cadquery_ocp_novtk" / path
+        installed.write_text("altered", encoding="utf-8")
+        with pytest.raises(oso_bundle.BuildError, match="differs from wheel"):
+            oso_bundle.verify_ocp_notices(tmp_path, table, site, repo)
+        installed.unlink()
+        with pytest.raises(oso_bundle.BuildError, match="missing or empty OCP notice"):
+            oso_bundle.verify_ocp_notices(tmp_path, table, site, repo)
+        installed.write_text("original", encoding="utf-8")
+    notices = repo / oso_bundle.NOTICES
+    text = notices.read_text(encoding="utf-8")
+    for name in table:
+        stale = re.sub(rf"(?m)^(\| {name} \| [^|]+ \| ).+$", r"\1Apache Software License |", text)
+        notices.write_text(stale, encoding="utf-8")
+        with pytest.raises(oso_bundle.BuildError, match="differs from wheel metadata"):
+            oso_bundle.verify_ocp_notices(tmp_path, table, site, repo)
+
+
+def test_new_and_changed_python_package_licences_require_review(tmp_path):
+    """A patch release can correct a licence. Keep the hand data only for unchanged versions."""
     repo = copy_repo(tmp_path)
     constraints = repo / LOCK["wheels"]["constraints"]
     pins = {n: v for n, v in oso_bundle.read_pins(constraints).items() if n not in oso_bundle.TOOLS}
     moved = sorted(pins)[0]
+    unchanged = sorted(pins)[1]
     before = (repo / oso_bundle.NOTICES).read_text(encoding="utf-8")
-    licence = re.search(rf"(?m)^\| {re.escape(moved)} \| [^|]+ \| (.+?) \|$", before).group(1)
+    original = next(line for line in before.splitlines() if line.startswith(f"| {unchanged} | "))
     text = constraints.read_text(encoding="utf-8")
     text = re.sub(rf"(?mi)^{re.escape(moved)}==\S+", f"{moved}=={MOVED}", text) + "zz-new-wheel==1.0\n"
     constraints.write_text(text, encoding="utf-8")
 
     rendered, problems = oso_bundle.render_notices(LOCK, repo)
-    assert f"| {moved} | {MOVED} | {licence} |" in rendered
+    assert original in rendered
+    assert f"| {moved} | {MOVED} | {oso_bundle.LICENCE_TODO} |" in rendered
+    assert any(f"fill in the PyPI licence of {moved} {MOVED}" in p for p in problems), problems
     assert any("fill in the PyPI licence of zz-new-wheel 1.0" in p for p in problems), problems
     (repo / oso_bundle.NOTICES).write_text(rendered, encoding="utf-8")  # notices --write writes it, and fails
     assert any("fill in the PyPI licence of zz-new-wheel" in p for p in oso_bundle.check_lock(LOCK, repo))

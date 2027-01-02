@@ -3,8 +3,8 @@
 # os-optics and os-optics-kit (and os-optics-lens while it is built from git) are pinned separately: versions.lock.json "wheels.<name>" (the PyPI release), or
 # "builds.<name>" when the lock builds it from a git commit (its local version and wheel SHA-256).
 annotated-types==0.8.0
-cadquery-ocp-novtk==8.0.1.1.0
-cadquery-ocp-proxy==8.0.1.1.0
+cadquery-ocp-novtk==8.0.1.2.0
+cadquery-ocp-proxy==8.0.1.2.0
 contourpy==1.4.0
 cycler==0.12.1
 ezdxf==1.4.5
