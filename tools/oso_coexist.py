@@ -447,6 +447,7 @@ class Coexist:
         PATH, as a global npm install leaves it. No DSH_* variable (the standalone uses its defaults: ~/.dsh)."""
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("DSH_", "NPM_CONFIG_", "PNPM_"))}
         env["HOME"] = str(self.home)
+        env["OPENSCI_CATALOG_CHECK_INTERVAL"] = "0"  # scripted cases use the bundle's seed
         if WINDOWS:
             env["USERPROFILE"] = str(self.home)
             env["APPDATA"] = str(self.home / "AppData" / "Roaming")

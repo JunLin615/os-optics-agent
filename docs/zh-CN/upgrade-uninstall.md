@@ -9,6 +9,15 @@ OS Optics 是一个便携文件夹，不会向系统安装任何东西：没有�
 OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行时只使用 `data/dsh` 和 `data/agents`，从不使用 `~/.dsh` 或
 `~/.agents`；启动、升级或删除 OS Optics 都不会改动这些文件夹。
 
+## 离线部署升级前的准备
+
+新版默认按需检查目录并下载获授权的三维模型，即使使用的是本地模型。已有的 `oso/lan-only` 部署会继续保持离线。
+如果原来依赖旧版的默认行为，请在启动新版之前，在目标数据文件夹中创建空文件 `oso/offline`。
+详见[离线模式](install.md#目录访问与离线模式)。
+
+请保留原数据文件夹，包括 `opensci/catalog/`，这样才能继续使用校验通过且可能已下架的模型。
+向全新文件夹导入设置会带上离线偏好，但不会复制目录缓存。替换前请备份原文件夹。
+
 ## 你的数据与产品文件
 
 数据文件夹中有两类文件。包括项目文件夹在内的每个位置、其归属以及升级时的处理方式，见[你的文件保存在哪里](workspace.md#你的文件保存在哪里)
@@ -17,7 +26,7 @@ OS Optics 不会读取或修改独立安装的 DeepSeek Harness：它的运行�
 - **属于你的。** 你创建或修改的一切：API 密钥（`dsh/.credentials.yaml`）、`dsh/.env`、“模型”设置
   （`dsh/profiles/web/cordis.patch.yml`）、会话（`dsh/sessions/`、`dsh/storages/`、`dsh/attachments/`）、全局指令
   （`dsh/AGENTS.md`、`agents/AGENTS.md`）、你的技能（`dsh/skills/`、`agents/skills/`）、`dsh/` 和 `agents/` 下的其他文件、你的镜头资产（`oso/lens/`）、
-  原生材料库（`oso/materials.json`）、`oso/lan-model-hosts.txt`、你的 Kit 设置（`oso/settings.json`）、工作区（`workspace/`，其设计树在 `workspace/.os-optics/`）以及日志。除下文所述未修改的起始工作区文件外，OS Optics 从不覆盖它们。
+  原生材料库（`oso/materials.json`）、`oso/lan-model-hosts.txt`、`oso/lan-only`、`oso/offline`、你的 Kit 设置（`oso/settings.json`）、工作区（`workspace/`，其设计树在 `workspace/.os-optics/`）以及日志。除下文所述未修改的起始工作区文件外，OS Optics 从不覆盖它们。
 - **属于产品的。** `web` 配置的工作台运行时：`dsh/profiles/web/package.json`、锁定文件 `pnpm-lock.yaml` 和
   `dsh/profiles/web/node_modules/`。它们属于某一个版本，由下一个版本替换。你自己添加到 `web` 配置的插件也保存在这些文件中，
   因此不会被带到新版本：新版本替换这些文件时会列出它们，导入时也会列出。升级后请重新添加这些插件。你自己创建的配置属于你：

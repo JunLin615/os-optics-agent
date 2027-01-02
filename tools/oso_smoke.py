@@ -172,6 +172,9 @@ class Smoke:
         # waits for a key after an error (stdin is NUL here, so it would not wait); the smoke never wants that
         env["OSO_LANG"] = "en"
         env["OSO_NO_PAUSE"] = "1"
+        # Exercise the shipped seed independently of the public service. check_environment also tests
+        # the production default and the stronger deployment override.
+        env["OPENSCI_CATALOG_CHECK_INTERVAL"] = "0"
         env.update(extra or {})
         return env
 
@@ -534,6 +537,7 @@ class Smoke:
                         "PYTHONPATH": str(self.scratch), "OSO_LAN_MODEL_HOSTS": "10.20.30.40,gpu-node",
                         "HTTPS_PROXY": "http://127.0.0.1:9", "DSH_HOME": other, "DSH_PROFILE": "web",
                         "DSH_BUNDLED_SKILL_DIR": other, "npm_config_prefix": other, "PNPM_HOME": other})
+        del env["OPENSCI_CATALOG_CHECK_INTERVAL"]
         out = self.run(self.launch("--print-env"), env=env)
         child = _last_json(out.stdout) or {}
         data = (self.root / "data").resolve()
@@ -552,8 +556,14 @@ class Smoke:
                 problems.append(f"{name} is passed to the runtime")
         # PYTHONDONTWRITEBYTECODE: the launcher found the bundle's own bytecode (bundled_bytecode)
         expect = {"DSH_TELEMETRY_DISABLED": "1", "PYTHONNOUSERSITE": "1", "PIP_NO_INDEX": "1", "MPLBACKEND": "Agg",
-                  "OS_OPTICS_PRODUCT": "OS Optics", "PYTHONDONTWRITEBYTECODE": "1"}
+                  "OS_OPTICS_PRODUCT": "OS Optics", "PYTHONDONTWRITEBYTECODE": "1",
+                  "OS_OPTICS_OFFLINE_MODE": "online", "OPENSCI_CATALOG_CHECK_INTERVAL": "3600"}
         problems += [f"{k}={child.get(k)!r}, expected {v!r}" for k, v in expect.items() if child.get(k) != v]
+        managed = self.run(self.launch("--lan-only", "--print-env"), env=env | {"OPENSCI_CATALOG_CHECK_INTERVAL": "60"})
+        lan = _last_json(managed.stdout) or {}
+        if (managed.returncode or lan.get("OS_OPTICS_OFFLINE_MODE") != "managed" or
+                lan.get("OPENSCI_CATALOG_CHECK_INTERVAL") != "0" or lan.get("OSO_LAN_ONLY") != "1"):
+            problems.append("--lan-only did not disable automatic catalog access")
         problems += data_folder_problems(child, data, env.get("HOME"))
         if Path(child.get("PIP_FIND_LINKS", "/")).resolve() != (self.root / "wheels").resolve():
             problems.append(f"PIP_FIND_LINKS={child.get('PIP_FIND_LINKS')!r}")

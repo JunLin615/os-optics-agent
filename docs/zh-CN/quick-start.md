@@ -25,7 +25,8 @@ Linux 用 `sha256sum -c`，macOS 用 `shasum -a 256 -c`，Windows 在 PowerShell
 
 ## 2. 解压
 
-把压缩包解压到属于你自己的文件夹。OS Optics 不会向系统安装任何东西，启动时也不会下载任何内容。
+把压缩包解压到属于你自己的文件夹，无需安装系统组件。OS Optics 默认按需检查目录并下载获授权的三维模型。
+首次启动就需要离线的用户请提前创建空文件 `data/oso/offline`，详见[离线模式](install.md#目录访问与离线模式)。
 
 - **Windows：** 解压到较短的文件夹，例如 `C:\OSO\`；路径过长时启动器会给出上限。开启长路径对 Windows 的“全部解压缩”无效。
 - **Linux：** `tar -xzf OSO-<version>-linux-x64.tar.gz`

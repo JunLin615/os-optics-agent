@@ -335,6 +335,38 @@ def _args(tmp_path, **flags):
                                      "exit_after_ready": False} | flags))
 
 
+@pytest.mark.parametrize("mode", ["online", "offline", "managed"])
+def test_web_and_viewer_agree_on_catalog_and_lan_overrides(monkeypatch, tmp_path, capsys, mode):
+    bundle, _ = _fake_start(monkeypatch, tmp_path)
+    monkeypatch.delenv("OSO_LAN_ONLY", raising=False)
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "120")
+    if mode == "offline":
+        (bundle.data / "oso").mkdir(parents=True, exist_ok=True)
+        (bundle.data / "oso" / "offline").touch()
+    workbench, viewer = oso_launcher.start_workbench, oso_launcher.start_viewer
+    seen = []
+
+    def web(bundle, workspace, port, env, *, lan_only):
+        assert lan_only == (mode != "online")
+        seen.append(env)
+        return workbench(bundle, workspace, port, env, lan_only=lan_only)
+
+    def view(bundle, workspace, origin, env, target_of, on_spawn):
+        seen.append(env)
+        return viewer(bundle, workspace, origin, env, target_of, on_spawn)
+
+    monkeypatch.setattr(oso_launcher, "start_workbench", web)
+    monkeypatch.setattr(oso_launcher, "start_viewer", view)
+    args = _args(tmp_path, exit_after_ready=True, lan_only=mode == "managed")
+    assert oso_launcher.launch(bundle, args) == 0
+    assert len(seen) == 2
+    for env in seen:
+        assert env["OS_OPTICS_OFFLINE_MODE"] == mode
+        assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == ("120" if mode == "online" else "0")
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert json.loads(line.removeprefix("OSO_READY "))["lan_only"] == (mode != "online")
+
+
 def test_progress_lines_name_the_real_steps_in_order(monkeypatch, tmp_path, capsys):
     bundle, calls = _fake_start(monkeypatch, tmp_path)
     assert oso_launcher.launch(bundle, _args(tmp_path, exit_after_ready=True)) == 0

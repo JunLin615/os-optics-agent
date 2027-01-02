@@ -76,6 +76,34 @@ def test_the_official_skill_ships_in_app_and_the_user_skill_folder_ships_empty(t
     assert any("must ship empty" in p for p in oso_bundle.layout_problems(root, "linux-x64", version))
 
 
+def test_the_bundle_seeds_only_the_pinned_release_without_the_builders_network_history(tmp_path):
+    builder = object.__new__(oso_bundle.BundleBuilder)
+    builder.stage, builder.work, builder.dev, builder.computed = tmp_path / "OSO", tmp_path, True, {}
+    release = LOCK["catalog"]["release"]
+    builder.lock = {"catalog": {"release": release, "sha256": None}}
+    store = builder.stage / "data" / "opensci" / "catalog"
+    calls = []
+
+    def tool(name, args, *, catalog_dir=None):
+        assert name == "os-optics"
+        calls.append(args[1])
+        if args[1] == "sync":
+            assert args[2:] == ["--release", release] and catalog_dir != store
+            (catalog_dir / "releases").mkdir()
+            (catalog_dir / "releases" / f"{release}.json").write_bytes(b"seed")
+            (catalog_dir / "state.json").write_bytes(b"builder-only")
+        elif args[1] == "import":
+            assert catalog_dir is None
+            (store / "releases").mkdir()
+            (store / "releases" / f"{release}.json").write_bytes(args[2].read_bytes())
+
+    builder.tool = tool
+    builder.catalog(None, False)
+    assert calls == ["sync", "import", "use", "verify"]
+    assert (store / "releases" / f"{release}.json").read_bytes() == b"seed"
+    assert not (store / "state.json").exists()
+
+
 def test_the_skill_step_installs_into_app_skills(tmp_path, monkeypatch):
     builder = object.__new__(oso_bundle.BundleBuilder)
     unpinned = {**LOCK, "skill": {**LOCK["skill"], "history_sha256": None}}  # a dev build computes the digest
@@ -172,6 +200,33 @@ def test_the_bin_wrappers_use_the_data_folders_kit_settings():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX wrapper")
+def test_a_bin_wrapper_honors_the_interval_and_offline_preferences(tmp_path):
+    tool = tmp_path / "bin" / "os-optics"
+    python = tmp_path / "runtime" / "python" / "bin" / "python3"
+    for program, script in ((tool, oso_bundle.wrapper_text("os-optics", "os_optics", windows=False)),
+                            (python, '#!/bin/sh\nprintf %s "$OPENSCI_CATALOG_CHECK_INTERVAL"\n')):
+        program.parent.mkdir(parents=True)
+        program.write_text(script, encoding="utf-8")
+        program.chmod(0o755)
+
+    def value(**extra):
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), **extra}
+        return subprocess.check_output([str(tool)], text=True, env=env, timeout=60)
+
+    assert value() == "3600"
+    assert value(OPENSCI_CATALOG_CHECK_INTERVAL="720") == "720"
+    assert value(OSO_LAN_ONLY="1", OPENSCI_CATALOG_CHECK_INTERVAL="720") == "0"
+    for raw in ("0", "-1", "2.5", "5000000000", "2s", "1\n", " 0"):
+        assert value(OPENSCI_CATALOG_CHECK_INTERVAL=raw) == "0"
+    for marker in ("offline", "lan-only"):
+        data = tmp_path / f"user data {marker}"
+        (data / "oso").mkdir(parents=True)
+        (data / "oso" / marker).touch()
+        assert value(OSO_DATA_DIR=str(data), OPENSCI_CATALOG_CHECK_INTERVAL="30") == "0"
+        assert value(OS_OPTICS_DATA=str(data)) == "0"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX wrapper")
 def test_a_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
     """From a plain terminal: the folder the app itself uses, never the installation folder, which an update replaces."""
     root = tmp_path / "OS Optics" / "resources" / "payload"
@@ -224,7 +279,10 @@ def test_a_windows_bin_wrapper_of_the_desktop_app_uses_the_apps_data(tmp_path):
     assert lines[app - 1] == 'set "OSO_BIN_DATA=%OS_OPTICS_DATA%"'
     assert lines[app + 1] == ('if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist '
                               '"%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"')
-    assert lines[app + 2] == 'if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"'
+    for offset, marker in enumerate(("lan-only", "offline"), start=2):
+        assert lines[app + offset] == ('if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist '
+                                      f'"%OSO_DATA_DIR%\\oso\\{marker}" set "OSO_BIN_DATA=%OSO_DATA_DIR%"')
+    assert lines[app + 4] == 'if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"'
 
 
 def test_pip_launchers_get_the_relocatable_trampoline():

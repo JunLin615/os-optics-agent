@@ -281,7 +281,7 @@ class Scenario:
     # ---------------------------------------------------------------------------------------------- plumbing
 
     def env(self, which: str, extra: dict | None = None) -> dict:
-        env = self.check.user_env({"OSO_LANG": "en", "OSO_NO_PAUSE": "1"})
+        env = self.check.user_env({"OSO_LANG": "en", "OSO_NO_PAUSE": "1", "OPENSCI_CATALOG_CHECK_INTERVAL": "0"})
         folder = self.old_env_dir if which == "old" else self.new_env_dir
         if folder is not None:
             env["OSO_DATA_DIR"] = str(folder)
@@ -553,6 +553,8 @@ class Scenario:
     def restart(self) -> None:
         smoke = self.new
         workspace = self.new_data / "workspace"
+        # Import can rewrite paths and workspace IDs. Compare against this folder immediately before migration.
+        before = workspace_v2_sha256(self.new_data)
         lock_file = self.new_data / "oso" / "run" / "launcher.json"
         with contextlib.suppress(FileNotFoundError):
             lock_file.unlink()
@@ -604,6 +606,8 @@ class Scenario:
             handle.close()
         if not stopped:
             problems.append("the new version did not stop within 60 s of its stop signal")
+        check_workspace_backup(self.new_data, before, problems, evidence,
+                               fresh_from=self.old_data if self.new_env_dir is None else None)
         self.record("restart", problems, evidence)
 
     def skills(self) -> None:
@@ -834,6 +838,33 @@ def ready_line(text: str) -> dict | None:
             with contextlib.suppress(ValueError):
                 return json.loads(line[len("OSO_READY "):])
     return None
+
+
+def workspace_v2_sha256(data: Path) -> str | None:
+    """Digest the exact bytes that the next runtime start should save for a rollback to a v2 reader."""
+    source = data / "dsh" / "storages" / "workspace.json"
+    if not source.is_file():
+        return None
+    content = source.read_bytes()
+    doc = json.loads(content)
+    unit = doc.get("unit") if isinstance(doc, dict) else None
+    if isinstance(unit, dict) and unit.get("name") == "workspace" and unit.get("version") == 2:
+        return hashlib.sha256(content).hexdigest()
+    return None
+
+
+def check_workspace_backup(data: Path, before: str | None, problems: list[str], evidence: dict, *,
+                           fresh_from: Path | None = None) -> None:
+    """Record the rollback copy after restart without putting the user's list in the report."""
+    if before is not None:
+        backup = data / "oso" / "backup" / "workspace-v2.json"
+        after = oso_coexist.file_sha256(backup) if backup.is_file() and not backup.is_symlink() else None
+        evidence["workspace_v2"] = {"imported_sha256": before, "backup_sha256": after}
+        if after != before:
+            problems.append("oso/backup/workspace-v2.json does not match the imported version 2 workspace list")
+    elif fresh_from is not None and workspace_v2_sha256(fresh_from) is not None:
+        # A previously used folder can already have a v3 list. The fresh import must bring the v2 list.
+        problems.append("the fresh import lost the version 2 workspace list before the first start")
 
 
 def session_ids(data: Path) -> set[str]:

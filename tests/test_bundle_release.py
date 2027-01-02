@@ -843,6 +843,20 @@ def test_unpack_gives_the_bundle_folder(tmp_path):
 WORKFLOW = REPO / ".github" / "workflows" / "distribution.yml"
 
 
+def test_installed_windows_smoke_is_opt_in_and_uses_the_validated_installer():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    option = text.split("      desktop_smoke:", 1)[1].split("      desktop_candidates:", 1)[0]
+    assert "type: boolean" in option and "default: false" in option
+    before, draft = text.split("\n  draft-release:", 1)
+    desktop = before.split("\n  desktop:", 1)[1]
+    after_validation = desktop.split("python tools/oso_bundle.py desktop-record", 1)[1]
+    guard = "github.event_name == 'workflow_dispatch' && inputs.desktop_smoke && matrix.target == 'win-x64'"
+    smoke = after_validation.split(f"if: {guard}", 1)[1].split(f"if: always() && {guard}", 1)[0]
+    assert "OSO_SETUP: desktop-dist/${{ matrix.artifact }}" in smoke
+    assert "node harness/desktop/smoke/run-smoke.mjs --executable" in smoke
+    assert "desktop_smoke" not in draft and "desktop-smoke-evidence" not in draft
+
+
 def workflow_candidate_options() -> list[str]:
     text = WORKFLOW.read_text(encoding="utf-8")
     block = text.split("desktop_candidates:", 1)[1].split("options:", 1)[1]

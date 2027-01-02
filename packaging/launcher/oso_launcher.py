@@ -172,7 +172,7 @@ USER_LENS_DIR = "oso/lens"
 #: holds the scripts and the steps.
 USER_SPACE = (
     {"asset": "settings", "scope": "user", "paths": ("dsh/.env", "dsh/profiles/<profile>/cordis.patch.yml",
-                                                     KIT_USER_SETTINGS, "oso/lan-model-hosts.txt", "oso/lan-only"),
+                                                     KIT_USER_SETTINGS, "oso/lan-model-hosts.txt", "oso/lan-only", "oso/offline"),
      "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
     {"asset": "credentials", "scope": "user", "paths": ("dsh/.credentials.yaml",),
      "owner": "user", "upgrade": "kept", "imported": True, "loaded_by": "runtime"},
@@ -265,7 +265,7 @@ STAGED_SUFFIX = ".new-oso"
 #: What the data folder last received of MANAGED_PATHS (version and fingerprint) and the official skills it has seen.
 MANAGED_RECORD = "oso/managed.json"
 #: The parts of an older data folder that --import-data copies (files, or folders with everything below them)...
-IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", KIT_USER_SETTINGS,
+IMPORT_ROOTS = ("dsh", "agents", "workspace", "oso/lan-model-hosts.txt", "oso/lan-only", "oso/offline", KIT_USER_SETTINGS,
                 KIT_MATERIALS, USER_LENS_DIR)
 #: ...except these: the product-managed runtime of the web profile (MANAGED_PATHS; plugins a user added there are listed
 #: in the report, not imported), the installed plugins of every other profile (node_modules: pnpm's links cannot be
@@ -1176,9 +1176,37 @@ BLAS_THREADS = "OPENBLAS_NUM_THREADS"
 LIVE_FEED_ENV = "OS_OPTICS_KIT_LIVE_AUTO"
 
 
+def apply_network_settings(env: dict[str, str], data: Path, *, windows: bool, lan_only: bool) -> None:
+    """Resolve the launcher's network settings once, before choosing patches or starting any children.
+
+    OS_OPTICS_OFFLINE_MODE also tells the Host that this launcher understands the oso/offline preference.
+    Deployment controls have priority over that preference. A zero interval alone leaves cloud models and
+    web tools available. Keep the validation in sync with the standalone bin wrappers (including tool_main).
+    """
+    interval = "OPENSCI_CATALOG_CHECK_INTERVAL"
+    mode = "OS_OPTICS_OFFLINE_MODE"
+    if windows:
+        for key in list(env):
+            if key.upper() in (interval, mode, "OSO_LAN_ONLY") and key != key.upper():
+                env[key.upper()] = env.pop(key)
+    if lan_only or env.get("OSO_LAN_ONLY") == "1" or (data / "oso" / "lan-only").exists():
+        env[mode] = "managed"
+    elif (data / "oso" / "offline").exists():
+        env[mode] = "offline"
+    else:
+        env[mode] = "online"
+    if env[mode] != "online":
+        env["OSO_LAN_ONLY"] = "1"
+        env[interval] = "0"
+    else:
+        # The engine treats malformed settings as permission to check. Fail closed for invalid overrides.
+        raw = env.get(interval) or "3600"
+        env[interval] = raw if re.fullmatch(r"[0-9]{1,9}", raw) else "0"
+
+
 def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_name: str,
                       lan_hosts: list[str] = (), contract: dict | None = None, version: str = "",
-                      bytecode: bool = False, shell: str = "portable") -> dict[str, str]:
+                      bytecode: bool = False, shell: str = "portable", lan_only: bool = False) -> dict[str, str]:
     """The environment of every OS Optics child process (Viewer, runtime, tools), from the caller's environment.
 
     The caller's proxy settings are kept for other destinations; loopback and the configured LAN model hosts are
@@ -1220,6 +1248,7 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
     no_proxy = merge_no_proxy([inherited.get("NO_PROXY"), inherited.get("no_proxy")] if not windows else
                               [next((v for k, v in inherited.items() if k.upper() == "NO_PROXY"), None)], lan_hosts)
     env.update(contract.get("set", {}))
+    apply_network_settings(env, data, windows=windows, lan_only=lan_only)
     env.update({
         "DSH_HOME": str(data / "dsh"),
         "DSH_AGENTS_HOME": str(data / "agents"),
@@ -1232,7 +1261,6 @@ def child_environment(inherited: dict[str, str], *, root: Path, data: Path, os_n
         "XDG_CONFIG_HOME": str(data / "xdg" / "config"),
         "XDG_STATE_HOME": str(data / "xdg" / "state"),
         "OPENSCI_CATALOG_DIR": str(data / "opensci" / "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
         "PYTHONNOUSERSITE": "1",
         "PYTHONUTF8": "1",
         # pip reads no user or site configuration file (a user's pip.conf could require a virtualenv or an index)
@@ -2401,11 +2429,12 @@ class Bundle:
             if profiles.is_dir() else []
         return hosts + [h for h in configured_model_hosts(texts) if h not in hosts]
 
-    def environment(self, environ: dict[str, str] | None = None, shell: str | None = None) -> dict[str, str]:
+    def environment(self, environ: dict[str, str] | None = None, shell: str | None = None,
+                    *, lan_only: bool = False) -> dict[str, str]:
         environ = dict(os.environ if environ is None else environ)
         return child_environment(environ, root=self.root, data=self.data, os_name=sys.platform,
                                  lan_hosts=self.lan_hosts(environ), contract=self.contract, version=self.version,
-                                 bytecode=self.bytecode, shell=shell or self.shell)
+                                 bytecode=self.bytecode, shell=shell or self.shell, lan_only=lan_only)
 
     @property
     def official_skills_dir(self) -> Path:
@@ -4985,10 +5014,10 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
     keep_workspace_list_before_the_runtime(bundle)
-    env = bundle.environment(shell="portable")
+    env = bundle.environment(shell="portable", lan_only=args.lan_only)
     workspace = named_workspace(bundle, args.workspace)
     warn_home_repository(workspace)
-    lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+    lan_only = env["OS_OPTICS_OFFLINE_MODE"] != "online"
     workbench = caches = None
     viewer: WorkspaceViewer | None = None
     warned: set[str] = set()
@@ -5390,13 +5419,13 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                     say("import.deferred", file=sys.stderr, product=PRODUCT)
                     imported = deferred_import(bundle.data, users)
             keep_workspace_list_before_the_runtime(bundle, file=sys.stderr)
-            env = bundle.environment(shell="desktop")
+            env = bundle.environment(shell="desktop", lan_only=args.lan_only)
             workspace = named_workspace(bundle, args.workspace)
             write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
         finally:
             hold.release()
         _keep_touching(marker, heartbeat)
-        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = env["OS_OPTICS_OFFLINE_MODE"] != "online"
         projects = ProjectViewers(bundle, parent_origin, env, workspace, warned)
         viewer = WorkspaceViewer(bundle, workspace, parent_origin, env, warned, publish=lambda info: emit(
             "OSO_DESKTOP_VIEWER", desktop_viewer_info(info, parent_origin)))
@@ -5556,9 +5585,9 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         warn_shared_data(bundle, file=sys.stderr)
         keep_workspace_list_before_the_runtime(bundle, file=sys.stderr)
-        env = bundle.environment()
+        env = bundle.environment(lan_only=args.lan_only)
         workspace = named_workspace(bundle, args.workspace)
-        lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
+        lan_only = env["OS_OPTICS_OFFLINE_MODE"] != "online"
         patches = headless_overlays(bundle, lan_only=lan_only)
         argv = [str(bundle.node), str(bundle.dsh), "--profile", "headless",
                 *[arg for patch in patches for arg in ("--patch", str(patch))], *rest]
@@ -8904,7 +8933,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="launch", description=f"Start {PRODUCT}.")
     parser.add_argument("--workspace", help="the workspace folder (default: the starter workspace in the data folder)")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser; print the address")
-    parser.add_argument("--lan-only", action="store_true", help="LAN-only deployment: no web search or fetch")
+    parser.add_argument("--lan-only", action="store_true",
+                        help="Disable automatic catalog access, web tools and the default cloud model")
     parser.add_argument("--print-env", action="store_true", help="print the child environment as JSON and exit")
     parser.add_argument("--print-paths", action="store_true", help="print where your settings, skills, sessions and "
                         "other files are kept, who owns them and what an upgrade does with them, as JSON, and exit; "
@@ -8956,7 +8986,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.desktop_supervisor:
             return desktop_supervisor(bundle, args)
         if args.print_env:
-            print(json.dumps(bundle.environment(), indent=1, sort_keys=True))
+            print(json.dumps(bundle.environment(lan_only=args.lan_only), indent=1, sort_keys=True))
             return 0
         if args.print_paths:
             print(json.dumps(print_paths(bundle, args.workspace), indent=1, ensure_ascii=False))

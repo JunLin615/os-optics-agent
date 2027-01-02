@@ -67,18 +67,15 @@ folder: `%LOCALAPPDATA%\OS Optics` (Windows), `~/Library/Application Support/OS 
 
 ## LAN-only deployment
 
-For a computer that must not use the internet, start with `--lan-only` (`launch.sh --lan-only`,
-`launch.cmd --lan-only`), or create an empty file `data/oso/lan-only`, or set `OSO_LAN_ONLY=1` (portable bundle
-only). In the desktop app, create the empty file `oso/lan-only` in its data folder (see above) and restart the app.
-Then:
+A local model still allows catalog checks by default. Turn on **Settings → Network → Offline mode** and fully quit
+and restart OS Optics. This turns off automatic catalog and 3D model downloads, web search, web fetch and the default
+DeepSeek cloud route. Add your local or intranet model under **Custom model API**.
 
-- the agent is offered no web search or web fetch tool;
-- the DeepSeek cloud route is not registered; add your local or LAN model under **Custom model API** (do this before
-  the first start, or right after it, since the first-start DeepSeek key step does not apply).
-
-LAN-only removes the web tools, but commands the agent runs in its terminal are not network-confined. If no
-connection may leave the computer, enforce it with firewall rules or a network without an internet route. See
-[Known limitations](limitations.md).
+For an offline first run, create an empty `oso/offline` in the data folder beforehand. To enforce that setting, use
+an empty `oso/lan-only` instead, or start the portable bundle with `--lan-only` or `OSO_LAN_ONLY=1`. An enforced
+setting takes precedence over the switch. Use `OPENSCI_CATALOG_CHECK_INTERVAL=0` to restrict only automatic catalog
+and 3D access. [Manual synchronization and custom endpoints](../install.md#catalog-access-and-offline-mode) can
+still use the network. For strict isolation, enforce it with firewall rules or a network without an internet route.
 
 ## Where keys and settings are kept
 

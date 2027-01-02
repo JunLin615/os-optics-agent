@@ -311,6 +311,32 @@ def test_the_exe_gives_a_tool_what_the_cmd_gives_it(root, cwd, environ, name):
 
 
 @windows_only
+@pytest.mark.parametrize("interval, marker, expected", [
+    (None, None, "3600"), ("0", None, "0"), ("2340", None, "2340"), ("-1", None, "0"),
+    ("4294967296", None, "0"), ('7" & echo surprise > stray.txt & rem "', None, "0"),
+    ("90", "lan-only", "0"), ("90", "offline", "0"), ("90", "env", "0"),
+])
+def test_exe_and_cmd_obey_offline_preferences_even_before_first_launch(root, cwd, environ, tmp_path,
+                                                                     interval, marker, expected):
+    env = dict(environ)
+    if interval is not None:
+        env["OPENSCI_CATALOG_CHECK_INTERVAL"] = interval
+    if marker == "env":
+        env["OSO_LAN_ONLY"] = "1"
+    elif marker:
+        data = tmp_path / "preferred data (!)"
+        (data / "oso").mkdir(parents=True)
+        (data / "oso" / marker).touch()
+        env["OSO_DATA_DIR"] = str(data)
+    for suffix in (".exe", ".cmd"):
+        done = subprocess.run([str(root / "bin" / ("os-optics" + suffix))], env=env, cwd=cwd,
+                              capture_output=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        assert echo(env)["env"]["OPENSCI_CATALOG_CHECK_INTERVAL"] == expected
+        assert not (cwd / "stray.txt").exists()
+
+
+@windows_only
 def test_the_cmd_still_clears_another_python_s_home(root, cwd, environ, tmp_path):
     env = {**environ, "PYTHONHOME": str(tmp_path / "Python27")}
     done = subprocess.run([str(root / "bin" / "os-optics-kit.cmd")], env=env, cwd=cwd, capture_output=True, timeout=120)
