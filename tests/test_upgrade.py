@@ -4,6 +4,7 @@ tool, how a tool result names the folder a skill came from, and where the distri
 skill-scope test that needs a portable folder)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -179,3 +180,38 @@ def test_the_published_release_must_be_the_locks(tmp_path):
     strict = oso_upgrade.Upgrade(tmp_path / "new.tar.gz", archive, sums, tmp_path / "w", tmp_path / "o",
                                  require_lock=True)
     assert not strict.check_old_release() and "product.published lists" in str(strict.results[-1]["detail"])
+
+
+@pytest.mark.parametrize("backup", ["unchanged", "changed", "missing"])
+def test_restart_checks_the_exact_imported_workspace_list_before_migration(tmp_path, backup):
+    source = tmp_path / "dsh" / "storages" / "workspace.json"
+    source.parent.mkdir(parents=True)
+    content = '{"unit":{"name":"workspace","version":2},"label":"我的项目"}\r\n'.encode()
+    source.write_bytes(content)
+    before = oso_upgrade.workspace_v2_sha256(tmp_path)
+    copy = tmp_path / "oso" / "backup" / "workspace-v2.json"
+    copy.parent.mkdir(parents=True)
+    if backup != "missing":
+        copy.write_bytes(content if backup == "unchanged" else content.rstrip())
+    source.write_text('{"unit":{"name":"workspace","version":3}}', encoding="utf-8")
+    problems, evidence = [], {}
+    oso_upgrade.check_workspace_backup(tmp_path, before, problems, evidence)
+    assert bool(problems) == (backup != "unchanged")
+    assert evidence["workspace_v2"]["imported_sha256"] == hashlib.sha256(content).hexdigest()
+    assert (evidence["workspace_v2"]["backup_sha256"] == before) == (backup == "unchanged")
+    assert "我的项目" not in json.dumps(evidence, ensure_ascii=False)
+
+
+def test_fresh_import_must_bring_a_v2_list_but_a_used_folder_can_already_be_on_v3(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for folder, version in [(old, 2), (new, 3)]:
+        doc = {"unit": {"name": "workspace", "version": version}}
+        write_tree(folder, {"dsh/storages/workspace.json": json.dumps(doc)})
+    assert oso_upgrade.workspace_v2_sha256(new) is None
+    assert oso_upgrade.workspace_v2_sha256(tmp_path) is None
+    problems, evidence = [], {}
+    oso_upgrade.check_workspace_backup(new, None, problems, evidence)
+    oso_upgrade.check_workspace_backup(new, None, problems, evidence, fresh_from=new)
+    assert not problems and not evidence
+    oso_upgrade.check_workspace_backup(new, None, problems, evidence, fresh_from=old)
+    assert len(problems) == 1 and "fresh import lost" in problems[0]
