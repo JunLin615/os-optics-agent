@@ -328,7 +328,8 @@ WORKSPACE_STORAGE_VERSIONS = (2, 3)
 #: A copy of a version 2 workspace list, kept before the runtime's first start rewrites it to version 3: OS Optics
 #: 1.2.0 (dsh 0.3) refuses a version 3 list (version-mismatch) and then starts no workspace service, so going back on
 #: the same data folder restores this copy (docs/en/upgrade-uninstall.md "Going back"). In oso/backup/, with the
-#: other backups: kept on an upgrade, never imported, never overwritten (keep_workspace_list_backup).
+#: other backups: kept on an upgrade, never imported, never overwritten (keep_workspace_list_backup, at each start
+#: just before the runtime: keep_workspace_list_before_the_runtime).
 WORKSPACE_STORAGE_V2_BACKUP = f"{BACKUP_DIR}/workspace-v2.json"
 #: The desktop profile of the runtime: ``$DSH_HOME/profiles/desktop`` (upstream apps/desktop src/paths.ts,
 #: resolveDesktopPaths, observed at dsh-v0.2.2-rc.5 and dsh-v0.3.0-rc.2). Its cordis.patch.yml is the profile's user
@@ -2430,7 +2431,6 @@ class Bundle:
                 return in_use[0]
 
             report["lost_files"] = self.move_lost_files_aside(busy)
-            report["workspace_backup"] = keep_workspace_list_backup(self.data)  # before the runtime's first start
             seed = self.root / "data"
             if self.data.resolve() != seed.resolve() and seed.is_dir():
                 self._copy_missing(seed)
@@ -4962,6 +4962,7 @@ def _launch(bundle: Bundle, args: argparse.Namespace, hold: DataLock) -> int:
     elif import_request_key(bundle.data):
         say("import.deferred", product=PRODUCT)
         imported = deferred_import(bundle.data, users)
+    keep_workspace_list_before_the_runtime(bundle)
     env = bundle.environment(shell="portable")
     workspace = named_workspace(bundle, args.workspace)
     warn_home_repository(workspace)
@@ -5366,6 +5367,7 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
                 if deferred:
                     say("import.deferred", file=sys.stderr, product=PRODUCT)
                     imported = deferred_import(bundle.data, users)
+            keep_workspace_list_before_the_runtime(bundle, file=sys.stderr)
             env = bundle.environment(shell="desktop")
             workspace = named_workspace(bundle, args.workspace)
             write_private(marker, own_record() | {"kind": "desktop", "started_at": time_stamp()})
@@ -5428,14 +5430,21 @@ def desktop_supervisor(bundle: Bundle, args: argparse.Namespace, stdin=None, out
 
 # ------------------------------------------------------------------------------------------------- other commands
 
+def keep_workspace_list_before_the_runtime(bundle: Bundle, file=None) -> str | None:
+    """At a start, just before the runtime is started (after prepare_data and an in-app import, which may have
+    brought the list): keep_workspace_list_backup, and say where the copy is when this start made it. --import-data
+    starts no runtime and makes none."""
+    made = keep_workspace_list_backup(bundle.data)
+    if made:
+        say("data.workspace_backup", file=file, product=PRODUCT, backup=made, path=bundle.data / WORKSPACE_STORAGE)
+    return made
+
+
 def announce_data(bundle: Bundle, report: dict, file=None) -> None:
     """The notices of prepare_data, one line each (stdout; the headless profile's JSON events keep it, so stderr)."""
     if report.get("lost_files"):
         say("data.lost_files", file=file, product=PRODUCT, backup=report["lost_files"]["backup"],
             paths=", ".join(report["lost_files"]["paths"]))
-    if report.get("workspace_backup"):
-        say("data.workspace_backup", file=file, product=PRODUCT, backup=report["workspace_backup"],
-            path=bundle.data / WORKSPACE_STORAGE)
     if report.get("refreshed") and report.get("moved"):
         say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"],
             paths=", ".join(report["moved"]))
@@ -5517,6 +5526,7 @@ def headless(bundle: Bundle, args: argparse.Namespace, rest: list[str]) -> int:
     with lock:  # until the record below is written (data_in_use)
         announce_data(bundle, bundle.prepare_data(), file=sys.stderr)
         warn_shared_data(bundle, file=sys.stderr)
+        keep_workspace_list_before_the_runtime(bundle, file=sys.stderr)
         env = bundle.environment()
         workspace = named_workspace(bundle, args.workspace)
         lan_only = args.lan_only or (bundle.data / "oso" / "lan-only").exists() or env.get("OSO_LAN_ONLY") == "1"
