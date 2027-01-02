@@ -12,6 +12,7 @@ fonttools==4.69.1
 kiwisolver==1.5.1
 matplotlib==3.11.2
 numpy==2.5.5
+os-optics-lens==0.5.0
 packaging==26.4
 pillow==13.0.0
 pydantic==2.14.4
