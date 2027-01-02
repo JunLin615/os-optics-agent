@@ -45,6 +45,7 @@
       "build": {"runner": "macos-15-intel",
                 "note": "macos-13 (Intel) and macos-14 images are retired; the bundle itself targets the lock's macOS floor"},
       "smoke": [{"runner": "macos-15-intel"}],
+      "coexist": {"runner": "macos-15-intel"},
       "desktop": {"runner": "macos-15-intel"}
     }
   }
