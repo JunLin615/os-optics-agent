@@ -689,6 +689,21 @@ def select_wheel(files: list[dict], priority: list, utils_mod) -> dict | None:
     return None if best is None else {"file": best[1]["filename"], "sha256": best[1]["digests"]["sha256"]}
 
 
+def missing_wheel_error(name: str, version: str, target: str, files: list[dict], priority: list, utils_mod) -> BuildError:
+    """Explain a failed selection without admitting withdrawn files to the hash table."""
+    for item in files:
+        if item.get("packagetype") != "bdist_wheel" or not item.get("yanked"):
+            continue
+        try:
+            tags = utils_mod.parse_wheel_filename(item["filename"])[3]
+        except utils_mod.InvalidWheelFilename:
+            continue
+        if not tags.isdisjoint(priority):
+            reason = " ".join((item.get("yanked_reason") or "").split()) or "no reason given"
+            return BuildError(f"PyPI wheel {item['filename']} for {target} was yanked: {reason}")
+    return BuildError(f"PyPI has no wheel of {name} {version} for {target}")
+
+
 def pypi_release(name: str, version: str) -> dict:
     """PyPI's JSON description of one release: its files (with SHA-256) and its requirements."""
     with urllib.request.urlopen(PYPI_JSON.format(name=name, version=version), timeout=120) as response:  # noqa: S310
@@ -815,9 +830,10 @@ def compute_wheel_hashes(lock: dict, repo: Path = REPO, *, built_wheels: dict[st
             for name in names:
                 if section == "runtime" and name in built:
                     continue
-                choice = select_wheel(described(name, pins[name])["urls"], priority, utils_mod)
+                files = described(name, pins[name])["urls"]
+                choice = select_wheel(files, priority, utils_mod)
                 if choice is None:
-                    raise BuildError(f"PyPI has no wheel of {name} {pins[name]} for {target}")
+                    raise missing_wheel_error(name, pins[name], target, files, priority, utils_mod)
                 table[name] = {"version": pins[name], **choice}
             doc[section][target] = table
     if only_backend:
