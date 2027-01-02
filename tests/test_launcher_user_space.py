@@ -96,6 +96,17 @@ def test_both_guides_list_every_place_of_the_table(doc):
     assert "--print-paths" in text
 
 
+def test_the_offline_choice_travels_with_the_users_settings(tmp_path):
+    new = make_bundle(tmp_path / "new", "0.1.0", plugin="new")
+    old = make_bundle(tmp_path / "old", "0.0.9", plugin="old")
+    write_tree(old / "data", {"oso/offline": ""})
+    bundle = launcher.Bundle(new)
+    bundle.prepare_data()
+    report = launcher.import_user_data(bundle, launcher.import_source_data(old))
+    assert "oso/offline" in report["copied"]
+    assert bundle.environment({})["OS_OPTICS_OFFLINE_MODE"] == "offline"
+
+
 def test_import_data_carries_native_materials_without_a_lens_index(tmp_path):
     new = make_bundle(tmp_path / "new", "0.1.0", plugin="new")
     old = make_bundle(tmp_path / "old", "0.0.9", plugin="old")

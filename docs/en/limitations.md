@@ -43,8 +43,9 @@
 - **Test connection** (in the Start view and on each provider in **Settings -> Models**) checks that the model
   answers; it does not check that the model handles OS Optics' tool calls well, which only a real design run shows.
 - A custom model API needs a non-empty key even when the server checks none.
-- LAN-only mode removes web search and fetch, but commands the agent runs in its terminal are not confined to the
-  network: for a strict no-internet setup, use firewall rules or a network without an internet route.
+- [Offline mode](../install.md#catalog-access-and-offline-mode) disables automatic catalog and 3D downloads,
+  web tools and the default DeepSeek cloud route. Explicit sync, custom models, plugins and terminal commands
+  can still use the network. Enforce strict isolation with firewall rules or a network without an internet route.
 - Real vLLM, Ollama, SGLang and gateway servers, their tool-call and reasoning parsers, and behaviour on a real
   air-gapped network are tested per deployment, not by the automated tests of this release.
 

@@ -21,7 +21,7 @@ def defaults(root, data):
     """The variables a tool gets where the caller set none (or an empty one)."""
     return {
         "OPENSCI_CATALOG_DIR": os.path.join(data, "opensci", "catalog"),
-        "OPENSCI_CATALOG_CHECK_INTERVAL": "0",
+        "OPENSCI_CATALOG_CHECK_INTERVAL": "3600",
         "MPLBACKEND": "Agg",
         "MPLCONFIGDIR": os.path.join(data, "mpl"),
         "OPENBLAS_NUM_THREADS": "1",
@@ -37,7 +37,8 @@ def default_data(environ, root):
     if environ.get("LOCALAPPDATA") and os.path.exists(os.path.join(os.path.dirname(root), "app.asar")):
         return os.path.join(environ["LOCALAPPDATA"], "OS Optics")
     chosen = environ.get("OSO_DATA_DIR")
-    if chosen and os.path.exists(os.path.join(chosen, "opensci", "catalog")):
+    if chosen and any(os.path.exists(os.path.join(chosen, *rel)) for rel in (
+            ("opensci", "catalog"), ("oso", "lan-only"), ("oso", "offline"))):
         return chosen
     return os.path.join(root, "data")
 
@@ -50,6 +51,12 @@ def prepare(environ, root):
     for name, value in defaults(root, data).items():
         if not environ.get(name):
             environ[name] = value
+    # Like oso_launcher.apply_network_settings, including when invoked by hand before the first launch.
+    interval = environ["OPENSCI_CATALOG_CHECK_INTERVAL"]
+    if (environ.get("OSO_LAN_ONLY") == "1" or any(os.path.exists(os.path.join(data, "oso", name))
+                                                 for name in ("lan-only", "offline"))
+            or not (interval.isascii() and interval.isdecimal() and len(interval) <= 9)):
+        environ["OPENSCI_CATALOG_CHECK_INTERVAL"] = "0"
     environ["PYTHONNOUSERSITE"] = "1"
 
 

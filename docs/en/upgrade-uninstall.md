@@ -11,6 +11,16 @@ OS Optics never reads or changes a separate DeepSeek Harness installation: its r
 `data/agents`, never `~/.dsh` or `~/.agents`, and starting, upgrading or deleting OS Optics leaves those folders as
 they are.
 
+## Before upgrading an offline installation
+
+Automatic catalog checks and permitted 3D downloads are now on by default, even with a local model. Existing
+`oso/lan-only` deployments stay offline. If you relied on the earlier default, create an empty `oso/offline`
+in the target data folder before starting the new version. See [Offline mode](../install.md#catalog-access-and-offline-mode).
+
+Keep the data folder, including `opensci/catalog/`, to retain verified models that may no longer be offered.
+Importing settings into a fresh folder carries the offline preference but skips the catalog cache. Back up the
+original folder before replacing it.
+
 ## Your data and the product's files
 
 The data folder holds two kinds of files. Every place, project folders included, with its owner and what an upgrade
@@ -20,7 +30,7 @@ does with it: [Where your files are kept](workspace.md#where-your-files-are-kept
   (`dsh/profiles/web/cordis.patch.yml`), sessions (`dsh/sessions/`, `dsh/storages/`, `dsh/attachments/`), your global
   instructions (`dsh/AGENTS.md`, `agents/AGENTS.md`), your skills (`dsh/skills/`, `agents/skills/`), other files under
   `dsh/` and `agents/`, your lens assets (`oso/lens/`), native materials (`oso/materials.json`),
-  `oso/lan-model-hosts.txt`, your Kit settings (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
+  `oso/lan-model-hosts.txt`, `oso/lan-only`, `oso/offline`, your Kit settings (`oso/settings.json`), the workspace (`workspace/`, with its design tree in
   `workspace/.os-optics/`) and the logs. OS Optics never overwrites them, except the untouched files of the starter
   workspace described next.
 - **The product's.** The workbench runtime of the `web` profile: `dsh/profiles/web/package.json`, its lockfile

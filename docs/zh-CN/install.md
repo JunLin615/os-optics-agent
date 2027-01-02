@@ -6,7 +6,7 @@
 
 OS Optics 按平台各发布一个文件夹 `OSO-<version>-<target>`，所需的一切都在其中：私有的 Node.js 和 Python、内置的运行时、
 光学引擎、设计工具和 3D 查看器（Viewer）、初始光学设计（prescription）、optical-design 技能以及预先同步的光学元件目录。
-不会向系统安装任何东西，启动时不下载任何内容，并且可以与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
+无需安装系统组件或另行下载运行时，可与其他 Python、Node.js 或 DeepSeek Harness 安装共存。
 压缩包从[最新发布版本](https://github.com/JunLin615/os-optics-agent/releases/latest)下载。发布页面底部的 **Assets** 部分列出了各个文件，点击文件名即可下载。
 
 <!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
@@ -94,15 +94,33 @@ OS Optics 对互联网目标沿用你的代理设置，从不修改调用它的 
 公开域名从不会被自动添加，因为代理可能是访问它的唯一途径：如果它必须绕过代理，请把它写进 `lan-model-hosts.txt`。
 修改该列表后请重新启动 OS Optics。
 
-模型在本机或局域网上时，OS Optics 本身不向互联网发送任何请求：没有遥测、更新检查、字体或其他资源。经过你的代理的只有你
-要求的内容：互联网上的模型端点、智能体的网络工具、你安装的插件或软件包。浏览器工作台和 3D 查看器都在 `127.0.0.1` 上；
-浏览器除非被明确要求，否则从不把回环地址发给代理（Chromium、Edge 和 Chrome 对每种代理设置都隐式绕过回环地址；Firefox
-在 `network.proxy.allow_hijacking_localhost` 未开启时也是如此），因此系统或浏览器的代理设置无需为 OS Optics 添加例外。
+浏览器工作台和 3D 查看器都使用 `127.0.0.1`。请保留浏览器默认的回环地址代理绕过设置。
+远程模型、目录服务以及你使用的网页工具和软件包仍可通过代理访问网络。
 
 只有便携包读取 `OSO_LAN_MODEL_HOSTS` 和 `OSO_LAN_ONLY`；桌面应用启动时不继承任何 `OSO_*` 变量。在桌面应用中，请把主机写入
 `oso/lan-model-hosts.txt`，并创建空文件 `oso/lan-only` 开启仅局域网模式，两者都位于桌面应用的数据文件夹：
 `%LOCALAPPDATA%\OS Optics`（Windows）、`~/Library/Application Support/OS Optics`（macOS）或
 `$XDG_DATA_HOME/os-optics`（Linux；默认 `~/.local/share/os-optics`）。
+
+## 目录访问与离线模式
+
+**新安装或升级后**，即使用的是本地模型，默认也会在使用目录时检查 OpenSci 官网的光学和机械目录，
+通常每小时检查一次。引擎可按需获取缺失的目录版本、检查三维模型索引并下载获授权的三维模型。
+目录请求会携带目录版本或文件摘要，服务端可看到 IP 地址等常规连接信息。请求中不包含项目文件或聊天记录。
+模型服务商的请求另行处理。
+
+- **设置 → 网络 → 离线模式** 会停止自动检查目录和下载三维模型，关闭网页搜索、抓取和默认的 DeepSeek 云端线路。
+  请使用本机或局域网模型。更改设置后，完全退出并重新启动 OS Optics。
+- 如需从第一次启动起就离线，请事先在数据文件夹中创建空文件 `oso/offline`（默认便携包为 `data/oso/offline`）。
+  离线开关控制该文件。如果已有 `oso/lan-only`、启动时指定了 `--lan-only`，或便携包设置了 `OSO_LAN_ONLY=1`，
+  则强制执行上述限制，设置中的开关锁定。
+- 如果只想关闭目录及三维模型的自动访问，设置 `OPENSCI_CATALOG_CHECK_INTERVAL=0`。正值表示检查间隔的秒数，
+  最多填九位半角数字。未设置或留空时使用 3600，格式无效时停止自动访问。离线模式优先于正值。
+- `OPENSCI_CATALOG_URL` 可指向内网镜像。主动执行 `os-optics catalog sync` 或 `os-optics view … --fetch-display`
+  等命令仍会请求配置的服务。终端、自定义端点和插件也能自行联网。严格隔离请使用系统或网关的网络访问控制。
+
+离线时可以继续使用内置目录和校验通过的缓存。升级时请保留数据文件夹，包括 `opensci/catalog/`。
+已经下载并允许本地留存的模型在服务端下架后仍可使用，之前没有下载的模型无法凭旧索引再获取。
 
 <a id="folders"></a>
 ## 文件夹
@@ -196,7 +214,7 @@ OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)�
 升级时如何处理；加上 `--workspace` 时还会列出该项目的文件夹以及每个技能名称在其中实际加载的技能。该命令不做任何修改（见
 [你的文件保存在哪里](workspace.md#你的文件保存在哪里)）。
 
-`--lan-only`（或文件 `data/oso/lan-only`）会关闭网络搜索和网页抓取。`--exit-after-ready` 启动 3D 查看器和工作台，验证
+`--lan-only`（或文件 `data/oso/lan-only`）会强制开启[离线模式](#目录访问与离线模式)。`--exit-after-ready` 启动 3D 查看器和工作台，验证
 两者后退出；发布用的冒烟测试会使用它。
 
 启动器的提示信息跟随系统语言，为英文或简体中文；可用 `OSO_LANG=en` 或 `OSO_LANG=zh-CN` 指定（便携包）。在桌面应用中，提示信息
@@ -225,6 +243,7 @@ OS Optics 使用内置运行时和单独的 [命令行模型配置](models.md)�
 `gui-check.md`）。其中包括：未配置模型的首次运行（“开始”视图自动打开，并在中英文下随浅色/深色切换）；工作台界面中没有 DeepSeek Harness 品牌，
 “设置 -> 通用设置”中没有 DeepSeek 会话日志上传和聊天导入（禁用的文字和鱼形标志从发行包内的运行时读取，重新固定版本后会重新读取）；
 以及由智能体自己的 shell 工具启动的实时运行，已打开的查看器无需重启即须显示它（检查本身不设置实时通道）。
+同一作业还会用 `tools/oso_proxy_check.py` 在离线模式下启动本机模拟模型和工作台，检查产品没有向外网发送请求，且回环请求绕过代理。
 如只想对之前某次运行构建的发行包重新运行这项检查（仅修改了检查本身时），请以
 `gui_bundles_from_run=<run id>` 触发该工作流；重新固定版本后，普通的触发会重新构建发行包并对其运行这项检查。
 

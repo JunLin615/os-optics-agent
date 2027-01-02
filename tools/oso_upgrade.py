@@ -281,7 +281,7 @@ class Scenario:
     # ---------------------------------------------------------------------------------------------- plumbing
 
     def env(self, which: str, extra: dict | None = None) -> dict:
-        env = self.check.user_env({"OSO_LANG": "en", "OSO_NO_PAUSE": "1"})
+        env = self.check.user_env({"OSO_LANG": "en", "OSO_NO_PAUSE": "1", "OPENSCI_CATALOG_CHECK_INTERVAL": "0"})
         folder = self.old_env_dir if which == "old" else self.new_env_dir
         if folder is not None:
             env["OSO_DATA_DIR"] = str(folder)

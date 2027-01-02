@@ -6,8 +6,8 @@ New here? Start with the [Quick Start](en/quick-start.md) · [快速入门（简
 
 OS Optics ships as one folder per platform, `OSO-<version>-<target>`, with everything it needs inside: a private
 Node.js and Python, the bundled runtime, the optical engine, the design tools and Viewer, starting prescriptions,
-the optical-design skill and a pre-synced optical catalog. Nothing is installed into the system, nothing is
-downloaded at start, and it coexists with any other Python, Node.js or DeepSeek Harness installation.
+the optical-design skill and a pre-synced optical catalog. No runtime download or system-wide install is required,
+and it coexists with any other Python, Node.js or DeepSeek Harness installation.
 
 <!-- oso-release:platforms begin: generated from versions.lock.json by `python tools/oso_bundle.py docs --write` -->
 | Archive | Platform | Minimum |
@@ -96,18 +96,38 @@ settings. For its own processes it adds, after the entries you already have in `
 A public name is never added automatically, since the proxy may be its only route: list it in
 `lan-model-hosts.txt` if it must bypass the proxy. Restart OS Optics after changing the list.
 
-With the model on this computer or on the LAN, OS Optics itself sends nothing to the internet: no telemetry, update
-check, font or other asset. What reaches your proxy is what you ask for: a model endpoint on the internet, the agent's
-web tools, a plugin or package you install. The browser workbench and the Viewer are both on `127.0.0.1`; browsers
-never send loopback addresses to a proxy unless told to (Chromium, Edge and Chrome add an implicit loopback bypass to
-every proxy setting; Firefox does unless `network.proxy.allow_hijacking_localhost` is on), so a system or browser
-proxy setting needs no exception for OS Optics.
+The browser workbench and Viewer both use `127.0.0.1`. Keep your browser's normal loopback proxy bypass enabled.
+A proxy can still see connections to remote models, the catalog service and any web tools or packages you use.
 
 `OSO_LAN_MODEL_HOSTS` and `OSO_LAN_ONLY` are read by the portable bundle only; the desktop app starts without any
 inherited `OSO_*` variable. In the desktop app, list the hosts in `oso/lan-model-hosts.txt` and create an empty file
 `oso/lan-only` for LAN-only mode, both in the desktop app's data folder: `%LOCALAPPDATA%\OS Optics` (Windows),
 `~/Library/Application Support/OS Optics` (macOS) or `$XDG_DATA_HOME/os-optics` (Linux; by default
 `~/.local/share/os-optics`).
+
+## Catalog access and offline mode
+
+**New installations and upgrades** check the OpenSci catalog service by default, even with a local model.
+The engine checks optical and mechanical catalogs on use, normally once per hour. It can fetch missing releases,
+check a display index and download permitted 3D models when needed. These requests identify the catalog version
+or asset digest and expose normal connection metadata such as your IP address. They carry no project file or chat.
+A model provider's requests are separate.
+
+- **Settings → Network → Offline mode** disables automatic catalog and 3D downloads, web search, web fetch and the
+  default DeepSeek cloud route. Use a local or LAN model. Fully quit and restart OS Optics after changing the setting.
+- To start offline from the first run, create an empty `oso/offline` under your data folder before launching
+  (`data/oso/offline` in a standard portable folder). The switch controls this file. An existing `oso/lan-only`,
+  `--lan-only` or portable `OSO_LAN_ONLY=1` enforces the same restrictions and locks the switch.
+- To disable only automatic catalog and display access, set `OPENSCI_CATALOG_CHECK_INTERVAL=0`. A positive value
+  sets the interval in seconds. Use up to nine ASCII digits. An unset or empty value uses 3600, and a malformed
+  value disables automatic access. Offline mode takes priority over a positive value.
+- Set `OPENSCI_CATALOG_URL` to use an intranet mirror. Explicit commands such as `os-optics catalog sync` and
+  `os-optics view … --fetch-display` still contact the configured service. Terminals, custom endpoints and plugins
+  can make their own connections. For strict isolation, enforce network restrictions at the system or gateway.
+
+The bundled catalog and verified cached files remain available offline. Keep your data folder, including
+`opensci/catalog/`, across upgrades. A model you already downloaded for local use stays available if its offer ends.
+An unavailable model you never downloaded cannot be retrieved from that old offer.
 
 ## Folders
 
@@ -213,7 +233,7 @@ workflows, lens assets, sessions, projects, logs), who owns it and what an upgra
 that project's folders and the skill each name loads there; it changes nothing ([Where your files are
 kept](en/workspace.md#where-your-files-are-kept)).
 
-`--lan-only` (or a file `data/oso/lan-only`) turns off web search and fetch. `--exit-after-ready` starts the
+`--lan-only` (or `data/oso/lan-only`) enforces [offline mode](#catalog-access-and-offline-mode). `--exit-after-ready` starts the
 Viewer and the workbench, verifies both and exits; the release smoke test uses it.
 
 The launcher's messages follow the system language, English or Simplified Chinese; `OSO_LANG=en` or `OSO_LANG=zh-CN`
@@ -245,7 +265,7 @@ run with no model (the Start view opens by itself and follows Light/Dark in Engl
 brand in the workbench chrome, and no DeepSeek session-log upload or chat import in Settings -> General (the forbidden strings and the fish logo are read from the
 bundled runtime, so a re-pin re-reads them); Settings -> Agent presets names OS Optics, never DSH or "DeepSeek Chat on the web" (os-optics-harness#8; with a workbench plugin older than its fix the step reads `KNOWN`, a labelled known failure that does not fail the check); and a Live run started by the agent's own shell tool, which the open
 Viewer must show without a restart (the check sets no Live channel of its own). The same job then runs `tools/oso_proxy_check.py` on a
-second copy of the bundle: the launcher's caller has `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set to a recording
+second copy of the bundle with Offline mode enabled. The launcher's caller has `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set to a recording
 proxy (with an inherited `NO_PROXY` entry and a LAN model host), and Chromium uses another one through its own proxy
 setting (`--proxy-server`, with no bypass list of the check's). The workbench must load, frame the authenticated Viewer
 and get one brief's answer from the mock model, the running Host and Viewer (Linux) must carry the merged bypass list,

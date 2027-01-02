@@ -34,7 +34,7 @@ Steps, each PASS, FAIL or SKIP with what was expected and what was observed:
                 workbench host, the Viewer probes and iframe, the Host's model call); the browser made requests to
                 the workbench and the Viewer (so there was traffic to route); outside requests: the product's (any
                 page of the workbench or the Viewer, or any OS Optics process) are allowed only where the docs name
-                them (ALLOWED_OUTSIDE: none with a model on this computer, docs/install.md "Proxies and LAN models");
+                them (ALLOWED_OUTSIDE: none in offline mode with a model on this computer, docs/install.md);
                 Chromium's own background requests (no page made them) are listed, not failed
 
 Writes <out>/proxy-check.json and <out>/proxy-check.md and the screenshots; no secret (the sign-in link is never
@@ -66,7 +66,7 @@ INHERITED_BYPASS = ("corp.example", ".intra.example")
 LAN_HOST = "gpu-node.lan"
 #: The check's own outside request (the browser-proxy control); never the product's.
 CONTROL_HOST = "oso-proxy-control.invalid"
-#: Outside hosts the docs allow the product to reach through the proxy in this setup (a model on 127.0.0.1, no web
+#: Outside hosts the docs allow the product to reach through the proxy in this setup (offline mode, local model, no web
 #: tool, no plugin install): none. docs/install.md "Proxies and LAN models" says what goes through a proxy.
 ALLOWED_OUTSIDE: tuple[str, ...] = ()
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")
@@ -224,6 +224,8 @@ class ProxiedApp(gui.App):
 
     def base_env(self) -> dict:
         env = super().base_env()
+        # This would allow automatic access if the launcher's offline preference were ignored.
+        env["OPENSCI_CATALOG_CHECK_INTERVAL"] = "60"
         env.update({name: self.proxy_url for name in PROXY_VARIABLES})
         env["NO_PROXY"] = ",".join(INHERITED_BYPASS)
         if not gui.WINDOWS:
@@ -265,11 +267,16 @@ def run_steps(record: ProxyRecord, app: ProxiedApp, mock, pw, args, proxies: dic
 
     def _launch(s):
         (app.data / "oso").mkdir(parents=True, exist_ok=True)
+        (app.data / "oso" / "offline").touch()
         (app.data / "oso" / "lan-model-hosts.txt").write_text(f"{LAN_HOST}\n", encoding="utf-8")
+        env = app.tool_env()
+        s.check(env.get("OS_OPTICS_OFFLINE_MODE") == "offline" and env.get("OSO_LAN_ONLY") == "1"
+                and env.get("OPENSCI_CATALOG_CHECK_INTERVAL") == "0", "offline preference ignored by --print-env")
         app.workspace.mkdir(parents=True)
         gui.prepare_case(app, args.case, s)
         s.observe("profile", app.preseed_model(mock.base_url))
         ready = state["ready"] = app.start()
+        s.check(ready.get("lan_only") is True, "offline preference ignored at launch")
         viewer = ready.get("viewer") or {}
         s.observe("launcher", {k: ready.get(k) for k in ("version", "origin")}
                   | {"viewer": {k: viewer.get(k) for k in ("url", "disabled")}})
@@ -288,6 +295,8 @@ def run_steps(record: ProxyRecord, app: ProxiedApp, mock, pw, args, proxies: dic
                 continue  # gone, or not one of the launcher's own children (no OS Optics environment)
             name, env = got
             seen[f"{name}[{pid}]"] = bypass_problems(env, proxies["process"].url)
+            if env.get("OPENSCI_CATALOG_CHECK_INTERVAL") != "0":
+                seen[f"{name}[{pid}]"].append("automatic catalog access not disabled")
         s.observe("processes", {k: v or "ok" for k, v in seen.items()})
         s.check(len(seen) >= 2, f"fewer OS Optics child processes than the Host and the Viewer: {list(seen)}")
         for name, problems in seen.items():

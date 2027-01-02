@@ -105,7 +105,7 @@ In the data folder, shared by every project you open with this OS Optics:
 
 | What | Where, under the data folder | Owner | On upgrade | Read by |
 | --- | --- | --- | --- | --- |
-| Settings | `dsh/.env`, `dsh/profiles/<profile>/cordis.patch.yml` (Models), `oso/settings.json` (design mode and Lens guidance), `oso/lan-model-hosts.txt`, `oso/lan-only` | you | kept, imported | the workbench |
+| Settings | `dsh/.env`, `dsh/profiles/<profile>/cordis.patch.yml` (Models), `oso/settings.json` (design mode and Lens guidance), `oso/lan-model-hosts.txt`, `oso/lan-only`, `oso/offline` | you | kept, imported | the workbench |
 | API keys and sign-ins | `dsh/.credentials.yaml` | you | kept, imported | the workbench |
 | Memory | `dsh/AGENTS.md`, `agents/AGENTS.md`: your global instructions, which every session in every project receives | you | kept, imported | the workbench |
 | Skills | `dsh/skills/`, `agents/skills/`; `os-optics-kit team skill new --scope user` writes to `dsh/skills/` | you | kept, imported | the workbench |
@@ -120,7 +120,7 @@ In the data folder, shared by every project you open with this OS Optics:
 | Backups | `oso/backup/`, `oso/i/`: what a refresh, a retired skill or an import set aside | OS Optics | kept, not imported; delete them once the new version works | — |
 | OS Optics' records | `oso/managed.json`, `oso/state.json`, `oso/tree-stores.json`, `oso/workspace-locations.json`, `oso/python-caches.json`: what the data folder received, the workbench's last port, the design trees the launcher created, where the data folder's workspace has been, which Python caches were filled | OS Optics | kept, not imported; OS Optics rewrites them as needed | — |
 | Workbench runtime | `dsh/profiles/web/package.json`, `dsh/profiles/web/pnpm-lock.yaml`, `dsh/profiles/web/node_modules/` | OS Optics | replaced; the old copies go to `oso/backup/<n>/` | the workbench |
-| Caches and working state | `tmp/`, `mpl/`, `pyc/`, `xdg/`, `appdata/`, `localappdata/`, `oso/run/`, `oso/foreign/`, `opensci/catalog/` | OS Optics | made again; not imported, not needed in a backup | — |
+| Caches and working state | `tmp/`, `mpl/`, `pyc/`, `xdg/`, `appdata/`, `localappdata/`, `oso/run/`, `oso/foreign/`, `opensci/catalog/` | OS Optics | not imported. Back up `opensci/catalog/` to retain downloaded models | — |
 
 In the OS Optics folder, replaced as a whole by every version:
 
