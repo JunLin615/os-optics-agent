@@ -1666,11 +1666,13 @@ def same_content(a: Path, b: Path) -> bool:
 def keep_workspace_list_backup(data: Path) -> str | None:
     """Copy the runtime's workspace list (WORKSPACE_STORAGE) to WORKSPACE_STORAGE_V2_BACKUP while it is version 2,
     before this version's runtime rewrites it to version 3 at its first start; the list itself is never touched here
-    (the runtime migrates it). An existing copy is never replaced: it is the list as it was before the first start on
-    the new runtime. Returns the copy's path when this call made it, None otherwise (no list, another version, a copy
+    (the runtime migrates it). A version 2 list is always the newest state that OS Optics 1.2.0 can read, so it
+    replaces an older copy: after going back, adding workspaces in 1.2.0 and upgrading again, the copy holds them too.
+    A copy that already holds the same list, or that is a link, is left as it is, and a version 3 list never touches
+    it. Returns the copy's path when this call wrote it, None otherwise (no list, another version, the same copy
     already there, or a copy that could not be written: the start goes on without it)."""
     source, backup = data / WORKSPACE_STORAGE, data / WORKSPACE_STORAGE_V2_BACKUP
-    if os.path.lexists(backup) or is_link(source) or not source.is_file():
+    if is_link(backup) or is_link(source) or not source.is_file():
         return None
     try:
         content = source.read_bytes()
@@ -1680,6 +1682,11 @@ def keep_workspace_list_backup(data: Path) -> str | None:
     unit = doc.get("unit") if isinstance(doc, dict) else None
     if not (isinstance(unit, dict) and unit.get("name") == "workspace" and unit.get("version") == 2):
         return None
+    if os.path.lexists(backup) and not backup.is_file():
+        return None
+    with contextlib.suppress(OSError):
+        if backup.is_file() and backup.read_bytes() == content:
+            return None
     staged = backup.with_name(backup.name + STAGED_SUFFIX)
     try:
         backup.parent.mkdir(parents=True, exist_ok=True)
@@ -1687,7 +1694,7 @@ def keep_workspace_list_backup(data: Path) -> str | None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        if os.path.lexists(backup):
+        if is_link(backup):
             return None
         os.replace(staged, backup)  # complete or absent: a power loss never leaves half a copy to keep for good
     except OSError:

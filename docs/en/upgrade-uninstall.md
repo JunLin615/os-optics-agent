@@ -229,14 +229,17 @@ The workspace list needs one more step when you go back to OS Optics 1.2.0 or ea
 desktop app's, or a shared `OSO_DATA_DIR`). From this version on, the runtime stores the list in a newer format at
 its first start (`dsh/storages/workspace.json`, version 3). 1.2.0 cannot read that format and then shows no
 workspaces. Before that first start, the new version keeps a copy of the list in the old format,
-`oso/backup/workspace-v2.json`, and says so. It never replaces that copy. To go back:
+`oso/backup/workspace-v2.json`, and says so. Each start that finds the list still in the old format refreshes that
+copy, so it always holds the newest list 1.2.0 can read. To go back:
 
 1. Close the new version.
 2. Copy `oso/backup/workspace-v2.json` over `dsh/storages/workspace.json` in the data folder.
 3. Start the old version.
 
 The copy holds the list as it was before the upgrade. Workspaces you added with the new version are not in it, but
-their folders and conversations stay where they are. A data folder that never had a list, or whose list was already in
+their folders and conversations stay where they are. A conversation that you continued in the new version does not
+open in 1.2.0, because the new runtime records a change that 1.2.0 does not know; 1.2.0 still lists it, and the new
+version opens it again after you upgrade. A data folder that never had a list, or whose list was already in
 the newer format, has no copy, and none is needed. Keep this file when you delete `oso/backup/` if you may still go
 back. An import never copies it, and it is not part of any bundle.
 

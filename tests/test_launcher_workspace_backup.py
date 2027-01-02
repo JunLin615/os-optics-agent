@@ -2,7 +2,8 @@
 first 0.4 start rewrites the workspace list (dsh/storages/workspace.json) to version 3, which dsh 0.3 refuses
 (``version-mismatch``) and then starts no workspace service. Every start keeps a copy of a version 2 list in
 oso/backup/workspace-v2.json just before it starts the runtime (after an in-app import, which may bring the list),
-never over an earlier copy and never touching the list itself; --import-data starts no runtime and makes none. The
+replacing an older copy with a newer version 2 list (the newest state 1.2.0 can read) and never touching the list
+itself; --import-data starts no runtime and makes none. The
 copy is not imported and is harmless when absent. Folder names hold Chinese characters and spaces."""
 from __future__ import annotations
 
@@ -57,10 +58,33 @@ def test_a_version_2_list_is_copied_before_the_first_start_and_left_as_it_is(bun
     assert "workspace-v2" not in capsys.readouterr().out
 
 
-def test_an_earlier_copy_is_never_replaced(bundle):
+def test_a_newer_version_2_list_replaces_an_older_copy(bundle):
+    (bundle.data / BACKUP).parent.mkdir(parents=True, exist_ok=True)
+    (bundle.data / BACKUP).write_bytes(b'{"older": true}')
+    save(bundle.data, workspace_list({"w-2": record(workspace_of(bundle), ["s2"])}))
+    before = list_bytes(bundle)
+    assert oso_launcher.keep_workspace_list_backup(bundle.data) == str(bundle.data / BACKUP)
+    assert (bundle.data / BACKUP).read_bytes() == before and list_bytes(bundle) == before
+
+
+def test_going_back_twice_keeps_workspaces_added_in_between(bundle):
+    """Upgrade, go back, add a workspace in 1.2.0, upgrade again, go back again: the second copy holds that workspace."""
+    save(bundle.data, workspace_list({"w-1": record(workspace_of(bundle), ["s1"])}))
+    assert oso_launcher.keep_workspace_list_backup(bundle.data)
+    save(bundle.data, workspace_list_v3({"w-1": record(workspace_of(bundle), ["s1"])}))  # the runtime migrated it
+    assert oso_launcher.keep_workspace_list_backup(bundle.data) is None
+    (bundle.data / oso_launcher.WORKSPACE_STORAGE).write_bytes((bundle.data / BACKUP).read_bytes())  # went back
+    save(bundle.data, workspace_list({"w-1": record(workspace_of(bundle), ["s1"]),
+                                      "w-2": record(workspace_of(bundle), ["s2"])}))  # 1.2.0 added w-2
+    second = list_bytes(bundle)
+    assert oso_launcher.keep_workspace_list_backup(bundle.data) == str(bundle.data / BACKUP)
+    assert (bundle.data / BACKUP).read_bytes() == second and b"w-2" in second
+
+
+def test_a_version_3_list_never_touches_an_existing_copy(bundle):
     (bundle.data / BACKUP).parent.mkdir(parents=True, exist_ok=True)
     (bundle.data / BACKUP).write_bytes(b'{"kept": true}')
-    save(bundle.data, workspace_list({"w-2": record(workspace_of(bundle), ["s2"])}))
+    save(bundle.data, workspace_list_v3({"w-2": record(workspace_of(bundle), ["s2"])}))
     assert oso_launcher.keep_workspace_list_before_the_runtime(bundle) is None
     assert (bundle.data / BACKUP).read_bytes() == b'{"kept": true}'
 
