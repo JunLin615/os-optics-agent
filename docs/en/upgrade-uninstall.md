@@ -65,8 +65,8 @@ another start or a `--headless` run uses the data folder.
    draw its beam or count its targets as met. The run and its record are kept; recompute the design to see it again.
 5. Delete the old folder once the new one works and the conversations you still need are continued in it (see
    [Older conversations](troubleshooting.md#after-an-import-older-conversations)). You can also
-   delete `data/oso/backup/` (the replaced product files and retired official skills) and `data/oso/i/` (the import
-   folders, see below) once you no longer need them.
+   delete `data/oso/backup/` (the replaced product files and retired official skills, and the copy of the workspace
+   list for [going back](#going-back)) and `data/oso/i/` (the import folders, see below) once you no longer need them.
 
 What the import does:
 
@@ -224,6 +224,24 @@ The old folder keeps working until you delete it: stop the new version and start
 change it. With a shared `OSO_DATA_DIR`, versions from this one on put their own product files back at their start; for
 an older version, first move the files under `oso/backup/<n>/` back to their places. The workspace's updated scripts
 and instructions do not go back by themselves: copy the old ones from `oso/backup/<n>/workspace/`.
+
+The workspace list needs one more step when you go back to OS Optics 1.2.0 or earlier on the same data folder (the
+desktop app's, or a shared `OSO_DATA_DIR`). From this version on, the runtime stores the list in a newer format at
+its first start (`dsh/storages/workspace.json`, version 3). 1.2.0 cannot read that format and then shows no
+workspaces. Before that first start, the new version keeps a copy of the list in the old format,
+`oso/backup/workspace-v2.json`, and says so. Each start that finds the list still in the old format refreshes that
+copy, so it always holds the newest list 1.2.0 can read. To go back:
+
+1. Close the new version.
+2. Copy `oso/backup/workspace-v2.json` over `dsh/storages/workspace.json` in the data folder.
+3. Start the old version.
+
+The copy holds the list as it was before the upgrade. Workspaces you added with the new version are not in it, but
+their folders and conversations stay where they are. A conversation that you continued in the new version does not
+open in 1.2.0, because the new runtime records a change that 1.2.0 does not know; 1.2.0 still lists it, and the new
+version opens it again after you upgrade. A data folder that never had a list, or whose list was already in
+the newer format, has no copy, and none is needed. Keep this file when you delete `oso/backup/` if you may still go
+back. An import never copies it, and it is not part of any bundle.
 
 ## Uninstall
 

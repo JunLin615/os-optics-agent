@@ -570,3 +570,189 @@ def test_a_renamed_multi_folder_environment_is_folded_on_a_repeat_import(tmp_pat
     assert first["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] == "env-w-1-1"
     again, _ = oso_launcher.merge_workspace_lists(first, older, [])
     assert again == first
+
+
+# ---- os-optics-agent#147: a renamed copy's conversations, and a folder an environment would list twice
+
+def test_a_move_that_makes_another_folder_the_main_one_lists_it_once(tmp_path):
+    """An environment whose other folder becomes its main folder through a move (the older place of the main folder
+    moved onto it) lists that folder once: dsh 0.4 refuses an environment that names one directory twice
+    (environments.ts resourceTuple). Another spelling of the same folder counts as the same folder; the other folders
+    keep their order."""
+    gone, here, other = tmp_path / "旧 位置" / "ws", tmp_path / "新 位置" / "ws", tmp_path / "其他"
+    target = workspace_list_v3({"w-1": record(here / "a", ["s0"])})
+    older = workspace_list_v3({"w-2": record(gone, ["s1"])})
+    older["tables"]["environments"]["env-w-2"]["resources"] += [
+        {"kind": "dir", "path": str(other)}, {"kind": "dir", "path": os.path.join(str(here), ".", "")},
+        {"kind": "dir", "path": str(here)}]
+    merged, info = oso_launcher.merge_workspace_lists(target, older, [(str(gone), str(here))])
+    assert merged["tables"]["environments"]["env-w-2"]["resources"] == [{"kind": "dir", "path": str(here)},
+                                                                        {"kind": "dir", "path": str(other)}]
+    assert merged["tables"]["workspaces"]["w-2"]["defaultEnvironmentId"] == "env-w-2"
+    assert info["rewritten"] == [{"from": str(gone), "to": str(here), "sessions": 1}]
+    again, _ = oso_launcher.merge_workspace_lists(merged, older, [(str(gone), str(here))])
+    assert again == merged  # a repeat import folds into it and lists the folder once too
+    # this folder's own list: a moved place that lands on another folder of its environment
+    mine = workspace_list_v3({"w-1": record(gone, ["s1"])})
+    mine["tables"]["environments"]["env-w-1"]["resources"].append({"kind": "dir", "path": str(here)})
+    merged, _ = oso_launcher.merge_workspace_lists(mine, None, [(str(gone), str(here))])
+    assert merged["tables"]["environments"]["env-w-1"]["resources"] == [{"kind": "dir", "path": str(here)}]
+
+
+def test_a_renamed_environment_is_reported_with_the_conversations_of_its_workspace(tmp_path):
+    """A copied folder's list reuses this folder's environment id for another folder: the copy's environment gets a
+    new id, and merge_workspace_lists says which, with the Sessions of the renamed workspace, so that the import
+    points their logs to it."""
+    target = workspace_list_v3({"w-1": record(tmp_path / "a", ["s1"])})
+    older = workspace_list_v3({"w-3": record(tmp_path / "c", ["s3", "s1"])})
+    older["tables"]["environments"] = {"env-w-1": older["tables"]["environments"].pop("env-w-3")}
+    older["tables"]["workspaces"]["w-3"]["defaultEnvironmentId"] = "env-w-1"
+    merged, info = oso_launcher.merge_workspace_lists(target, older, [])
+    assert merged["tables"]["workspaces"]["w-3"]["defaultEnvironmentId"] == "env-w-1-1"
+    assert info["renamed_environments"] == [{"workspace": "w-3", "from": "env-w-1", "to": "env-w-1-1",
+                                             "incoming": True, "sessions": ["s3"]}]  # s1 stays w-1's
+    again, info = oso_launcher.merge_workspace_lists(merged, older, [])
+    assert again == merged and info["renamed_environments"] == []
+
+
+def node_with_zstd() -> str | None:
+    """A Node.js with zlib's zstd (22.15 and later; the bundle ships 24): OSO_TEST_PAYLOAD's, else the one on PATH,
+    or None."""
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    payload = os.environ.get("OSO_TEST_PAYLOAD")
+    bundled = Path(payload, "runtime", "node", "node.exe" if os.name == "nt" else "bin/node") if payload else None
+    node = str(bundled) if bundled is not None and bundled.is_file() else shutil.which("node")
+    if node is None:
+        return None
+    done = subprocess.run([node, "-e", "process.exit(typeof require('zlib').zstdCompressSync === 'function' ? 0 : 1)"],
+                          capture_output=True, timeout=60)
+    return node if done.returncode == 0 else None
+
+
+NO_ZSTD_NODE = "needs a Node.js with zlib zstd support (22.15 or later) on PATH"
+
+
+def helper_tools(tmp_path) -> tuple[Path, Path, Path]:
+    node = node_with_zstd()
+    if node is None:
+        pytest.skip(NO_ZSTD_NODE)
+    return Path(node), LAUNCHER_DIR / "oso_import_helper.cjs", tmp_path / "no-yaml"
+
+
+def follow_log(sid: str, cwd: str, environment: str | None, **header) -> bytes:
+    """A stored 0.4 log: a header frame, then a frame of events that ends with ``environment/change``."""
+    rows = [{"seq": 0, "time": 10, "type": "permission/preset", "data": {"preset": "default"}},
+            {"seq": 1, "time": 11, "type": "turn/start", "data": {"turn": 1}}]
+    if environment is not None:
+        rows.append({"seq": 2, "time": 12, "type": "environment/change", "data": {"id": environment}})
+    rows.append({"seq": 3, "time": 13, "type": "turn/end", "data": {"turn": 1}})
+    return stored_sessions.zstd_frame(stored_sessions.lines(stored_sessions.header(sid, cwd, **header))) + \
+        stored_sessions.zstd_frame(stored_sessions.lines(*rows))
+
+
+def decoded_frame(node: Path, frame: bytes, tmp_path: Path) -> list[dict]:
+    import subprocess  # noqa: PLC0415
+    path = tmp_path / "frame.zst"
+    path.write_bytes(frame)
+    done = subprocess.run([str(node), "-e", "process.stdout.write(require('zlib').zstdDecompressSync("
+                           "require('fs').readFileSync(process.argv[1])))", str(path)], capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return [json.loads(line) for line in done.stdout.decode("utf-8").splitlines()]
+
+
+def test_the_helper_composes_the_event_that_follows_the_renamed_environment(tmp_path):
+    tools = helper_tools(tmp_path)
+    logs = {"follows": follow_log("s1", "/w", "env-a"), "other": follow_log("s2", "/w", "env-b"),
+            "none": follow_log("s3", "/w", None)}
+    logs["torn"] = logs["follows"][:-3]
+    paths = {}
+    for name, content in logs.items():
+        paths[name] = tmp_path / "日志 一" / name / "session.v4.jsonl.zstd"
+        paths[name].parent.mkdir(parents=True)
+        paths[name].write_bytes(content)
+    plain = tmp_path / "plain" / "session.v4.jsonl"
+    plain.parent.mkdir()
+    plain.write_bytes(b"{}\n")
+    answer = oso_launcher.run_import_helper(tools, {"op": "follow-environment", "time": 5, "logs": [
+        {"path": str(p), "from": "env-a", "to": "env-a-1"} for p in [*paths.values(), plain]]})
+    found = answer[str(paths["follows"])]
+    assert found["size"] == len(logs["follows"])
+    rows = decoded_frame(tools[0], oso_launcher.base64.b64decode(found["frame"]), tmp_path)
+    assert rows == [{"seq": 4, "time": 13, "type": "environment/change", "data": {"id": "env-a-1"}}]
+    for name in ("other", "none", "torn"):
+        assert answer[str(paths[name])] is None, name
+    assert answer[str(plain)] is None
+    assert [p.read_bytes() for p in paths.values()] == list(logs.values())  # the helper only reads
+
+
+def copied_folder_lists(old, new, subagent: str) -> None:
+    """Both folders on the 0.4 runtime, the older one a copy of this one: its workspace (another folder) reuses this
+    folder's environment id. Its conversations: s1 (listed, follows that id), its subagent's Session (follows it too,
+    listed nowhere), s2 (listed, follows another environment)."""
+    mine = workspace_list_v3({"w-new": record(workspace_of(new), ["s9"])}, default="w-new")
+    mine["tables"]["environments"] = {"env-shared": mine["tables"]["environments"].pop("env-w-new")}
+    mine["tables"]["workspaces"]["w-new"]["defaultEnvironmentId"] = "env-shared"
+    save(new.data, mine)
+    older = workspace_list_v3({"w-old": record(workspace_of(old), ["s1", "s2"])}, default="w-old")
+    older["tables"]["environments"] = {"env-shared": older["tables"]["environments"].pop("env-w-old")}
+    older["tables"]["workspaces"]["w-old"]["defaultEnvironmentId"] = "env-shared"
+    save(old.data, older)
+    ws = workspace_of(old)
+    for sid, environment, header in (("s1", "env-shared", {}), ("s2", "env-else", {}),
+                                     (subagent, "env-shared", {"origin": "subagent", "parentSession": "s1"})):
+        log = old.data / session_log_rel(old, sid)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_bytes(follow_log(sid, ws, environment, **header))
+
+
+def session_log_rel(bundle, sid: str) -> str:
+    folder = oso_launcher.session_folder_name(sid)  # a subagent's id holds characters a folder name encodes
+    key = oso_launcher.project_key(workspace_of(bundle))
+    return f"{oso_launcher.SESSIONS_REL}/{key}/{folder}/{stored_sessions.LOG}"
+
+
+def test_the_renamed_copys_conversations_follow_its_new_environment_id(old, new, tmp_path, monkeypatch):
+    tools = helper_tools(tmp_path)
+    started(new.root)
+    sub = "s1-子代理"
+    copied_folder_lists(old, new, sub)
+    monkeypatch.setattr(oso_launcher, "import_tools", lambda bundle: tools)
+    before = {sid: (old.data / session_log_rel(old, sid)).read_bytes() for sid in ("s1", "s2", sub)}
+    report = run_import(new, old.root)
+    doc = load(new.data)
+    assert doc["tables"]["workspaces"]["w-new"]["defaultEnvironmentId"] == "env-shared"
+    assert doc["tables"]["workspaces"]["w-old"]["defaultEnvironmentId"] == "env-shared-1"
+    listing = report["workspace_list"]
+    assert sorted(e["session"] for e in listing["environments_followed"]) == sorted(["s1", sub])
+    assert {(e["from"], e["to"]) for e in listing["environments_followed"]} == {("env-shared", "env-shared-1")}
+    assert listing["environments_not_followed"] == [{"session": "s2", "from": "env-shared", "to": "env-shared-1",
+                                                     "reason": "not-named"}]
+    for sid in ("s1", sub):
+        here = (new.data / session_log_rel(old, sid)).read_bytes()
+        assert here.startswith(before[sid]) and len(here) > len(before[sid])
+        assert decoded_frame(tools[0], here[len(before[sid]):], tmp_path)[0]["data"] == {"id": "env-shared-1"}
+    assert (new.data / session_log_rel(old, "s2")).read_bytes() == before["s2"]
+    assert {sid: (old.data / session_log_rel(old, sid)).read_bytes() for sid in before} == before  # never changed
+    # a repeat import: the copy is folded into its renamed workspace, and the logs carried on here are no conflict
+    placed = {sid: (new.data / session_log_rel(old, sid)).read_bytes() for sid in before}
+    again = run_import(new, old.root)
+    assert load(new.data) == doc and again["workspace_list"]["status"] == "unchanged"
+    assert again["workspace_list"]["environments_followed"] == []
+    assert not [rel for rel in again["conflicts"] if rel.startswith(oso_launcher.SESSIONS_REL)]
+    assert {sid: (new.data / session_log_rel(old, sid)).read_bytes() for sid in before} == placed
+
+
+def test_without_the_helper_the_renamed_copys_logs_come_as_they_are_and_the_report_says_so(old, new):
+    started(new.root)
+    copied_folder_lists(old, new, "s1-sub")
+    report = run_import(new, old.root)
+    assert load(new.data)["tables"]["workspaces"]["w-old"]["defaultEnvironmentId"] == "env-shared-1"
+    listing = report["workspace_list"]
+    assert listing["environments_followed"] == []
+    assert {e["reason"] for e in listing["environments_not_followed"]} == {"helper-missing"}
+    # s2's header is not read without the helper either: every conversation of the renamed workspace is named
+    assert {e["session"] for e in listing["environments_not_followed"]} >= {"s1", "s2"}
+    for sid in ("s1", "s2"):
+        rel = session_log_rel(old, sid)
+        assert (new.data / rel).read_bytes() == (old.data / rel).read_bytes()

@@ -25,6 +25,12 @@
  *       -> {"<path>": HEADER_OBJECT|null} (the first JSONL line of each Session log, .jsonl or zstd-compressed;
  *       null when it is no Session header, or, as in the runtime, when a compressed log's first zstd frame is not
  *       exactly that line; damage after the header does not matter here)
+ *   {"op": "follow-environment", "time": MS, "logs": [{"path": PATH, "from": ID, "to": ID}...]}
+ *       -> {"<path>": {"frame": BASE64, "size": N}|null}
+ *       For a zstd Session log whose last `environment/change` event names `from`: one checksummed zstd frame that
+ *       records `to` as the environment the Session follows (the same row with the next `seq`), to be appended to
+ *       the log's N bytes as read. null when the log is not such a log, or when any of its frames is torn or does
+ *       not decode: the log is then left as it is.
  * Any failure: exit 1 with {"error": TEXT}.
  */
 const fs = require('node:fs')
@@ -234,6 +240,62 @@ function sessionHeader (path) {
   }
 }
 
+/** The complete zstd frames of `data` as [start, end) ranges; null when the last one is torn or any is not a frame. */
+function frameRanges (data) {
+  const ranges = []
+  for (let start = 0; start < data.length;) {
+    let end
+    try {
+      end = start + firstFrameEnd(data.subarray(start))
+    } catch {
+      return null
+    }
+    if (end > data.length) return null
+    ranges.push([start, end])
+    start = end
+  }
+  return ranges
+}
+
+/**
+ * The frame that makes a Session whose log last recorded the environment `from` follow `to` (a renamed copy of that
+ * environment), or null (frameRanges; the log's rows must be JSON with increasing integer `seq`).
+ */
+function followEnvironment (path, from, to, time) {
+  if (!path.endsWith('.zstd')) return null
+  let data
+  let rows
+  try {
+    data = fs.readFileSync(path)
+    const ranges = frameRanges(data)
+    if (ranges === null || ranges.length < 2) return null
+    const text = ranges.map(([start, end]) => zlib.zstdDecompressSync(data.subarray(start, end)).toString('utf8'))
+      .join('')
+    if (!text.endsWith('\n')) return null
+    rows = text.slice(0, -1).split('\n').map(line => JSON.parse(line))
+  } catch {
+    return null
+  }
+  const [header, ...events] = rows
+  if (header === null || typeof header !== 'object' || header.type !== 'session') return null
+  let lastSeq = -1
+  let lastTime = 0
+  let followed = null
+  for (const row of events) {
+    if (row === null || typeof row !== 'object' || !Number.isSafeInteger(row.seq) || row.seq <= lastSeq) return null
+    lastSeq = row.seq
+    if (Number.isSafeInteger(row.time)) lastTime = Math.max(lastTime, row.time)
+    if (row.type === 'environment/change') followed = row
+  }
+  if (followed === null || followed.data === null || typeof followed.data !== 'object' || followed.data.id !== from) {
+    return null
+  }
+  const row = { ...followed, seq: lastSeq + 1, time: Math.max(time, lastTime), data: { ...followed.data, id: to } }
+  const frame = zlib.zstdCompressSync(Buffer.from(JSON.stringify(row) + '\n', 'utf8'),
+    { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } })
+  return { frame: frame.toString('base64'), size: data.length }
+}
+
 function main () {
   const request = JSON.parse(readStdin())
   let answer
@@ -246,6 +308,10 @@ function main () {
   } else if (request.op === 'session-headers') {
     answer = {}
     for (const path of request.paths || []) answer[path] = sessionHeader(path)
+  } else if (request.op === 'follow-environment') {
+    answer = {}
+    const time = Number.isSafeInteger(request.time) ? request.time : Date.now()
+    for (const log of request.logs || []) answer[log.path] = followEnvironment(log.path, log.from, log.to, time)
   } else {
     throw new Error(`unknown op ${String(request.op)}`)
   }
