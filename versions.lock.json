@@ -4,17 +4,17 @@
   "note": "C9. Every input of the workspace starter, its CI and the standalone OS Optics distribution (issue #1). tools/oso_bundle.py refuses to build when this file disagrees with the repository or with a fetched or built input; a release build also refuses any null pin. Fill computed pins with `python tools/oso_bundle.py lock-refresh --build-info <build-info.json> --write`. `platforms` says what the code can build (status, floors, archive, launchers, wheel tags); `release` says what one release ships per artifact kind; the per-platform pins stay in their component (python, node, wheels.hashes). Where CI runs each check is workflow data (.github/distribution-hosts.json), not part of this file.",
   "product": {
     "name": "OS Optics",
-    "version": "1.3.0",
+    "version": "1.4.0-rc.1",
     "published": {
       "note": "The last published release: the README's download table links its files (python tools/oso_bundle.py docs --write), never the candidate's (product.version, whose files exist only once it is published). Copied from that release's release-manifest.json and SHA256SUMS (kind, target, file, sha256; floor: the minimum system it was released for). After publishing a release, its release commit's follow-up sets this to it.",
-      "version": "1.2.0",
-      "tag": "v1.2.0",
+      "version": "1.3.0",
+      "tag": "v1.3.0",
       "artifacts": [
         {
           "kind": "portable",
           "target": "win-x64",
-          "file": "OSO-1.2.0-win-x64.zip",
-          "sha256": "1b6856cc5e9d43cd82df4772457646d9c741e43c7537c74067ff475f6ba0278e",
+          "file": "OSO-1.3.0-win-x64.zip",
+          "sha256": "fa1215aad9adbd94bcca74b0f49548864ab325dd645a12f55df248d36aa6e05e",
           "floor": {
             "windows": [
               10
@@ -24,8 +24,8 @@
         {
           "kind": "portable",
           "target": "linux-x64",
-          "file": "OSO-1.2.0-linux-x64.tar.gz",
-          "sha256": "bb7f7a43fb5463b18331c33514a3667baf355bf55ebbfd4e4bad0063d41fc5b0",
+          "file": "OSO-1.3.0-linux-x64.tar.gz",
+          "sha256": "2c7041ffd913b49d466b7059169b8ac838fb486f68fa926fb6ee49a91fbce011",
           "floor": {
             "glibc": [
               2,
@@ -36,8 +36,8 @@
         {
           "kind": "portable",
           "target": "darwin-arm64",
-          "file": "OSO-1.2.0-darwin-arm64.tar.gz",
-          "sha256": "3775f9b46146a1a006e441c519feb70ef688fb017b411ee170c3648a9b829782",
+          "file": "OSO-1.3.0-darwin-arm64.tar.gz",
+          "sha256": "27df566d99f147ff3e7528782082fcd1177a9e47a867b694c732c1f266dcea18",
           "floor": {
             "macos": [
               13,
@@ -48,8 +48,8 @@
         {
           "kind": "portable",
           "target": "darwin-x64",
-          "file": "OSO-1.2.0-darwin-x64.tar.gz",
-          "sha256": "1ab9b3ba3b53090219fe07379dbf128c8891a432736a8b987389ab3cac86f22f",
+          "file": "OSO-1.3.0-darwin-x64.tar.gz",
+          "sha256": "5ec42323ff0c10f51b0d059ba58901eb4b56eb2ee6f99372b675f0236fc46774",
           "floor": {
             "macos": [
               13,
@@ -60,8 +60,8 @@
         {
           "kind": "desktop",
           "target": "win-x64",
-          "file": "OSO-1.2.0-win-x64-setup.exe",
-          "sha256": "150a6e15a72cd64fd29065b9173ebf1d37a1a469eb7afb141d55d72191727ba6",
+          "file": "OSO-1.3.0-win-x64-setup.exe",
+          "sha256": "b2b5167ad5fa11a4fbb78ddab629d937e7113afcaabab4cf745e15385016ff8c",
           "floor": {
             "windows": [
               10
