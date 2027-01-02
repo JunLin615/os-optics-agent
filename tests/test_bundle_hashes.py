@@ -3,6 +3,7 @@ Mach-O detection before signing and the link-free tree of zip bundles (os-optics
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import re
@@ -161,6 +162,7 @@ def test_wheel_selection_follows_the_target_tags():
              "numpy-2.5.5-cp312-cp312-win_amd64.whl", "numpy-2.5.5-cp313-cp313-win_amd64.whl"]
     files = [{"filename": f, "packagetype": "bdist_wheel", "digests": {"sha256": f"{i:064x}"}} for i, f in enumerate(names)]
     files.append({"filename": "numpy-2.5.5.tar.gz", "packagetype": "sdist", "digests": {"sha256": "0" * 64}})
+    files.insert(0, {**files[6], "yanked": True, "filename": "numpy-2.5.5-1-cp312-cp312-win_amd64.whl"})
     pick = {t: oso_bundle.select_wheel(files, oso_bundle.target_wheel_tags(t, "3.12.16", tags), utils)["file"]
             for t in oso_bundle.TARGETS}
     assert pick == {"darwin-arm64": names[1], "darwin-x64": names[3], "linux-x64": names[5], "win-x64": names[6]}
@@ -171,6 +173,23 @@ def test_no_fitting_wheel_is_none():
     files = [{"filename": "x-1-cp312-cp312-macosx_14_0_arm64.whl", "packagetype": "bdist_wheel",
               "digests": {"sha256": "0" * 64}}]
     assert oso_bundle.select_wheel(files, oso_bundle.target_wheel_tags("darwin-arm64", "3.12.16", tags), utils) is None
+
+
+@pytest.mark.parametrize("tag, reason, expected", [
+    ("py3-none-any", "licence correction", "yanked: licence correction"),
+    ("py3-none-any", None, "yanked: no reason given"),
+    ("py3-none-win32", "unrelated", "PyPI has no wheel"),
+])
+def test_lock_refresh_reports_only_compatible_yanks(monkeypatch, capsys, tag, reason, expected):
+    def response(url, timeout):
+        name, version = url.split("/")[-3:-1]
+        item = {"packagetype": "bdist_wheel", "filename": f"{name.replace('-', '_')}-{version}-{tag}.whl",
+                "yanked": True, "yanked_reason": reason}
+        return io.BytesIO(json.dumps({"info": {"name": name, "version": version}, "urls": [item]}).encode())
+
+    monkeypatch.setattr(oso_bundle.urllib.request, "urlopen", response)
+    assert oso_bundle.main(["lock-refresh", "--wheels", "--only-backend"]) == 2
+    assert expected in capsys.readouterr().err
 
 
 def fake_pypi(requires: dict[str, list[str]], pins: dict[str, str]):
