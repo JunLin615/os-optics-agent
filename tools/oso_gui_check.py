@@ -691,7 +691,8 @@ class App:
             env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         # No OS_OPTICS_KIT_LIVE_CHANNEL: the Viewer, the agent and this check's own runs use the Live channel the Kit
         # chooses for the delivered Project's folder, as they do for a user.
-        env.update({"OSO_LANG": "en", "OSO_NO_PAUSE": "1"})
+        # Use only the bundled catalog in the scripted case. The proxy check exercises the offline switch.
+        env.update({"OSO_LANG": "en", "OSO_NO_PAUSE": "1", "OPENSCI_CATALOG_CHECK_INTERVAL": "0"})
         return env
 
     def run(self, argv: list, env: dict | None = None, timeout: float = 600) -> subprocess.CompletedProcess:

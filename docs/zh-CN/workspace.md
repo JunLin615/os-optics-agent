@@ -90,7 +90,7 @@ OS Optics 本身。**升级时**说明新版本如何处理它；“导入”指
 
 | 内容 | 位置（数据文件夹下） | 归属 | 升级时 | 读取方 |
 | --- | --- | --- | --- | --- |
-| 设置 | `dsh/.env`、`dsh/profiles/<profile>/cordis.patch.yml`（模型）、`oso/settings.json`（设计模式和 Lens 引导）、`oso/lan-model-hosts.txt`、`oso/lan-only` | 你 | 保留，导入 | 工作台 |
+| 设置 | `dsh/.env`、`dsh/profiles/<profile>/cordis.patch.yml`（模型）、`oso/settings.json`（设计模式和 Lens 引导）、`oso/lan-model-hosts.txt`、`oso/lan-only`、`oso/offline` | 你 | 保留，导入 | 工作台 |
 | API 密钥与登录信息 | `dsh/.credentials.yaml` | 你 | 保留，导入 | 工作台 |
 | 记忆 | `dsh/AGENTS.md`、`agents/AGENTS.md`：你的全局指令，每个项目的每个会话都会收到 | 你 | 保留，导入 | 工作台 |
 | 技能 | `dsh/skills/`、`agents/skills/`；`os-optics-kit team skill new --scope user` 写入 `dsh/skills/` | 你 | 保留，导入 | 工作台 |
@@ -105,7 +105,7 @@ OS Optics 本身。**升级时**说明新版本如何处理它；“导入”指
 | 备份 | `oso/backup/`、`oso/i/`：刷新、退役技能或导入时移到一旁的内容 | OS Optics | 保留，不导入；新版本正常工作后可删除 | — |
 | OS Optics 的记录 | `oso/managed.json`、`oso/state.json`、`oso/tree-stores.json`、`oso/workspace-locations.json`、`oso/python-caches.json`：数据文件夹收到的内容、工作台上次使用的端口、启动器创建的设计树、数据文件夹工作区到过的位置、已填充的 Python 缓存 | OS Optics | 保留，不导入；OS Optics 按需重写 | — |
 | 工作台运行时 | `dsh/profiles/web/package.json`、`dsh/profiles/web/pnpm-lock.yaml`、`dsh/profiles/web/node_modules/` | OS Optics | 替换；旧副本移到 `oso/backup/<n>/` | 工作台 |
-| 缓存与运行状态 | `tmp/`、`mpl/`、`pyc/`、`xdg/`、`appdata/`、`localappdata/`、`oso/run/`、`oso/foreign/`、`opensci/catalog/` | OS Optics | 按需重建；不导入，备份时不需要 | — |
+| 缓存与运行状态 | `tmp/`、`mpl/`、`pyc/`、`xdg/`、`appdata/`、`localappdata/`、`oso/run/`、`oso/foreign/`、`opensci/catalog/` | OS Optics | 不导入。请备份 `opensci/catalog/` 以保留已下载模型 | — |
 
 OS Optics 文件夹中，每个新版本整体替换：
 

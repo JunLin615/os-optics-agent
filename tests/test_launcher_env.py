@@ -120,7 +120,8 @@ def test_private_runtime_paths_and_settings():
     assert env["TMPDIR"] == str(DATA / "tmp")
     assert env["DSH_TELEMETRY_DISABLED"] == "1"
     assert env["OPENSCI_CATALOG_DIR"] == str(DATA / "opensci" / "catalog")
-    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == "3600"
+    assert env["OS_OPTICS_OFFLINE_MODE"] == "online"
     assert env["PYTHONNOUSERSITE"] == "1" and env["PIP_NO_INDEX"] == "1"
     assert env["PIP_FIND_LINKS"] == str(ROOT / "wheels")
     assert env["MPLBACKEND"] == "Agg" and env["MPLCONFIGDIR"] == str(DATA / "mpl")
@@ -472,7 +473,44 @@ def test_headless_is_the_private_os_optics_driver_with_or_without_an_assignment(
     assert not list(foreign.iterdir())
 
 
-@pytest.mark.parametrize("switch", ["option", "file", "variable", None])
+@pytest.mark.parametrize("raw, expected", [
+    ("", "3600"), ("0", "0"), ("073", "073"), ("86400", "86400"), ("-1", "0"), ("1.5", "0"),
+    ("later", "0"), (" 0", "0"), ("1\n", "0"), ("１", "0"), ("9" * 5000, "0"),
+])
+def test_windows_interval_overrides_are_case_insensitive_and_fail_closed(raw, expected):
+    env = env_for({"OpenSci_Catalog_Check_Interval": raw, "OS_Optics_Offline_mode": "stale"}, os_name="win32")
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == expected
+    assert env["OS_OPTICS_OFFLINE_MODE"] == "online"  # an interval of zero disables only automatic access
+    assert "OpenSci_Catalog_Check_Interval" not in env and "OS_Optics_Offline_mode" not in env
+    managed = env_for({"OPENSCI_CATALOG_CHECK_INTERVAL": raw, "Oso_Lan_Only": "1"}, os_name="win32")
+    assert managed["OPENSCI_CATALOG_CHECK_INTERVAL"] == "0"
+    assert managed["OS_OPTICS_OFFLINE_MODE"] == "managed" and managed["OSO_LAN_ONLY"] == "1"
+
+
+@pytest.mark.parametrize("flags, markers, mode", [
+    ([], [], "online"), ([], ["offline"], "offline"), ([], ["offline", "lan-only"], "managed"),
+    (["--lan-only"], [], "managed"), (["--lan-only"], ["offline"], "managed"),
+])
+def test_print_env_reports_the_active_mode_and_deployment_override(tmp_path, flags, markers, mode):
+    data = tmp_path / "user data"
+    (data / "oso").mkdir(parents=True)
+    for name in markers:
+        (data / "oso" / name).touch()
+    env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "LANG")} | {
+        "OSO_ROOT": str(tmp_path), "OPENSCI_CATALOG_CHECK_INTERVAL": "120",
+        "OPENSCI_CATALOG_URL": "http://catalog.lan", "OS_OPTICS_OFFLINE_MODE": "wrong"}
+    result = subprocess.run([sys.executable, "-I", str(LAUNCHER_DIR / "oso_launcher.py"),
+                             "--data-dir", str(data), *flags, "--print-env"], check=True, env=env,
+                            capture_output=True, text=True, timeout=60)
+    child = json.loads(result.stdout)
+    assert child["OS_OPTICS_OFFLINE_MODE"] == mode
+    assert child["OPENSCI_CATALOG_CHECK_INTERVAL"] == ("120" if mode == "online" else "0")
+    assert (child.get("OSO_LAN_ONLY") == "1") == (mode != "online")
+    assert child["OPENSCI_CATALOG_URL"] == env["OPENSCI_CATALOG_URL"]
+    assert child["OS_OPTICS_DATA_DIR"] == str(data.resolve())
+
+
+@pytest.mark.parametrize("switch", ["option", "file", "offline", "variable", None])
 def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch, switch):
     folder = tmp_path / "app" / "composition"
     folder.mkdir(parents=True)
@@ -480,16 +518,20 @@ def test_every_lan_only_switch_applies_to_a_headless_task(tmp_path, monkeypatch,
         (folder / name).write_text("fixture", encoding="utf-8")
     (folder / "lan-only.patch.yml").write_text("fixture", encoding="utf-8")
     monkeypatch.delenv("OSO_LAN_ONLY", raising=False)
-    if switch == "file":
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "60")
+    if switch in ("file", "offline"):
         (tmp_path / "data" / "oso").mkdir(parents=True)
-        (tmp_path / "data" / "oso" / "lan-only").touch()
+        (tmp_path / "data" / "oso" / ("lan-only" if switch == "file" else "offline")).touch()
     elif switch == "variable":
         monkeypatch.setenv("OSO_LAN_ONLY", "1")
     seen = []
-    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: seen.append(argv) or 0)
+    monkeypatch.setattr(oso_launcher, "run_task", lambda argv, **kwargs: seen.append((argv, kwargs["env"])) or 0)
     args = types.SimpleNamespace(workspace=str(tmp_path), lan_only=switch == "option")
     assert oso_launcher.headless(oso_launcher.Bundle(tmp_path), args, ["task"]) == 0
-    assert (str(folder / "lan-only.patch.yml") in seen[0]) == (switch is not None)
+    [(argv, env)] = seen
+    assert (str(folder / "lan-only.patch.yml") in argv) == (switch is not None)
+    assert env["OPENSCI_CATALOG_CHECK_INTERVAL"] == ("0" if switch else "60")
+    assert env["OS_OPTICS_OFFLINE_MODE"] == ({None: "online", "offline": "offline"}.get(switch, "managed"))
 
 
 def test_a_headless_task_in_a_new_workspace_folder_creates_it(tmp_path, monkeypatch):

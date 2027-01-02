@@ -248,6 +248,26 @@ def test_the_supervisor_announces_everything_the_app_needs_and_stops_the_viewer_
     assert out.getvalue().count("\n") == 2  # stdout carries only the machine-readable lines
 
 
+@pytest.mark.parametrize("markers, mode", [([], "online"), (["offline"], "offline"),
+                                          (["lan-only"], "managed"), (["offline", "lan-only"], "managed")])
+def test_desktop_host_and_viewer_receive_the_same_offline_choice(supervised, monkeypatch, markers, mode):
+    bundle, started = supervised
+    monkeypatch.delenv("OSO_LAN_ONLY", raising=False)
+    monkeypatch.setenv("OPENSCI_CATALOG_CHECK_INTERVAL", "60")
+    (bundle.data / "oso").mkdir(parents=True, exist_ok=True)
+    for marker in markers:
+        (bundle.data / "oso" / marker).touch()
+    out = io.StringIO()
+    args = types.SimpleNamespace(workspace=None, lan_only=False, parent_origin=None)
+    assert oso_launcher.desktop_supervisor(bundle, args, stdin=AppStdin(out), out=out) == 0
+    ready = ready_line(out.getvalue())
+    assert ready["lan_only"] == bool(markers)
+    assert ready["env"] == started[0]["env"]
+    assert ready["env"]["OS_OPTICS_OFFLINE_MODE"] == mode
+    assert ready["env"]["OPENSCI_CATALOG_CHECK_INTERVAL"] == ("0" if markers else "60")
+    assert any("lan-only.patch.yml" in p for p in ready["patch_files"]) == bool(markers)
+
+
 def test_the_supervisor_fills_pythons_caches_after_ready_and_stops_that_too(supervised, monkeypatch):
     bundle, _started = supervised
     out, filling = io.StringIO(), Viewer()
@@ -341,6 +361,7 @@ def test_a_default_supervisor_start_gives_the_kit_an_origin_it_accepts(installed
     class FakeViewer:
         def __init__(self, name, argv, *, env, cwd, log):
             runs.append(argv)
+            self.name = name
             self.proc = types.SimpleNamespace(pid=0, poll=lambda: None, wait=lambda timeout=None: 0)
             self.stderr: list = []
 

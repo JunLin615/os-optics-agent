@@ -26,8 +26,9 @@ Not available yet: Linux aarch64 (Kylin, UOS).
 
 ## 2. Extract
 
-Extract the archive into a folder that belongs to you. Nothing is installed into the system, and nothing is
-downloaded when OS Optics starts.
+Extract the archive into a folder that belongs to you. The bundled runtime needs no system-wide install.
+OS Optics checks catalogs and retrieves permitted 3D models on demand. For an offline first run, create
+`data/oso/offline` as an empty file before launching. See [Offline mode](../install.md#catalog-access-and-offline-mode).
 
 - **Windows:** extract into a short folder such as `C:\OSO\`; the launcher names the limit if the path is too long.
   Long paths do not help Windows' Extract All.

@@ -1971,12 +1971,18 @@ if [ -z "$data" ]; then
     else
       case "${{XDG_DATA_HOME:-}}" in /*) data=$XDG_DATA_HOME/os-optics ;; *) data=$HOME/.local/share/os-optics ;; esac
     fi
-  elif [ -n "${{OSO_DATA_DIR:-}}" ] && [ -d "$OSO_DATA_DIR/opensci/catalog" ]; then
+  elif [ -n "${{OSO_DATA_DIR:-}}" ] && {{ [ -d "$OSO_DATA_DIR/opensci/catalog" ] ||
+       [ -e "$OSO_DATA_DIR/oso/lan-only" ] || [ -e "$OSO_DATA_DIR/oso/offline" ]; }}; then
     data=$OSO_DATA_DIR
   fi
 fi
 export OPENSCI_CATALOG_DIR="${{OPENSCI_CATALOG_DIR:-$data/opensci/catalog}}"
-export OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-0}}"
+OPENSCI_CATALOG_CHECK_INTERVAL="${{OPENSCI_CATALOG_CHECK_INTERVAL:-3600}}"
+case "$OPENSCI_CATALOG_CHECK_INTERVAL" in *[!0123456789]*|??????????*) OPENSCI_CATALOG_CHECK_INTERVAL=0 ;; esac
+if [ "${{OSO_LAN_ONLY:-}}" = 1 ] || [ -e "$data/oso/lan-only" ] || [ -e "$data/oso/offline" ]; then
+  OPENSCI_CATALOG_CHECK_INTERVAL=0
+fi
+export OPENSCI_CATALOG_CHECK_INTERVAL
 export MPLBACKEND="${{MPLBACKEND:-Agg}}" MPLCONFIGDIR="${{MPLCONFIGDIR:-$data/mpl}}" PYTHONNOUSERSITE=1
 export OS_OPTICS_USER_SKILLS="${{OS_OPTICS_USER_SKILLS:-$data/dsh/skills}}"
 export OS_OPTICS_USER_SETTINGS="${{OS_OPTICS_USER_SETTINGS:-$data/oso/settings.json}}"
@@ -2000,9 +2006,22 @@ set "OSO_BIN_ROOT=%~dp0.."
 set "OSO_BIN_DATA=%OS_OPTICS_DATA%"
 if not defined OSO_BIN_DATA if defined LOCALAPPDATA if exist "%OSO_BIN_ROOT%\\..\\app.asar" set "OSO_BIN_DATA=%LOCALAPPDATA%\\OS Optics"
 if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\opensci\\catalog" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
+if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\oso\\lan-only" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
+if not defined OSO_BIN_DATA if defined OSO_DATA_DIR if exist "%OSO_DATA_DIR%\\oso\\offline" set "OSO_BIN_DATA=%OSO_DATA_DIR%"
 if not defined OSO_BIN_DATA set "OSO_BIN_DATA=%OSO_BIN_ROOT%\\data"
 if not defined OPENSCI_CATALOG_DIR set "OPENSCI_CATALOG_DIR=%OSO_BIN_DATA%\\opensci\\catalog"
-if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+if not defined OPENSCI_CATALOG_CHECK_INTERVAL set "OPENSCI_CATALOG_CHECK_INTERVAL=3600"
+if exist "%OSO_BIN_DATA%\\oso\\lan-only" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+if exist "%OSO_BIN_DATA%\\oso\\offline" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+rem Validate inherited strings without expanding them into command syntax. No paths or arguments here.
+setlocal EnableDelayedExpansion
+if "!OSO_LAN_ONLY!"=="1" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+set "OSO_NON_DIGITS=!OPENSCI_CATALOG_CHECK_INTERVAL!"
+for %%d in (0 1 2 3 4 5 6 7 8 9) do if defined OSO_NON_DIGITS set "OSO_NON_DIGITS=!OSO_NON_DIGITS:%%d=!"
+if defined OSO_NON_DIGITS set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+set "OSO_NON_DIGITS="
+if not "!OPENSCI_CATALOG_CHECK_INTERVAL:~9!"=="" set "OPENSCI_CATALOG_CHECK_INTERVAL=0"
+setlocal DisableDelayedExpansion
 if not defined MPLBACKEND set "MPLBACKEND=Agg"
 if not defined MPLCONFIGDIR set "MPLCONFIGDIR=%OSO_BIN_DATA%\\mpl"
 rem One BLAS thread unless the caller chose a count: each OpenBLAS thread reserves its buffer at import, and Windows
@@ -2400,9 +2419,11 @@ class BundleBuilder:
         (self.work / "home").mkdir(exist_ok=True)
         return env
 
-    def tool(self, name: str, args: list, capture: bool = False):
-        return run([self.runtimes.python, "-s", "-P", "-m", TOOLS[name], *args], env=self.tool_env(),
-                   capture=capture)
+    def tool(self, name: str, args: list, capture: bool = False, *, catalog_dir: Path | None = None):
+        env = self.tool_env()
+        if catalog_dir is not None:
+            env["OPENSCI_CATALOG_DIR"] = str(catalog_dir)
+        return run([self.runtimes.python, "-s", "-P", "-m", TOOLS[name], *args], env=env, capture=capture)
 
     def catalog(self, catalog_file: Path | None, no_catalog: bool) -> None:
         store = self.stage / "data" / "opensci" / "catalog"
@@ -2417,7 +2438,11 @@ class BundleBuilder:
         if catalog_file is not None:
             self.tool("os-optics", ["catalog", "import", catalog_file])
         else:
-            self.tool("os-optics", ["catalog", "sync", "--release", release])
+            # Do not ship the builder's last check or ETag. They could suppress the first check on the
+            # user's machine, or leave the store on the seed version when the server returns 304.
+            with tempfile.TemporaryDirectory(dir=self.work) as scratch:
+                self.tool("os-optics", ["catalog", "sync", "--release", release], catalog_dir=Path(scratch))
+                self.tool("os-optics", ["catalog", "import", Path(scratch) / "releases" / f"{release}.json"])
         released = store / "releases" / f"{release}.json"
         if not released.is_file():
             raise BuildError(f"the catalog store has no release {release}")

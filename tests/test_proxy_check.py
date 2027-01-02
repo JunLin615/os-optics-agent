@@ -81,10 +81,13 @@ def test_an_outside_request_of_the_product_fails_unless_the_docs_name_its_host()
     assert allowed["problems"] == [] and len(allowed["product_outside"]) == 2
 
 
-def test_the_docs_allow_no_outside_request_with_a_model_on_this_computer():
+def test_offline_mode_allows_no_outside_request_for_the_local_model_scenario():
     assert pc.ALLOWED_OUTSIDE == ()
     text = (REPO / "docs" / "install.md").read_text(encoding="utf-8")
-    assert "tools/oso_proxy_check.py" in text and "sends nothing to the internet" in text
+    assert "tools/oso_proxy_check.py" in text and "Offline mode" in text and "oso/offline" in text
+    assert "OPENSCI_CATALOG_CHECK_INTERVAL=0" in text and "sends nothing to the internet" not in text
+    record = empty() | {"outside": ["CONNECT opensci.example:443"]}
+    assert pc.verdict(empty(), record, page_hosts=set())["problems"]
 
 
 def test_a_request_with_no_destination_fails():

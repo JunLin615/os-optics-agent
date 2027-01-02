@@ -177,7 +177,9 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     # The packaged Python itself defaults the BLAS threads (packaging/python/sitecustomize.py): a start without the
     # wrapper has the wrapper's value, whether the plugin names it or not.
     named = {oso_launcher.BLAS_THREADS: cmd["defaults"][oso_launcher.BLAS_THREADS], **resolved["defaultEnv"]}
-    assert named == cmd["defaults"]
+    # The fallback in an older Host without a launcher is deliberately offline. The launcher always
+    # supplies the resolved interval, which must take priority over that fallback.
+    assert named == {**cmd["defaults"], "OPENSCI_CATALOG_CHECK_INTERVAL": "0"}
     # The Kit's environment: PYTHONHOME and PYTHONPATH gone in any spelling, the wrapper's defaults in place.
     kit_env = out["kitEnv"]
     assert not [name for name in kit_env if name.upper() in ("PYTHONHOME", "PYTHONPATH")], kit_env
@@ -185,6 +187,16 @@ def test_the_plugin_starts_the_same_python_with_the_same_flags_and_environment(t
     # Under the launcher the defaults change nothing: child_environment already sets each to the same value.
     assert {name: launched[name] for name in cmd["defaults"]} == cmd["defaults"]
     assert launched["PYTHONNOUSERSITE"] == "1"
+
+
+@pytest.mark.parametrize("raw, managed, expected", [(None, False, "3600"), ("120", False, "120"),
+                                                    ("0", False, "0"), ("120", True, "0")])
+def test_real_host_kit_environment_preserves_the_launchers_interval(tmp_path, raw, managed, expected):
+    root = windows_bundle(tmp_path)
+    source = {} if raw is None else {"OPENSCI_CATALOG_CHECK_INTERVAL": raw}
+    launched = oso_launcher.child_environment(source, root=root, data=root / "data", os_name="win32", lan_only=managed)
+    result = resolve(tmp_path, launched, launched)
+    assert result["kitEnv"]["OPENSCI_CATALOG_CHECK_INTERVAL"] == expected
 
 
 def test_the_plugin_never_falls_back_to_another_kit_when_the_packaged_python_is_missing(tmp_path):
