@@ -250,6 +250,7 @@ def desktop_bundle(tmp_path: Path, helper: bool) -> oso_launcher.Bundle:
                              oso_launcher.WORKSPACE_STORAGE: workspace_list(
                                  {"w-new": workspace_record(ws, [OWN_ID], "workspace")}, "w-new")}
                | session_files(bundle.data, OWN_ID, ws, "new work", 2))
+    oso_launcher.keep_workspace_list_backup(bundle.data)  # as that first start did before the runtime's (#147)
     return bundle
 
 

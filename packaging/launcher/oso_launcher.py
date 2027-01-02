@@ -44,6 +44,7 @@ if __name__ == "__main__":  # nothing is written beside the program files before
     sys.dont_write_bytecode = True  # (own_bytecode); compiling the few modules imported until then takes ~0.1 s
 
 import argparse  # noqa: E402 - after the bytecode rule above, which applies to every import
+import base64
 import calendar
 import contextlib
 import filecmp
@@ -324,6 +325,11 @@ WORKSPACE_STORAGE = "dsh/storages/workspace.json"
 #: environment (``defaultEnvironmentId``, in the ``environments`` table), whose first resource is the folder, and the
 #: runtime still reads a version 2 record there and rewrites it at its next start.
 WORKSPACE_STORAGE_VERSIONS = (2, 3)
+#: A copy of a version 2 workspace list, kept before the runtime's first start rewrites it to version 3: OS Optics
+#: 1.2.0 (dsh 0.3) refuses a version 3 list (version-mismatch) and then starts no workspace service, so going back on
+#: the same data folder restores this copy (docs/en/upgrade-uninstall.md "Going back"). In oso/backup/, with the
+#: other backups: kept on an upgrade, never imported, never overwritten (keep_workspace_list_backup).
+WORKSPACE_STORAGE_V2_BACKUP = f"{BACKUP_DIR}/workspace-v2.json"
 #: The desktop profile of the runtime: ``$DSH_HOME/profiles/desktop`` (upstream apps/desktop src/paths.ts,
 #: resolveDesktopPaths, observed at dsh-v0.2.2-rc.5 and dsh-v0.3.0-rc.2). Its cordis.patch.yml is the profile's user
 #: layer, where the portable web profile keeps the Models settings, the design mode and the default preset.
@@ -594,6 +600,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "data.lost_files": "{product}: these files had lost their content, as after a power loss: {paths}. They were "
                            "moved to {backup} and new ones are used. Check the models, API keys and design mode in "
                            "Settings.",
+        "data.workspace_backup": "{product}: a copy of the workspace list as OS Optics 1.2.0 and earlier read it is "
+                                 "in {backup}. To go back to such a version with this data folder, copy it over "
+                                 "{path} first.",
         "data.refreshed": "{product}: the workbench runtime files in the data folder were updated for this version; "
                           "the replaced copies ({paths}) are in {backup}. Delete that folder once this version works.",
         "data.refresh_incomplete": "{product}: the workbench runtime files {paths} were not updated ({error}); they "
@@ -883,6 +892,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "UNKNOWN.hint": "运行“{check} --check”校验安装文件，然后查看日志。",
         "data.lost_files": "{product}：以下文件的内容已丢失（断电后可能出现这种情况）：{paths}。它们已移到 {backup}，并改用新文件。请在"
                            "“设置”中检查模型、API 密钥和设计模式。",
+        "data.workspace_backup": "{product}：已将 OS Optics 1.2.0 及更早版本可读的工作区列表另存一份到 {backup}。"
+                                 "若要在此数据文件夹上回退到这些版本，请先用它覆盖 {path}。",
         "data.refreshed": "{product}：数据文件夹中的工作台运行时文件已更新为本版本；被替换的旧文件（{paths}）保存在 {backup}。"
                           "确认本版本工作正常后可删除该文件夹。",
         "data.refresh_incomplete": "{product}：工作台运行时文件 {paths} 未能更新（{error}），保持原样；下次启动时会再次尝试更新。",
@@ -1651,6 +1662,57 @@ def same_content(a: Path, b: Path) -> bool:
     return False
 
 
+def keep_workspace_list_backup(data: Path) -> str | None:
+    """Copy the runtime's workspace list (WORKSPACE_STORAGE) to WORKSPACE_STORAGE_V2_BACKUP while it is version 2,
+    before this version's runtime rewrites it to version 3 at its first start; the list itself is never touched here
+    (the runtime migrates it). An existing copy is never replaced: it is the list as it was before the first start on
+    the new runtime. Returns the copy's path when this call made it, None otherwise (no list, another version, a copy
+    already there, or a copy that could not be written: the start goes on without it)."""
+    source, backup = data / WORKSPACE_STORAGE, data / WORKSPACE_STORAGE_V2_BACKUP
+    if os.path.lexists(backup) or is_link(source) or not source.is_file():
+        return None
+    try:
+        content = source.read_bytes()
+        doc = json.loads(content.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    unit = doc.get("unit") if isinstance(doc, dict) else None
+    if not (isinstance(unit, dict) and unit.get("name") == "workspace" and unit.get("version") == 2):
+        return None
+    staged = backup.with_name(backup.name + STAGED_SUFFIX)
+    try:
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        with open(staged, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.path.lexists(backup):
+            return None
+        os.replace(staged, backup)  # complete or absent: a power loss never leaves half a copy to keep for good
+    except OSError:
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+    return str(backup)
+
+
+def continues(longer: Path, prefix: Path) -> bool:
+    """Whether the file ``longer`` starts with every byte of the file ``prefix`` and holds more (an append-only log
+    carried on after it was copied): it then holds all that ``prefix`` holds. Links are never read."""
+    try:
+        if is_link(longer) or is_link(prefix) or not (longer.is_file() and prefix.is_file()) \
+                or longer.stat().st_size <= prefix.stat().st_size:
+            return False
+        with open(longer, "rb") as big, open(prefix, "rb") as small:
+            while chunk := small.read(1 << 20):
+                if big.read(len(chunk)) != chunk:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
 def time_stamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
@@ -2368,6 +2430,7 @@ class Bundle:
                 return in_use[0]
 
             report["lost_files"] = self.move_lost_files_aside(busy)
+            report["workspace_backup"] = keep_workspace_list_backup(self.data)  # before the runtime's first start
             seed = self.root / "data"
             if self.data.resolve() != seed.resolve() and seed.is_dir():
                 self._copy_missing(seed)
@@ -5370,6 +5433,9 @@ def announce_data(bundle: Bundle, report: dict, file=None) -> None:
     if report.get("lost_files"):
         say("data.lost_files", file=file, product=PRODUCT, backup=report["lost_files"]["backup"],
             paths=", ".join(report["lost_files"]["paths"]))
+    if report.get("workspace_backup"):
+        say("data.workspace_backup", file=file, product=PRODUCT, backup=report["workspace_backup"],
+            path=bundle.data / WORKSPACE_STORAGE)
     if report.get("refreshed") and report.get("moved"):
         say("data.refreshed", file=file, product=PRODUCT, backup=report["refreshed"],
             paths=", ".join(report["moved"]))
@@ -5748,37 +5814,62 @@ def _workspace_records(doc: dict) -> tuple[dict, list[str]]:
     return records, order + [i for i in records if i not in order]
 
 
-def _stored_workspace_records(result: dict, version_3: bool) -> None:
+def _unique_folders(paths) -> list:
+    """``paths`` without a folder listed again (the same folder by _path_key: on Windows in any case), first kept."""
+    seen: set = set()
+    return [path for path in paths if not (_path_key(path) in seen or seen.add(_path_key(path)))]
+
+
+def _stored_workspace_records(result: dict, version_3: bool) -> list[dict]:
     """Put the records of a merged workspace list (merge_workspace_lists) back in their stored form. With a version 3
     list on either side the result is version 3: a record that came with an environment (``_env``, from a version 3
     list, either side) keeps it, under its own id, with its main folder set to the record's (a moved folder); a record
     without one (a version 2 list's) is stored by its folder, which the runtime accepts in a version 3 list and
     rewrites at its next start. An environment id that another kept record already owns (a copied folder's list) is
-    given a new one. Otherwise (version 2 on both sides) every record keeps its folder."""
+    given a new one. Otherwise (version 2 on both sides) every record keeps its folder.
+
+    A folder an environment lists twice (a move that made another of its folders its main folder) is listed once: the
+    runtime refuses to store such an environment (dsh 0.4 environments.ts resourceTuple). Returns the renamed
+    environments, [{"workspace", "from", "to", "incoming", "sessions"}]: a Session follows its environment by id (its
+    log's last ``environment/change``), so the import points the renamed copy's conversations to the new id."""
     tables = result["tables"]
     environments: dict = {}
+    renamed: list[dict] = []
     if version_3:
         result["unit"] = {**result["unit"], "version": 3}
         environments = tables.get("environments") if isinstance(tables.get("environments"), dict) else {}
         tables["environments"] = environments
     owned: set = set()
-    for record in tables["workspaces"].values():
+    for wid, record in tables["workspaces"].items():
         carried = record.pop("_env", None)
-        record.pop("_from", None)
+        from_incoming = record.pop("_from", None)
         if not (version_3 and carried is not None):
             record.pop("defaultEnvironmentId", None)
             continue
         environment_id, environment = carried
-        environment["resources"][0] = {**environment["resources"][0], "path": record["path"]}
+        main = {**environment["resources"][0], "path": record["path"]}
+        seen = {_path_key(record["path"])}
+        resources = [main]
+        for resource in environment["resources"][1:]:
+            path = resource.get("path") if isinstance(resource, dict) else None
+            if isinstance(path, str):
+                if _path_key(path) in seen:
+                    continue  # the same folder again: the runtime refuses an environment that lists one twice
+                seen.add(_path_key(path))
+            resources.append(resource)
+        environment["resources"] = resources
         if environment_id in owned:
             n = 1
             while f"{environment_id}-{n}" in environments or f"{environment_id}-{n}" in owned:
                 n += 1
+            renamed.append({"workspace": wid, "from": environment_id, "to": f"{environment_id}-{n}",
+                            "incoming": bool(from_incoming), "sessions": list(record.get("sessionIds") or [])})
             environment_id = f"{environment_id}-{n}"
         environments[environment_id] = environment
         owned.add(environment_id)
         record["defaultEnvironmentId"] = environment_id
         del record["path"]
+    return renamed
 
 
 def _unique(items) -> list:
@@ -5928,9 +6019,10 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     older folder's), and it never becomes the default workspace. Records of other folders stay exactly as they are.
 
     Returns the list and what changed: {"rewritten": [{"from", "to", "sessions"}], "merged": [...],
-    "older_records": [{"id", "path", "title", "sessions", "read_only_intent"}], "older_sessions": n}."""
+    "older_records": [{"id", "path", "title", "sessions", "read_only_intent"}], "older_sessions": n,
+    "renamed_environments": [...]} (_stored_workspace_records)."""
     import copy  # noqa: PLC0415
-    info: dict = {"rewritten": [], "merged": [], "older_records": [], "older_sessions": 0}
+    info: dict = {"rewritten": [], "merged": [], "older_records": [], "older_sessions": 0, "renamed_environments": []}
     docs = [(doc, doc is incoming) for doc in (target, incoming) if doc is not None]
     if not docs:
         raise UnknownStorageFormat("no workspace list")
@@ -5960,7 +6052,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
         carried = record.get("_env")
         extra = [r["path"] for r in (carried[1].get("resources") or [])[1:]
                  if isinstance(r, dict) and isinstance(r.get("path"), str)] if carried else []
-        return _unique([record["path"], *extra])
+        return _unique_folders([record["path"], *extra])
 
     def foldable(keep: dict, record: dict) -> bool:
         """Whether ``record`` (same main folder) is folded into ``keep``. Two records of one list stay apart when
@@ -6061,7 +6153,7 @@ def merge_workspace_lists(target: dict | None, incoming: dict | None, moves: lis
     if target is not None and incoming is not None and "pendingMutation" not in (target.get("global") or {}):
         state.pop("pendingMutation", None)  # the older folder's interrupted change does not apply here
     result["tables"]["workspaces"] = {wid: records[wid] for wid in order}
-    _stored_workspace_records(result, version_3)
+    info["renamed_environments"] = _stored_workspace_records(result, version_3)
     return result, info
 
 
@@ -6880,6 +6972,7 @@ def stored_sessions(tools, source: Path, data: Path) -> list[dict]:
                     "cwd": cwd if isinstance(cwd, str) and cwd else None,
                     "messages": len(turns) if isinstance(turns, list) else None,
                     "log": (log or path).relative_to(source).as_posix(), "origin": header.get("origin"),
+                    "parent": header.get("parentSession") if isinstance(header.get("parentSession"), str) else None,
                     "path": path.relative_to(source).as_posix(), "problem": problem,
                     "current": bool(identity.get("cwd")) and path.parent.name == project_key(str(identity["cwd"]))})
     places: dict[str, str] = {}  # Session folder name -> the project folder it is stored under: this folder's first,
@@ -6893,6 +6986,67 @@ def stored_sessions(tools, source: Path, data: Path) -> list[dict]:
 
 
 SESSION_FIELDS = ("id", "title", "created_at", "cwd", "messages", "log")
+
+
+def follow_renamed_environments(tools, source: Path, data: Path, files: list[str], stored: list[dict],
+                                renamed: list[dict]) -> dict:
+    """The logs to bring with one more event, for the environments an import renamed (_stored_workspace_records): a
+    copied folder's workspace whose environment id this folder already uses gets a new id, and its conversations (the
+    Sessions its record lists, and their subagents' Sessions) follow their environment by id (dsh 0.4
+    session-environment: the log's last ``environment/change``). Each log of such a conversation that this import
+    copies here, and whose last ``environment/change`` names the old id, gets one event naming the new id (the
+    import helper composes it; the older folder's log is never changed). Returns {"written": {rel: bytes},
+    "followed": [{"session", "from", "to"}], "not_followed": [{"session", "from", "to", "reason"}]}."""
+    out: dict = {"written": {}, "followed": [], "not_followed": []}
+    moves = {}  # session id -> (from, to)
+    for item in renamed:
+        if item["incoming"]:
+            for sid in item["sessions"]:
+                moves.setdefault(sid, (item["from"], item["to"]))
+    by_id = {s["id"]: s for s in stored if s["problem"] is None}
+    added = True
+    while added:  # a subagent's Session follows the environment its creator's log named
+        added = False
+        for sid, item in by_id.items():
+            if sid not in moves and item.get("origin") == "subagent" and item.get("parent") in moves:
+                moves[sid] = moves[item["parent"]]
+                added = True
+    logs = []
+    for sid, (old, new) in moves.items():
+        item = by_id.get(sid)
+        rel = item["log"] if item else None
+        if rel is None or rel not in files or os.path.lexists(data / rel):
+            continue  # not brought by this import: a log already here is never changed
+        logs.append((sid, rel, old, new))
+    if not logs:
+        return out
+    answer: dict = {}
+    reason = "helper-missing"
+    if tools is not None:
+        try:
+            answer = run_import_helper(tools, {"op": "follow-environment", "time": int(time.time() * 1000),
+                                               "logs": [{"path": str(source / rel), "from": old, "to": new}
+                                                        for _, rel, old, new in logs]})
+            reason = "not-named"  # the log names no such event (the next turn records the new id) or is damaged
+        except ImportHelperError:
+            reason = "helper-failed"
+    for sid, rel, old, new in logs:
+        entry = {"session": sid, "from": old, "to": new}
+        found = answer.get(str(source / rel))
+        if not isinstance(found, dict):
+            out["not_followed"].append(entry | {"reason": reason})
+            continue
+        try:
+            body = (source / rel).read_bytes()
+            frame = base64.b64decode(found["frame"], validate=True)
+        except (OSError, KeyError, TypeError, ValueError):
+            body, frame = None, b""
+        if body is None or len(body) != found.get("size"):
+            out["not_followed"].append(entry | {"reason": "changed"})
+            continue
+        out["written"][rel] = body + frame
+        out["followed"].append(entry)
+    return out
 
 
 def leave_out_sessions(source: Path, conflicts: Path, files: list[str], stored: list[dict]) -> list[dict]:
@@ -7167,7 +7321,10 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
     ``carry_conversations`` is set. ``sessions_elsewhere`` lists the ones started in other folders, which are copied
     but not continued unless the user names their folder (``conversation_folders``: absolute paths; only the history
     is carried, no folder is opened). A conversation the runtime cannot load would keep it from listing any
-    (stored_sessions), so it is not put in place: its copy goes to c/ and ``sessions_left_out`` names it.
+    (stored_sessions), so it is not put in place: its copy goes to c/ and ``sessions_left_out`` names it. A copied
+    folder's environment that this list already has under its id is stored under a new one, and the conversations
+    that follow it get one event that names the new id (follow_renamed_environments: the copy here, never the older
+    folder's log). A log here that continues the older one (the older log is its start) counts as identical.
     The record of launcher-created design trees (TREE_STORES_RECORD) follows the tree.
     The credentials are owner-only (SECRET_FILES) afterwards.
 
@@ -7365,6 +7522,14 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                                             "older_roots": places["older_roots"],
                                             "moves": [list(m) for m in places["incoming_moves"]],
                                             "missing_places": places["missing_places"]}
+                follow = follow_renamed_environments(tools, source, data, files, stored,
+                                                     change["renamed_environments"])
+                for rel, content in follow["written"].items():
+                    files.remove(rel)
+                    written[rel] = content
+                    plan.append(("create", rel))  # composed, and only where this folder has no such log
+                report["workspace_list"].update(environments_followed=follow["followed"],
+                                                environments_not_followed=follow["not_followed"])
                 # Against the file as it is: reading a version 3 list gives its records their folder in place.
                 if target_doc is None or merged_doc != json.loads(target_text):
                     written[WORKSPACE_STORAGE] = text.encode("utf-8")
@@ -7548,6 +7713,9 @@ def import_user_data(bundle: Bundle, source: Path, desktop: bool = False, max_pa
                 plan.append(("copy", rel))
             elif target.is_file() and same_content(incoming, target):
                 report["identical"] += 1
+            elif rel.startswith(f"{SESSIONS_REL}/") and SESSION_LOG.match(Path(rel).name) \
+                    and continues(target, incoming):
+                report["identical"] += 1  # the same conversation carried on here (or followed a renamed environment)
             elif rel in source_shipped and file_sha256(incoming) == source_shipped[rel] or rel.startswith("workspace/") \
                     and known_starter_file(rel[len("workspace/"):], incoming, source_record):
                 report["old_defaults_kept"].append(rel)
